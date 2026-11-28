@@ -244,6 +244,7 @@ configured guarded automation in its permitted action windows.
 | Command after `us media_health_monitor` | Purpose |
 | --- | --- |
 | `--help` (`--lifecycle-help`) / `--version` | Lifecycle usage / release. |
+| `--review-status` | Read saved state only: related review groups, individual ACK/download IDs, latest blockers and earliest archival dates. No APIs, email or state changes. |
 | `--list-active` | Active issues and exact 12-character ACK IDs. |
 | `--automation-status` | Saved action/hold/search and pack workflow summaries. |
 | `--policy-actions` | Saved guarded policy-action and cleanup checkpoints. |

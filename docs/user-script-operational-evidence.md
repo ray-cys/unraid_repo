@@ -100,3 +100,41 @@ Native validation used two small simultaneous RAM-only transfers on Hubble 7.4.1
 and ISS 7.2.9, including vault manifest creation, destination SHA read-back and result
 aggregation. These fixtures establish functionality, not a full-backup duration or
 2.5 Gb/s throughput guarantee. Scheduled real-run timings remain the tuning evidence.
+
+## Media health: obsolete attempts and explicit automation holds
+
+`media_health_monitor --review-status` reads saved state without producer locks,
+API calls, email or acknowledgements. It groups by application, title and
+classification for presentation only; download IDs and ACK IDs stay independent.
+Weekly reviews retain two full reports, and INFO records stay separate from the
+warning/error backlog. Normal runs print individual and grouped counts. Saved
+blocker reasons include their observation time and are not presented as fresh API
+checks. Identity-free historical attempts retain the 20-day inactivity rule and
+repeated healthy absence checks; archival retains an UNKNOWN original outcome.
+
+Exact historical attempts can close after two positive scans at least four minutes
+apart prove healthy collectors, absent work, monitored parents/seasons/episodes,
+valid native file identities, nonempty absolute-path file records, allowed profile
+quality and at least the minimum custom-format score. Final upgrade cutoffs are
+independent. The outcome is `target-satisfied`; no importedAt receipt is invented,
+no physical media is accessed, and future native upgrade monitoring remains active.
+API file records do not prove physical media integrity. Current work and integrity
+recovery holds continue to veto closure.
+
+Ordinary routing/request tags no longer veto policy, pack, import-retry and missing
+search workflows. Every assigned ID must resolve in the native catalogue; unknown
+IDs or an unavailable catalogue fail closed. `AUTOMATION_PROTECTED_TAG_LABELS`
+retains explicit retirement/deletion, protected, manual-only and automation-hold
+labels. Catalogues are cached only for the invocation; policy mutation refreshes
+them before intent. No tags or application configuration are changed.
+
+Policy eligibility/hold reasons can be collected between four-hour action windows.
+Stable observations accumulated then authorise no mutation outside an eligible
+window; the real clock is checked again immediately before HTTP. Completed Usenet
+`importBlocked` and `importPending` are accepted only with the existing all-reasons
+allowlist. Redundancy additionally requires the same allowed quality, existing
+score at least as good and a noninferior known real/version revision. Unknown or
+better incoming revisions, mixed reasons, packs, active SAB processing, incomplete
+exact history and ambiguous earlier mutations remain held. Library files remain
+untouched. Guarded disposal of rejected SAB payloads stays with `media_cleanup`
+after verified native disposition; no direct library deletion was introduced.

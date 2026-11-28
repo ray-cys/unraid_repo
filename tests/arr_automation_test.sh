@@ -45,6 +45,7 @@ api_get() {
  printf '%s\n' "$1" >>"$fixture/requests"
  [ "${fixture_api_failure:-false}" != true ] || return 1
  case "$1" in
+  */tag) printf '%s' '[{"id":9,"label":"protected"},{"id":2,"label":"hd"}]' >"$3";;
   */qualityprofile) printf '%s' "$fixture_profiles" >"$3";;
   */qualityprofile/2) jq '.[0]' <<<"$fixture_profiles" >"$3";;
   */episodefile/21) printf '%s' "$fixture_file" >"$3";;

@@ -206,7 +206,7 @@ Source: [media_health_monitor.sh](../user_script/media_health_monitor.sh).
 
 **Purpose.** Monitor Sonarr, Radarr and SABnzbd health, downloads and imports, and reconcile issues using exact current evidence.
 
-**Workflow.** Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans.
+**Workflow.** Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing media meets minimum accepted policy, retaining independent upgrade goals; group related review entries without merging identities.
 
 **Coordination.** Coordinates with media_cleanup and media_integrity_audit using application leases, action budgets and recovery holds. Appdata maintenance defers dependent checks; expected four-hour SAB batching is not a stalled-download error.
 

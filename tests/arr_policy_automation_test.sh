@@ -19,19 +19,20 @@ printf '{"version":1,"actions":{},"observations":{}}' >"$POLICY_STATE_FILE"
 SAB_HISTORY="$fixture/sab.json"; SAB_QUEUE="$fixture/sabqueue.json"
 printf '{"queue":{"slots":[]}}' >"$SAB_QUEUE"
 printf '{"history":{"slots":[{"nzo_id":"abc-123","status":"Completed","completed":70000,"name":"Show.S01E01","storage":"/downloads/Show.S01E01","category":"tv"}]}}' >"$SAB_HISTORY"
-item='{"id":9,"downloadId":"abc-123","protocol":"usenet","status":"completed","trackedDownloadState":"importPending","trackedDownloadStatus":"warning","added":"60000","seriesId":1,"episodeId":11,"seasonNumber":1,"title":"Show.S01E01.1080p","customFormatScore":10,"quality":{"quality":{"id":7}},"statusMessages":[{"messages":["Not a Custom Format upgrade for existing episode file(s). New: [x] (10) do not improve on Existing: [y] (20)"]}]}'
+item='{"id":9,"downloadId":"abc-123","protocol":"usenet","status":"completed","trackedDownloadState":"importPending","trackedDownloadStatus":"warning","added":"60000","seriesId":1,"episodeId":11,"seasonNumber":1,"title":"Show.S01E01.1080p","customFormatScore":10,"quality":{"quality":{"id":7},"revision":{"version":1,"real":0,"isRepack":false}},"statusMessages":[{"messages":["Not a Custom Format upgrade for existing episode file(s). New: [x] (10) do not improve on Existing: [y] (20)"]}]}'
 fixture_episode='{"id":11,"seriesId":1,"seasonNumber":1,"episodeNumber":1,"monitored":true,"hasFile":true,"episodeFileId":21}'
 fixture_series='{"id":1,"monitored":true,"qualityProfileId":2,"tags":[],"seasons":[{"seasonNumber":1,"monitored":true}]}'
 fixture_profile='{"id":2,"minFormatScore":0,"items":[{"allowed":true,"quality":{"id":7}}]}'
-fixture_file='{"id":21,"seriesId":1,"path":"/library/show.mkv","size":1000,"customFormatScore":20,"quality":{"quality":{"id":7}}}'
+fixture_file='{"id":21,"seriesId":1,"path":"/library/show.mkv","size":1000,"customFormatScore":20,"quality":{"quality":{"id":7},"revision":{"version":1,"real":0,"isRepack":false}}}'
 fixture_movie='{"id":31,"monitored":true,"hasFile":true,"movieFileId":41,"qualityProfileId":2,"tags":[]}'
-fixture_movie_file='{"id":41,"movieId":31,"path":"/library/movie.mkv","size":1000,"customFormatScore":20,"quality":{"quality":{"id":7}}}'
+fixture_movie_file='{"id":41,"movieId":31,"path":"/library/movie.mkv","size":1000,"customFormatScore":20,"quality":{"quality":{"id":7},"revision":{"version":1,"real":0,"isRepack":false}}}'
 fixture_history='{"totalRecords":1,"records":[{"downloadId":"abc-123","eventType":"grabbed","seriesId":1,"episodeId":11}]}'
 date_to_epoch() { printf '%s\n' "$1"; }
 fetch_arr_history_by_download_id() { printf '%s' "$fixture_history" >"$3"; }
 api_get() {
     [ "${api_fail:-false}" != true ] || return 1
     case "$1" in
+      */tag) printf '%s' '[{"id":9,"label":"retirement-pending"},{"id":2,"label":"hd"}]' >"$3";;
       */episode/11) printf '%s' "$fixture_episode" >"$3";;
       */series/1) printf '%s' "$fixture_series" >"$3";;
       */qualityprofile/2) printf '%s' "$fixture_profile" >"$3";;
@@ -48,6 +49,15 @@ hold() { if check; then echo 'unsafe candidate admitted' >&2; exit 1; fi; }
 check
 jq -e '.mode=="redundant" and .fileId==21' "$fixture/candidate.json" >/dev/null
 original="$item"
+# importBlocked with ordinary tags is the same exact lower-score policy case.
+item=$(jq '.trackedDownloadState="importBlocked"' <<<"$original")
+fixture_series=$(jq '.tags=[2]' <<<"$fixture_series");check
+fixture_series=$(jq '.tags=[]' <<<"$fixture_series");item="$original"
+# A better score/repack or unknown queue state is never discarded as redundant.
+item=$(jq '.customFormatScore=30' <<<"$original");hold
+item=$(jq '.quality.revision.version=2' <<<"$original");hold
+item=$(jq '.trackedDownloadState="newFutureState"' <<<"$original");hold
+item="$original"
 # Mixed warnings, missing file, wrong IDs, partial packs, tags and policy mismatch.
 item=$(jq '.statusMessages[0].messages += ["Access denied"]' <<<"$original"); hold
 item=$(jq '.statusMessages[0].messages=["Custom Format requires manual review"]' <<<"$original"); hold
@@ -235,3 +245,32 @@ policy_disposition_matches Sonarr job-1 "$fixture_sab"
 fixture_sab=$(jq '.storage="/downloads/different"' <<<"$fixture_sab")
 if policy_disposition_matches Sonarr job-1 "$fixture_sab"; then exit 1; fi
 printf 'Rejected-flow disposition and exact SAB-bound retained-payload reporting passed\n'
+# Read-only qualification between windows cannot dispatch HTTP, even when the
+# scan began in an eligible window but the real clock has since crossed it.
+repo="$repo" fixture="$fixture" bash <<'CHECK_WINDOW'
+set -euo pipefail
+source <(awk '/^# LOCK$/{exit} {print}' "$repo/user_script/media_health_monitor.sh")
+trap - EXIT INT TERM HUP
+TMP_DIR="$fixture/window";mkdir "$TMP_DIR";STATE_DIR="$TMP_DIR"
+AUTOMATION_STATE_FILE="$TMP_DIR/automation";printf '{}' >"$AUTOMATION_STATE_FILE"
+monitor_mutation_gate(){ return 0; };runtime_budget_allows_optional_phase(){ return 0; }
+automation_window_open(){ [[ $START_TIME == 42 ]]; }
+curl(){ touch "$TMP_DIR/forbidden-http";return 0; }
+START_TIME=42
+rc=0;policy_mutate DELETE http://fixture/queue/1 fixture '' "$TMP_DIR/out" || rc=$?
+[[ $rc == 75 && ! -e "$TMP_DIR/forbidden-http" ]]
+START_TIME=$(date +%s);ARR_AUTOMATION_ENABLED=true;AUTOMATION_CONTROLS_OK=true
+SONARR_QUEUE_OK=true;RADARR_QUEUE_OK=true;SAB_HISTORY_OK=true;SAB_QUEUE_OK=true
+SONARR_QUEUE="$TMP_DIR/sonarr";RADARR_QUEUE="$TMP_DIR/radarr"
+printf '{"records":[{"downloadId":"abc-123","id":1,"statusMessages":[{"messages":["Not a Custom Format upgrade"]}]}]}' >"$SONARR_QUEUE"
+printf '{"records":[]}' >"$RADARR_QUEUE"
+STATE_FILE="$TMP_DIR/state";printf '{"monitor":{}}' >"$STATE_FILE"
+save_state(){ mv "$1" "$STATE_FILE"; };policy_report_actions(){ :; }
+policy_build_candidate(){ printf '{"mode":"redundant","targetId":1,"queue":{},"parent":{},"target":{}}' >"$3"; }
+policy_observe(){ return 0; };log(){ :; }
+process_policy_remediation
+jq -e '.actions|length==0' "$STATE_DIR/policy-actions.json" >/dev/null
+jq -e '.monitor.policyHolds["abc-123"].reason|contains("four-hour action window")' "$STATE_FILE" >/dev/null
+[[ ! -e "$TMP_DIR/forbidden-http" ]]
+printf 'Between-window qualification records explicit holds without HTTP; dispatch uses the real clock\n'
+CHECK_WINDOW

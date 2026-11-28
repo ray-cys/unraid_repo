@@ -78,7 +78,7 @@
   ],
   "media_health_monitor": [
     "Monitor Sonarr, Radarr and SABnzbd health, downloads and imports, and reconcile issues using exact current evidence.",
-    "Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans.",
+    "Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing media meets minimum accepted policy, retaining independent upgrade goals; group related review entries without merging identities.",
     "Coordinates with media_cleanup and media_integrity_audit using application leases, action budgets and recovery holds. Appdata maintenance defers dependent checks; expected four-hour SAB batching is not a stalled-download error.",
     "No title-only import proof or blanket dismissal. Mutations use configured four-hour action windows; uncertain ownership or required pack media prevents rejection. Historical warnings remain distinct from active faults.",
     "Group new/changed/reminder/restored and automated-action results. Weekly backlog review retains two reports; acknowledgement/dismissal commands are documented separately."

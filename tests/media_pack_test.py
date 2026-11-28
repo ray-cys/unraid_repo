@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory(prefix='media-pack.') as d:
  code=r'''
 set -euo pipefail
 source "$1/tools/media_pack_contract.sh"
+source "$1/tools/media_health_review.sh"
 source "$1/tools/media_pack_monitor.sh"
 source "$1/tools/media_pack_cleanup.sh"
 TMP_DIR="$2";STATE_DIR="$2";LOG_DIR="$2";START_TIME=2000000000;SONARR_API_ROOT=http://sonarr/api/v3;SONARR_API_KEY=fixture

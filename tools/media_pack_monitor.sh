@@ -31,7 +31,8 @@ pack_snapshot() {
     [[ "$parent" =~ ^[1-9][0-9]*$ ]] || return 1
     pack_repair_held "$parent" && return 1
     api_get "$root/series/$parent" "$key" "$series" && api_get "$root/qualityprofile" "$key" "$profiles" && api_get "$root/customformat" "$key" "$formats" || return 1
-    jq -e --argjson id "$parent" '.id==$id and .monitored==true and .tvdbId>0 and (.tags|length)==0' "$series" >/dev/null || return 1
+    media_control_tags_allow Sonarr "$series" || return 1
+    jq -e --argjson id "$parent" '.id==$id and .monitored==true and .tvdbId>0' "$series" >/dev/null || return 1
     pid=$(jq -r .qualityProfileId "$series");jq --argjson id "$pid" '.[]|select(.id==$id)' "$profiles" >"$profile"
     jq -e 'type=="object" and (.minFormatScore|type)=="number"' "$profile" >/dev/null || return 1
     signature=$(pack_profile_signature "$profiles" "$formats") || return 1
@@ -97,7 +98,8 @@ pack_missing_guard() {
     pack_repair_held "$parent" && return 1
     api_get "$root/episode/$target" "$key" "$object" && api_get "$root/series/$parent" "$key" "$owner" || return 1
     jq -e --arg target "$target" --slurpfile j "$job" '.id==($target|tonumber) and .seriesId==$j[0].disposalPlan.seriesId and .seasonNumber==$j[0].disposalPlan.targets[$target].seasonNumber and .episodeNumber==$j[0].disposalPlan.targets[$target].episodeNumber and .monitored==true and .hasFile==false and (.episodeFileId // 0)==0' "$object" >/dev/null || return 1
-    jq -e --slurpfile j "$job" --slurpfile e "$object" '.id==$j[0].disposalPlan.seriesId and .tvdbId==$j[0].disposalPlan.tvdbId and .qualityProfileId==$j[0].disposalPlan.profile.id and .monitored==true and (.tags|length)==0 and any(.seasons[]?;.seasonNumber==$e[0].seasonNumber and .monitored==true)' "$owner" >/dev/null || return 1
+    media_control_tags_allow Sonarr "$owner" || return 1
+    jq -e --slurpfile j "$job" --slurpfile e "$object" '.id==$j[0].disposalPlan.seriesId and .tvdbId==$j[0].disposalPlan.tvdbId and .qualityProfileId==$j[0].disposalPlan.profile.id and .monitored==true and any(.seasons[]?;.seasonNumber==$e[0].seasonNumber and .monitored==true)' "$owner" >/dev/null || return 1
     fetch_arr_queue Sonarr "$root" "$key" "$queue" || return 1
     jq -e --argjson parent "$parent" 'all(.records[];.seriesId!=$parent)' "$queue" >/dev/null || return 1
     fetch_sab_queue "$TMP_DIR/pack-search-sab.json" || return 1
@@ -190,7 +192,8 @@ pack_followup() {
     parent=$(jq -r .disposalPlan.seriesId "$job")
     local owner="$TMP_DIR/pack-followup-owner.json" profiles="$TMP_DIR/pack-followup-profiles.json" formats="$TMP_DIR/pack-followup-formats.json"
     api_get "$SONARR_API_ROOT/series/$parent" "$SONARR_API_KEY" "$owner" && api_get "$SONARR_API_ROOT/qualityprofile" "$SONARR_API_KEY" "$profiles" && api_get "$SONARR_API_ROOT/customformat" "$SONARR_API_KEY" "$formats" || return 0
-    jq -e --slurpfile j "$job" '.id==$j[0].disposalPlan.seriesId and .tvdbId==$j[0].disposalPlan.tvdbId and .qualityProfileId==$j[0].disposalPlan.profile.id and .monitored==true and (.tags|length)==0' "$owner" >/dev/null || return 0
+    media_control_tags_allow Sonarr "$owner" || return 0
+    jq -e --slurpfile j "$job" '.id==$j[0].disposalPlan.seriesId and .tvdbId==$j[0].disposalPlan.tvdbId and .qualityProfileId==$j[0].disposalPlan.profile.id and .monitored==true' "$owner" >/dev/null || return 0
     [[ $(pack_profile_signature "$profiles" "$formats") == $(jq -r .disposalPlan.profileSignature "$job") ]] || return 0
     while IFS= read -r target;do
       runtime_budget_allows_optional_phase pack-followup || return 0

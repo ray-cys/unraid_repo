@@ -1,6 +1,31 @@
 # shellcheck shell=bash
 # Historical review is read-only reconciliation/reporting. It grants no import,
 # cleanup, search or library-file mutation authority.
+# Ordinary routing/request tags do not imply protection. Native tag IDs must
+# resolve completely; only explicit control labels block automation. This
+# per-run catalogue is shared by policy, import, pack and historical checks.
+media_control_tags_allow() {
+    local app="$1" object="$2" root key catalog="$TMP_DIR/media-control-tags-$1.json" fresh="$TMP_DIR/media-control-tags-$1.next" labels
+    MEDIA_CONTROL_TAG_REASON='Native tag identity is incomplete'
+    jq -e '(.tags|type)=="array" and all(.tags[];type=="number" and .>0 and floor==.)' "$object" >/dev/null || return 1
+    if jq -e '.tags|length==0' "$object" >/dev/null;then MEDIA_CONTROL_TAG_REASON='No control tags';return 0;fi
+    case "$app" in Sonarr|Radarr) ;; *) return 1;; esac
+    MEDIA_CONTROL_TAG_REASON='Native tag catalogue could not be verified'
+    IFS=$'\t' read -r root key < <(arr_reconciliation_connection "$app")
+    if [[ ! -s "$catalog" || ${MEDIA_TAG_CATALOG_REFRESH:-false} == true ]];then
+        api_get "$root/tag" "$key" "$fresh" || return 1
+        jq -e 'type=="array" and all(.[];(.id|type)=="number" and .id>0 and (.label|type)=="string" and (.label|length)>0) and ([.[].id]|unique|length)==length' "$fresh" >/dev/null || return 1
+        mv "$fresh" "$catalog" || return 1
+    fi
+    MEDIA_CONTROL_TAG_REASON='One or more assigned tag IDs are absent from the verified native catalogue'
+    jq -e --slurpfile o "$object" '([.[].id]) as $known|all($o[0].tags[];. as $id|$known|index($id)!=null)' "$catalog" >/dev/null || return 1
+    labels=$(jq -c --slurpfile o "$object" '[.[]|. as $tag|select($o[0].tags|index($tag.id)!=null)|.label|ascii_downcase]|sort' "$catalog") || return 1
+    jq -e 'type=="array" and all(.[];type=="string" and length>0)' <<<"$AUTOMATION_PROTECTED_TAG_LABELS" >/dev/null || return 1
+    MEDIA_CONTROL_TAG_REASON="Explicit automation protection tag present: $labels"
+    jq -e --argjson deny "$AUTOMATION_PROTECTED_TAG_LABELS" 'all(.[];. as $label|($deny|map(ascii_downcase)|index($label))==null)' <<<"$labels" >/dev/null || return 1
+    MEDIA_CONTROL_TAG_REASON="Ordinary tags permitted: $labels"
+}
+
 review_collectors_healthy() {
     [[ "$SONARR_QUEUE_OK" == true && "$RADARR_QUEUE_OK" == true && "$SAB_QUEUE_OK" == true && "$SAB_HISTORY_OK" == true && "$SONARR_AUDIT_OK" == true && "$RADARR_AUDIT_OK" == true ]] || return 1
     [[ "${SONARR_HEALTH_OK:-false}" == true && "${RADARR_HEALTH_OK:-false}" == true && "${SAB_API_OK:-false}" == true ]] || return 1
@@ -49,7 +74,8 @@ review_current_targets_satisfied() {
         (if $app=="Sonarr" then .seriesId==$parent and .episodeFileId>0 and .episodeNumber>0 and .seasonNumber>=0 and
          (($stored.seasonNumber==null) or .seasonNumber==$stored.seasonNumber) and (($stored.episodeNumber==null) or .episodeNumber==$stored.episodeNumber)
          else .movieFileId>0 end)' "$object" >/dev/null || return 1
-      jq -e --arg app "$app" --argjson parent "$parent" --slurpfile e "$object" '.id==$parent and .monitored==true and (.tags|length)==0 and
+      if ! media_control_tags_allow "$app" "$owner";then REVIEW_TARGET_REASON="$MEDIA_CONTROL_TAG_REASON";return 1;fi
+      jq -e --arg app "$app" --argjson parent "$parent" --slurpfile e "$object" '.id==$parent and .monitored==true and
         (if $app=="Sonarr" then .tvdbId>0 and any(.seasons[]?;.seasonNumber==$e[0].seasonNumber and .monitored==true) else .tmdbId>0 end)' "$owner" >/dev/null || return 1
       # Other attempts for the exact parent may still be upgrading these files.
       local queue="$RADARR_QUEUE";[[ "$app" != Sonarr ]] || queue="$SONARR_QUEUE"
@@ -57,27 +83,26 @@ review_current_targets_satisfied() {
       jq -e --arg app "$app" --argjson parent "$parent" 'all(.records[];(if $app=="Sonarr" then .seriesId else .movieId end)!=$parent)' "$queue" >/dev/null || return 1
       file_id=$(jq -r '.episodeFileId // .movieFileId // 0' "$object");profile_id=$(jq -r .qualityProfileId "$owner")
       api_get "$root/${kind}file/$file_id" "$key" "$file" || return 1
-      REVIEW_TARGET_REASON="Current file identity/profile goals did not qualify: file ID=$file_id; $(jq -r '"custom-format score="+(.customFormatScore|tostring)+"; native quality-cutoff unmet="+(.qualityCutoffNotMet|tostring)' "$file")"
+      REVIEW_TARGET_REASON="Current file identity/minimum accepted policy did not qualify: file ID=$file_id; $(jq -r '"custom-format score="+(.customFormatScore|tostring)+"; native quality-cutoff unmet="+(.qualityCutoffNotMet|tostring)' "$file")"
       jq -e --arg app "$app" --argjson id "$file_id" --argjson parent "$parent" --argjson profile "$profile_id" --slurpfile p "$profiles" --slurpfile e "$object" '
         ($p[0]|map(select(.id==$profile))|select(length==1)|.[0]) as $p|
         .id==$id and (if $app=="Sonarr" then .seriesId==$parent and .seasonNumber==$e[0].seasonNumber else .movieId==$parent end) and
         .size>0 and (.path|type)=="string" and (.path|startswith("/")) and (.customFormatScore|type)=="number" and
         (.quality.quality.id|type)=="number" and .quality.quality.id>0 and .customFormatScore>=$p.minFormatScore and
         ($p.upgradeAllowed|type)=="boolean" and
-        (if $p.upgradeAllowed then .qualityCutoffNotMet==false and ($p.cutoffFormatScore|type)=="number" and .customFormatScore>=$p.cutoffFormatScore else true end) and
         (.quality.quality.id as $q|[$p.items[]|select(.allowed==true)|.quality.id,.items[]?.quality.id]|index($q))!=null' "$file" >/dev/null || return 1
       jq -nc --arg app "$app" --argjson target "$target" --argjson parent "$parent" --arg signature "$signature" --slurpfile f "$file" --slurpfile e "$object" '{app:$app,targetId:$target,parentId:$parent,season:$e[0].seasonNumber,episode:$e[0].episodeNumber,profileSignature:$signature,file:($f[0]|{id,path,size,dateAdded,quality,customFormatScore,qualityCutoffNotMet})}' >>"$evidence" || return 1
       count=$((count+1))
     done <"$rows"
     ((count==$(jq '.targets|length' "$input"))) || return 1
-    REVIEW_TARGET_REASON='All exact targets satisfy current native policy; two separate positive scans are required to close this workflow'
+    REVIEW_TARGET_REASON='All exact targets have acceptable existing media; two separate positive scans required. Upgrade goals remain independently monitored'
     fingerprint=$(jq -scS 'sort_by(.targetId)' "$evidence"|sha256sum|cut -d ' ' -f1)
     # Replace only this attempt's negative fallback result. No native receipt or
     # importedAt timestamp is invented; two separate positive scans still apply.
     jq -c --arg id "$id" 'select(.id!=$id)' "$DOWNLOAD_LEDGER_RECONCILIATION_RESULTS_FILE" >"$output" && mv "$output" "$DOWNLOAD_LEDGER_RECONCILIATION_RESULTS_FILE" || return 1
     write_download_reconciliation_result "$id" "$app" true true target-satisfied DOWNLOAD_FLOW_RECONCILED_TARGET_SATISFIED INFO "$fingerprint" \
-      'Every exact target currently has an acceptable native Arr file record; original download outcome remains unknown' \
-      "Verified $count exact target(s), current native file IDs, quality/custom-format policy and monitoring. API database evidence only; no physical library access. Closed the actionable requirement, not the original download as imported. No Arr/SAB/media changes."
+      'Existing media acceptable; obsolete attempt closed with original download outcome unknown' \
+      "Verified $count exact target(s), current native file IDs, allowed quality, minimum custom-format score and monitoring. Final upgrade cutoffs were not required to retire this absent historical attempt; Arr remains monitored for future upgrades. API database evidence only; no physical library access. Original download outcome UNKNOWN; no import receipt invented. No Arr/SAB/media changes."
 }
 
 review_archive_events() {
@@ -153,9 +178,12 @@ review_report_build() {
       def groupissues:sort_by([.app,.title,.classification])|group_by([.app,.title,.classification])|map({app:.[0].app,title:.[0].title,classification:.[0].classification,severity:(if any(.[];.severity=="ERROR") then "ERROR" elif any(.[];.severity=="WARNING") then "WARNING" else "INFO" end),attempts:.});
       . as $s|[.issues|to_entries[]|select(.value.active==true)|. as $entry|.value+
         {key:$entry.key,ageHours:((($now-(.value.firstSeen // $now))/3600)|floor),acknowledged:((.value.acknowledgedSignature // "")!="" and .value.acknowledgedSignature==.value.signature),
-         lastAutomaticCheck:($s.downloadLedger[($entry.key|ltrimstr("FLOW:DOWNLOAD:"))].targetSatisfactionLastReason // $s.downloadLedger[($entry.key|ltrimstr("FLOW:DOWNLOAD:"))].reconciliationLastReason // "See native issue reason; no additional recovery action is inferred"),
-         nextAction:(if .value.classification=="DOWNLOAD_FLOW_REVIEW_REQUIRED" then "Exact identities/current file policy are rechecked automatically; identity-free historical attempts may qualify for "+($archiveDays|tostring)+"-day archival. No speculative redownload." elif .value.classification=="ARR_DOWNLOAD_FAILED_HISTORY" then "Recorded manual/native failure event. No retry is inferred from this history event." else "Review the recorded reason. Existing guarded automation continues; no profile, permission or identity override." end)}] as $issues|
+         lastAutomaticCheck:($s.monitor.policyHolds[($entry.key|split(":")|last)].reason // $s.downloadLedger[($entry.key|ltrimstr("FLOW:DOWNLOAD:"))].targetSatisfactionLastReason // $s.downloadLedger[($entry.key|ltrimstr("FLOW:DOWNLOAD:"))].reconciliationLastReason // "Await the next configured action window; no action is inferred"),
+         nextAction:(if .value.classification=="DOWNLOAD_FLOW_REVIEW_REQUIRED" then
+           (if (($s.downloadLedger[($entry.key|ltrimstr("FLOW:DOWNLOAD:"))].targets // {})|length)==0 then "Exact identities are unavailable; related attempts are grouped only for presentation. Unknown-outcome archival requires "+($archiveDays|tostring)+" inactive days and repeated healthy absence checks. No speculative redownload."
+            else "Recheck every exact target against minimum accepted quality/score; two positive scans retire only the obsolete attempt. Existing media and future upgrade monitoring remain unchanged." end) elif .value.classification=="ARR_DOWNLOAD_FAILED_HISTORY" then "Recorded manual/native failure event. No retry is inferred from this history event." else "Review the recorded reason. Existing guarded automation continues; no profile, permission or identity override." end)}] as $issues|
       {schema:1,generatedAt:$now,keepReports:$keepReports,activeErrors:([$issues[]|select(.severity=="ERROR")]|length),activeWarnings:([$issues[]|select(.severity=="WARNING")]|length),
+       reviewGroups:([$issues[]|select(.severity=="ERROR" or .severity=="WARNING")]|groupissues|length),
        groups:([$issues[]|select(.severity=="ERROR" or .severity=="WARNING")]|groupissues),
        information:([$issues[]|select(.severity=="INFO")]|groupissues),
        archivedUnknown:([(.monitor.historicalReviewArchive // {})[]|select((.reopenedAt // 0)==0)]|length),
@@ -168,7 +196,7 @@ review_report_build() {
         "\n"+([.attempts[]|"- Ack ID: "+(.ackId // "unknown")+"; age="+(.ageHours|tostring)+"h; acknowledged="+(.acknowledged|tostring)+"; reminders sent="+(.reminderCount // 0|tostring)+"; last observed="+(.lastSeen|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+"\n  Issue: "+.key+"\n  Reason: "+.message+"\n  Last automatic check: "+.lastAutomaticCheck+"\n  Next action: "+.nextAction]|join("\n"));
       "MEDIA HEALTH WEEKLY REVIEW\nGenerated: "+(.generatedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+
       "\nCurrent actionable backlog: errors="+(.activeErrors|tostring)+"; warnings="+(.activeWarnings|tostring)+
-      "\nIncludes acknowledged issues and issues whose reminder allowance has expired.\nRepeated titles are grouped for presentation only; individual IDs remain independent.\n" ,
+      "; related groups="+(.reviewGroups|tostring)+"\nIncludes acknowledged issues and issues whose reminder allowance has expired.\nRepeated titles are grouped for presentation only; individual IDs remain independent.\n" ,
       "ACTIVE ERRORS / WARNINGS",groups(.groups),
       "\nINFORMATIONAL HISTORY (separate from the actionable backlog)",groups(.information),
       "\nAUTOMATIC RECONCILIATION THIS WEEK",(.reconciledThisWeek[]|"- "+.app+" / "+.title+"; download="+.id+"; outcome="+.kind+"; "+.evidence),
@@ -246,4 +274,41 @@ process_weekly_media_review() {
     review_prune_weekly_reports "$dir" || return 1
     review_queue_weekly_parts "$file" "$period" "$signature" || return 1
     log "Weekly media-health review queued; retained latest $WEEKLY_MEDIA_REVIEW_KEEP_REPORTS report files"
+}
+
+policy_record_hold() {
+    local app="$1" id="$2" reason="$3" next="$TMP_DIR/policy-hold-state.next"
+    [[ -f "${STATE_FILE:-}" ]] || return 0
+    jq --arg app "$app" --arg id "$id" --arg reason "$reason" --argjson now "$START_TIME" '
+      .monitor.policyHolds //= {} | .monitor.policyHolds[$id]={app:$app,reason:$reason,checkedAt:$now} |
+      .monitor.policyHolds|=(to_entries|sort_by(.value.checkedAt)|reverse|.[:128]|from_entries)' "$STATE_FILE" >"$next" && save_state "$next"
+}
+
+review_print_status() {
+    local file="$1" now
+    [[ -f "$file" && ! -L "$file" ]] || { printf 'No saved media-health state available.\n';return 0; }
+    now=$(date +%s)
+    TZ=Asia/Singapore jq -r --argjson now "$now" --argjson days "$HISTORICAL_REVIEW_ARCHIVE_DAYS" '
+      . as $s | [.issues|to_entries[]|select(.value.active==true)|. as $entry|
+        ($entry.key|ltrimstr("FLOW:DOWNLOAD:")) as $id|($s.downloadLedger[$id] // {}) as $d|
+        {key:$entry.key,id:$id,ackId:.value.ackId,app:.value.app,title:.value.title,classification:.value.classification,severity:.value.severity,
+         targets:($d.targets // {}|length),
+         lastWork:([$d.arrGrabbedAt,$d.sabQueuedAt,$d.arrQueueLastSeen,$d.sabQueueLastSeen,$d.firstSeen]|map(. // 0)|max),
+         reason:($s.monitor.policyHolds[($entry.key|split(":")|last)].reason // $d.targetSatisfactionLastReason // $d.reconciliationLastReason // .value.message),
+         checkAt:($s.monitor.policyHolds[($entry.key|split(":")|last)].checkedAt // $d.targetSatisfactionCheckedAt // $d.reconciliationLastCheckedAt // 0)}] as $rows|
+      ($rows|sort_by([.app,.title,.classification])|group_by([.app,.title,.classification])) as $groups|
+      "MEDIA HEALTH REVIEW (saved state; no APIs or changes)\nReview/error groups: "+([$groups[]|select(any(.[];.severity=="WARNING" or .severity=="ERROR"))]|length|tostring)+
+      "; individual records: "+([$rows[]|select(.severity=="WARNING" or .severity=="ERROR")]|length|tostring)+
+      "; informational records: "+([$rows[]|select(.severity=="INFO")]|length|tostring)+"\nRelated titles are grouped for presentation only; IDs remain independent.",
+      ($groups[]|"\n["+.[0].severity+"] "+.[0].app+" / "+.[0].title+"\nClassification: "+.[0].classification+"; records: "+(length|tostring)+
+        "\n"+([.[]|"- Ack ID: "+(.ackId // "unknown")+"; issue: "+.key+"\n  Last automatic check: "+(.reason // "No saved diagnostic")+
+          "\n  Evidence checked: "+(if .checkAt>0 then (.checkAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z")) else "not recorded" end)+
+          (if .classification=="DOWNLOAD_FLOW_REVIEW_REQUIRED" and .targets==0 and .lastWork>0 then
+            "\n  Earliest unknown-outcome archival: "+((.lastWork+$days*86400)|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+"; repeated healthy absence checks still required."
+           elif .classification=="DOWNLOAD_FLOW_REVIEW_REQUIRED" then
+            "\n  Next action: recheck exact files against minimum accepted policy; two positive scans close only this obsolete attempt, leaving upgrades monitored."
+           elif .classification=="CF_REJECT_LOWER_SCORE" then
+            "\n  Next action: guarded redundant-download disposal in the next eligible four-hour action window; preserve library media."
+           else "" end)]|join("\n"))),
+      "\nArchival retains UNKNOWN outcomes. File records are API evidence, not physical integrity verification. No acknowledgement or dismissal was performed."' "$file"
 }
