@@ -138,3 +138,21 @@ better incoming revisions, mixed reasons, packs, active SAB processing, incomple
 exact history and ambiguous earlier mutations remain held. Library files remain
 untouched. Guarded disposal of rejected SAB payloads stays with `media_cleanup`
 after verified native disposition; no direct library deletion was introduced.
+
+The selected Sonarr v5 API represents single-episode queue identities using an
+`episodeIds` array and may omit `episodeId`/`seasonNumber`. The queue adapter maps
+only a positive numeric singleton to the canonical episode ID, retaining the
+original array. Policy validation verifies the exact native episode/series and
+reads its season from the episode API; any supplied queue season must match.
+Multi-episode, conflicting and malformed arrays are never treated as a single
+policy candidate. The original API root and queue ID remain paired for mutations;
+there is no cross-version queue-ID translation or title-based identity inference.
+
+Sonarr v5 also changes queue deletion parameters. The adapter uses `Ignore` with
+`DoNotBlocklist` for redundant downloads, or `BlocklistOnly` for a bounded
+replacement; it never selects client removal or a native automatic search.
+Sonarr/Radarr v3 retain the established keep-client-data and skip-redownload flags.
+Unsupported future mutation roots are held before creating an intent; queue IDs
+are never mixed between API versions. Sources: [Sonarr v5 controller](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V5/Queue/QueueController.cs),
+[removal modes](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V5/Queue/QueueRemovalMethod.cs),
+[blocklist modes](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V5/Queue/QueueBlocklistMethod.cs).

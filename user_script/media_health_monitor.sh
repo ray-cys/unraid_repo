@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.30.0"
+readonly SCRIPT_VERSION="3.30.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -2876,6 +2876,7 @@ fetch_arr_queue() {
 
         Sonarr)
             include_query="includeUnknownSeriesItems=true&includeSeries=true&includeEpisode=true"
+            [[ "$api_root" != */api/v5 ]] || include_query='includeUnknownSeriesItems=true&includeSubresources=Series&includeSubresources=Episodes'
             ;;
 
         Radarr)
@@ -2931,7 +2932,8 @@ fetch_arr_queue() {
         ' \
         "${page_files[@]}" >"$merged" || return 1
 
-    mv -f "$merged" "$output"
+    media_normalize_arr_queue "$app" "$merged" "$output" || return 1
+    rm -f -- "$merged"
 
     if (( loaded < total )); then
 
@@ -14500,6 +14502,35 @@ review_print_status() {
            else "" end)]|join("\n"))),
       "\nArchival retains UNKNOWN outcomes. File records are API evidence, not physical integrity verification. No acknowledgement or dismissal was performed."' "$file"
 }
+
+media_normalize_arr_queue() {
+    # Feature-based Sonarr v5 adapter. Never collapse a pack or guess IDs from a
+    # title. Retain the native episodeIds array for fresh identity revalidation.
+    jq --arg app "$1" '
+      if $app=="Sonarr" then .records|=map(
+        if (.episodeId // 0)==0 and (.episodeIds|type)=="array" and (.episodeIds|length)==1 and
+          (.episodeIds[0]|type)=="number" and .episodeIds[0]>0 and (.episodeIds[0]|floor)==.episodeIds[0]
+        then .episodeId=.episodeIds[0]|.queueIdentityShape="single-episodeIds"|
+          if (.episodes|type)=="array" and (.episodes|length)==1 and .episodes[0].id==.episodeId and .episodes[0].seriesId==.seriesId
+          then .episode //= .episodes[0] | .seasonNumber //= .episodes[0].seasonNumber else . end
+        else . end)
+      else . end' "$2" >"$3"
+}
+
+media_queue_disposition_url() {
+    local app="$1" root="${2%/}" id="$3" blocklist="$4" method=DoNotBlocklist
+    [[ "$id" =~ ^[1-9][0-9]*$ && ( "$blocklist" == true || "$blocklist" == false ) ]] || return 1
+    case "$app:$root" in
+      Sonarr:*/api/v5)
+        [[ "$blocklist" != true ]] || method=BlocklistOnly
+        # Ignore retains SAB payload; BlocklistOnly prevents a native search
+        # competing with the one journalled targeted replacement command.
+        printf '%s/queue/%s?removalMethod=Ignore&blocklistMethod=%s\n' "$root" "$id" "$method";;
+      Sonarr:*/api/v3|Radarr:*/api/v3)
+        printf '%s/queue/%s?removeFromClient=false&blocklist=%s&skipRedownload=true&changeCategory=false\n' "$root" "$id" "$blocklist";;
+      *) return 1;; # Future mutation contracts require explicit validation.
+    esac
+}
 # END EMBEDDED MEDIA HEALTH REVIEW
 
 perform_download_ledger_reconciliation() {
@@ -17236,9 +17267,11 @@ pack_dispatch() {
     fingerprint=$(jq -Sc . "$fresh"|sha256sum|cut -d ' ' -f1)
     [[ "$fingerprint" == $(jq -r --arg id "$id" '.jobs[$id].observation.fingerprint' "$PACK_STATE_FILE") ]] || return 0
     first=$(jq -r '[.targets[].id]|min' "$fresh");queue_id=$(jq -r '.queueIds[0]' "$fresh");blocklist=$(jq 'any(.files[];.disposition=="rejected")' "$fresh")
+    local disposition_url
+    disposition_url=$(media_queue_disposition_url Sonarr "$SONARR_API_ROOT" "$queue_id" "$blocklist") || return 1
     usr_ops_arr_reserve "pack-queue:$id" Sonarr "$first" || return 0
     pack_update '.jobs[$id].status="queue_intent"|.jobs[$id].queueIntentAt=$at|.jobs[$id].disposalPlan=$plan[0]|.jobs[$id].planFingerprint=$fingerprint|.jobs[$id].blocklist=$blocklist|.jobs[$id].reason="Native queue disposition dispatched; read-back required before disposal"' --arg id "$id" --argjson at "$START_TIME" --slurpfile plan "$fresh" --arg fingerprint "$fingerprint" --argjson blocklist "$blocklist" || return 1
-    policy_mutate DELETE "$SONARR_API_ROOT/queue/$queue_id?removeFromClient=false&blocklist=$blocklist&skipRedownload=true&changeCategory=false" "$SONARR_API_KEY" '' "$TMP_DIR/pack-delete-response.json" || rc=$?
+    policy_mutate DELETE "$disposition_url" "$SONARR_API_KEY" '' "$TMP_DIR/pack-delete-response.json" || rc=$?
     if ((rc==75));then
       usr_ops_arr_release_undispatched "pack-queue:$id" || true
       pack_update '.jobs[$id].status="observing"|del(.jobs[$id].queueIntentAt,.jobs[$id].disposalPlan,.jobs[$id].planFingerprint)|.jobs[$id].reason="Local gate refused before dispatch; queue unchanged"' --arg id "$id";return $?
@@ -17503,17 +17536,25 @@ policy_build_candidate() {
     target="$TMP_DIR/policy-target.json"; parent="$TMP_DIR/policy-parent.json"; profile="$TMP_DIR/policy-profile.json"; file="$TMP_DIR/policy-file.json"
     local target_id parent_id endpoint kind command ids_field
     if [ "$app" = Sonarr ]; then
+        POLICY_CANDIDATE_REASON='Exact positive queue episode/series IDs are required'
         target_id=$(jq -r '.episodeId // 0' <<<"$item"); parent_id=$(jq -r '.seriesId // 0' <<<"$item")
         [[ "$target_id" =~ ^[1-9][0-9]*$ && "$parent_id" =~ ^[1-9][0-9]*$ ]] || return 1
         # Exact one grabbed episode, exact series/season/episode. Title parsing
         # only acts as an additional PACK VETO, never identity proof.
+        POLICY_CANDIDATE_REASON='Exact grab history must identify one matching episode and series'
         jq -e --argjson id "$target_id" --argjson parent "$parent_id" '[.records[] | select(.eventType=="grabbed")] as $g |
           ($g|length)==1 and $g[0].episodeId==$id and $g[0].seriesId==$parent' "$history" >/dev/null || return 1
+        POLICY_CANDIDATE_REASON='Single-episode name guard: multi-episode/season packs require the pack workflow'
         jq -e '.title | test("[Ss][0-9]{1,3}[Ee][0-9]{1,3}([^0-9Ee-]|$)") and (test("[Ss][0-9]{1,3}[Ee][0-9]{1,3}([Ee-][0-9]|.*[Ss][0-9]{1,3}[Ee][0-9])|complete|season[ ._-]*[0-9]";"i")|not)' <<<"$item" >/dev/null || return 1
+        POLICY_CANDIDATE_REASON='Current native episode/series API readback unavailable'
         api_get "$root/episode/$target_id" "$key" "$target" && api_get "$root/series/$parent_id" "$key" "$parent" || return 1
-        jq -e --argjson id "$target_id" --argjson parent "$parent_id" --slurpfile queue_item "$item_file" '$queue_item[0] as $item | .id==$id and .seriesId==$parent and .seasonNumber==$item.seasonNumber and .episodeNumber>0 and .monitored==true' "$target" >/dev/null || return 1
+        POLICY_CANDIDATE_REASON='Queue season, exact native episode identity or monitoring does not match'
+        jq -e --argjson id "$target_id" --argjson parent "$parent_id" --slurpfile queue_item "$item_file" '$queue_item[0] as $item | .id==$id and .seriesId==$parent and .seasonNumber>=0 and .episodeNumber>0 and .monitored==true and
+          (if $item.episodeIds!=null then ($item.episodeIds|type)=="array" and $item.episodeIds==[$id] else true end) and
+          (if $item.seasonNumber!=null then .seasonNumber==$item.seasonNumber else $item.episodeIds==[$id] end)' "$target" >/dev/null || return 1
         local season; season=$(jq '.seasonNumber' "$target")
         media_control_tags_allow "$app" "$parent" || { POLICY_CANDIDATE_REASON="$MEDIA_CONTROL_TAG_REASON";return 1; }
+        POLICY_CANDIDATE_REASON='Native series or exact season is unmonitored/identity mismatch'
         jq -e --argjson id "$parent_id" --argjson season "$season" '.id==$id and .monitored==true and any(.seasons[]?; .seasonNumber==$season and .monitored==true)' "$parent" >/dev/null || return 1
         file_id=$(jq -r '.episodeFileId // 0' "$target"); endpoint=episodefile; kind=episode; command=EpisodeSearch; ids_field=episodeIds
     else
@@ -17912,7 +17953,14 @@ process_policy_remediation() {
             fi
             [ "$fingerprint" = "$(jq -Sc 'del(.parent.statistics,.parent.nextAiring,.parent.previousAiring,.target.statistics,.queue.estimatedCompletionTime,.queue.timeleft)' "$TMP_DIR/policy-fresh-candidate.json" | sha256sum | awk '{print $1}')" ] || continue
             usr_ops_arr_reserve "policy:$id" "$app" "$(jq -r '.targetId' "$TMP_DIR/policy-candidate.json")" || { printf '%s\n' "$app: shared media action budget deferred rejection; queue unchanged" >>"$TMP_DIR/automation-deferrals.txt";continue; }
-            local tmp="${POLICY_STATE_FILE}.tmp.$$" queue_id blocklist=false
+            local tmp="${POLICY_STATE_FILE}.tmp.$$" queue_id blocklist=false disposition_url
+            queue_id=$(jq -r '.queueId' "$TMP_DIR/policy-candidate.json")
+            [[ "$mode" != replace ]] || blocklist=true
+            disposition_url=$(media_queue_disposition_url "$app" "$root" "$queue_id" "$blocklist") || {
+                policy_record_hold "$app" "$id" 'Selected API mutation contract is unsupported; no request dispatched' || return 1
+                usr_ops_arr_release_undispatched "policy:$id" || true
+                continue
+            }
             jq --slurpfile c "$TMP_DIR/policy-candidate.json" --arg id "$id" --argjson now "$START_TIME" '.actions[$id]=$c[0]+{status:"intent",startedAt:$now}' "$POLICY_STATE_FILE" >"$tmp" && policy_publish "$tmp" "$POLICY_STATE_FILE" || return 1
             queue_id=$(jq -r '.queueId' "$TMP_DIR/policy-candidate.json")
             [ "$mode" != replace ] || blocklist=true
@@ -17920,7 +17968,7 @@ process_policy_remediation() {
             # removeFromClient=false preserves SAB data. skipRedownload=true
             # prevents native redownload competing with our single command.
             local mutation_rc=0
-            policy_mutate DELETE "$root/queue/$queue_id?removeFromClient=false&blocklist=$blocklist&skipRedownload=true&changeCategory=false" "$key" '' "$TMP_DIR/policy-delete-response" || mutation_rc=$?
+            policy_mutate DELETE "$disposition_url" "$key" '' "$TMP_DIR/policy-delete-response" || mutation_rc=$?
             if ((mutation_rc==75));then
                 usr_ops_arr_release_undispatched "policy:$id" || true
                 jq --arg id "$id" '.deferred //= {} | .deferred[$id]=(.actions[$id]+{outcome:"not_dispatched"}) | del(.actions[$id])' "$POLICY_STATE_FILE" >"$tmp" && policy_publish "$tmp" "$POLICY_STATE_FILE" || return 1

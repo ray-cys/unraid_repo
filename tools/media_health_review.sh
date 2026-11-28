@@ -312,3 +312,32 @@ review_print_status() {
            else "" end)]|join("\n"))),
       "\nArchival retains UNKNOWN outcomes. File records are API evidence, not physical integrity verification. No acknowledgement or dismissal was performed."' "$file"
 }
+
+media_normalize_arr_queue() {
+    # Feature-based Sonarr v5 adapter. Never collapse a pack or guess IDs from a
+    # title. Retain the native episodeIds array for fresh identity revalidation.
+    jq --arg app "$1" '
+      if $app=="Sonarr" then .records|=map(
+        if (.episodeId // 0)==0 and (.episodeIds|type)=="array" and (.episodeIds|length)==1 and
+          (.episodeIds[0]|type)=="number" and .episodeIds[0]>0 and (.episodeIds[0]|floor)==.episodeIds[0]
+        then .episodeId=.episodeIds[0]|.queueIdentityShape="single-episodeIds"|
+          if (.episodes|type)=="array" and (.episodes|length)==1 and .episodes[0].id==.episodeId and .episodes[0].seriesId==.seriesId
+          then .episode //= .episodes[0] | .seasonNumber //= .episodes[0].seasonNumber else . end
+        else . end)
+      else . end' "$2" >"$3"
+}
+
+media_queue_disposition_url() {
+    local app="$1" root="${2%/}" id="$3" blocklist="$4" method=DoNotBlocklist
+    [[ "$id" =~ ^[1-9][0-9]*$ && ( "$blocklist" == true || "$blocklist" == false ) ]] || return 1
+    case "$app:$root" in
+      Sonarr:*/api/v5)
+        [[ "$blocklist" != true ]] || method=BlocklistOnly
+        # Ignore retains SAB payload; BlocklistOnly prevents a native search
+        # competing with the one journalled targeted replacement command.
+        printf '%s/queue/%s?removalMethod=Ignore&blocklistMethod=%s\n' "$root" "$id" "$method";;
+      Sonarr:*/api/v3|Radarr:*/api/v3)
+        printf '%s/queue/%s?removeFromClient=false&blocklist=%s&skipRedownload=true&changeCategory=false\n' "$root" "$id" "$blocklist";;
+      *) return 1;; # Future mutation contracts require explicit validation.
+    esac
+}

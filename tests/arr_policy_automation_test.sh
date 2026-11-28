@@ -53,6 +53,22 @@ original="$item"
 item=$(jq '.trackedDownloadState="importBlocked"' <<<"$original")
 fixture_series=$(jq '.tags=[2]' <<<"$fixture_series");check
 fixture_series=$(jq '.tags=[]' <<<"$fixture_series");item="$original"
+# v5 single-ID queues omit legacy episodeId/seasonNumber. Only the exact
+# singleton array can be adapted; a pack/conflicting identity remains protected.
+jq -n --argjson item "$original" '{records:[($item|.episodeId=null|.seasonNumber=null|.episodeIds=[11]|.trackedDownloadState="importBlocked")]}' >"$fixture/v5queue"
+media_normalize_arr_queue Sonarr "$fixture/v5queue" "$fixture/normalized"
+item=$(jq -c '.records[0]' "$fixture/normalized");check
+jq '.records[0].episodeIds=[11,12]' "$fixture/v5queue" >"$fixture/v5pack"
+media_normalize_arr_queue Sonarr "$fixture/v5pack" "$fixture/normalized"
+item=$(jq -c '.records[0]' "$fixture/normalized");hold
+item=$(jq '.episodeIds=[12]' <<<"$original");hold
+item=$(jq '.episodeIds=["11"]|.episodeId=null|.seasonNumber=null' <<<"$original");hold
+item="$original"
+# Mutation contracts are selected with the SAME root as the queue identity.
+[[ $(media_queue_disposition_url Sonarr http://fixture/api/v5 123 false) == 'http://fixture/api/v5/queue/123?removalMethod=Ignore&blocklistMethod=DoNotBlocklist' ]]
+[[ $(media_queue_disposition_url Sonarr http://fixture/api/v5 123 true) == *'blocklistMethod=BlocklistOnly' ]]
+[[ $(media_queue_disposition_url Radarr http://fixture/api/v3 123 false) == *'removeFromClient=false&blocklist=false&skipRedownload=true&changeCategory=false' ]]
+if media_queue_disposition_url Sonarr http://fixture/api/v99 123 false;then exit 1;fi
 # A better score/repack or unknown queue state is never discarded as redundant.
 item=$(jq '.customFormatScore=30' <<<"$original");hold
 item=$(jq '.quality.revision.version=2' <<<"$original");hold

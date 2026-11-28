@@ -147,9 +147,11 @@ pack_dispatch() {
     fingerprint=$(jq -Sc . "$fresh"|sha256sum|cut -d ' ' -f1)
     [[ "$fingerprint" == $(jq -r --arg id "$id" '.jobs[$id].observation.fingerprint' "$PACK_STATE_FILE") ]] || return 0
     first=$(jq -r '[.targets[].id]|min' "$fresh");queue_id=$(jq -r '.queueIds[0]' "$fresh");blocklist=$(jq 'any(.files[];.disposition=="rejected")' "$fresh")
+    local disposition_url
+    disposition_url=$(media_queue_disposition_url Sonarr "$SONARR_API_ROOT" "$queue_id" "$blocklist") || return 1
     usr_ops_arr_reserve "pack-queue:$id" Sonarr "$first" || return 0
     pack_update '.jobs[$id].status="queue_intent"|.jobs[$id].queueIntentAt=$at|.jobs[$id].disposalPlan=$plan[0]|.jobs[$id].planFingerprint=$fingerprint|.jobs[$id].blocklist=$blocklist|.jobs[$id].reason="Native queue disposition dispatched; read-back required before disposal"' --arg id "$id" --argjson at "$START_TIME" --slurpfile plan "$fresh" --arg fingerprint "$fingerprint" --argjson blocklist "$blocklist" || return 1
-    policy_mutate DELETE "$SONARR_API_ROOT/queue/$queue_id?removeFromClient=false&blocklist=$blocklist&skipRedownload=true&changeCategory=false" "$SONARR_API_KEY" '' "$TMP_DIR/pack-delete-response.json" || rc=$?
+    policy_mutate DELETE "$disposition_url" "$SONARR_API_KEY" '' "$TMP_DIR/pack-delete-response.json" || rc=$?
     if ((rc==75));then
       usr_ops_arr_release_undispatched "pack-queue:$id" || true
       pack_update '.jobs[$id].status="observing"|del(.jobs[$id].queueIntentAt,.jobs[$id].disposalPlan,.jobs[$id].planFingerprint)|.jobs[$id].reason="Local gate refused before dispatch; queue unchanged"' --arg id "$id";return $?
