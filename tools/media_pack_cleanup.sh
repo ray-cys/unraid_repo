@@ -42,7 +42,8 @@ pack_cleanup_current_target() {
     local job="$1" entry="$2" proof="$3" ep="$TMP_DIR/pack-cleanup-episode.json" owner="$TMP_DIR/pack-cleanup-owner.json" file="$TMP_DIR/pack-cleanup-library.json" profiles="$TMP_DIR/pack-cleanup-profiles.json" formats="$TMP_DIR/pack-cleanup-formats.json" root="${SONARR_URL%/}/api/v3" target parent paths="$TMP_DIR/pack-cleanup-paths.jsonl" disposition
     parent=$(jq -r .disposalPlan.seriesId "$job");disposition=$(jq -r .disposition "$entry")
     arr_get "$root/series/$parent" "$SONARR_API_KEY" "$owner" && arr_get "$root/qualityprofile" "$SONARR_API_KEY" "$profiles" && arr_get "$root/customformat" "$SONARR_API_KEY" "$formats" || return 1
-    jq -e --slurpfile j "$job" '.id==$j[0].disposalPlan.seriesId and .tvdbId==$j[0].disposalPlan.tvdbId and .qualityProfileId==$j[0].disposalPlan.profile.id and .monitored==true and (.tags|length)==0' "$owner" >/dev/null || return 1
+    jq -e --slurpfile j "$job" '.id==$j[0].disposalPlan.seriesId and .tvdbId==$j[0].disposalPlan.tvdbId and .qualityProfileId==$j[0].disposalPlan.profile.id and .monitored==true' "$owner" >/dev/null || return 1
+    mc_cleanup_tags_allow Sonarr "$owner" || return 1
     [[ $(pack_profile_signature "$profiles" "$formats") == $(jq -r .disposalPlan.profileSignature "$job") ]] || return 1
     # Active integrity repair holds protect the exact parent in every consumer.
     pack_repair_held "$parent" && return 1

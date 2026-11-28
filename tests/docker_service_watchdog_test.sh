@@ -12,6 +12,7 @@ DEFAULT_JOB_RULES=("${JOB_RULES[@]}")
 DEFAULT_SERVICE_SPECS=("${SERVICE_SPECS[@]}")
 STATE_DIR="$TEST_ROOT/state"; mkdir -p "$STATE_DIR"
 HEARTBEAT_FILE="$TEST_ROOT/heartbeat/heartbeat.json"
+STATE_EXPORT_LOCK="$TEST_ROOT/export.lock"
 STATE_FILE="$STATE_DIR/state.json"; STATE_WORK="$TEST_ROOT/work.json"
 TMP_DIR="$TEST_ROOT/tmp"; mkdir -p "$TMP_DIR"
 LOG_FILE="$STATE_DIR/watchdog.log"

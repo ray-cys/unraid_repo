@@ -371,3 +371,20 @@ Removed identities retire after two complete inventories; do not delete journals
 to force rediscovery. Unknown outcomes remain protected until verified or explicitly
 reviewed. None of these commands changes Docker startup/template/application
 configuration, switches image channels or installs/reboots Unraid OS.
+
+## Arr API compatibility and tags
+
+No additional command or schedule is required. `media_health_monitor`,
+`media_cleanup`, `media_integrity_audit` and the watchdog's Arr update-readiness
+checks discover supported API contracts during normal execution. Known API shape
+changes use tested adapters; unknown contracts defer affected operations through
+existing grouped reporting. Endpoint/key changes remain private configuration.
+Existing mutation journals are reconciled without replaying requests against a
+new API version. Watchdog `--update-readiness sonarr|radarr` evidence includes the
+selected API capability; it performs read-only application checks.
+
+Future ordinary tags are discovered automatically and do not need script edits.
+Only explicit control labels prevent guarded disposal/recovery. Cleanup changes
+its configured lifecycle tags using fresh native assignments; unrelated tags and
+tag definitions are preserved. Sonarr's own automatic tag-removal rules remain
+independent; Hubble currently enables native removal of `hd` and `uhd`.

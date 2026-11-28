@@ -51,7 +51,7 @@
   "docker_service_watchdog": [
     "Monitor installed Docker availability, health and application readiness, with bounded recovery for eligible service failures.",
     "Discover installed containers, apply their policy, combine Docker health with backend probes or scheduled-job evidence, and verify any permitted restart.",
-    "Honours appdata backup and updater maintenance. DNS belongs to dns_redundancy_watchdog; content/job findings are shared with media_metadata_audit. Dynamic inventory retires removed applications.",
+    "Honours appdata backup and updater maintenance. DNS belongs to dns_redundancy_watchdog; content/job findings are shared with media_metadata_audit. Dynamic inventory retires removed applications. Arr update-readiness checks discover supported API contracts and report the selected capability to the update coordinator.",
     "Content errors and unverified job outcomes are not availability restart reasons. Global appdata maintenance suppresses dependent probes and notifications until its recovery grace ends.",
     "Report actionable availability/job conditions, actions and recovery; avoid routine healthy emails and duplicate delegated content reports."
   ],
@@ -71,14 +71,14 @@
   ],
   "media_cleanup": [
     "Coordinate daily Arr deletion/unmonitoring, retirement, proven SAB residue cleanup and quarantine retention in one workflow.",
-    "Run Arr, SAB and quarantine phases sequentially. Verify exact identities and native writes; quarantine eligible sidecars/payloads, remove empty folders with rmdir and retain incomplete action journals.",
+    "Run Arr, SAB and quarantine phases sequentially. Verify exact identities and native writes; quarantine eligible sidecars/payloads, remove empty folders with rmdir and retain incomplete action journals. Select tested Arr API adapters and preserve fresh unrelated tags; only configured lifecycle tags are managed.",
     "Consumes media_health_monitor pack plans and media_integrity_audit recovery holds; shared leases/action budgets prevent conflicting media changes. Replaces three separately scheduled cleanup jobs.",
     "Whole-item retirement uses the configured 30-day hold and native record removal with deleteFiles=false; partial season deletion does not retire a surviving series. Unknown ownership, active work and Mover defer unsafe cleanup.",
     "Deliver one daily grouped account of actions, blockers, failures and recovery; retained entries keep their original observation times."
   ],
   "media_health_monitor": [
     "Monitor Sonarr, Radarr and SABnzbd health, downloads and imports, and reconcile issues using exact current evidence.",
-    "Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing media meets minimum accepted policy, retaining independent upgrade goals; group related review entries without merging identities.",
+    "Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing media meets minimum accepted policy, retaining independent upgrade goals; group related review entries without merging identities. Discover supported API contracts and retain exact native pack identities while visible.",
     "Coordinates with media_cleanup and media_integrity_audit using application leases, action budgets and recovery holds. Appdata maintenance defers dependent checks; expected four-hour SAB batching is not a stalled-download error.",
     "No title-only import proof or blanket dismissal. Mutations use configured four-hour action windows; uncertain ownership or required pack media prevents rejection. Historical warnings remain distinct from active faults.",
     "Group new/changed/reminder/restored and automated-action results. Weekly backlog review retains two reports; acknowledgement/dismissal commands are documented separately."
@@ -86,7 +86,7 @@
   "media_integrity_audit": [
     "Check configured media for genuine corruption with bounded, resumable verification and optional Arr-native replacement.",
     "Use Bazarr-provided FFprobe/FFmpeg/Python for quick inventory and planned decode ranges; retain per-file/version coverage and confirming-run evidence. Classify unsupported/resource/protocol outcomes separately from corruption.",
-    "Coordinates backup, Mover/array load, Bazarr availability and Plex transcodes; shares recovery follow-up and holds with media_health_monitor and media_cleanup.",
+    "Coordinates backup, Mover/array load, Bazarr availability and Plex transcodes; shares recovery follow-up and holds with media_health_monitor and media_cleanup. Native recovery discovers supported Arr APIs; ordinary user tags are preserved and explicit protection tags veto recovery.",
     "Automatic recovery is disabled by default. If enabled, exact Arr identities and repeated evidence gate replacement; the original stays in place and Arr owns import/recycling. A successful import alone does not prove integrity.",
     "Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and weekly unresolved findings while successful routine checks stay quiet."
   ],

@@ -150,7 +150,7 @@ pack_dispatch() {
     local disposition_url
     disposition_url=$(media_queue_disposition_url Sonarr "$SONARR_API_ROOT" "$queue_id" "$blocklist") || return 1
     usr_ops_arr_reserve "pack-queue:$id" Sonarr "$first" || return 0
-    pack_update '.jobs[$id].status="queue_intent"|.jobs[$id].queueIntentAt=$at|.jobs[$id].disposalPlan=$plan[0]|.jobs[$id].planFingerprint=$fingerprint|.jobs[$id].blocklist=$blocklist|.jobs[$id].reason="Native queue disposition dispatched; read-back required before disposal"' --arg id "$id" --argjson at "$START_TIME" --slurpfile plan "$fresh" --arg fingerprint "$fingerprint" --argjson blocklist "$blocklist" || return 1
+    pack_update '.jobs[$id].status="queue_intent"|.jobs[$id].apiRoot=$root|.jobs[$id].queueIntentAt=$at|.jobs[$id].disposalPlan=$plan[0]|.jobs[$id].planFingerprint=$fingerprint|.jobs[$id].blocklist=$blocklist|.jobs[$id].reason="Native queue disposition dispatched; read-back required before disposal"' --arg id "$id" --arg root "$SONARR_API_ROOT" --argjson at "$START_TIME" --slurpfile plan "$fresh" --arg fingerprint "$fingerprint" --argjson blocklist "$blocklist" || return 1
     policy_mutate DELETE "$disposition_url" "$SONARR_API_KEY" '' "$TMP_DIR/pack-delete-response.json" || rc=$?
     if ((rc==75));then
       usr_ops_arr_release_undispatched "pack-queue:$id" || true

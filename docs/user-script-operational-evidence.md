@@ -156,3 +156,73 @@ Unsupported future mutation roots are held before creating an intent; queue IDs
 are never mixed between API versions. Sources: [Sonarr v5 controller](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V5/Queue/QueueController.cs),
 [removal modes](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V5/Queue/QueueRemovalMethod.cs),
 [blocklist modes](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V5/Queue/QueueBlocklistMethod.cs).
+
+## Shared Arr API contracts and tag preservation (29 November 2026)
+
+`tools/arr_api_contract.sh` is embedded identically into `media_health_monitor`,
+`media_cleanup`, `media_integrity_audit` and `docker_service_watchdog`. Regenerate
+with `python3 tools/sync_arr_api_contract.py`; no new runtime service or schedule
+is required. Each invocation independently discovers `/api`, probes known API
+contracts and validates workflow responses. Sonarr v5/v3 and Radarr v3 are the
+implemented adapters; a future advertised API is never blindly used for writes.
+A still-supported tested compatibility API can be selected. Otherwise affected
+operations defer through existing failure/reporting lifecycles. Generic status
+success alone does not establish identity, ownership or mutation success.
+
+Cleanup selects Sonarr v5 on Hubble and translates native subresource parameters.
+It collects the complete paginated v5 import-list exclusion inventory, requiring
+stable totals, unique IDs and complete coverage. Retirement still uses
+`deleteFiles=false` and exact TVDB/TMDB exclusion read-back. New mutation intents
+retain the actual API root; interrupted older intents use their original v3
+contract and are never replayed against v5. Live GET checks confirmed the exact
+same episode/file projection and all 160 exclusion records through both APIs.
+The watchdog's native Arr readiness checks selected Sonarr v5/Radarr v3 and
+reported both applications ready. These are API checks, not library-file scans or
+proof that an arbitrary future native API will remain compatible.
+
+Capability discovery is cached only in private run RAM, keyed by app/base/key.
+Changes are rechecked each invocation; before new cleanup/health/recovery writes,
+a fresh application-version check detects upgrades during planning and refuses
+undispatched work. Cleanup/integrity retain one compact
+`arr-api-capabilities.json` in their existing state roots; the health monitor
+extends its existing `apiCapabilities`; watchdog update-readiness returns the
+capability as evidence. No credential is included in that evidence. Deliberate
+URL/API-key changes still belong to private script configuration; discovery does
+not scrape credentials from arbitrary containers or guess remote server routes.
+The watchdog already reads its local container's native connection settings.
+
+Ordinary tags, including future labels added manually or by another application,
+are resolved dynamically through the native catalogue and permit guarded
+monitoring, cleanup and recovery. Unknown IDs/malformed catalogues defer work.
+Explicit protection/lifecycle labels still veto automatic download disposal and
+integrity replacement. Cleanup manages only Sonarr's configured deleted-season,
+deleted-series and retirement-pending labels, or Radarr's configured deleted-movie
+and retirement-pending labels. It never deletes tag definitions.
+
+Immediately before a full-object tag PUT, cleanup re-reads the exact object and
+catalogue, then merges only managed lifecycle IDs into the fresh assignments.
+New ordinary tags survive; ordinary tags removed since planning are not restored;
+unrelated current object configuration is retained. Bulk movie tagging remains
+native `applyTags=add`. Verification accepts concurrent unrelated additions,
+requires retained assignments and intended lifecycle changes, and still accounts
+for proven native automatic-tag policies. Arr exposes no conditional atomic PUT
+here: a simultaneous external change after the last read cannot be completely
+eliminated. There is no blind retry to overwrite a concurrent edit.
+
+Hubble Sonarr's `1080p` and `2160p` automatic-tag rules currently set
+`removeTagsAutomatically=true` for `hd` and `uhd`. Scripts preserve those tags in
+requests; Sonarr can independently remove them when native rule conditions no
+longer match. Guaranteeing retention of those native-managed tags requires
+changing those Sonarr rules, which this release does not do.
+
+The monitor also captures each explicit valid native `episodeIds` pack target
+while the queue is visible. Baseline file/season information requires an exact
+matching embedded episode; malformed/conflicting arrays grant no target proof.
+This ledger expansion never converts a pack into a single-item policy candidate.
+Exact native ignored/failed/imported events remain durable recovery evidence;
+absence alone never becomes a fabricated manual-removal or successful-import
+receipt. Policy/pack/recovery evidence records the API root used for new actions.
+
+Native API references: [episode subresources and monitoring](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V5/Episodes/EpisodeController.cs),
+[series monitoring and removal](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V5/Series/SeriesController.cs),
+[history parameters](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V5/History/HistoryController.cs).

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.8.0"
+readonly SCRIPT_VERSION="2.9.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -13,7 +13,9 @@ fi
 #   ranges; retain per-file/version coverage and confirming-run evidence. Classify
 #   unsupported/resource/protocol outcomes separately from corruption.
 # COORDINATION: Coordinates backup, Mover/array load, Bazarr availability and Plex transcodes;
-#   shares recovery follow-up and holds with media_health_monitor and media_cleanup.
+#   shares recovery follow-up and holds with media_health_monitor and media_cleanup. Native
+#   recovery discovers supported Arr APIs; ordinary user tags are preserved and explicit
+#   protection tags veto recovery.
 # LIMITS: Automatic recovery is disabled by default. If enabled, exact Arr identities and
 #   repeated evidence gate replacement; the original stays in place and Arr owns
 #   import/recycling. A successful import alone does not prove integrity.
@@ -22,6 +24,177 @@ fi
 #   stay quiet.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
+# BEGIN EMBEDDED ARR API CONTRACT
+# shellcheck shell=bash
+# Embedded at release time: no runtime dependency or shared mutable state.
+# Discovery chooses only implemented contracts, never an arbitrary advertised API.
+# Each producer owns its cache/evidence under its existing lock. Requests already
+# journalled retain their API root; discovery never translates an uncertain write.
+arr_contract_get() {
+    local url="$1" key="$2" output="$3" http
+    http=$(curl --silent --show-error --connect-timeout 4 --max-time 15 --max-filesize 16777216 \
+      --retry 0 --header "X-Api-Key: $key" --header 'Accept: application/json' \
+      --output "$output" --write-out '%{http_code}' "$url" 2>/dev/null) || return 1
+    [[ "$http" == 200 ]] && jq -e . "$output" >/dev/null
+}
+
+arr_contract_discover() {
+    local app="$1" base="${2%/}" key="$3" work="$4" output="$5" current='' candidate selected='' version='' info status known
+    case "$app" in Sonarr) known='v5 v3';;Radarr) known=v3;;*) return 1;;esac
+    [[ "$base" =~ ^https?://[^[:space:]]+$ && -n "$key" && -d "$work" ]] || return 1
+    info="$work/arr-$app-api-info.json";status="$work/arr-$app-api-status.json"
+    if arr_contract_get "$base/api" "$key" "$info" &&
+       jq -e 'type=="object" and (.current|type)=="string" and (.current|test("^v[0-9]+$"))' "$info" >/dev/null;then
+        current=$(jq -r .current "$info")
+    else printf '{"current":null,"deprecated":[]}' >"$info";fi
+    # Prefer the advertised contract only if implemented; then bounded known
+    # compatibility contracts. A successful generic status is not write proof.
+    for candidate in "$current" $known;do
+        [[ " $known " == *" $candidate "* && -n "$candidate" ]] || continue
+        if arr_contract_get "$base/api/$candidate/system/status" "$key" "$status" &&
+           jq -e 'type=="object" and (.version|type)=="string" and (.version|test("^[0-9]+\\."))' "$status" >/dev/null;then
+            selected="$candidate";version=$(jq -r .version "$status");break
+        fi
+    done
+    jq -n --slurpfile info "$info" --arg app "$app" --arg base "$base" --arg selected "$selected" \
+      --arg version "$version" --argjson now "$(date +%s)" \
+      '{schema:1,adapterRevision:1,application:$app,applicationVersion:$version,advertised:($info[0].current // "unknown"),
+        deprecated:($info[0].deprecated // []),selected:$selected,root:(if $selected=="" then null else $base+"/api/"+$selected end),
+        ready:($selected!=""),checkedAt:$now}' >"$output" || return 1
+    [[ -n "$selected" ]]
+}
+
+arr_contract_cached() {
+    local app="$1" base="${2%/}" key="$3" work="$4" output="$5" cache scope
+    scope=$(printf '%s' "$app|$base|$key" | sha256sum | cut -d ' ' -f1) || return 1
+    cache="$work/arr-contract-$scope.json"
+    # Work is a new private RAM directory for every execution. Revalidate on the
+    # next run; never cache authentication failures or fall back after a write.
+    if [[ ! -s "$cache" ]];then
+        arr_contract_discover "$app" "$base" "$key" "$work" "$cache.next" || { rm -f -- "$cache.next";return 1; }
+        mv "$cache.next" "$cache" || return 1
+    fi
+    cp "$cache" "$output"
+}
+
+arr_contract_record() {
+    local record="$1" destination="$2" app old='' signature next
+    [[ -f "$record" && -d "${destination%/*}" && ! -L "$destination" ]] || return 1
+    app=$(jq -er .application "$record") || return 1
+    signature=$(jq -c 'del(.checkedAt)' "$record") || return 1
+    if [[ -f "$destination" ]];then
+        jq -e 'type=="object"' "$destination" >/dev/null || return 1
+        old=$(jq -c --arg app "$app" '.[$app] // {}|del(.checkedAt)' "$destination") || return 1
+    fi
+    if [[ -f "$destination" ]] && jq -e --arg app "$app" --slurpfile record "$record" '.[$app]==$record[0]' "$destination" >/dev/null;then return 0;fi
+    next=$(mktemp "${destination%/*}/.arr-capability.XXXXXX") || return 1
+    if [[ -f "$destination" ]];then cp "$destination" "$next";else printf '{}' >"$next";fi
+    jq --arg app "$app" --slurpfile record "$record" '.[$app]=$record[0]' "$next" >"$next.new" &&
+      mv "$next.new" "$next" && mv "$next" "$destination" || { rm -f -- "$next" "$next.new";return 1; }
+    if [[ "$old" != "$signature" ]] && declare -F arr_contract_changed >/dev/null;then arr_contract_changed "$record";fi
+}
+
+arr_contract_assert_current() {
+    local app="$1" root="$2" key="$3" work="$4" status="$4/arr-$1-before-write.json" record version
+    # Fresh version proof before issuing a write. No attempt is made to retry
+    # against another root after any request could have reached the application.
+    record="$work/$app-contract.json"
+    [[ -s "$record" ]] || return 1
+    version=$(jq -er --arg root "$root" 'select(.root==$root and .ready==true)|.applicationVersion' "$record") || return 1
+    arr_contract_get "$root/system/status" "$key" "$status" &&
+      jq -e --arg version "$version" '.version==$version' "$status" >/dev/null
+}
+
+arr_contract_url() {
+    local app="$1" root="${2%/}" endpoint="$3" path
+    case "$app:$root" in Sonarr:*/api/v3|Sonarr:*/api/v5|Radarr:*/api/v3) ;;*) return 1;;esac
+    endpoint="${endpoint#/api/v3}";endpoint="${endpoint#/api/v5}"
+    [[ "$endpoint" == /* && "$endpoint" != //* && "$endpoint" != *'#'* ]] || return 1
+    path="${endpoint%%\?*}"
+    if [[ "$app:$root" == Sonarr:*/api/v5 ]];then
+        # These flags changed names in v5. Keep repeated query parameters;
+        # native episodeIds arrays and queue IDs are never remapped across APIs.
+        endpoint="${endpoint//includeEpisodeFile=true/includeSubresources=EpisodeFile}"
+        endpoint="${endpoint//includeSeries=true/includeSubresources=Series}"
+        if [[ "$path" == /queue ]];then
+            endpoint="${endpoint//includeEpisode=true/includeSubresources=Episodes}"
+        else endpoint="${endpoint//includeEpisode=true/includeSubresources=Episode}";fi
+    fi
+    printf '%s%s\n' "$root" "$endpoint"
+}
+
+arr_contract_validate() {
+    local app="$1" endpoint="${2%%\?*}" file="$3"
+    endpoint="${endpoint#/api/v3}";endpoint="${endpoint#/api/v5}"
+    case "$endpoint" in
+      /queue) jq -e 'type=="object" and (.totalRecords|type)=="number" and .totalRecords>=0 and (.records|type)=="array" and all(.records[];(.id|type)=="number" and .id>0)' "$file" >/dev/null;;
+      /history) jq -e 'type=="object" and (.records|type)=="array" and (.totalRecords|type)=="number"' "$file" >/dev/null;;
+      /tag) jq -e 'type=="array" and all(.[];(.id|type)=="number" and .id>0 and .id==(.id|floor) and (.label|type)=="string" and (.label|length)>0) and ([.[].id]|unique|length)==length' "$file" >/dev/null;;
+      /series|/movie|/episode|/episodefile|/moviefile|/qualityprofile|/customformat|/history/series|/history/movie|/command|/importlistexclusion|/exclusions|/autotagging)
+        jq -e 'type=="array" and all(.[];type=="object" and (.id|type)=="number" and .id>0)' "$file" >/dev/null;;
+      /health) jq -e 'type=="array" and all(.[];type=="object" and (.source|type)=="string" and (.type|type)=="string")' "$file" >/dev/null;;
+      *) jq -e 'type=="object" or type=="array"' "$file" >/dev/null;;
+    esac
+}
+
+arr_contract_normalize_read() {
+    local app="$1" root="$2" key="$3" endpoint="${4%%\?*}" file="$5" work="$6" page=1 loaded=0 total count pages part
+    endpoint="${endpoint#/api/v3}";endpoint="${endpoint#/api/v5}"
+    # Sonarr v5 changed import-list exclusions from a flat list to pagination.
+    # A first page can never prove an exclusion absent after title retirement.
+    [[ "$app:$root:$endpoint" == Sonarr:*/api/v5:/importlistexclusion ]] || return 0
+    jq -e 'type=="object" and (.records|type)=="array" and (.totalRecords|type)=="number"' "$file" >/dev/null || return 1
+    total=$(jq -r .totalRecords "$file")
+    [[ "$total" =~ ^[0-9]+$ ]] && ((total<=500000)) || return 1
+    pages=$(mktemp "$work/.arr-exclusion-pages.XXXXXX") || return 1
+    part="$pages.part"
+    while ((page<=1000));do
+        arr_contract_get "$root/importlistexclusion?page=$page&pageSize=500" "$key" "$part" &&
+          jq -e --argjson total "$total" '.totalRecords==$total and (.records|type)=="array"' "$part" >/dev/null || { rm -f "$pages" "$part";return 1; }
+        count=$(jq '.records|length' "$part");loaded=$((loaded+count))
+        ((loaded<=total)) || { rm -f "$pages" "$part";return 1; }
+        jq -c '.records[]' "$part" >>"$pages" || return 1
+        ((loaded==total)) && break
+        ((count>0)) || { rm -f "$pages" "$part";return 1; }
+        page=$((page+1))
+    done
+    if ((loaded!=total)) || ! jq -se --argjson total "$total" 'if length==$total and ([.[].id]|unique|length)==$total then . else error("Incomplete exclusion inventory") end' "$pages" >"$part";then rm -f "$pages" "$part";return 1;fi
+    mv "$part" "$file";rm -f "$pages"
+}
+
+arr_contract_write_allowed() {
+    local app="$1" root="$2" method="$3" endpoint="${4%%\?*}"
+    arr_contract_url "$app" "$root" "$endpoint" >/dev/null || return 1
+    endpoint="${endpoint#/api/v3}";endpoint="${endpoint#/api/v5}"
+    case "$app:$method" in
+      Sonarr:PUT|Sonarr:DELETE) [[ "$endpoint" != /series/* || "$endpoint" =~ ^/series/[1-9][0-9]*$ ]] || return 1;;
+      Radarr:PUT|Radarr:DELETE) [[ "$endpoint" != /movie/* || "$endpoint" == /movie/editor || "$endpoint" =~ ^/movie/[1-9][0-9]*$ ]] || return 1;;
+    esac
+    case "$app:$method:$endpoint" in
+      Sonarr:PUT:/series/[0-9]*|Sonarr:PUT:/episode/monitor|Radarr:PUT:/movie/[0-9]*|Radarr:PUT:/movie/editor|Sonarr:DELETE:/series/[0-9]*|Radarr:DELETE:/movie/[0-9]*|Sonarr:POST:/tag|Radarr:POST:/tag|Sonarr:POST:/command|Radarr:POST:/command|Sonarr:POST:/release|Radarr:POST:/release) return 0;;
+      *) return 1;;
+    esac
+}
+
+# Unknown ordinary labels are allowed dynamically; unknown IDs / malformed
+# catalogues fail closed. No tag is added, removed, renamed or deleted here.
+arr_contract_tags_allow() {
+    local object="$1" catalog="$2" denied="$3"
+    jq -e --slurpfile catalog "$catalog" --argjson denied "$denied" '
+      def ids: type=="array" and all(.[];type=="number" and .>0 and floor==.);
+      (.tags|ids) and ($catalog[0]|type)=="array" and
+      ($catalog[0]|all(.[];(.id|type)=="number" and .id>0 and .id==(.id|floor) and (.label|type)=="string" and (.label|length)>0)) and
+      ($catalog[0]|([.[].id]|unique|length)==length) and
+      ($denied|type)=="array" and ($denied|all(.[];type=="string" and length>0)) and
+      (.tags as $ids|all($ids[];. as $id|any($catalog[0][];.id==$id))) and
+      (.tags as $ids|all($catalog[0][]|select(.id as $id|$ids|index($id)!=null); .label|ascii_downcase as $label|($denied|map(ascii_downcase)|index($label))==null))' "$object" >/dev/null
+}
+
+arr_contract_protected_labels() {
+    printf '%s\n' "${AUTOMATION_PROTECTED_TAG_LABELS:-[\"retirement-pending\",\"plex-deleted\",\"plex-deleted-series\",\"plex-deleted-season\",\"keep-in-arr\",\"automation-hold\",\"automation-protected\",\"protected\",\"do-not-automate\",\"manual-only\"]}"
+}
+# END EMBEDDED ARR API CONTRACT
+
 # shellcheck disable=SC2034
 clearLog=true
 arrayStarted=true
@@ -848,8 +1021,17 @@ recovery_set() {
 }
 # Retry idempotent reads only. Requests and diagnostics never include API keys.
 recovery_api() {
-    local method="$1" endpoint="$2" output="$3" payload="${4:-}" rc=0 attempt limit=1 remaining seconds args=()
+    local method="$1" endpoint="$2" output="$3" payload="${4:-}" rc=0 attempt limit=1 remaining seconds args=() request_url app
     RECOVERY_HTTP=000;RECOVERY_LAST_OPERATION="$method $endpoint";RECOVERY_LAST_EXIT=0
+    app=Radarr;[[ "$RECOVERY_ROOT" != "${SONARR_API_ROOT%/}" ]] || app=Sonarr
+    # Connection discovery sets the explicit application even when its selected
+    # compatibility root differs from the configured initial hint.
+    app="${RECOVERY_APP:-$app}"
+    request_url=$(arr_contract_url "$app" "$RECOVERY_ROOT" "$endpoint") || return 1
+    if [[ "$method" != GET ]];then
+        arr_contract_write_allowed "$app" "$RECOVERY_ROOT" "$method" "$endpoint" &&
+          arr_contract_assert_current "$app" "$RECOVERY_ROOT" "$RECOVERY_KEY" "$TMP_DIR" || { RECOVERY_LAST_EXIT=75;return 75; }
+    fi
     [[ "$method" == GET || ( "$method" == POST && "$endpoint" == /release ) ]] || return 2
     [[ "$method" != GET ]] || limit=2
     [[ "$method" != POST ]] || args+=(--header 'Content-Type: application/json' --data-binary "@$payload")
@@ -859,9 +1041,12 @@ recovery_api() {
         rc=0
         RECOVERY_HTTP=$(curl --silent --show-error --retry 0 --connect-timeout 4 --max-time "$seconds" --max-filesize 67108864 \
           --request "$method" --header "X-Api-Key: $RECOVERY_KEY" --output "$output" --write-out '%{http_code}' \
-          "${args[@]}" "$RECOVERY_ROOT$endpoint" 2>"$TMP_DIR/recovery-curl.error") || rc=$?
+          "${args[@]}" "$request_url" 2>"$TMP_DIR/recovery-curl.error") || rc=$?
         RECOVERY_LAST_EXIT=$rc
-        if ((rc==0)) && [[ "$RECOVERY_HTTP" == 2?? || ( "$method" == GET && "$RECOVERY_HTTP" == 404 ) ]];then return 0;fi
+        if ((rc==0)) && [[ "$RECOVERY_HTTP" == 2?? || ( "$method" == GET && "$RECOVERY_HTTP" == 404 ) ]];then
+            [[ "$method" != GET || "$RECOVERY_HTTP" == 404 ]] || arr_contract_validate "$app" "$endpoint" "$output" || return 1
+            return 0
+        fi
         [[ "$method" == GET && ( "$rc" == 28 || "$rc" == 7 || "$rc" == 6 || "$RECOVERY_HTTP" == 429 || "$RECOVERY_HTTP" == 502 || "$RECOVERY_HTTP" == 503 || "$RECOVERY_HTTP" == 504 ) ]] || break
         ((attempt>=limit)) || sleep 1
     done
@@ -874,7 +1059,18 @@ recovery_api_diagnostic() {
 }
 recovery_connection() {
     case "$1" in Sonarr) RECOVERY_ROOT="$SONARR_API_ROOT";RECOVERY_KEY="$SONARR_API_KEY";;Radarr) RECOVERY_ROOT="$RADARR_API_ROOT";RECOVERY_KEY="$RADARR_API_KEY";;*) return 1;;esac
-    [[ -n "$RECOVERY_KEY" && "$RECOVERY_KEY" != PUT_YOUR_* && "$RECOVERY_ROOT" =~ ^https?://[^[:space:]]+/api/v(3|5)$ ]]
+    [[ -n "$RECOVERY_KEY" && "$RECOVERY_KEY" != PUT_YOUR_* && "$RECOVERY_ROOT" =~ ^https?://[^[:space:]]+/api/v[0-9]+$ ]] || return 1
+    local record="$TMP_DIR/$1-contract.json" base="${RECOVERY_ROOT%/api/v*}"
+    RECOVERY_APP="$1"
+    arr_contract_cached "$1" "$base" "$RECOVERY_KEY" "$TMP_DIR" "$record" || return 1
+    RECOVERY_ROOT=$(jq -er .root "$record") || return 1
+    arr_contract_record "$record" "$STATE_DIR/arr-api-capabilities.json"
+}
+recovery_tags_allow() {
+    local object="$1" catalog="$TMP_DIR/recovery-control-tags.json"
+    jq -e '(.tags|type)=="array" and (.tags|length)==0' "$object" >/dev/null && return 0
+    recovery_api GET /tag "$catalog" && [[ "$RECOVERY_HTTP" == 200 ]] || return 1
+    arr_contract_tags_allow "$object" "$catalog" "$(arr_contract_protected_labels)"
 }
 recovery_file_tool() {
     [[ "$1" == identity ]] || return 2
@@ -937,9 +1133,9 @@ recovery_base_plan() {
     recovery_quiet_app "$parent_id" "$([[ "$app" == Sonarr ]] && printf seriesId || printf movieId)" || return 1
     recovery_file_tool identity "$relative" >"$TMP_DIR/recovery-identity.json" || return 1
     jq -e --slurpfile expected "$expected" '.==$expected[0]' "$TMP_DIR/recovery-identity.json" >/dev/null || return 1
-    jq -n --arg app "$app" --arg path "$relative" --arg apiPath "$path" --argjson parent "$parent_id" --argjson file "$file_id" \
+    jq -n --arg apiRoot "$RECOVERY_ROOT" --arg app "$app" --arg path "$relative" --arg apiPath "$path" --argjson parent "$parent_id" --argjson file "$file_id" \
       --slurpfile candidate "$candidate" --slurpfile ids "$targets.ids" --argjson now "$(date +%s)" \
-      '{app:$app,path:$path,apiPath:$apiPath,parentId:$parent,fileId:$file,targets:$ids[0],identity:$candidate[0].value.identity,
+      '{app:$app,apiRoot:$apiRoot,path:$path,apiPath:$apiPath,parentId:$parent,fileId:$file,targets:$ids[0],identity:$candidate[0].value.identity,
         finding:$candidate[0].value.issue,status:"prepared",startedAt:$now,updatedAt:$now,reason:"Exact monitored Arr file/targets and unchanged decoder identity verified"}' >"$output"
 }
 recovery_runtime_matches() {
@@ -1005,7 +1201,8 @@ recovery_plan() {
     app=$(jq -r .app "$base");parent=$(jq -r .parentId "$base");file=$(jq -r .fileId "$base")
     kind=movie;[[ "$app" != Sonarr ]] || kind=series
     recovery_api GET "/$kind/$parent" "$owner" && [[ "$RECOVERY_HTTP" == 200 ]] || return 1
-    jq -e --argjson parent "$parent" '.id==$parent and .monitored==true and (.tags|length)==0 and (.qualityProfileId|type)=="number"' "$owner" >/dev/null || return 1
+    jq -e --argjson parent "$parent" '.id==$parent and .monitored==true and (.qualityProfileId|type)=="number"' "$owner" >/dev/null || return 1
+    recovery_tags_allow "$owner" || return 1
     kind=moviefile;[[ "$app" != Sonarr ]] || kind=episodefile
     recovery_api GET "/$kind/$file" "$media" && [[ "$RECOVERY_HTTP" == 200 ]] || return 1
     jq -e --slurpfile job "$base" '.id==$job[0].fileId and .path==$job[0].apiPath and (.customFormatScore|type)=="number"' "$media" >/dev/null || return 1
@@ -1283,8 +1480,17 @@ recovery_resume_core() {
     RECOVERY_NEW_GRABS=$((RECOVERY_NEW_GRABS+1))
     recovery_set "$id" grab_intent 'Release grab intent saved before one POST /release. Original remains in library; uncertain outcomes will not be replayed.' || return 1
     jq '.payload' "$selected" >"$TMP_DIR/native-grab-payload.json"
-    recovery_window_open || return 0
-    recovery_api POST /release "$response" "$TMP_DIR/native-grab-payload.json" || true
+    local dispatch_rc=0
+    if recovery_window_open;then
+        recovery_api POST /release "$response" "$TMP_DIR/native-grab-payload.json" || dispatch_rc=$?
+    else dispatch_rc=75;fi
+    if ((dispatch_rc==75));then
+        usr_ops_arr_release_undispatched "integrity:$id:$(jq -r '.attempts // []|length' "$job")" || true
+        RECOVERY_NEW_GRABS=$((RECOVERY_NEW_GRABS-1))
+        recovery_update '.actions[$id].grabSentAt=null|(.actions[$id].attempts|=.[0:-1])|.actions[$id].selectionAt=0|.actions[$id].selected=null' --arg id "$id" || return 1
+        recovery_set "$id" blocked 'Application contract/version or action window changed before dispatch; no release request sent. Fresh proof will reevaluate the replacement in an approved window.'
+        return $?
+    fi
     jq --arg id "$id" '.actions[$id]' "$RECOVERY_FILE" >"$job"
     recovery_correlate "$id" "$job" || recovery_set "$id" review 'Grab sent once; exact native download identity not yet established. No replay; follow-up reads history before further action.'
 }

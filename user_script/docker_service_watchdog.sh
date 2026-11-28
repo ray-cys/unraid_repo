@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.19.0"
+readonly SCRIPT_VERSION="3.20.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -13,7 +13,8 @@ fi
 #   backend probes or scheduled-job evidence, and verify any permitted restart.
 # COORDINATION: Honours appdata backup and updater maintenance. DNS belongs to
 #   dns_redundancy_watchdog; content/job findings are shared with media_metadata_audit. Dynamic
-#   inventory retires removed applications.
+#   inventory retires removed applications. Arr update-readiness checks discover supported API
+#   contracts and report the selected capability to the update coordinator.
 # LIMITS: Content errors and unverified job outcomes are not availability restart reasons.
 #   Global appdata maintenance suppresses dependent probes and notifications until its recovery
 #   grace ends.
@@ -21,6 +22,177 @@ fi
 #   healthy emails and duplicate delegated content reports.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
+# BEGIN EMBEDDED ARR API CONTRACT
+# shellcheck shell=bash
+# Embedded at release time: no runtime dependency or shared mutable state.
+# Discovery chooses only implemented contracts, never an arbitrary advertised API.
+# Each producer owns its cache/evidence under its existing lock. Requests already
+# journalled retain their API root; discovery never translates an uncertain write.
+arr_contract_get() {
+    local url="$1" key="$2" output="$3" http
+    http=$(curl --silent --show-error --connect-timeout 4 --max-time 15 --max-filesize 16777216 \
+      --retry 0 --header "X-Api-Key: $key" --header 'Accept: application/json' \
+      --output "$output" --write-out '%{http_code}' "$url" 2>/dev/null) || return 1
+    [[ "$http" == 200 ]] && jq -e . "$output" >/dev/null
+}
+
+arr_contract_discover() {
+    local app="$1" base="${2%/}" key="$3" work="$4" output="$5" current='' candidate selected='' version='' info status known
+    case "$app" in Sonarr) known='v5 v3';;Radarr) known=v3;;*) return 1;;esac
+    [[ "$base" =~ ^https?://[^[:space:]]+$ && -n "$key" && -d "$work" ]] || return 1
+    info="$work/arr-$app-api-info.json";status="$work/arr-$app-api-status.json"
+    if arr_contract_get "$base/api" "$key" "$info" &&
+       jq -e 'type=="object" and (.current|type)=="string" and (.current|test("^v[0-9]+$"))' "$info" >/dev/null;then
+        current=$(jq -r .current "$info")
+    else printf '{"current":null,"deprecated":[]}' >"$info";fi
+    # Prefer the advertised contract only if implemented; then bounded known
+    # compatibility contracts. A successful generic status is not write proof.
+    for candidate in "$current" $known;do
+        [[ " $known " == *" $candidate "* && -n "$candidate" ]] || continue
+        if arr_contract_get "$base/api/$candidate/system/status" "$key" "$status" &&
+           jq -e 'type=="object" and (.version|type)=="string" and (.version|test("^[0-9]+\\."))' "$status" >/dev/null;then
+            selected="$candidate";version=$(jq -r .version "$status");break
+        fi
+    done
+    jq -n --slurpfile info "$info" --arg app "$app" --arg base "$base" --arg selected "$selected" \
+      --arg version "$version" --argjson now "$(date +%s)" \
+      '{schema:1,adapterRevision:1,application:$app,applicationVersion:$version,advertised:($info[0].current // "unknown"),
+        deprecated:($info[0].deprecated // []),selected:$selected,root:(if $selected=="" then null else $base+"/api/"+$selected end),
+        ready:($selected!=""),checkedAt:$now}' >"$output" || return 1
+    [[ -n "$selected" ]]
+}
+
+arr_contract_cached() {
+    local app="$1" base="${2%/}" key="$3" work="$4" output="$5" cache scope
+    scope=$(printf '%s' "$app|$base|$key" | sha256sum | cut -d ' ' -f1) || return 1
+    cache="$work/arr-contract-$scope.json"
+    # Work is a new private RAM directory for every execution. Revalidate on the
+    # next run; never cache authentication failures or fall back after a write.
+    if [[ ! -s "$cache" ]];then
+        arr_contract_discover "$app" "$base" "$key" "$work" "$cache.next" || { rm -f -- "$cache.next";return 1; }
+        mv "$cache.next" "$cache" || return 1
+    fi
+    cp "$cache" "$output"
+}
+
+arr_contract_record() {
+    local record="$1" destination="$2" app old='' signature next
+    [[ -f "$record" && -d "${destination%/*}" && ! -L "$destination" ]] || return 1
+    app=$(jq -er .application "$record") || return 1
+    signature=$(jq -c 'del(.checkedAt)' "$record") || return 1
+    if [[ -f "$destination" ]];then
+        jq -e 'type=="object"' "$destination" >/dev/null || return 1
+        old=$(jq -c --arg app "$app" '.[$app] // {}|del(.checkedAt)' "$destination") || return 1
+    fi
+    if [[ -f "$destination" ]] && jq -e --arg app "$app" --slurpfile record "$record" '.[$app]==$record[0]' "$destination" >/dev/null;then return 0;fi
+    next=$(mktemp "${destination%/*}/.arr-capability.XXXXXX") || return 1
+    if [[ -f "$destination" ]];then cp "$destination" "$next";else printf '{}' >"$next";fi
+    jq --arg app "$app" --slurpfile record "$record" '.[$app]=$record[0]' "$next" >"$next.new" &&
+      mv "$next.new" "$next" && mv "$next" "$destination" || { rm -f -- "$next" "$next.new";return 1; }
+    if [[ "$old" != "$signature" ]] && declare -F arr_contract_changed >/dev/null;then arr_contract_changed "$record";fi
+}
+
+arr_contract_assert_current() {
+    local app="$1" root="$2" key="$3" work="$4" status="$4/arr-$1-before-write.json" record version
+    # Fresh version proof before issuing a write. No attempt is made to retry
+    # against another root after any request could have reached the application.
+    record="$work/$app-contract.json"
+    [[ -s "$record" ]] || return 1
+    version=$(jq -er --arg root "$root" 'select(.root==$root and .ready==true)|.applicationVersion' "$record") || return 1
+    arr_contract_get "$root/system/status" "$key" "$status" &&
+      jq -e --arg version "$version" '.version==$version' "$status" >/dev/null
+}
+
+arr_contract_url() {
+    local app="$1" root="${2%/}" endpoint="$3" path
+    case "$app:$root" in Sonarr:*/api/v3|Sonarr:*/api/v5|Radarr:*/api/v3) ;;*) return 1;;esac
+    endpoint="${endpoint#/api/v3}";endpoint="${endpoint#/api/v5}"
+    [[ "$endpoint" == /* && "$endpoint" != //* && "$endpoint" != *'#'* ]] || return 1
+    path="${endpoint%%\?*}"
+    if [[ "$app:$root" == Sonarr:*/api/v5 ]];then
+        # These flags changed names in v5. Keep repeated query parameters;
+        # native episodeIds arrays and queue IDs are never remapped across APIs.
+        endpoint="${endpoint//includeEpisodeFile=true/includeSubresources=EpisodeFile}"
+        endpoint="${endpoint//includeSeries=true/includeSubresources=Series}"
+        if [[ "$path" == /queue ]];then
+            endpoint="${endpoint//includeEpisode=true/includeSubresources=Episodes}"
+        else endpoint="${endpoint//includeEpisode=true/includeSubresources=Episode}";fi
+    fi
+    printf '%s%s\n' "$root" "$endpoint"
+}
+
+arr_contract_validate() {
+    local app="$1" endpoint="${2%%\?*}" file="$3"
+    endpoint="${endpoint#/api/v3}";endpoint="${endpoint#/api/v5}"
+    case "$endpoint" in
+      /queue) jq -e 'type=="object" and (.totalRecords|type)=="number" and .totalRecords>=0 and (.records|type)=="array" and all(.records[];(.id|type)=="number" and .id>0)' "$file" >/dev/null;;
+      /history) jq -e 'type=="object" and (.records|type)=="array" and (.totalRecords|type)=="number"' "$file" >/dev/null;;
+      /tag) jq -e 'type=="array" and all(.[];(.id|type)=="number" and .id>0 and .id==(.id|floor) and (.label|type)=="string" and (.label|length)>0) and ([.[].id]|unique|length)==length' "$file" >/dev/null;;
+      /series|/movie|/episode|/episodefile|/moviefile|/qualityprofile|/customformat|/history/series|/history/movie|/command|/importlistexclusion|/exclusions|/autotagging)
+        jq -e 'type=="array" and all(.[];type=="object" and (.id|type)=="number" and .id>0)' "$file" >/dev/null;;
+      /health) jq -e 'type=="array" and all(.[];type=="object" and (.source|type)=="string" and (.type|type)=="string")' "$file" >/dev/null;;
+      *) jq -e 'type=="object" or type=="array"' "$file" >/dev/null;;
+    esac
+}
+
+arr_contract_normalize_read() {
+    local app="$1" root="$2" key="$3" endpoint="${4%%\?*}" file="$5" work="$6" page=1 loaded=0 total count pages part
+    endpoint="${endpoint#/api/v3}";endpoint="${endpoint#/api/v5}"
+    # Sonarr v5 changed import-list exclusions from a flat list to pagination.
+    # A first page can never prove an exclusion absent after title retirement.
+    [[ "$app:$root:$endpoint" == Sonarr:*/api/v5:/importlistexclusion ]] || return 0
+    jq -e 'type=="object" and (.records|type)=="array" and (.totalRecords|type)=="number"' "$file" >/dev/null || return 1
+    total=$(jq -r .totalRecords "$file")
+    [[ "$total" =~ ^[0-9]+$ ]] && ((total<=500000)) || return 1
+    pages=$(mktemp "$work/.arr-exclusion-pages.XXXXXX") || return 1
+    part="$pages.part"
+    while ((page<=1000));do
+        arr_contract_get "$root/importlistexclusion?page=$page&pageSize=500" "$key" "$part" &&
+          jq -e --argjson total "$total" '.totalRecords==$total and (.records|type)=="array"' "$part" >/dev/null || { rm -f "$pages" "$part";return 1; }
+        count=$(jq '.records|length' "$part");loaded=$((loaded+count))
+        ((loaded<=total)) || { rm -f "$pages" "$part";return 1; }
+        jq -c '.records[]' "$part" >>"$pages" || return 1
+        ((loaded==total)) && break
+        ((count>0)) || { rm -f "$pages" "$part";return 1; }
+        page=$((page+1))
+    done
+    if ((loaded!=total)) || ! jq -se --argjson total "$total" 'if length==$total and ([.[].id]|unique|length)==$total then . else error("Incomplete exclusion inventory") end' "$pages" >"$part";then rm -f "$pages" "$part";return 1;fi
+    mv "$part" "$file";rm -f "$pages"
+}
+
+arr_contract_write_allowed() {
+    local app="$1" root="$2" method="$3" endpoint="${4%%\?*}"
+    arr_contract_url "$app" "$root" "$endpoint" >/dev/null || return 1
+    endpoint="${endpoint#/api/v3}";endpoint="${endpoint#/api/v5}"
+    case "$app:$method" in
+      Sonarr:PUT|Sonarr:DELETE) [[ "$endpoint" != /series/* || "$endpoint" =~ ^/series/[1-9][0-9]*$ ]] || return 1;;
+      Radarr:PUT|Radarr:DELETE) [[ "$endpoint" != /movie/* || "$endpoint" == /movie/editor || "$endpoint" =~ ^/movie/[1-9][0-9]*$ ]] || return 1;;
+    esac
+    case "$app:$method:$endpoint" in
+      Sonarr:PUT:/series/[0-9]*|Sonarr:PUT:/episode/monitor|Radarr:PUT:/movie/[0-9]*|Radarr:PUT:/movie/editor|Sonarr:DELETE:/series/[0-9]*|Radarr:DELETE:/movie/[0-9]*|Sonarr:POST:/tag|Radarr:POST:/tag|Sonarr:POST:/command|Radarr:POST:/command|Sonarr:POST:/release|Radarr:POST:/release) return 0;;
+      *) return 1;;
+    esac
+}
+
+# Unknown ordinary labels are allowed dynamically; unknown IDs / malformed
+# catalogues fail closed. No tag is added, removed, renamed or deleted here.
+arr_contract_tags_allow() {
+    local object="$1" catalog="$2" denied="$3"
+    jq -e --slurpfile catalog "$catalog" --argjson denied "$denied" '
+      def ids: type=="array" and all(.[];type=="number" and .>0 and floor==.);
+      (.tags|ids) and ($catalog[0]|type)=="array" and
+      ($catalog[0]|all(.[];(.id|type)=="number" and .id>0 and .id==(.id|floor) and (.label|type)=="string" and (.label|length)>0)) and
+      ($catalog[0]|([.[].id]|unique|length)==length) and
+      ($denied|type)=="array" and ($denied|all(.[];type=="string" and length>0)) and
+      (.tags as $ids|all($ids[];. as $id|any($catalog[0][];.id==$id))) and
+      (.tags as $ids|all($catalog[0][]|select(.id as $id|$ids|index($id)!=null); .label|ascii_downcase as $label|($denied|map(ascii_downcase)|index($label))==null))' "$object" >/dev/null
+}
+
+arr_contract_protected_labels() {
+    printf '%s\n' "${AUTOMATION_PROTECTED_TAG_LABELS:-[\"retirement-pending\",\"plex-deleted\",\"plex-deleted-series\",\"plex-deleted-season\",\"keep-in-arr\",\"automation-hold\",\"automation-protected\",\"protected\",\"do-not-automate\",\"manual-only\"]}"
+}
+# END EMBEDDED ARR API CONTRACT
+
 # UI-only profiles use bounded native backend APIs for SABnzbd, Bazarr, Tautulli
 # and PhotoPrism. Credentials stay inside containers; no configuration is changed.
 # Unverified/disabled API authentication never authorizes an automatic restart.
@@ -1808,29 +1980,33 @@ arr_activity_summary() {
         ["checkhealth","rsssync","refreshmonitoreddownloads","applicationupdatecheck","messagingcleanup","trimlog","housekeeping","episodesearch","moviessearch","moviesearch","seasonsearch","seriessearch","missingepisodesearch","cutoffunmetepisodesearch","missingmoviessearch","cutoffunmetmoviessearch"] | index($n)!=null;
       [.commands[]|select((.status|ascii_downcase)=="started" or (.status|ascii_downcase)=="running")|select((.body.requiresDiskAccess // false)==true or (routine|not))] as $commands |
       [.queue.records[]|select((.trackedDownloadState // ""|ascii_downcase)=="importing")] as $imports |
-      {ready:($commands|length)==0 and ($imports|length)==0,classification:(if ($commands|length)+($imports|length)>0 then "busy" else "ready" end),source:"native-arr-activity",activeCommands:($commands|length),activeImports:($imports|length),detail:(if ($commands|length)+($imports|length)>0 then "Active Arr file-changing/unknown command or import; update deferred until completion" else "No protected Arr file operation; queued commands, downloading, pending four-hour post-processing and import warnings allow updates" end)}'
+      {ready:($commands|length)==0 and ($imports|length)==0,classification:(if ($commands|length)+($imports|length)>0 then "busy" else "ready" end),source:"native-arr-activity",apiCapability:.apiCapability,activeCommands:($commands|length),activeImports:($imports|length),detail:(if ($commands|length)+($imports|length)>0 then "Active Arr file-changing/unknown command or import; update deferred until completion" else "No protected Arr file operation; queued commands, downloading, pending four-hour post-processing and import warnings allow updates" end)}'
 }
-arr_update_readiness() {
-    local name="$1"
-    # Arr images need only their existing shell/curl; credentials stay inside
-    # the container and are supplied through curl stdin, never process arguments.
-    docker_cmd exec "$name" sh -c '
+arr_update_readiness() (
+    local name="$1" metadata key port base app work root record commands queue
+    case "$name" in sonarr) app=Sonarr;;radarr) app=Radarr;;*) return 1;;esac
+    metadata=$(docker_cmd exec "$name" sh -c '
       config=/config/config.xml
-      key=$(sed -n "s:.*<ApiKey>\([^<]*\)</ApiKey>.*:\1:p" "$config")
-      port=$(sed -n "s:.*<Port>\([^<]*\)</Port>.*:\1:p" "$config")
-      base=$(sed -n "s:.*<UrlBase>\([^<]*\)</UrlBase>.*:\1:p" "$config")
-      case "$key" in ""|*[!a-zA-Z0-9]*) exit 1;;esac
-      case "$port" in ""|*[!0-9]*) exit 1;;esac
-      fetch(){ printf "header = \"X-Api-Key: %s\"\n" "$key" | curl --config - --noproxy "*" --silent --fail --connect-timeout 3 --max-time 6 --max-filesize 4194304 "$1"; }
-      for version in v3 v5;do
-        url="http://127.0.0.1:$port${base%/}/api/$version"
-        commands=$(fetch "$url/command") || continue
-        queue=$(fetch "$url/queue?page=1&pageSize=1000&includeUnknownMovieItems=true&includeUnknownSeriesItems=true") || exit 1
-        printf "{\"commands\":%s,\"queue\":%s}\n" "$commands" "$queue"
-        exit 0
-      done
-      exit 1' | arr_activity_summary
-}
+      sed -n "s:.*<ApiKey>\\([^<]*\\)</ApiKey>.*:key=\\1:p; s:.*<Port>\\([^<]*\\)</Port>.*:port=\\1:p; s:.*<UrlBase>\\([^<]*\\)</UrlBase>.*:base=\\1:p" "$config"' </dev/null) || return 1
+    key=$(sed -n 's/^key=//p' <<<"$metadata");port=$(sed -n 's/^port=//p' <<<"$metadata");base=$(sed -n 's/^base=//p' <<<"$metadata")
+    [[ "$key" =~ ^[a-zA-Z0-9]+$ && "$port" =~ ^[0-9]+$ && "$base" != *[[:space:]]* ]] || return 1
+    work=$(mktemp -d "${TMP_DIR:-/tmp}/arr-readiness.XXXXXX") || return 1
+    trap 'rm -rf -- "$work"' EXIT
+    # API keys stay on stdin, never command arguments or returned evidence.
+    arr_contract_get() {
+        local url="$1" secret="$2" output="$3"
+        printf 'header = "X-Api-Key: %s"\n' "$secret" | docker_cmd exec -i "$name" curl --config - --noproxy '*' \
+          --silent --fail --connect-timeout 3 --max-time 6 --max-filesize 4194304 "$url" >"$output" 2>/dev/null && jq -e . "$output" >/dev/null
+    }
+    record="$work/$app-contract.json";commands="$work/commands.json";queue="$work/queue.json"
+    arr_contract_discover "$app" "http://127.0.0.1:$port${base%/}" "$key" "$work" "$record" || return 1
+    root=$(jq -er .root "$record") || return 1
+    arr_contract_get "$root/command" "$key" "$commands" && arr_contract_validate "$app" /command "$commands" || return 1
+    arr_contract_get "$root/queue?page=1&pageSize=1000&includeUnknownMovieItems=true&includeUnknownSeriesItems=true" "$key" "$queue" && arr_contract_validate "$app" /queue "$queue" || return 1
+    jq -n --slurpfile commands "$commands" --slurpfile queue "$queue" --slurpfile capability "$record" \
+      '{commands:$commands[0],queue:$queue[0],apiCapability:$capability[0]}' | arr_activity_summary
+)
+
 
 
 sab_readiness() {

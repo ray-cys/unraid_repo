@@ -23,6 +23,8 @@ curl() {
     [[ "$method" == GET || "$retry" == 0 ]]
     if [[ "${fail_transport:-false}" == true ]]; then printf '000'; return 28; fi
     case "$method:$endpoint" in
+        GET:/api) printf '{"current":"v3","deprecated":[]}' >"$output";;
+        GET:/api/v3/system/status) printf '{"version":"4.0.0"}' >"$output";;
         PUT:*)
             if ! jq -e '.ignorePut' "$fixture/server.json" >/dev/null; then server_update '.monitored=false'; fi
             printf '{"id":1,"monitored":false}\n' >"$output";;

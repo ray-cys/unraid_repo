@@ -30,8 +30,8 @@
       "sha256": "1f508f5630c650e5f2cfe7f1d1c87b1770529945776302bc116bf4943b27f98b"
     },
     "docker_service_watchdog": {
-      "version": "3.19.0",
-      "sha256": "a5314d58a01527fb7da0a1e9837a9596e62f62b1ab8ad4cd9a4bee98351155b2"
+      "version": "3.20.0",
+      "sha256": "bd2fc728daab052c023771698bbd69e28fea7459221b4a9572e0d6ba117c1acf"
     },
     "host_health_monitor": {
       "version": "3.5.5",
@@ -42,16 +42,16 @@
       "sha256": "104776389062ac7eb4d37e8fb50d6db0461e78c778c42ba99e744382edfb7964"
     },
     "media_cleanup": {
-      "version": "1.12.0",
-      "sha256": "de20d745b764c1488e4101ef81d802fe23fef72bfd4ce772b1400fbd18222605"
+      "version": "1.13.0",
+      "sha256": "a6a6f6f29c50801f5818791f4b3ec1a7f6f213b23b64386fa1527c047b990561"
     },
     "media_health_monitor": {
-      "version": "3.30.1",
-      "sha256": "6f0354b1949f2c63b0ea7408ba594677713412af1f8527d1bb0335802f65a979"
+      "version": "3.31.0",
+      "sha256": "b21bb00c1592cfb26969a3f60cc92294248a1cfb34c3bede98398ce6e6b31ec6"
     },
     "media_integrity_audit": {
-      "version": "2.8.0",
-      "sha256": "b35b6f1edcd8d6f36d36c265ba52a655edab94b63230d31d50b2b207f547e040"
+      "version": "2.9.0",
+      "sha256": "c35323af218aa0951da710dc27e27e74b6ddb1bd23604106fb0ad387c320061e"
     },
     "media_metadata_audit": {
       "version": "3.5.0",

@@ -15,6 +15,9 @@ recovery_file_tool() { [[ "$1" == identity ]] || return 2;python3 -c 'import jso
 requests="$fixture/requests";grabbed=false;replacement=false;lost=false;bad=false
 fixture_profile='{"id":1,"minFormatScore":10,"items":[{"allowed":true,"quality":{"id":1}},{"allowed":true,"quality":{"id":2}}]}'
 quality='{"quality":{"id":1},"revision":{"version":1,"real":0,"isRepack":false}}'
+arr_contract_get() {
+ case "$1" in */api) printf '{"current":"v3","deprecated":[]}' >"$3";;*/system/status) printf '{"version":"7.1.0"}' >"$3";;*) return 1;;esac
+}
 recovery_api() {
  local method="$1" url="$2" output="$3" payload="${4:-}"
  printf '%s %s\n' "$method" "$url" >>"$requests";RECOVERY_HTTP=200
@@ -40,7 +43,7 @@ recovery_api() {
   fi;;
  GET:/history*)
   jq -n --arg app "$app" --arg path "$api_path" --argjson grab "$grabbed" --argjson rep "$replacement" '{records:(if $grab then (if $app=="Sonarr" then [201,202] else [10] end)|map(. as $id|{id:$id,eventType:"grabbed",sourceTitle:"New.Release",downloadId:"sab-new",data:{guid:"guid-new"}}+(if $app=="Sonarr" then {episodeId:$id,seriesId:20} else {movieId:$id} end))+ (if $rep then (if $app=="Sonarr" then [201,202] else [10] end)|map(. as $id|{id:($id+1000),eventType:"downloadFolderImported",sourceTitle:"New.Release",downloadId:"sab-new",data:{fileId:"101",importedPath:$path}}+(if $app=="Sonarr" then {episodeId:$id,seriesId:20} else {movieId:$id} end)) else [] end) else [] end)}|.totalRecords=(.records|length)' >"$output";;
- POST:/release) grabbed=true;cp "$payload" "$fixture/payload";printf '{}' >"$output";if [[ "$lost" == true ]];then RECOVERY_HTTP=000;return 28;fi;;
+ POST:/release) if [[ "${not_dispatched:-false}" == true ]];then RECOVERY_HTTP=000;RECOVERY_LAST_EXIT=75;return 75;fi;grabbed=true;cp "$payload" "$fixture/payload";printf '{}' >"$output";if [[ "$lost" == true ]];then RECOVERY_HTTP=000;return 28;fi;;
  *) echo "Unexpected request $method $url" >&2;return 1;;esac
 }
 setup() {
@@ -87,4 +90,10 @@ jq -e 'all(.actions[];.status=="blocked")' "$RECOVERY_FILE" >/dev/null
 setup Radarr;lost=true;recovery_process;recovery_process
 [[ $(rg -c '^POST /release' "$requests") == 1 ]]
 jq -e 'all(.actions[];.status=="downloading")' "$RECOVERY_FILE" >/dev/null
+# A version/window gate refusing before HTTP is not an uncertain grab. The
+# intent/budget is released, originals remain, and fresh planning may resume.
+usr_ops_arr_release_undispatched(){ printf 'released\n' >>"$fixture/released"; }
+setup Radarr;not_dispatched=true;recovery_process;not_dispatched=false
+jq -e 'all(.actions[];.status=="blocked" and (.attempts|length)==0 and .grabSentAt==null)' "$RECOVERY_FILE" >/dev/null
+[[ "$grabbed" == false && -s "$fixture/released" ]]
 printf 'Native Radarr/Sonarr exact selection, multi-episode mapping, original retention, policy veto, download correlation, lost-response no replay and full-coverage completion passed\n'

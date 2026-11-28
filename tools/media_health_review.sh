@@ -22,7 +22,7 @@ media_control_tags_allow() {
     labels=$(jq -c --slurpfile o "$object" '[.[]|. as $tag|select($o[0].tags|index($tag.id)!=null)|.label|ascii_downcase]|sort' "$catalog") || return 1
     jq -e 'type=="array" and all(.[];type=="string" and length>0)' <<<"$AUTOMATION_PROTECTED_TAG_LABELS" >/dev/null || return 1
     MEDIA_CONTROL_TAG_REASON="Explicit automation protection tag present: $labels"
-    jq -e --argjson deny "$AUTOMATION_PROTECTED_TAG_LABELS" 'all(.[];. as $label|($deny|map(ascii_downcase)|index($label))==null)' <<<"$labels" >/dev/null || return 1
+    arr_contract_tags_allow "$object" "$catalog" "$AUTOMATION_PROTECTED_TAG_LABELS" || return 1
     MEDIA_CONTROL_TAG_REASON="Ordinary tags permitted: $labels"
 }
 
@@ -325,6 +325,27 @@ media_normalize_arr_queue() {
           then .episode //= .episodes[0] | .seasonNumber //= .episodes[0].seasonNumber else . end
         else . end)
       else . end' "$2" >"$3"
+}
+
+media_queue_ledger_records() {
+    # Capture explicit pack targets while the job is still observable. This is
+    # ledger evidence only: it never collapses a pack into a policy candidate.
+    # Baseline file/season metadata is used only from the exact embedded object.
+    jq -c --arg app "$1" '
+      .records[]? | . as $row |
+      if $app=="Sonarr" and (.episodeIds|type)=="array" then
+        if (.seriesId|type)=="number" and .seriesId>0 and
+          (.episodeIds|length)>0 and (.episodeIds|length)<=40 and
+          all(.episodeIds[];type=="number" and .>0 and floor==.) and
+          ([.episodeIds[]]|unique|length)==(.episodeIds|length) and
+          ((.episodeId // 0)==0 or (.episodeId as $id|.episodeIds|index($id)!=null))
+        then .episodeIds[] as $id |
+          $row | .episodeId=$id |
+          ([.episodes[]?|select(.id==$id and .seriesId==$row.seriesId)]) as $matches |
+          .episode=(if ($matches|length)==1 then $matches[0]
+            elif (.episode.id // 0)==$id and .episode.seriesId==$row.seriesId then .episode else null end)
+        else .episodeId=null|.episode=null end
+      else . end' "$2"
 }
 
 media_queue_disposition_url() {

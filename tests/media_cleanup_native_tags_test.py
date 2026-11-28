@@ -35,10 +35,14 @@ arr_expected_fields_match "$1/expected" "$1/actual" 20498
 [[ "$ARR_NATIVE_AUTOMATIC_TAG_IDS" == '[8]' && -n "$ARR_NATIVE_TAG_NOTE" ]]
 [[ $(wc -l < "$1/reads") -eq 2 ]]
 # Cached policy, strict ID/monitoring/seasons/manual/lifecycle and explicit tag actions.
-for filter in '.tags=[153]' '.tags=[145]' '.tags+=[999]' '.monitored=true' '.seasons[0].monitored=true' '.id=99'; do
+for filter in '.tags=[153]' '.tags=[145]' '.monitored=true' '.seasons[0].monitored=true' '.id=99'; do
  jq "$filter" "$1/actual" > "$1/bad"
  if arr_expected_fields_match "$1/expected" "$1/bad" 20498;then echo "Unsafe verification: $filter";exit 1;fi
 done
+# Concurrent additions from a user/application are preserved and do not turn a
+# verified lifecycle change into a false failure. Required old tags stay strict.
+jq '.tags+=[999]' "$1/actual" > "$1/extra"
+arr_expected_fields_match "$1/expected" "$1/extra" 20498
 if arr_expected_fields_match "$1/expected" "$1/actual" 20498 add;then exit 1;fi
 APP_CONTEXT=RADARR
 if arr_expected_fields_match "$1/expected" "$1/actual" 20498;then exit 1;fi

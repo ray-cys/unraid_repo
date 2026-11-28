@@ -148,7 +148,7 @@ Source: [docker_service_watchdog.sh](../user_script/docker_service_watchdog.sh).
 
 **Workflow.** Discover installed containers, apply their policy, combine Docker health with backend probes or scheduled-job evidence, and verify any permitted restart.
 
-**Coordination.** Honours appdata backup and updater maintenance. DNS belongs to dns_redundancy_watchdog; content/job findings are shared with media_metadata_audit. Dynamic inventory retires removed applications.
+**Coordination.** Honours appdata backup and updater maintenance. DNS belongs to dns_redundancy_watchdog; content/job findings are shared with media_metadata_audit. Dynamic inventory retires removed applications. Arr update-readiness checks discover supported API contracts and report the selected capability to the update coordinator.
 
 **Limits.** Content errors and unverified job outcomes are not availability restart reasons. Global appdata maintenance suppresses dependent probes and notifications until its recovery grace ends.
 
@@ -191,7 +191,7 @@ Source: [media_cleanup.sh](../user_script/media_cleanup.sh).
 
 **Purpose.** Coordinate daily Arr deletion/unmonitoring, retirement, proven SAB residue cleanup and quarantine retention in one workflow.
 
-**Workflow.** Run Arr, SAB and quarantine phases sequentially. Verify exact identities and native writes; quarantine eligible sidecars/payloads, remove empty folders with rmdir and retain incomplete action journals.
+**Workflow.** Run Arr, SAB and quarantine phases sequentially. Verify exact identities and native writes; quarantine eligible sidecars/payloads, remove empty folders with rmdir and retain incomplete action journals. Select tested Arr API adapters and preserve fresh unrelated tags; only configured lifecycle tags are managed.
 
 **Coordination.** Consumes media_health_monitor pack plans and media_integrity_audit recovery holds; shared leases/action budgets prevent conflicting media changes. Replaces three separately scheduled cleanup jobs.
 
@@ -206,7 +206,7 @@ Source: [media_health_monitor.sh](../user_script/media_health_monitor.sh).
 
 **Purpose.** Monitor Sonarr, Radarr and SABnzbd health, downloads and imports, and reconcile issues using exact current evidence.
 
-**Workflow.** Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing media meets minimum accepted policy, retaining independent upgrade goals; group related review entries without merging identities.
+**Workflow.** Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing media meets minimum accepted policy, retaining independent upgrade goals; group related review entries without merging identities. Discover supported API contracts and retain exact native pack identities while visible.
 
 **Coordination.** Coordinates with media_cleanup and media_integrity_audit using application leases, action budgets and recovery holds. Appdata maintenance defers dependent checks; expected four-hour SAB batching is not a stalled-download error.
 
@@ -223,7 +223,7 @@ Source: [media_integrity_audit.sh](../user_script/media_integrity_audit.sh).
 
 **Workflow.** Use Bazarr-provided FFprobe/FFmpeg/Python for quick inventory and planned decode ranges; retain per-file/version coverage and confirming-run evidence. Classify unsupported/resource/protocol outcomes separately from corruption.
 
-**Coordination.** Coordinates backup, Mover/array load, Bazarr availability and Plex transcodes; shares recovery follow-up and holds with media_health_monitor and media_cleanup.
+**Coordination.** Coordinates backup, Mover/array load, Bazarr availability and Plex transcodes; shares recovery follow-up and holds with media_health_monitor and media_cleanup. Native recovery discovers supported Arr APIs; ordinary user tags are preserved and explicit protection tags veto recovery.
 
 **Limits.** Automatic recovery is disabled by default. If enabled, exact Arr identities and repeated evidence gate replacement; the original stays in place and Arr owns import/recycling. A successful import alone does not prove integrity.
 
