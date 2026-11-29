@@ -1,11 +1,41 @@
-# Media metadata operational review
+# Media stack operational report
 
-`media_metadata_audit` is a reporting-only User Script. It reads MetaFusion's
+`media_stack_report` is a reporting-only User Script. It reads MetaFusion's
 native findings and Docker Service Watchdog's Kometa, Recyclarr and ImageMaid
 catalogues, then prepares one combined **Media Stack Weekly Review**. It does
 not inspect application reconciliation capabilities, obtain a producer writer
 lock, modify YAML, start repairs, run a sync or restart a container. MetaFusion
 owns metadata/artwork generation and maintenance.
+
+## Schedule and renderer dependencies
+
+The native cron remains `55 3,7,11,15,19,23 * * *`: six brief checks daily,
+with one Sunday 11:55 Singapore-time reporting deadline. Frequent checks refresh
+the watchdog handoff and retry pending delivery; they are not six daily emails.
+A weekly-only invocation would exceed the eight-hour handoff freshness allowance
+and restore routine producer warnings.
+
+Kometa's existing Python runtime is the primary renderer; ImageMaid's existing
+Python runtime is the fallback. Each attempt is bounded to 25 seconds, and
+invalid output also triggers fallback. On fallback, Kometa configuration
+attribution is disabled before reading `/config/config.yml`; ImageMaid's
+configuration is never used to attribute Kometa sources. Native source/library
+context remains available; missing attribution is explicitly unknown. No new
+container, startup setting or Unraid Python installation is required.
+
+`KOMETA_CONTAINER` and `REPORT_FALLBACK_CONTAINER` select the existing workers.
+`STACK_REPORT_RENDERER_LOCK_DIR` defaults to `/run/media-stack-report-renderers`.
+Only the selected renderer's lease coordinates with its Docker update. Pending
+renderer handoffs are skipped so another worker can render; an in-progress
+report finishes before that worker is stopped. Plex and MetaFusion updates do
+not wait for an obsolete metadata-writer lock or this report's future cron slot.
+Native application activity, database-repair and backup guards remain in force.
+
+The report keeps its own `report.lock`, state-export protection, appdata-backup
+deferral and watchdog handoff. Both renderer failures preserve the delivery
+deadline and pending evidence; the watchdog's ordinary alert fallback remains
+independent. Only `media_stack_report` is scheduled; its predecessor's folder,
+state/log paths and schedule entry move together during deployment.
 
 The native User Scripts schedule remains authoritative. The weekly deadline is
 Sunday 11:55 Asia/Singapore; delayed delivery occurs at the next eligible run.
@@ -15,7 +45,7 @@ Healthy unchanged weeks and first-time readback confirmations do not generate
 all-clear email.
 
 ```bash
-audit=/boot/config/plugins/user.scripts/scripts/media_metadata_audit/script
+audit=/boot/config/plugins/user.scripts/scripts/media_stack_report/script
 /bin/bash "$audit" --report-preview
 /bin/bash "$audit" --weekly-report
 /bin/bash "$audit" --version
@@ -156,4 +186,4 @@ The adapters are maintained in `tools/metafusion_readback_review.py` and
 `tools/sync_metafusion_readback_review.py`. Scheduled-job reducer/presentation
 helpers remain embedded through their existing generators. There is no new
 runtime helper installation or Unraid Python/package requirement; the existing
-Kometa Python runtime executes the read-only report.
+Kometa or ImageMaid Python runtime executes the read-only report.

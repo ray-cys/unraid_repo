@@ -7,7 +7,7 @@ interpreter line. `--version` returns before logging, locking, state access,
 Docker calls or network activity. Run the installed User Script through Bash:
 
 ```bash
-/bin/bash /boot/config/plugins/user.scripts/scripts/media_metadata_audit/script --version
+/bin/bash /boot/config/plugins/user.scripts/scripts/media_stack_report/script --version
 ```
 
 The current release inventory is [versions.json](../user_script/versions.json).

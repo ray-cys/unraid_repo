@@ -29,7 +29,7 @@ share finding lifecycles. Docker recovery and native updates honour producer lea
 - [media_cleanup](#media-cleanup)
 - [media_health_monitor](#media-health-monitor)
 - [media_integrity_audit](#media-integrity-audit)
-- [media_metadata_audit](#media-metadata-audit)
+- [media_stack_report](#media-stack-report)
 - [media_plex_dbrepair](#media-plex-dbrepair)
 - [media_torrent_management](#media-torrent-management)
 - [ram_logs_watchdog](#ram-logs-watchdog)
@@ -148,7 +148,7 @@ Source: [docker_service_watchdog.sh](../user_script/docker_service_watchdog.sh).
 
 **Workflow.** Discover installed containers, apply their policy, combine Docker health with backend probes or scheduled-job evidence, and verify any permitted restart.
 
-**Coordination.** Honours appdata backup and updater maintenance. DNS belongs to dns_redundancy_watchdog; content/job findings are shared with media_metadata_audit. Dynamic inventory retires removed applications. Arr update-readiness checks discover supported API contracts and report the selected capability to the update coordinator.
+**Coordination.** Honours appdata backup and updater maintenance. DNS belongs to dns_redundancy_watchdog; content/job findings are shared with media_stack_report. Dynamic inventory retires removed applications. Arr update-readiness checks discover supported API contracts and report the selected capability to the update coordinator.
 
 **Limits.** Content errors and unverified job outcomes are not availability restart reasons. Global appdata maintenance suppresses dependent probes and notifications until its recovery grace ends.
 
@@ -230,15 +230,15 @@ Source: [media_integrity_audit.sh](../user_script/media_integrity_audit.sh).
 **Reporting.** Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and weekly unresolved findings while successful routine checks stay quiet.
 
 
-## media-metadata-audit
+## media-stack-report
 
-Source: [media_metadata_audit.sh](../user_script/media_metadata_audit.sh).
+Source: [media_stack_report.sh](../user_script/media_stack_report.sh).
 
 **Purpose.** Review MetaFusion metadata/artwork evidence and Kometa, Recyclarr and ImageMaid operational findings in one weekly report.
 
-**Workflow.** Read native findings, extraction coverage, durable Plex readback observations and watchdog catalogues; preserve exact output identities, observation/publication times, verified recoveries and native repair status. Track delivered events only when the report is accepted or a healthy due report completes silently.
+**Workflow.** Read native findings, extraction coverage, durable Plex readback observations and watchdog catalogues; preserve exact output identities, observation/publication times, verified recoveries and native repair status. Track delivered events only when the report is accepted or a healthy due report completes silently. Refresh the watchdog handoff every four hours, render with Kometa or the existing ImageMaid fallback, and send due grouped reports weekly.
 
-**Coordination.** MetaFusion owns metadata/artwork generation, maintenance and native repair. docker_service_watchdog supplies job evidence and independently handles Docker availability. Existing backup/update coordination defers collection during planned downtime.
+**Coordination.** MetaFusion owns metadata/artwork generation, maintenance and native repair. docker_service_watchdog supplies job evidence and independently handles Docker availability. Existing backup/update coordination defers collection during planned downtime. Updates coordinate only with the selected renderer lease; reporting is not a protected future producer schedule. Fallback rendering omits Kometa configuration attribution.
 
 **Limits.** This is a reporting-only script: no application capability requirement, configuration edits, generated-output changes, native repair invocation or container actions. Partial samples, previous verification and local file presence do not prove current Plex application.
 

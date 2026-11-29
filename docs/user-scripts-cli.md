@@ -13,7 +13,7 @@ Use the Unraid terminal as root. Always run through Bash: the flash filesystem
 may not permit direct execution. For example:
 
 ```bash
-/bin/bash /boot/config/plugins/user.scripts/scripts/media_metadata_audit/script --version
+/bin/bash /boot/config/plugins/user.scripts/scripts/media_stack_report/script --version
 ```
 
 For the shorter examples in this document, first define this terminal helper:
@@ -334,13 +334,13 @@ Prefix each option with `us media_integrity_audit`. No CLI bypasses
 replacement/recycling; recovery modes can contact Arr and submit guarded work
 when enabled.
 
-## 14. media_metadata_audit
+## 14. media_stack_report
 
 This is reporting-only. MetaFusion owns metadata/artwork maintenance; there are
 no capability checks or configuration-writing phases. Normal and `--weekly-report`
 runs defer collection/delivery during appdata backup or coordinated updates.
 
-- `us media_metadata_audit`: check the existing weekly deadline and prepare/deliver
+- `us media_stack_report`: check the existing weekly deadline and prepare/deliver
   the combined MetaFusion, Kometa, Recyclarr and ImageMaid operational review.
 - `--help` / `--version`: usage / release.
 - `--report-preview`: print the current full review without email, delivery
@@ -348,13 +348,16 @@ runs defer collection/delivery during appdata backup or coordinated updates.
 - `--weekly-report`: same reporting workflow as a normal run; it does not force
   an extra email before the deadline.
 
-Prefix options with `us media_metadata_audit`. The existing Kometa Python runtime
-renders the report read-only. Exact Plex readbacks, newly published historical
+Prefix options with `us media_stack_report`. The existing Kometa Python runtime
+renders the report read-only, with ImageMaid as fallback. Fallback omits Kometa
+configuration attribution. `KOMETA_CONTAINER`, `REPORT_FALLBACK_CONTAINER` and
+`STACK_REPORT_RENDERER_LOCK_DIR` configure existing workers and their update leases.
+The cron remains `55 3,7,11,15,19,23 * * *`; email remains weekly, with retry. Exact Plex readbacks, newly published historical
 checks, native incident recoveries, extraction coverage and managed-file evidence
 remain distinct. First-time confirmations alone stay quiet. Pending delivery
 retains exact events; tracking advances after acceptance or a quiet due report.
 Only two full reports and bounded delivery identities are kept. See
-[report semantics](media-metadata-audit.md).
+[report semantics](media-stack-report.md).
 
 ## 15. media_plex_dbrepair
 

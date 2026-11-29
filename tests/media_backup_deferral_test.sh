@@ -29,17 +29,17 @@ for mode in normal weekly;do
 export mode
 bash <<'META'
 set -euo pipefail
-source "$root/user_script/media_metadata_audit.sh"
+source "$root/user_script/media_stack_report.sh"
 STATE_DIR="$work/metadata-$mode";STATUS_DIR="$work/status-$mode";STATE_EXPORT_LOCK="$work/export-$mode.lock"
 log(){ printf '%s\n' "$*" >> "$work/metadata.log"; }
 mountpoint(){ :; }
 weekly_media_report(){ echo 'Unexpected report collection or delivery' >&2;return 99; }
 app_update_requested(){ echo 'Unexpected downstream checks' >&2;return 99; }
 if [[ $mode == weekly ]];then main --weekly-report;else main;fi
-[[ "$METADATA_STATUS" == DEFERRED && "$METADATA_WEEKLY_STATUS" == DEFERRED ]]
+[[ "$STACK_REPORT_STATUS" == DEFERRED && "$STACK_REPORT_WEEKLY_STATUS" == DEFERRED ]]
 [[ ! -e "$STATE_DIR/weekly-report-state.json" ]]
-metadata_finish 0
-jq -e '.status=="DEFERRED" and .weeklyReportStatus=="DEFERRED"' "$STATUS_DIR/media_metadata_audit.json" >/dev/null
+stack_report_finish 0
+jq -e '.status=="DEFERRED" and .weeklyReportStatus=="DEFERRED"' "$STATUS_DIR/media_stack_report.json" >/dev/null
 META
 done
 # Execute the real health-monitor early gate without loading its unrelated runtime.

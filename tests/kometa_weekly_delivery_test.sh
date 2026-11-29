@@ -4,8 +4,9 @@ PYTHON_BIN="${PYTHON_BIN:-python3}"
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 fixture=$(mktemp -d /tmp/kometa-weekly.XXXXXX); fixture=$(realpath "$fixture")
 trap 'rm -rf -- "$fixture"' EXIT
+export STACK_REPORT_RENDERER_LOCK_DIR="$fixture/renderers"
 (
-source "$repo/user_script/media_metadata_audit.sh"
+source "$repo/user_script/media_stack_report.sh"
 STATE_DIR="$fixture/preflight"; mkdir "$STATE_DIR"
 WATCHDOG_STATE_FILE="$fixture/watchdog.json"
 METAFUSION_FINDINGS_FILE="$fixture/findings.json"
@@ -45,7 +46,7 @@ printf 'Failed delivery retries without deadline advancement; preview is read-on
 source "$repo/user_script/docker_service_watchdog.sh"
 TMP_DIR="$fixture/tmp"; STATE_DIR="$fixture/watchdog"; mkdir "$TMP_DIR" "$STATE_DIR"
 STATE_WORK="$STATE_DIR/state.json"; LOG_FILE="$STATE_DIR/log"
-KOMETA_WEEKLY_STATE="$fixture/preflight/weekly-report-state.json"; NOW=$(date +%s)
+MEDIA_STACK_REPORT_STATE="$fixture/preflight/weekly-report-state.json"; NOW=$(date +%s)
 NOTIFY_BIN="$fixture/watchdog-notify"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/watchdog-mails"\n' "$fixture" >"$NOTIFY_BIN"; chmod 755 "$NOTIFY_BIN"
 jq -n '{version:2,observations:{"kometa:job-errors":{active:true,severity:"WARNING",message:"routine YAML error",first:0,bad:2},"kometa:job-failed":{active:true,severity:"CRITICAL",message:"fatal startup",first:0,bad:2}},notification:{issues:{}}}' >"$STATE_WORK"
@@ -53,19 +54,19 @@ notify_changes
 if grep -q 'kometa:job-errors' "$fixture/watchdog-mails"; then exit 1; fi
 grep -q 'kometa:job-failed' "$fixture/watchdog-mails"
 jq -e '.observations["kometa:job-errors"].active==true' "$STATE_WORK" >/dev/null
-jq --argjson now "$NOW" '.lastCheckedAt=($now-9*3600)' "$KOMETA_WEEKLY_STATE" >"$TMP_DIR/stale"; mv "$TMP_DIR/stale" "$KOMETA_WEEKLY_STATE"
+jq --argjson now "$NOW" '.lastCheckedAt=($now-9*3600)' "$MEDIA_STACK_REPORT_STATE" >"$TMP_DIR/stale"; mv "$TMP_DIR/stale" "$MEDIA_STACK_REPORT_STATE"
 notify_changes
 grep -q 'kometa:job-errors' "$fixture/watchdog-mails"
 count=$(wc -l <"$fixture/watchdog-mails")
-jq --argjson now "$NOW" '.lastCheckedAt=$now' "$KOMETA_WEEKLY_STATE" >"$TMP_DIR/fresh"; mv "$TMP_DIR/fresh" "$KOMETA_WEEKLY_STATE"
+jq --argjson now "$NOW" '.lastCheckedAt=$now' "$MEDIA_STACK_REPORT_STATE" >"$TMP_DIR/fresh"; mv "$TMP_DIR/fresh" "$MEDIA_STACK_REPORT_STATE"
 notify_changes
 [[ $(wc -l <"$fixture/watchdog-mails") == "$count" ]]
-jq '.kometaEvidenceOk=false' "$KOMETA_WEEKLY_STATE" >"$TMP_DIR/invalid"; mv "$TMP_DIR/invalid" "$KOMETA_WEEKLY_STATE"
+jq '.kometaEvidenceOk=false' "$MEDIA_STACK_REPORT_STATE" >"$TMP_DIR/invalid"; mv "$TMP_DIR/invalid" "$MEDIA_STACK_REPORT_STATE"
 if kometa_weekly_delegate_ready; then echo 'Unverified Kometa evidence wrongly delegated' >&2; exit 1; fi
 printf 'Routine findings delegated only with a healthy handoff; fatal alerts retained; stale handoff restores immediate alerts without false recovery email\n'
 )
 (
-source "$repo/user_script/media_metadata_audit.sh"
+source "$repo/user_script/media_stack_report.sh"
 STATE_DIR="$fixture/retention";mkdir "$STATE_DIR"
 WATCHDOG_STATE_FILE="$fixture/watchdog.json";METAFUSION_FINDINGS_FILE="$fixture/findings.json";NOTIFY_BIN="$fixture/always-success"
 printf '#!/bin/sh\nexit 0\n' > "$NOTIFY_BIN";chmod 755 "$NOTIFY_BIN"
@@ -87,13 +88,13 @@ printf 'Exactly two completed weekly reports retained; routine checks do not ove
 (
 source "$repo/user_script/docker_service_watchdog.sh"
 TMP_DIR="$fixture/delegation";mkdir "$TMP_DIR";STATE_DIR="$TMP_DIR";STATE_WORK="$TMP_DIR/state.json";LOG_FILE="$TMP_DIR/log";NOW=$(date +%s)
-KOMETA_WEEKLY_STATE="$fixture/producer-handoff.json";NOTIFY_BIN="$fixture/watchdog-notify"
-jq -n --argjson now "$NOW" '{schema:1,lastCheckedAt:$now,nextDue:($now+86400),kometaEvidenceOk:true,reportCapabilities:["scheduled-job-review-v1"],producerEvidenceOk:{imagemaid:true,recyclarr:true}}' > "$KOMETA_WEEKLY_STATE"
+MEDIA_STACK_REPORT_STATE="$fixture/producer-handoff.json";NOTIFY_BIN="$fixture/watchdog-notify"
+jq -n --argjson now "$NOW" '{schema:1,lastCheckedAt:$now,nextDue:($now+86400),kometaEvidenceOk:true,reportCapabilities:["scheduled-job-review-v1"],producerEvidenceOk:{imagemaid:true,recyclarr:true}}' > "$MEDIA_STACK_REPORT_STATE"
 jq -n --argjson now "$NOW" '{version:2,jobs:{imagemaid:{weeklyReview:{profile:"imagemaid",lastScanAt:$now}}},observations:{"imagemaid:job-warnings":{active:true,severity:"WARNING",message:"review in weekly report",first:0,bad:2},"imagemaid:availability":{active:true,severity:"CRITICAL",message:"unhealthy",first:0,bad:2}},notification:{issues:{}}}' > "$STATE_WORK"
 : > "$fixture/watchdog-mails"
 notify_changes
 ! grep -q 'imagemaid:job-warnings' "$fixture/watchdog-mails";grep -q 'imagemaid:availability' "$fixture/watchdog-mails"
-jq '.producerEvidenceOk.imagemaid=false' "$KOMETA_WEEKLY_STATE" > "$TMP_DIR/new";mv "$TMP_DIR/new" "$KOMETA_WEEKLY_STATE"
+jq '.producerEvidenceOk.imagemaid=false' "$MEDIA_STACK_REPORT_STATE" > "$TMP_DIR/new";mv "$TMP_DIR/new" "$MEDIA_STACK_REPORT_STATE"
 notify_changes
 grep -q 'imagemaid:job-warnings' "$fixture/watchdog-mails"
 printf 'Per-producer weekly delegation retains health/restart alerts and falls back when that producer coverage fails\n'

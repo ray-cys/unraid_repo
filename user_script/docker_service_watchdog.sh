@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.20.1"
+readonly SCRIPT_VERSION="3.20.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -12,7 +12,7 @@ fi
 # WORKFLOW: Discover installed containers, apply their policy, combine Docker health with
 #   backend probes or scheduled-job evidence, and verify any permitted restart.
 # COORDINATION: Honours appdata backup and updater maintenance. DNS belongs to
-#   dns_redundancy_watchdog; content/job findings are shared with media_metadata_audit. Dynamic
+#   dns_redundancy_watchdog; content/job findings are shared with media_stack_report. Dynamic
 #   inventory retires removed applications. Arr update-readiness checks discover supported API
 #   contracts and report the selected capability to the update coordinator.
 # LIMITS: Content errors and unverified job outcomes are not availability restart reasons.
@@ -533,7 +533,7 @@ REQUIRE_VERIFIED_JOB_SUCCESS=true
 # evidence/deadline handoff is healthy. Availability/fatal/deadline alerts stay here.
 KOMETA_WEEKLY_REPORTING=true
 STACK_WEEKLY_REPORTING=true
-KOMETA_WEEKLY_STATE="/mnt/vault/cloud/logs/script/media_metadata_audit/weekly-report-state.json"
+MEDIA_STACK_REPORT_STATE="/mnt/vault/cloud/logs/script/media_stack_report/weekly-report-state.json"
 RECYCLARR_JOB_COMMAND="/cron.sh"
 RECYCLARR_JOB_POSITION=0
 # profile|container TCP port|readiness path|validation type|expected body
@@ -2945,9 +2945,9 @@ evaluate_shared_failure() {
 }
 
 kometa_weekly_delegate_ready() {
-    [[ "$KOMETA_WEEKLY_REPORTING" == true && -f "$KOMETA_WEEKLY_STATE" && ! -L "$KOMETA_WEEKLY_STATE" ]] || return 1
+    [[ "$KOMETA_WEEKLY_REPORTING" == true && -f "$MEDIA_STACK_REPORT_STATE" && ! -L "$MEDIA_STACK_REPORT_STATE" ]] || return 1
     jq -e --argjson now "$NOW" '.schema==1 and (.kometaEvidenceOk != false) and (.lastCheckedAt|type=="number") and (.nextDue|type=="number") and
-      .lastCheckedAt<=($now+300) and .lastCheckedAt>=($now-8*3600) and .nextDue>=($now-8*3600)' "$KOMETA_WEEKLY_STATE" >/dev/null 2>&1
+      .lastCheckedAt<=($now+300) and .lastCheckedAt>=($now-8*3600) and .nextDue>=($now-8*3600)' "$MEDIA_STACK_REPORT_STATE" >/dev/null 2>&1
 }
 
 # BEGIN WEEKLY JOB REVIEW REDUCER
@@ -3087,13 +3087,13 @@ JOB_REVIEW_PHP
 weekly_job_delegates() {
     local base='[]' extra='[]'
     kometa_weekly_delegate_ready && base='["kometa","lometa"]'
-    if [[ "$STACK_WEEKLY_REPORTING" == true && -f "$KOMETA_WEEKLY_STATE" && ! -L "$KOMETA_WEEKLY_STATE" ]] &&
-       jq -e --argjson now "$NOW" '.schema==1 and (.reportCapabilities|index("scheduled-job-review-v1")!=null) and (.producerEvidenceOk|type)=="object" and .lastCheckedAt<=$now+300 and .lastCheckedAt>=$now-8*3600 and .nextDue>=$now-8*3600' "$KOMETA_WEEKLY_STATE" >/dev/null 2>&1;then
+    if [[ "$STACK_WEEKLY_REPORTING" == true && -f "$MEDIA_STACK_REPORT_STATE" && ! -L "$MEDIA_STACK_REPORT_STATE" ]] &&
+       jq -e --argjson now "$NOW" '.schema==1 and (.reportCapabilities|index("scheduled-job-review-v1")!=null) and (.producerEvidenceOk|type)=="object" and .lastCheckedAt<=$now+300 and .lastCheckedAt>=$now-8*3600 and .nextDue>=$now-8*3600' "$MEDIA_STACK_REPORT_STATE" >/dev/null 2>&1;then
         extra=$(jq -c --slurpfile state "$STATE_WORK" --argjson now "$NOW" '[.producerEvidenceOk|to_entries[]|select(.value==true)|.key as $name|
           select(($state[0].jobs[$name].weeklyReview.profile|IN("recyclarr","imagemaid")) and ($state[0].jobs[$name].weeklyReviewError//0)==0 and
-                 $state[0].jobs[$name].weeklyReview.lastScanAt>=$now-3600 and ($state[0].inventory[$name].retiredAt//0)==0)|$name]' "$KOMETA_WEEKLY_STATE") || return 1
+                 $state[0].jobs[$name].weeklyReview.lastScanAt>=$now-3600 and ($state[0].inventory[$name].retiredAt//0)==0)|$name]' "$MEDIA_STACK_REPORT_STATE") || return 1
     fi
-    if [[ "$STACK_WEEKLY_REPORTING" == true && -f "$KOMETA_WEEKLY_STATE" && ! -L "$KOMETA_WEEKLY_STATE" ]] && jq -e --argjson now "$NOW" '.schema==1 and .metafusionEvidenceOk==true and .lastCheckedAt>=$now-8*3600 and .lastCheckedAt<=$now+300 and .nextDue>=$now-8*3600' "$KOMETA_WEEKLY_STATE" >/dev/null;then base=$(jq -c '.+["metafusion"]|unique' <<< "$base");fi
+    if [[ "$STACK_WEEKLY_REPORTING" == true && -f "$MEDIA_STACK_REPORT_STATE" && ! -L "$MEDIA_STACK_REPORT_STATE" ]] && jq -e --argjson now "$NOW" '.schema==1 and .metafusionEvidenceOk==true and .lastCheckedAt>=$now-8*3600 and .lastCheckedAt<=$now+300 and .nextDue>=$now-8*3600' "$MEDIA_STACK_REPORT_STATE" >/dev/null;then base=$(jq -c '.+["metafusion"]|unique' <<< "$base");fi
     jq -nc --argjson base "$base" --argjson extra "$extra" '$base+$extra|unique'
 }
 

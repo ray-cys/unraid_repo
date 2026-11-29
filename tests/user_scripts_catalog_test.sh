@@ -6,13 +6,13 @@ fixture=$(mktemp -d);trap '[[ -z "${runner:-}" ]] || kill "$runner" 2>/dev/null 
 source "$repo/tools/user_scripts_catalog.sh"
 export USER_SCRIPTS_REGISTRY_FILE="$fixture/registry.json" USER_SCRIPTS_REGISTRY_LOCK="$fixture/registry.lock" USER_SCRIPTS_RUNTIME_SCHEDULE="$fixture/runtime.json" USER_SCRIPTS_CUSTOM_CRON="$fixture/customSchedule.cron" USER_SCRIPTS_SCHEDULE_ROLLBACK="$fixture/previous.json" STATE_EXPORT_LOCK="$fixture/export.lock" USER_SCRIPTS_RUNNING_ROOT="$fixture/running"
 mkdir -p "$fixture/scripts/live" "$fixture/scripts/disabled" "$fixture/running"
-printf '#!/bin/bash\nOPS_SCRIPT_ID="media_metadata_audit"\n' >"$fixture/scripts/live/script"
+printf '#!/bin/bash\nOPS_SCRIPT_ID="media_stack_report"\n' >"$fixture/scripts/live/script"
 printf '#!/bin/bash\n' >"$fixture/scripts/disabled/script"
 printf '{"/boot/config/plugins/user.scripts/scripts/live/script":{"script":"/boot/config/plugins/user.scripts/scripts/live/script","frequency":"custom","custom":"55 3 * * MON","future":{"empty":{},"items":[]}},"/boot/config/plugins/user.scripts/scripts/disabled/script":{"frequency":"disabled"},"/boot/config/plugins/user.scripts/scripts/orphan/script":{"frequency":"custom","custom":"0 2 * * *"}}' >"$fixture/schedule.json"
 cp "$fixture/schedule.json" "$USER_SCRIPTS_RUNTIME_SCHEDULE"
 printf '# Generated cron schedule for user.scripts\n55 3 * * MON /usr/local/emhttp/plugins/user.scripts/startCustom.php /boot/config/plugins/user.scripts/scripts/live/script > /dev/null 2>&1\n0 2 * * * /usr/local/emhttp/plugins/user.scripts/startCustom.php /boot/config/plugins/user.scripts/scripts/orphan/script > /dev/null 2>&1\n\n' >"$USER_SCRIPTS_CUSTOM_CRON"
 usr_scripts_catalog "$fixture/schedule.json" "$fixture/scripts" >"$fixture/catalog"
-jq -e '.valid and .jobs["/boot/config/plugins/user.scripts/scripts/live/script"].role=="media_metadata_audit" and .jobs["/boot/config/plugins/user.scripts/scripts/live/script"].cron=="55 3 * * 1" and (.jobs["/boot/config/plugins/user.scripts/scripts/disabled/script"].enabled|not)' "$fixture/catalog" >/dev/null
+jq -e '.valid and .jobs["/boot/config/plugins/user.scripts/scripts/live/script"].role=="media_stack_report" and .jobs["/boot/config/plugins/user.scripts/scripts/live/script"].cron=="55 3 * * 1" and (.jobs["/boot/config/plugins/user.scripts/scripts/disabled/script"].enabled|not)' "$fixture/catalog" >/dev/null
 mountpoint(){ return 0; }
 usr_scripts_reconcile "$fixture/schedule.json" "$fixture/scripts" fixture 1000 >"$fixture/first"
 jq -e '.changed==false' "$fixture/first" >/dev/null

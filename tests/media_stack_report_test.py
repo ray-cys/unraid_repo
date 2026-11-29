@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 root=Path(__file__).resolve().parents[1]
-reporter=(root/'user_script/media_metadata_audit.sh').read_text().split("<<'PYWEEKLY'\n",1)[1].split('\nPYWEEKLY\n',1)[0]
+reporter=(root/'user_script/media_stack_report.sh').read_text().split("<<'PYWEEKLY'\n",1)[1].split('\nPYWEEKLY\n',1)[0]
 now=int(dt.datetime(2026,11,29,4,tzinfo=dt.timezone.utc).timestamp())
 def stamp(age=0): return dt.datetime.fromtimestamp(now-age,dt.timezone.utc).isoformat()
 def row(key,**changes):

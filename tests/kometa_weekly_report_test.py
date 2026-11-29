@@ -2,7 +2,7 @@
 import copy, datetime as dt, json, os, pathlib, subprocess, sys, tempfile, time
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 reader=(ROOT/'user_script/docker_service_watchdog.sh').read_text().split("program=\"$(cat <<'PY'\n",1)[1].split('\nPY\n',1)[0]
-reporter=(ROOT/'user_script/media_metadata_audit.sh').read_text().split("<<'PYWEEKLY'\n",1)[1].split('\nPYWEEKLY\n',1)[0]
+reporter=(ROOT/'user_script/media_stack_report.sh').read_text().split("<<'PYWEEKLY'\n",1)[1].split('\nPYWEEKLY\n',1)[0]
 os.environ['TZ']='UTC';time.tzset()
 def epoch(s):return int(dt.datetime.fromisoformat(s).replace(tzinfo=dt.timezone.utc).timestamp())
 now=epoch('2026-11-23T01:00:00')

@@ -18,7 +18,7 @@ monitoring with an attention finding. The backup's own failure notifications and
 independent liveness monitoring remain enabled. While blanket deferral applies,
 unrelated Docker problems are also not detected by this watchdog.
 
-`media_health_monitor` and `media_metadata_audit` consume the same runtime lease
+`media_health_monitor` and `media_stack_report` consume the same runtime lease
 and recovery grace. The health monitor exits before its normal Arr/SAB scan,
 read-only availability probes, issue processing, notification delivery and
 pipeline actions; its existing issues are retained. Metadata normal/weekly

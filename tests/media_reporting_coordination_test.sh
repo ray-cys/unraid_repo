@@ -27,27 +27,27 @@ printf 'Integrity notification releases export lease; real report records covera
 INTEGRITY
 bash <<'METADATA'
 set -euo pipefail
-source "$repo/user_script/media_metadata_audit.sh"
+source "$repo/user_script/media_stack_report.sh"
 STATE_EXPORT_LOCK="$fixture/metadata-export.lock";export STATE_EXPORT_LOCK
-exec {METADATA_EXPORT_FD}>"$STATE_EXPORT_LOCK";flock -s "$METADATA_EXPORT_FD"
-metadata_notify "$fixture/notify" -i warning -d 'Metadata fixture' -m 'Retained exact evidence'
-flock -s -n "$METADATA_EXPORT_FD"
+exec {STACK_REPORT_EXPORT_FD}>"$STATE_EXPORT_LOCK";flock -s "$STACK_REPORT_EXPORT_FD"
+stack_report_notify "$fixture/notify" -i warning -d 'Metadata fixture' -m 'Retained exact evidence'
+flock -s -n "$STACK_REPORT_EXPORT_FD"
 STATE_DIR="$fixture/metadata";STATUS_DIR="$fixture/status";mkdir "$STATE_DIR"
-METADATA_STATUS=DEFERRED;METADATA_SUMMARY='Scheduled application maintenance active; reporting deferred';METADATA_WEEKLY_STATUS=FAILED;METADATA_STARTED=100;METADATA_PHASE=weekly-report
-metadata_finish 0 >"$fixture/metadata-console"
-jq -e '.status=="DEFERRED" and .weeklyReportStatus=="FAILED" and (.summary|contains("reporting deferred"))' "$STATUS_DIR/media_metadata_audit.json" >/dev/null
+STACK_REPORT_STATUS=DEFERRED;STACK_REPORT_SUMMARY='Scheduled application maintenance active; reporting deferred';STACK_REPORT_WEEKLY_STATUS=FAILED;STACK_REPORT_STARTED=100;STACK_REPORT_PHASE=weekly-report
+stack_report_finish 0 >"$fixture/metadata-console"
+jq -e '.status=="DEFERRED" and .weeklyReportStatus=="FAILED" and (.summary|contains("reporting deferred"))' "$STATUS_DIR/media_stack_report.json" >/dev/null
 printf 'Metadata notification releases/reacquires export lease and deferred run preserves separate reporting failure\n'
 METADATA
 bash <<'MAINTENANCE'
 set -euo pipefail
-source "$repo/user_script/media_metadata_audit.sh"
+source "$repo/user_script/media_stack_report.sh"
 STATE_DIR="$fixture/maintenance-state";STATUS_DIR="$fixture/maintenance-status";mkdir "$STATE_DIR" "$STATUS_DIR"
 STATE_EXPORT_LOCK="$fixture/maintenance-export.lock";ARR_BACKUP_GATE="$fixture/appdata.lock"
 mountpoint(){ return 0; };docker(){ touch "$fixture/unexpected-docker";return 1; }
 exec {held}>"$ARR_BACKUP_GATE";flock -x "$held"
 (main --weekly-report) >"$fixture/maintenance-console"
 [[ ! -e "$fixture/unexpected-docker" ]]
-jq -e '.status=="DEFERRED" and .weeklyReportStatus=="DEFERRED"' "$STATUS_DIR/media_metadata_audit.json" >/dev/null
+jq -e '.status=="DEFERRED" and .weeklyReportStatus=="DEFERRED"' "$STATUS_DIR/media_stack_report.json" >/dev/null
 printf 'Planned appdata downtime defers metadata reporting before Docker access and creates no false report failure\n'
 MAINTENANCE
 bash <<'PARENT'

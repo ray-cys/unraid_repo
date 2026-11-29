@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.15.0"
+readonly SCRIPT_VERSION="1.15.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -402,13 +402,13 @@ audit_media_integrity_monitor() {
 }
 
 audit_media_coordination() {
-    local receipt="$STATUS_DIR/media_metadata_audit.json" epoch
-    if ! audit_script_active media_metadata_audit;then
-      ACTIONS+=("Optional metadata audit checks retired: script absent or disabled; prior receipts retained")
+    local receipt="$STATUS_DIR/media_stack_report.json" epoch
+    if ! audit_script_active media_stack_report;then
+      ACTIONS+=("Optional media stack report checks retired: script absent or disabled; prior receipts retained")
     elif jq -e '(.epoch|type)=="number"' "$receipt" >/dev/null 2>&1;then
-      epoch=$(jq -r .epoch "$receipt");check_age 'Media metadata audit invocation' "$epoch" "$((8*3600))" media_metadata_audit 1800
-      [[ $(jq -r '.weeklyReportStatus // "OK"' "$receipt") != FAILED ]] || finding 'Media metadata weekly reporting failed; exact pending report retained for retry'
-    else finding 'Media metadata audit: valid run receipt missing';fi
+      epoch=$(jq -r .epoch "$receipt");check_age 'Media stack report invocation' "$epoch" "$((8*3600))" media_stack_report 1800
+      [[ $(jq -r '.weeklyReportStatus // "OK"' "$receipt") != FAILED ]] || finding 'Media stack weekly reporting failed; exact pending report retained for retry'
+    else finding 'Media stack report: valid run receipt missing';fi
     receipt="$STATUS_DIR/media_integrity_audit.json"
     if audit_script_active media_integrity_audit && jq -e '(.stalledCompletedRuns // 0)>=3 and (.progress.capacity.attention // false)!=true' "$receipt" >/dev/null 2>&1;then finding 'Media integrity audit: three completed scans made no measurable coverage progress; review resource holds and scan budget';fi
 }

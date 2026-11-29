@@ -37,6 +37,14 @@ if policy_valid "$fixture/bad";then echo 'Overlapping windows accepted';exit 1;f
 jq -n '{"/boot/config/plugins/user.scripts/scripts/media_health_monitor/script":{frequency:"custom",custom:"*/5 * * * *"},"/boot/config/plugins/user.scripts/scripts/media_torrent_management/script":{frequency:"custom",custom:"0 */2 * * *"}}' >"$BACKUP_SCHEDULE_FILE"
 seed_updater
 calendar_eval guard "$(epoch '2026-11-26 13:15:00')" 1200 radarr docker "$empty" | jq -e .ready >/dev/null
+mkdir -p "$fixture/scripts/media_stack_report"
+printf '#!/bin/bash\nOPS_SCRIPT_ID="media_stack_report"\n' >"$fixture/scripts/media_stack_report/script"
+jq '.["/boot/config/plugins/user.scripts/scripts/media_stack_report/script"]={frequency:"custom",custom:"*/5 * * * *"}' "$BACKUP_SCHEDULE_FILE" >"$fixture/report-schedule";mv "$fixture/report-schedule" "$BACKUP_SCHEDULE_FILE"
+for app in kometa metafusion plex-media imagemaid;do
+    calendar_eval guard "$(epoch '2026-11-26 13:15:00')" 1200 "$app" docker "$empty" | jq -e .ready >/dev/null
+done
+calendar_eval guard "$(epoch '2026-11-26 13:15:00')" 1200 test.plg plugin "$empty" | jq -e .ready >/dev/null
+printf 'Read-only report schedules do not reserve application/plugin update windows\n'
 calendar_eval guard "$(epoch '2026-11-26 13:45:00')" 1200 radarr docker "$empty" | jq -e '.ready==false' >/dev/null
 calendar_eval guard "$(epoch '2026-11-26 13:45:00')" 1200 test.plg plugin "$empty" | jq -e '.ready==false' >/dev/null
 cp "$BACKUP_SCHEDULE_FILE" "$fixture/polling.before"

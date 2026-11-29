@@ -51,7 +51,7 @@
   "docker_service_watchdog": [
     "Monitor installed Docker availability, health and application readiness, with bounded recovery for eligible service failures.",
     "Discover installed containers, apply their policy, combine Docker health with backend probes or scheduled-job evidence, and verify any permitted restart.",
-    "Honours appdata backup and updater maintenance. DNS belongs to dns_redundancy_watchdog; content/job findings are shared with media_metadata_audit. Dynamic inventory retires removed applications. Arr update-readiness checks discover supported API contracts and report the selected capability to the update coordinator.",
+    "Honours appdata backup and updater maintenance. DNS belongs to dns_redundancy_watchdog; content/job findings are shared with media_stack_report. Dynamic inventory retires removed applications. Arr update-readiness checks discover supported API contracts and report the selected capability to the update coordinator.",
     "Content errors and unverified job outcomes are not availability restart reasons. Global appdata maintenance suppresses dependent probes and notifications until its recovery grace ends.",
     "Report actionable availability/job conditions, actions and recovery; avoid routine healthy emails and duplicate delegated content reports."
   ],
@@ -90,10 +90,10 @@
     "Automatic recovery is disabled by default. If enabled, exact Arr identities and repeated evidence gate replacement; the original stays in place and Arr owns import/recycling. A successful import alone does not prove integrity.",
     "Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and weekly unresolved findings while successful routine checks stay quiet."
   ],
-  "media_metadata_audit": [
+  "media_stack_report": [
     "Review MetaFusion metadata/artwork evidence and Kometa, Recyclarr and ImageMaid operational findings in one weekly report.",
-    "Read native findings, extraction coverage, durable Plex readback observations and watchdog catalogues; preserve exact output identities, observation/publication times, verified recoveries and native repair status. Track delivered events only when the report is accepted or a healthy due report completes silently.",
-    "MetaFusion owns metadata/artwork generation, maintenance and native repair. docker_service_watchdog supplies job evidence and independently handles Docker availability. Existing backup/update coordination defers collection during planned downtime.",
+    "Read native findings, extraction coverage, durable Plex readback observations and watchdog catalogues; preserve exact output identities, observation/publication times, verified recoveries and native repair status. Track delivered events only when the report is accepted or a healthy due report completes silently. Refresh the watchdog handoff every four hours, render with Kometa or the existing ImageMaid fallback, and send due grouped reports weekly.",
+    "MetaFusion owns metadata/artwork generation, maintenance and native repair. docker_service_watchdog supplies job evidence and independently handles Docker availability. Existing backup/update coordination defers collection during planned downtime. Updates coordinate only with the selected renderer lease; reporting is not a protected future producer schedule. Fallback rendering omits Kometa configuration attribution.",
     "This is a reporting-only script: no application capability requirement, configuration edits, generated-output changes, native repair invocation or container actions. Partial samples, previous verification and local file presence do not prove current Plex application.",
     "Group weekly actionable findings, native recovery evidence and coverage limits; retain two reports and bounded delivery identities. Healthy unchanged weeks and first-time confirmations stay quiet."
   ],

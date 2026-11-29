@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 root=Path(__file__).resolve().parents[1]
-p=root/'user_script/media_metadata_audit.sh'
+p=root/'user_script/media_stack_report.sh'
 s=p.read_text()
 for marker,module in [('METAFUSION READBACK REVIEW','metafusion_readback_review'),('METAFUSION EXTRACTION REVIEW','metafusion_extraction_review')]:
     block=f'# BEGIN {marker}\n'+(root/'tools'/f'{module}.py').read_text()+f'\n# END {marker}\n'

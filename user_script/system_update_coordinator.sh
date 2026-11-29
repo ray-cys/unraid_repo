@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.10.4"
+readonly SCRIPT_VERSION="1.10.5"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -414,6 +414,7 @@ BACKUP_FINISH_GRACE_SECONDS=43200
 BACKUP_REASON=''
 DOCKER_MAINTENANCE_DIR="${DOCKER_MAINTENANCE_DIR:-/run/docker-service-maintenance}"
 APP_UPDATE_REQUEST_DIR="${APP_UPDATE_REQUEST_DIR:-/run/docker-update-requests}"
+STACK_REPORT_RENDERER_LOCK_DIR="${STACK_REPORT_RENDERER_LOCK_DIR:-/run/media-stack-report-renderers}"
 COORDINATION_WAIT_SECONDS="${COORDINATION_WAIT_SECONDS:-90}"
 CURRENT_REQUEST='' REQUEST_KEEP=false GUARD_GLOBAL=false
 PRODUCER_FDS=()
@@ -534,10 +535,10 @@ calendar_eval() {
       }
       $events=$manifest["events"]??[];
       $related=["backup_cache_appdata","backup_boot_disk"];
-      if($kind==="plugin")$related=array_merge($related,["media_cleanup","media_torrent_management","media_plex_dbrepair","media_metadata_audit","media_integrity_audit"]);
+      if($kind==="plugin")$related=array_merge($related,["media_cleanup","media_torrent_management","media_plex_dbrepair","media_integrity_audit"]);
       if($kind==="docker"){
         if(preg_match("/sonarr|radarr|sabnzbd|qbittorrent/",$name))$related=array_merge($related,["media_cleanup","media_torrent_management"]);
-        if(preg_match("/plex|kometa|metafusion|imagemaid/",$name))$related=array_merge($related,["media_plex_dbrepair","media_metadata_audit"]);
+        if(preg_match("/plex|kometa|metafusion|imagemaid/",$name))$related=array_merge($related,["media_plex_dbrepair"]);
         if($name==="bazarr")$related[]="media_integrity_audit";
       }
       foreach($scripts as $s){if(!in_array($s["role"],$related,true)&&!in_array($s["name"],$related,true))continue;if(!$s["present"]||!$s["enabled"]||$s["event"])continue;if(!$s["cron"])throw new Exception("Native User Scripts timing unavailable");$events[]=["label"=>$s["name"],"cron"=>$s["cron"],"timezone"=>"Asia/Singapore","durationSeconds"=>60];}
@@ -924,7 +925,12 @@ target_coordination() {
     elif [[ "$family" == *qbittorrent* ]];then
       COORD_SCOPES='["torrent"]';COORD_LOCKS+=(/tmp/media_torrent_management.lock)
     elif [[ "$family" =~ plex|kometa|metafusion|imagemaid ]];then
-      COORD_SCOPES='["metadata"]';COORD_LOCKS+=("${METADATA_AUDIT_LOCK:-/mnt/vault/cloud/logs/script/media_metadata_audit/audit.lock}")
+      # Reporting is not a metadata writer or a protected future schedule.
+      # Coordinate only with the actual Python renderer during this update.
+      if [[ "$family" =~ kometa|imagemaid ]];then
+        COORD_SCOPES=$(jq -nc --arg scope "report-renderer:$2" '[$scope]') || return 1
+        COORD_LOCKS+=("$STACK_REPORT_RENDERER_LOCK_DIR/$2.lock")
+      fi
       [[ "$family" != *plex* ]] || COORD_LOCKS+=(/run/media_plex_dbrepair.lock)
     elif [[ "$family" == *bazarr* ]];then
       COORD_SCOPES='["integrity"]';COORD_LOCKS+=(/run/media_integrity_audit.lock)
@@ -947,14 +953,17 @@ maintenance_guard() {
     # Shared/exclusive application gates still protect actual data mutation.
     array_update_guard || return 1
     GUARD_GLOBAL=false
-    target_coordination "$kind" "$name" "$identity"
+    target_coordination "$kind" "$name" "$identity" || return 1
     exclusive=$COORD_EXCLUSIVE;scopes=$COORD_SCOPES
     local -a producer_locks=("${COORD_LOCKS[@]}")
     request_update_handoff "$name" "$scopes" || return 1
     # Wait only for existing consumers, never remove their lock. The expiring
     # request survives a busy attempt so the next scheduled run can resume.
     for lock in "${producer_locks[@]}";do
-      [[ -e "$lock" ]] || continue
+      if [[ "$lock" == "$STACK_REPORT_RENDERER_LOCK_DIR/"* ]];then
+        [[ ! -L "$STACK_REPORT_RENDERER_LOCK_DIR" && $(realpath -m "$STACK_REPORT_RENDERER_LOCK_DIR") == "$STACK_REPORT_RENDERER_LOCK_DIR" && ! -L "$lock" ]] || return 1
+        mkdir -p "$STACK_REPORT_RENDERER_LOCK_DIR" || return 1
+      else [[ -e "$lock" ]] || continue;fi
       exec {fd}>"$lock" || return 1
       if ! flock -s -w "$((deadline>$(date +%s) ? deadline-$(date +%s) : 0))" "$fd";then
         exec {fd}>&-;REQUEST_KEEP=true;SUMMARY="$name update waiting for ${lock##*/} to finish; bounded handoff remains queued; no app stopped";return 1

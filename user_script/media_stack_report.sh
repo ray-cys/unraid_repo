@@ -1,9 +1,9 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.7.0"
+readonly SCRIPT_VERSION="3.8.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
-    printf 'media_metadata_audit.sh %s\n' "$SCRIPT_VERSION"
+    printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
@@ -12,10 +12,14 @@ fi
 # WORKFLOW: Read native findings, extraction coverage, durable Plex readback observations and
 #   watchdog catalogues; preserve exact output identities, observation/publication times,
 #   verified recoveries and native repair status. Track delivered events only when the report is
-#   accepted or a healthy due report completes silently.
+#   accepted or a healthy due report completes silently. Refresh the watchdog handoff every four
+#   hours, render with Kometa or the existing ImageMaid fallback, and send due grouped reports
+#   weekly.
 # COORDINATION: MetaFusion owns metadata/artwork generation, maintenance and native repair.
 #   docker_service_watchdog supplies job evidence and independently handles Docker availability.
-#   Existing backup/update coordination defers collection during planned downtime.
+#   Existing backup/update coordination defers collection during planned downtime. Updates
+#   coordinate only with the selected renderer lease; reporting is not a protected future
+#   producer schedule. Fallback rendering omits Kometa configuration attribution.
 # LIMITS: This is a reporting-only script: no application capability requirement, configuration
 #   edits, generated-output changes, native repair invocation or container actions. Partial
 #   samples, previous verification and local file presence do not prove current Plex
@@ -32,7 +36,7 @@ arrayStarted=true
 # Existing User Scripts schedule is authoritative. Reads native findings and
 # watchdog catalogues; producer applications own metadata/artwork maintenance.
 # BEGIN EMBEDDED OPERATIONS CONTRACT
-OPS_SCRIPT_ID="media_metadata_audit"
+OPS_SCRIPT_ID="media_stack_report"
 # shellcheck shell=bash
 # Shared operational logs, notifications and execution receipts.
 usr_ops_log_line() {
@@ -141,7 +145,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$O
 fi
 # END SCHEDULED EXECUTION SUPERVISOR
 set -uo pipefail
-STATE_DIR="${STATE_DIR:-/mnt/vault/cloud/logs/script/media_metadata_audit}"
+STATE_DIR="${STATE_DIR:-/mnt/vault/cloud/logs/script/media_stack_report}"
 STATUS_DIR="${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}"
 NOTIFY_BIN="${NOTIFY_BIN:-/usr/local/emhttp/webGui/scripts/notify}"
 # Weekly reporting is read-only; native applications own metadata/artwork work.
@@ -149,6 +153,9 @@ NOTIFY_BIN="${NOTIFY_BIN:-/usr/local/emhttp/webGui/scripts/notify}"
 # Watchdog retains Kometa scope history and bounded 14-day scheduled-job reviews; native logs are not
 # copied/reparsed here. Never infer a fix from a skipped collection or one clean run.
 KOMETA_CONTAINER="${KOMETA_CONTAINER:-kometa}"
+REPORT_FALLBACK_CONTAINER="${REPORT_FALLBACK_CONTAINER:-imagemaid}"
+STACK_REPORT_RENDERER_LOCK_DIR="${STACK_REPORT_RENDERER_LOCK_DIR:-/run/media-stack-report-renderers}"
+STACK_REPORT_RENDERER='not_selected'
 WATCHDOG_STATE_FILE="${WATCHDOG_STATE_FILE:-/mnt/vault/cloud/logs/script/docker_service_watchdog/state.json}"
 WEEKLY_REPORT_TIMEZONE="${WEEKLY_REPORT_TIMEZONE:-Asia/Singapore}"
 WEEKLY_REPORT_WEEKDAY="${WEEKLY_REPORT_WEEKDAY:-7}" # Monday=1, Sunday=7.
@@ -160,35 +167,70 @@ METAFUSION_FINDINGS_MAX_BYTES=$((32*1024*1024))
 
 log() {
     local level="$1";shift;local line
-    line=$(usr_ops_log_line "$level" "${METADATA_PHASE:-MAIN}" "$*")
+    line=$(usr_ops_log_line "$level" "${STACK_REPORT_PHASE:-MAIN}" "$*")
     printf '%s\n' "$line"
-    [[ ! -d "$STATE_DIR" ]] || usr_ops_append_log "$STATE_DIR/media-metadata-audit.log" "$line"
+    [[ ! -d "$STATE_DIR" ]] || usr_ops_append_log "$STATE_DIR/media-stack-report.log" "$line"
 }
 
-metadata_notify() {
+stack_report_notify() {
     local released=false rc=0
-    if [[ -n "${METADATA_EXPORT_FD:-}" ]];then exec {METADATA_EXPORT_FD}>&-;released=true;fi
+    if [[ -n "${STACK_REPORT_EXPORT_FD:-}" ]];then exec {STACK_REPORT_EXPORT_FD}>&-;released=true;fi
     usr_ops_notify "$@" || rc=$?
     if [[ "$released" == true ]];then
-        exec {METADATA_EXPORT_FD}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || { METADATA_EXPORT_LOST=true;return 75; }
-        flock -s -w 20 "$METADATA_EXPORT_FD" || { exec {METADATA_EXPORT_FD}>&-;METADATA_EXPORT_LOST=true;return 75; }
+        exec {STACK_REPORT_EXPORT_FD}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || { STACK_REPORT_EXPORT_LOST=true;return 75; }
+        flock -s -w 20 "$STACK_REPORT_EXPORT_FD" || { exec {STACK_REPORT_EXPORT_FD}>&-;STACK_REPORT_EXPORT_LOST=true;return 75; }
     fi
     return "$rc"
 }
 
-metadata_finish() {
-    local rc="$1" temp outcome="${METADATA_STATUS:-FAILED}" summary="${METADATA_SUMMARY:-Audit did not complete}"
+stack_report_finish() {
+    local rc="$1" temp outcome="${STACK_REPORT_STATUS:-FAILED}" summary="${STACK_REPORT_SUMMARY:-Audit did not complete}"
     trap - EXIT
     [[ "$outcome" != RUNNING ]] || { outcome=FAILED;summary='Audit ended before recording its final outcome'; }
     ((rc==0)) || { [[ "$outcome" == DEFERRED ]] || outcome=FAILED; }
-    if [[ "${METADATA_WEEKLY_STATUS:-}" == FAILED && "$outcome" == OK ]];then outcome=WARNING;summary+='; weekly report delivery or evidence collection failed and remains pending';fi
+    if [[ "${STACK_REPORT_WEEKLY_STATUS:-}" == FAILED && "$outcome" == OK ]];then outcome=WARNING;summary+='; weekly report delivery or evidence collection failed and remains pending';fi
     log "$(case "$outcome" in FAILED) printf ERROR;;WARNING|ATTENTION) printf WARNING;;*) printf INFO;;esac)" "$outcome: $summary" || true
-    [[ "${METADATA_EXPORT_LOST:-false}" != true ]] || return 0
+    [[ "${STACK_REPORT_EXPORT_LOST:-false}" != true ]] || return 0
     temp=$(mktemp "$STATUS_DIR/.media-metadata-receipt.XXXXXX") || return 0
-    jq -n --arg status "$outcome" --arg summary "$summary" --arg weekly "${METADATA_WEEKLY_STATUS:-NOT_CHECKED}" \
-      --arg phase "${METADATA_PHASE:-startup}" --arg run "${METADATA_RUN_ID:-$$}" --arg version "$SCRIPT_VERSION" \
-      --argjson started "${METADATA_STARTED:-0}" --argjson epoch "$(date +%s)" \
-      '{schema:1,name:"media_metadata_audit",status:$status,summary:$summary,epoch:$epoch,startedAt:$started,runId:$run,phase:$phase,scriptVersion:$version,weeklyReportStatus:$weekly}' >"$temp" && mv "$temp" "$STATUS_DIR/media_metadata_audit.json" || rm -f "$temp"
+    jq -n --arg status "$outcome" --arg summary "$summary" --arg weekly "${STACK_REPORT_WEEKLY_STATUS:-NOT_CHECKED}" \
+      --arg renderer "$STACK_REPORT_RENDERER" --arg phase "${STACK_REPORT_PHASE:-startup}" --arg run "${STACK_REPORT_RUN_ID:-$$}" --arg version "$SCRIPT_VERSION" \
+      --argjson started "${STACK_REPORT_STARTED:-0}" --argjson epoch "$(date +%s)" \
+      '{schema:1,name:"media_stack_report",status:$status,summary:$summary,epoch:$epoch,startedAt:$started,runId:$run,phase:$phase,scriptVersion:$version,weeklyReportStatus:$weekly,renderer:$renderer}' >"$temp" && mv "$temp" "$STATUS_DIR/media_stack_report.json" || rm -f "$temp"
+}
+
+# Only the Python worker actually used by this report coordinates with updates.
+# Native JSON producers remain independent; no scheduled preflight relationship.
+stack_report_render() {
+    local program="$1" epoch="$2" input="$3" result="$4" preview="$5" renderer attribution fd attempt rc seen='|'
+    [[ ! -L "$STACK_REPORT_RENDERER_LOCK_DIR" && $(realpath -m "$STACK_REPORT_RENDERER_LOCK_DIR") == "$STACK_REPORT_RENDERER_LOCK_DIR" ]] || return 1
+    mkdir -p "$STACK_REPORT_RENDERER_LOCK_DIR" || return 1
+    for renderer in "$KOMETA_CONTAINER" "$REPORT_FALLBACK_CONTAINER";do
+        [[ "$renderer" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && "$seen" != *"|$renderer|"* ]] || continue
+        seen+="$renderer|"
+        if app_update_requested "report-renderer:$renderer";then
+            log INFO "Renderer $renderer has an active update handoff; trying the next configured worker"
+            continue
+        fi
+        [[ ! -L "$STACK_REPORT_RENDERER_LOCK_DIR/$renderer.lock" ]] || return 1
+        exec {fd}>"$STACK_REPORT_RENDERER_LOCK_DIR/$renderer.lock" || return 1
+        if ! flock -x -n "$fd";then exec {fd}>&-;continue;fi
+        attempt=$(mktemp "$STATE_DIR/.renderer-result.XXXXXX") || { exec {fd}>&-;return 1; }
+        attribution=false;[[ "$renderer" != "$KOMETA_CONTAINER" ]] || attribution=true
+        rc=0
+        timeout --kill-after=3 25 docker exec -i "$renderer" python3 -c "$program" "$epoch" \
+          "$WEEKLY_REPORT_TIMEZONE" "$WEEKLY_REPORT_WEEKDAY" "$WEEKLY_REPORT_HOUR" "$WEEKLY_REPORT_MINUTE" \
+          "$WEEKLY_REPORT_MAX_ITEMS" "$preview" "$attribution" "$renderer" <"$input" >"$attempt" 2>"$attempt.err" || rc=$?
+        if ((rc==0)) && jq -e '.state.schema==1 and (.body|type=="string")' "$attempt" >/dev/null 2>&1;then
+            mv "$attempt" "$result" || { rm -f "$attempt" "$attempt.err";exec {fd}>&-;return 1; }
+            rm -f "$attempt.err";exec {fd}>&-
+            STACK_REPORT_RENDERER="$renderer"
+            [[ "$renderer" == "$KOMETA_CONTAINER" ]] || log INFO "Weekly report rendered by $renderer; Kometa configuration attribution omitted"
+            return 0
+        fi
+        rm -f "$attempt" "$attempt.err";exec {fd}>&-
+        log WARNING "Renderer $renderer unavailable or returned invalid report evidence; trying the next configured worker"
+    done
+    return 1
 }
 
 weekly_media_report() {
@@ -242,6 +284,8 @@ def normal_path(value):
         value = value[2:]
     return value.removeprefix("/config/").removeprefix("config/")
 try:
+    if len(sys.argv)>8 and sys.argv[8]!="true":
+        raise ValueError("Kometa configuration attribution disabled for fallback renderer")
     import yaml
     config_path = Path("/config/config.yml")
     if config_path.is_file() and config_path.stat().st_size <= 4*1024*1024:
@@ -260,7 +304,7 @@ try:
                         file_libraries.setdefault(normal_path(path), set()).add(library)
 except Exception:
     library_files, file_libraries = {}, {}
-now, zone, weekday, hour, minute, maximum, preview = sys.argv[1:]
+now, zone, weekday, hour, minute, maximum, preview = sys.argv[1:8]
 now, weekday, hour, minute, maximum = map(int, (now, weekday, hour, minute, maximum))
 if not 1 <= weekday <= 7 or not 0 <= hour <= 23 or not 0 <= minute <= 59 or not 1 <= maximum <= 50:
     raise ValueError("Invalid weekly report schedule/size")
@@ -349,7 +393,7 @@ def iso_epoch(value, future=False):
 # BEGIN METAFUSION READBACK REVIEW
 """Read-only weekly adapter for optional schema-1 MetaFusion Plex observations.
 
-Embedded in media_metadata_audit's existing Python reporter. The enclosing
+Embedded in media_stack_report's existing Python reporter. The enclosing
 reporter supplies safe(), stamp(), iso_epoch(), now, cutoff and saved.
 """
 
@@ -838,6 +882,8 @@ lines += mf_summary + job_summary
 if kometa_problem:
     lines.append(kometa_problem)
 header = lines.copy()
+if len(sys.argv)>8 and sys.argv[8]!="true":
+    header.append("Renderer: "+safe(sys.argv[9] if len(sys.argv)>9 else "fallback",80)+"; Kometa configuration attribution omitted. Native source/library evidence is retained; missing attribution stays unknown.")
 blocks = []
 if maintenance_issues:
     history=["", "[Kometa] MAINTENANCE-BLOCKED | historical native failures",
@@ -904,7 +950,7 @@ schedule_key = f"{zone}/{weekday}/{hour}/{minute}"
 next_due = saved.get("nextDue", next_review()) if saved.get("scheduleKey")==schedule_key else next_review()
 due = now >= next_due
 new_state = {**saved, "schema":1, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
-             "lastEvidenceAt":scan, "kometaEvidenceOk":not bool(kometa_problem),
+             "renderer":(sys.argv[9] if len(sys.argv)>9 else "not supplied"), "lastEvidenceAt":scan, "kometaEvidenceOk":not bool(kometa_problem),
              "metafusionEvidenceOk":not mf_partial,"metafusionReadback":mf_readback_stats,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"reportCapabilities":["scheduled-job-review-v1","metafusion-readback-v2","metafusion-extraction-coverage-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
 if due:
     new_state["lastReportAt"] = now
@@ -921,7 +967,7 @@ print(json.dumps({"state":new_state,"due":due,"send":due and bool(all_blocks),"a
                   "coverageWarnings":int(bool(kometa_problem))+int(mf_partial)+job_partial,"partial":partial or mf_partial or bool(kometa_problem) or bool(job_partial),"body":body,"fullBody":full_body,"preview":preview=="true"}))
 PYWEEKLY
 )" || { rm -f "$input" "$result" "$saved"; return 1; }
-    timeout --kill-after=3 25 docker exec -i "$KOMETA_CONTAINER" python3 -c "$program" "$epoch" "$WEEKLY_REPORT_TIMEZONE" "$WEEKLY_REPORT_WEEKDAY" "$WEEKLY_REPORT_HOUR" "$WEEKLY_REPORT_MINUTE" "$WEEKLY_REPORT_MAX_ITEMS" "$preview" <"$input" >"$result" || rc=$?
+    stack_report_render "$program" "$epoch" "$input" "$result" "$preview" || rc=$?
     if ((rc!=0)) || ! jq -e '.state.schema==1 and (.body|type=="string")' "$result" >/dev/null 2>&1; then
         rm -f "$input" "$result" "$saved"; usr_ops_log_line ERROR reporting 'Weekly evidence collection failed; delivery deadline retained for retry; watchdog availability reporting remains active' >&2; return 1
     fi
@@ -950,7 +996,7 @@ PYWEEKLY
     if [[ $(jq -r .send "$result") == true ]]; then
         local importance=warning
         if jq -e '.actionable==0 and .coverageWarnings==0' "$result" >/dev/null; then importance=normal; fi
-        if [[ ! -x "$NOTIFY_BIN" ]] || ! metadata_notify timeout 30 "$NOTIFY_BIN" -i "$importance" -s 'Media Stack Weekly Review' -d "Weekly findings: $(jq -r .actionable "$result"); verified resolved: $(jq -r .resolved "$result"); coverage warnings: $(jq -r .coverageWarnings "$result")" -m "$(jq -r .body "$result")"; then
+        if [[ ! -x "$NOTIFY_BIN" ]] || ! stack_report_notify timeout 30 "$NOTIFY_BIN" -i "$importance" -s 'Media Stack Weekly Review' -d "Weekly findings: $(jq -r .actionable "$result"); verified resolved: $(jq -r .resolved "$result"); coverage warnings: $(jq -r .coverageWarnings "$result")" -m "$(jq -r .body "$result")"; then
             rm -f "$result" "$saved"; usr_ops_log_line ERROR notification 'Notification delivery failed; exact report retained for retry; delivery deadline unchanged' >&2; return 1
         fi
         usr_ops_log_line INFO notification 'Completed weekly notification delivery'
@@ -1010,7 +1056,7 @@ appdata_backup_deferred() {
 # END APPDATA BACKUP DEFERRAL
 
 main() {
-    if [[ ${1:-} == --version ]]; then printf 'media_metadata_audit.sh %s\n' "$SCRIPT_VERSION"; return; fi
+    if [[ ${1:-} == --version ]]; then printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"; return; fi
     if [[ ${1:-} == --help ]]; then
         printf 'Usage: bash script [--version|--weekly-report|--report-preview]\nNormal and --weekly-report runs check the weekly reporting deadline. MetaFusion owns metadata/artwork maintenance; this script reads operational evidence only. --weekly-report checks the weekly deadline only; no YAML edits. --report-preview prints the current review without email, state updates or YAML edits. Native MetaFusion findings and optional per-output Plex readback join watchdog Kometa, Recyclarr and ImageMaid catalogues; no second log scan. First-time readback confirmations are not counted as recoveries and do not generate all-clear mail. Only two weekly reports are retained. Healthy unchanged weeks are silent. Missing/stale exports are reported as unverified. Review defaults to Sunday 11:55 Asia/Singapore, first available invocation afterward.\n'; return
     fi
@@ -1018,25 +1064,25 @@ main() {
     umask 077
     mountpoint -q /mnt/vault || return 1
     mkdir -p "$STATE_DIR" "$STATUS_DIR" || return 1
-    exec 9>"$STATE_DIR/audit.lock"; flock -n 9 || return 0
-    exec {METADATA_EXPORT_FD}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}"; flock -s -n "$METADATA_EXPORT_FD" || return 0
+    exec 9>"$STATE_DIR/report.lock"; flock -n 9 || return 0
+    exec {STACK_REPORT_EXPORT_FD}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}"; flock -s -n "$STACK_REPORT_EXPORT_FD" || return 0
     if [[ ${1:-} == --report-preview ]]; then weekly_media_report true; return $?; fi
-    METADATA_STARTED=$(date +%s);METADATA_RUN_ID="${METADATA_STARTED}_$$";METADATA_STATUS=RUNNING;METADATA_PHASE=weekly-report;METADATA_SUMMARY='Audit started';METADATA_WEEKLY_STATUS=RUNNING
-    trap 'metadata_finish "$?"' EXIT
+    STACK_REPORT_STARTED=$(date +%s);STACK_REPORT_RUN_ID="${STACK_REPORT_STARTED}_$$";STACK_REPORT_STATUS=RUNNING;STACK_REPORT_PHASE=weekly-report;STACK_REPORT_SUMMARY='Audit started';STACK_REPORT_WEEKLY_STATUS=RUNNING
+    trap 'stack_report_finish "$?"' EXIT
     if appdata_backup_deferred;then
-        METADATA_STATUS=DEFERRED;METADATA_WEEKLY_STATUS=DEFERRED
-        METADATA_SUMMARY="$APPDATA_BACKUP_REASON; findings and weekly delivery deadline preserved"
+        STACK_REPORT_STATUS=DEFERRED;STACK_REPORT_WEEKLY_STATUS=DEFERRED
+        STACK_REPORT_SUMMARY="$APPDATA_BACKUP_REASON; findings and weekly delivery deadline preserved"
         return 0
     fi
     # Planned container downtime is a maintenance deferral, not failed reporting.
-    exec {gate}>"${ARR_BACKUP_GATE:-/run/arr-appdata-coordination.lock}";flock -s -n "$gate" && ! app_update_requested metadata || { METADATA_STATUS=DEFERRED;METADATA_WEEKLY_STATUS=DEFERRED;METADATA_SUMMARY='Scheduled application maintenance active; reporting deferred';return 0; }
+    exec {gate}>"${ARR_BACKUP_GATE:-/run/arr-appdata-coordination.lock}";flock -s -n "$gate" || { STACK_REPORT_STATUS=DEFERRED;STACK_REPORT_WEEKLY_STATUS=DEFERRED;STACK_REPORT_SUMMARY='Scheduled application maintenance active; reporting deferred';return 0; }
     local weekly_rc=0
     weekly_media_report false || weekly_rc=$?
-    METADATA_WEEKLY_STATUS=OK;((weekly_rc==0)) || METADATA_WEEKLY_STATUS=FAILED
-    [[ "${METADATA_EXPORT_LOST:-false}" != true ]] || return 75
-    METADATA_PHASE=weekly-report
-    METADATA_STATUS=OK
-    METADATA_SUMMARY='Weekly operational report checked; application changes remain owned by their producers'
+    STACK_REPORT_WEEKLY_STATUS=OK;((weekly_rc==0)) || STACK_REPORT_WEEKLY_STATUS=FAILED
+    [[ "${STACK_REPORT_EXPORT_LOST:-false}" != true ]] || return 75
+    STACK_REPORT_PHASE=weekly-report
+    STACK_REPORT_STATUS=OK
+    STACK_REPORT_SUMMARY='Weekly operational report checked; application changes remain owned by their producers'
     return "$weekly_rc"
 }
 

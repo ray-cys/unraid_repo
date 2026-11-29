@@ -1,6 +1,6 @@
 """Read-only weekly adapter for optional schema-1 MetaFusion Plex observations.
 
-Embedded in media_metadata_audit's existing Python reporter. The enclosing
+Embedded in media_stack_report's existing Python reporter. The enclosing
 reporter supplies safe(), stamp(), iso_epoch(), now, cutoff and saved.
 """
 

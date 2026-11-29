@@ -10,8 +10,8 @@
       "sha256": "160736c088c16f108879161d58d70d3c62caa14c9183779a73c32eeff3c4252c"
     },
     "backup_health_audit": {
-      "version": "1.15.0",
-      "sha256": "d56be32b0d41f34324209d9691dd006464caf30fd7a98dfeaf8408756644b3dd"
+      "version": "1.15.1",
+      "sha256": "6c119021e20823488102ec309241de6a643de9a0a43281b8856e219819c79454"
     },
     "backup_media_remote": {
       "version": "2.13.0",
@@ -22,16 +22,16 @@
       "sha256": "93659af4fc879444ba3ed64a9c6ebd4f8fdfb881d0a472cbced4a10f248f495e"
     },
     "backup_vault_remote": {
-      "version": "1.26.0",
-      "sha256": "c6823c5be1ff603488b56b16f860a0621f5b2f1f009d0cfa09be8a273ac5df44"
+      "version": "1.26.1",
+      "sha256": "0f0c1c41551eed9eec7e61765942ec864e7e27e90f9717dda0b0beaf4800eb34"
     },
     "dns_redundancy_watchdog": {
       "version": "1.4.2",
       "sha256": "1f508f5630c650e5f2cfe7f1d1c87b1770529945776302bc116bf4943b27f98b"
     },
     "docker_service_watchdog": {
-      "version": "3.20.1",
-      "sha256": "9d3e6b5e1fa350898b324eae9851233f5bf59fcab06cbdc38c6241b77f52728f"
+      "version": "3.20.2",
+      "sha256": "877118dcccaf52cdc1a7e55c26bd1b13e27de3c2edd7e973e655ec4e5b1c1c75"
     },
     "host_health_monitor": {
       "version": "3.5.5",
@@ -53,13 +53,13 @@
       "version": "2.9.0",
       "sha256": "c35323af218aa0951da710dc27e27e74b6ddb1bd23604106fb0ad387c320061e"
     },
-    "media_metadata_audit": {
-      "version": "3.7.0",
-      "sha256": "f3761c75060f40155d1a71a359e14df1d28e5af41789a0e2fd6cfae6777948e9"
-    },
     "media_plex_dbrepair": {
       "version": "3.6.4",
       "sha256": "333bf7371c8d96648edcf305db2f2c728f7fa27b7f21fe251c41d9d7abcdc961"
+    },
+    "media_stack_report": {
+      "version": "3.8.0",
+      "sha256": "c37bdf8e2ccdb0a87a11147199344c41e63893420c9ccddc1cb994dca51be858"
     },
     "media_torrent_management": {
       "version": "3.7.2",
@@ -70,8 +70,8 @@
       "sha256": "5069e118205b5cac1830a49858980de73699ede2c044b0829112aa9df7ecb74d"
     },
     "system_update_coordinator": {
-      "version": "1.10.4",
-      "sha256": "9874a85495f2cc39b4031b5c02ba07c4e23d6c9513c41af0bf682dd8e595c5d5"
+      "version": "1.10.5",
+      "sha256": "b6bb0cdbb6a64c5d35a18911606b550be497811291ddc4b15168c926898ee937"
     }
   }
 }

@@ -122,7 +122,7 @@ pre-upgrade state backup when retiring the three original files. To downgrade
 after retirement, use that state backup and the matching script version.
 The soak report counts runs from the installed version only.
 | `imagemaid_restore_archive` | Disabled with native clear-before-move | Optional archival alternative, retained in GitHub. Enable only when dated restore-image retention is wanted; do not combine it with native clear-before-move. |
-| `media_metadata_audit` | `55 3,7,11,15,19,23 * * *` | Combine native MetaFusion findings and Kometa catalogue into one Sunday 11:55 review; retain guarded template reconciliation before four-hour boundaries. Missing coverage is explicit; active/unsupported producers defer edits. |
+| `media_stack_report` | `55 3,7,11,15,19,23 * * *` | Refresh the reporting handoff every four hours and combine MetaFusion, Kometa, Recyclarr and ImageMaid evidence into one Sunday 11:55 review. Reporting-only, with Kometa/ImageMaid renderer fallback and explicit missing coverage. |
 
 Keep `backup_restore_drill` unscheduled in User Scripts: the successful ISS backup
 handoff invokes it on ISS when its seven-day interval is due. Its time follows
