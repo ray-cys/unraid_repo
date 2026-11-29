@@ -226,3 +226,29 @@ receipt. Policy/pack/recovery evidence records the API root used for new actions
 Native API references: [episode subresources and monitoring](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V5/Episodes/EpisodeController.cs),
 [series monitoring and removal](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V5/Series/SeriesController.cs),
 [history parameters](https://github.com/Sonarr/Sonarr/blob/develop/src/Sonarr.Api.V5/History/HistoryController.cs).
+
+## Host notification and cleanup handoff corrections (29 November 2026)
+
+`host_health_watchdog` treats only the exact FCP ignored warning about
+`/mnt/ramlogs` as expected when that path is positively verified as a dedicated
+`tmpfs` mount. Other ignored FCP messages are not broadly excluded; critical
+matches bypass the exception. Existing matching incident records retain their
+original evidence and receive an explicit expected-managed-mount classification.
+If the mount cannot be verified, the message remains eligible for notification.
+Host emails put actual bounded syslog evidence before incident-storage details.
+
+`media_cleanup` distinguishes a pre-dispatch retirement/write deferral from an
+HTTP or verification failure for both Arr applications. The configured ten-item
+retirement limit is unchanged. Completed removals are committed and the remaining
+candidates stay eligible for the next scheduled pass; no failure is fabricated
+for the first candidate beyond the budget. Native API failures still alert.
+
+Sonarr `/data/series` and Radarr `/data/movies` are included in the default
+completed-download import path maps. Cleanup still requires exact native retained
+file identity, a nonempty host file inside the configured library roots, complete
+queue/source accounting, stable source observations and Mover/recovery guards.
+Tulsa King's retained native file ID 23018 was present; its previous handoff was
+blocked because `/data/series` was missing from those mappings, not because the
+native policy rejection needed another import. Failed policy proofs now record
+the specific identity/control-tag/path stage in the durable cleanup receipt, so
+`media_health_monitor` can present that reason without inventing a new failure.

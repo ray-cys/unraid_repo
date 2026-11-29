@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.10.6"
+readonly SCRIPT_VERSION="1.10.7"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -729,7 +729,7 @@ syslog_record_incidents() {
     else cp "$target" "$merge" || return 1;fi
     temp=$(mktemp "$root/.incidents.XXXXXX") || return 1;now=$(date +%s)
     jq --slurpfile rows "$rows" --argjson now "$now" --argjson max "$INCIDENT_MAX_ENTRIES" '
-      reduce $rows[] as $r (.;.incidents[$r.id]=((.incidents[$r.id] // {firstSeen:$r.at,observations:0})+
+      reduce $rows[] as $r (.;del(.incidents[$r.id].disposition,.incidents[$r.id].status,.incidents[$r.id].reclassifiedAt,.incidents[$r.id].reason)|.incidents[$r.id]=((.incidents[$r.id] // {firstSeen:$r.at,observations:0})+
         {lastSeen:$r.at,severity:$r.severity,example:$r.example,source:"Unraid syslog",observations:((.incidents[$r.id].observations // 0)+1),requiresAttention:($r.severity=="CRITICAL")})) |
       .updatedAt=$now|.incidents|=with_entries(select(.value.lastSeen>=$now-90*86400)) |
       .incidents|=(to_entries|sort_by(.value.lastSeen)|reverse|.[:$max]|from_entries)' "$merge" >"$temp" && chmod 600 "$temp" && mv "$temp" "$target" || return 1
@@ -759,9 +759,39 @@ Repeated identical incidents retain the normal daily reminder limit; unread norm
 # ERROR FILTERING
 ###############################################################################
 
+syslog_expected_ramlogs_mount() {
+    [[ "$1" == *'Fix Common Problems: Error: Invalid folder ramlogs contained within /mnt ** Ignored' ]] || return 1
+    mountpoint -q /mnt/ramlogs && [[ $(findmnt -n -o FSTYPE --mountpoint /mnt/ramlogs 2>/dev/null) == tmpfs ]]
+}
+
+syslog_reconcile_expected_incidents() {
+    # Preserve the original observation; classify proven managed infrastructure,
+    # never infer recovery merely because new lines stopped appearing.
+    local root target rows="$STATE_DIR/expected-incident-ids.jsonl" id example next now
+    : >"$rows"
+    for root in "$STATE_DIR" "${SYSLOG_INCIDENT_ROOT:-/mnt/vault/cloud/logs/script/host_health_watchdog}";do
+        [[ -d "$root" && ! -L "$root" ]] || continue
+        target="$root/incidents.json";[[ -f "$target" && ! -L "$target" ]] || continue
+        jq -e '.schema==1 and (.incidents|type)=="object"' "$target" >/dev/null || return 1
+        : >"$rows"
+        while IFS=$'\t' read -r id example;do
+            if syslog_expected_ramlogs_mount "$example";then jq -nc --arg id "$id" '$id' >>"$rows";fi
+        done < <(jq -r '.incidents|to_entries[]|select(.value.severity!="CRITICAL" and .value.disposition!="expected-managed-mount")|[.key,.value.example]|@tsv' "$target")
+        [[ -s "$rows" ]] || continue
+        now=$(date +%s);next=$(mktemp "$root/.incidents-reclassified.XXXXXX") || return 1
+        jq --slurpfile ids "$rows" --argjson now "$now" '
+          reduce $ids[] as $id (.;.incidents[$id].disposition="expected-managed-mount"|
+            .incidents[$id].status="INFORMATIONAL"|.incidents[$id].requiresAttention=false|
+            .incidents[$id].reclassifiedAt=$now|
+            .incidents[$id].reason="Exact ignored FCP warning refers to the confirmed /mnt/ramlogs tmpfs mount; original observation retained")' "$target" >"$next" && chmod 600 "$next" && mv "$next" "$target" || return 1
+        log SYSLOG INFO 'Reclassified known ramlogs mount warning as expected infrastructure; original incident retained.'
+    done
+}
+
 is_ignored_line() {
     local line="$1"
     local regex=""
+    syslog_expected_ramlogs_mount "$line" && return 0
 
     for regex in "${IGNORE_REGEX[@]}"; do
         if printf '%s\n' "$line" |
@@ -888,7 +918,7 @@ filter_matching_errors() {
             2>/dev/null ||
             true
     )
-    syslog_record_incidents || return 1
+    syslog_record_incidents && syslog_reconcile_expected_incidents || return 1
 }
 
 
@@ -975,27 +1005,17 @@ check_syslog_errors() {
 
     critical=$(grep -Eic "${CRITICAL_REGEX}|${STORAGE_MATCH_REGEX}" "$match_file" || true)
     (( critical==0 )) || importance=alert
-    body+="Incident JSON: ${SYSLOG_INCIDENT_ROOT:-/mnt/vault/cloud/logs/script/host_health_watchdog}/incidents.json (new matches recorded automatically; critical incidents require review)"$'\n'
-    body+="Host events: ${match_count}; critical matches: ${critical}"$'\n'
-    body+="Action: new syslog events detected and grouped; no process, container or network settings were changed."$'\n'
-    body+="Repeated identical events are limited to one reminder per 24 hours. Absence of new log entries does not establish recovery."$'\n'
-    body+="Keywords: ${keyword_summary}"$'\n'
-    body+="New matches: ${match_count}"$'\n'
-    body+=$'\n'
-
-    body+="$(
-        head \
-            -n "$MAX_NOTIFY_LINES" \
-            "$match_file"
-    )"
-
-    if [ "$match_count" -gt "$MAX_NOTIFY_LINES" ]; then
-        omitted_count=$(( match_count - MAX_NOTIFY_LINES ))
-
-        body+=$'\n'
-        body+=$'\n'
-        body+="... ${omitted_count} additional matching line(s) omitted"
+    body+="Host events: ${match_count}; critical matches: ${critical}."$'\n'
+    body+="Observed syslog evidence:"$'\n'
+    body+="$(head -n "$MAX_NOTIFY_LINES" "$match_file")"
+    body+=$'\n\n'
+    if [ "$match_count" -gt "$MAX_NOTIFY_LINES" ];then
+        omitted_count=$((match_count-MAX_NOTIFY_LINES))
+        body+="Additional events retained in incident JSON: $omitted_count"$'\n'
     fi
+    body+="Action: events recorded and grouped; review the evidence above. No automatic repair was performed."$'\n'
+    body+="Identical events remind at most once per 24 hours; silence is not proof of recovery."$'\n'
+    body+="Incident JSON: ${SYSLOG_INCIDENT_ROOT:-/mnt/vault/cloud/logs/script/host_health_watchdog}/incidents.json"$'\n'
 
     if ! notify_unraid \
         "$importance" \

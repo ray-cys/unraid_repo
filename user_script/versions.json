@@ -38,12 +38,12 @@
       "sha256": "10afb8c0371d792892bcd664d249ae574ef9c2860e7dbeca55b2d1d39829c49e"
     },
     "host_health_watchdog": {
-      "version": "1.10.6",
-      "sha256": "104776389062ac7eb4d37e8fb50d6db0461e78c778c42ba99e744382edfb7964"
+      "version": "1.10.7",
+      "sha256": "fac8a01c21654bf4bcbc8948612f2ac946349d1bfa201c2a8ca9df02f1f58432"
     },
     "media_cleanup": {
-      "version": "1.13.0",
-      "sha256": "a6a6f6f29c50801f5818791f4b3ec1a7f6f213b23b64386fa1527c047b990561"
+      "version": "1.13.1",
+      "sha256": "1edb092d492e7b85486d663237d2ecb3ee5a1ab741b97ff4c4daa2ae83f2d298"
     },
     "media_health_monitor": {
       "version": "3.31.0",

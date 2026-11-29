@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.13.0"
+MC_VERSION="1.13.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -1113,6 +1113,15 @@ mc_work_allowed() {
         mc_defer_work "$scope" "Overall ${MC_MAX_RUNTIME_SECONDS}s budget reached; completed work retained; remaining candidates retry next scheduled run"
         return 1
     fi
+}
+
+mc_arr_deferred() {
+    local marker="${MC_TMP:-}/deferred-${APP_CONTEXT:-UNKNOWN}" reason
+    [[ "${MC_GUARDS_ACTIVE:-false}" == true && -f "$marker" ]] || return 1
+    reason=$(cat "$marker") || return 1
+    # Transport/authentication failures remain real failures even when they
+    # opened a circuit and prevented subsequent requests.
+    [[ "$reason" != 'Arr circuit breaker opened'* ]]
 }
 
 mc_arr_write_reserve() {
@@ -4991,6 +5000,9 @@ sonarr_process_full_retirement() {
             log INFO "Removed retired series $series_title from Sonarr and added an import-list exclusion."
             ((ARR_REMOVALS += 1))
             return 10
+        else
+            local mutation_rc=$?
+            if ((mutation_rc==75));then log INFO "Retirement deferred for $series_title; no DELETE was sent; completed work retained.";return 75;fi
         fi
         log ERROR "Could not remove retired series $series_title from Sonarr; it will be retried."
         queue_attention_notification ERROR Sonarr "$series_title retirement removal failed" \
@@ -5471,6 +5483,7 @@ while IFS= read -r SERIES_ID; do
                 EFFECTIVE="$ACTION_IDS"
                 ((EPISODE_ACTIONS += ACTION_ID_COUNT))
             else
+                if [[ "$?" == 75 ]];then log INFO "Arr update deferred before dispatch; remaining work retained.";break;fi
                 ((API_FAILURES += 1))
                 log ERROR "Episode update failed for $SERIES_TITLE; it will be retried next run."
                 queue_attention_notification ERROR Sonarr \
@@ -5543,9 +5556,11 @@ while IFS= read -r SERIES_ID; do
     sonarr_process_full_retirement "$SERIES_ID" "$SERIES_TITLE" \
         "$SERIES_ITEM" "$CURRENT_SNAPSHOT_FILE" || RETIREMENT_RC=$?
     if [[ "$RETIREMENT_RC" == 0 || "$RETIREMENT_RC" == 10 ]];then
-        sonarr_reconcile_lifecycle_tags "$SERIES_ID" "$CURRENT_SNAPSHOT_FILE" || RETIREMENT_RC=1
+        sonarr_reconcile_lifecycle_tags "$SERIES_ID" "$CURRENT_SNAPSHOT_FILE" || RETIREMENT_RC=$?
     fi
+    if ((RETIREMENT_RC!=0 && RETIREMENT_RC!=10)) && mc_arr_deferred;then RETIREMENT_RC=75;fi
     case "$RETIREMENT_RC" in
+        75) log INFO "Sonarr workflow deferred before dispatch; no API failure counted; remaining candidates retained.";break;;
         0) ;;
         10) continue ;;
         *)
@@ -5709,6 +5724,7 @@ while IFS= read -r SERIES_ID; do
         queue_action_notification Sonarr "$SERIES_TITLE monitoring and tags" \
             "Seasons unmonitored: $(jq -r 'if length == 0 then "none" else join(", ") end' <<< "$ACTIVE"); series unmonitored: $SERIES_ACTION; tags: $ACTION_TAG_LABEL_TEXT"
     else
+        if [[ "$?" == 75 ]];then log INFO "Arr update deferred before dispatch; remaining work retained.";break;fi
         ((API_FAILURES += 1))
         log ERROR "Season/series update failed for $SERIES_TITLE; it will be retried next run."
         queue_attention_notification ERROR Sonarr \
@@ -6562,6 +6578,8 @@ radarr_process_retirements() {
                 log INFO "Removed retired movie $title from Radarr and added an import exclusion."
                 ((ARR_REMOVALS += 1))
             else
+                local mutation_rc=$?
+                if ((mutation_rc==75));then log INFO "Retirement deferred for $title; no DELETE was sent; completed work retained.";return 75;fi
                 log ERROR "Could not remove retired movie $title from Radarr; it will be retried."
                 queue_attention_notification ERROR Radarr "$title retirement removal failed" \
                     "The movie remains in Radarr and will be retried next run."
@@ -7028,11 +7046,15 @@ if (( MOVIES_CONFIRMED > 0 )); then
                             )
                             TAG_ACTIONS="$ELIGIBLE_COUNT"
                         else
-                            ((API_FAILURES += 1))
-                            log ERROR "Bulk tag update failed; confirmed movies will be retried next run."
-                            queue_attention_notification ERROR Radarr \
-                                "Confirmed movie tag update failed" \
-                                "$ELIGIBLE_COUNT confirmed movie(s) could not be tagged and will be retried."
+                            if [[ "$?" == 75 ]];then
+                                log INFO 'Bulk tag update deferred before dispatch; current tags and candidates retained.'
+                            else
+                                ((API_FAILURES += 1))
+                                log ERROR "Bulk tag update failed; confirmed movies will be retried next run."
+                                queue_attention_notification ERROR Radarr \
+                                    "Confirmed movie tag update failed" \
+                                    "$ELIGIBLE_COUNT confirmed movie(s) could not be tagged and will be retried."
+                            fi
                         fi
                     fi
                 fi
@@ -7104,12 +7126,18 @@ if [[ "$QUARANTINE_KODI_SIDECARS" == true ]] && (( MOVIES_CONFIRMED > 0 )); then
     done < <(jq -c '.[]' <<< "$CONFIRMED")
 fi
 
-radarr_process_retirements "$RADARR_ACTION_SNAPSHOT_FILE" || {
-    ((API_FAILURES += 1))
-    log ERROR "Radarr retirement processing failed; unfinished work will be retried."
-    queue_attention_notification ERROR Radarr "Radarr retirement processing failed" \
-        "No unsafe removal was attempted; unfinished retirement work will be retried next run."
-}
+RETIREMENT_RC=0
+radarr_process_retirements "$RADARR_ACTION_SNAPSHOT_FILE" || RETIREMENT_RC=$?
+if ((RETIREMENT_RC!=0));then
+    if ((RETIREMENT_RC==75)) || mc_arr_deferred;then
+        log INFO 'Radarr retirement deferred before dispatch; no API failure counted; remaining candidates retained.'
+    else
+        ((API_FAILURES += 1))
+        log ERROR "Radarr retirement processing failed; unfinished work will be retried."
+        queue_attention_notification ERROR Radarr "Radarr retirement processing failed" \
+            "No unsafe removal was attempted; unfinished retirement work will be retried next run."
+    fi
+fi
 mc_performance_finish || die 'Cannot retain pending-work/discovery index.'
 printf 'reconciliation %s\n' "$(( ($(usr_ops_now_ms)-MC_RADARR_RECON_STARTED) ))" >>"$MC_TMP/arr-$APP_CONTEXT.timings"
 radarr_prune_state "$CURRENT_SNAPSHOT_FILE" || die "Could not prune stale Radarr state safely."
@@ -7245,7 +7273,7 @@ SONARR_API_KEY="$MC_SONARR_API_KEY"
 
 # Semicolon-separated container-prefix|host-prefix mappings. The script first
 # tries importedPath exactly as Arr reports it, then tries each mapping.
-SONARR_IMPORT_PATH_MAPS="${SONARR_IMPORT_PATH_MAPS:-/media/series|/mnt/user/media/series;/data/media/series|/mnt/user/media/series;/tv|/mnt/user/media/series}"
+SONARR_IMPORT_PATH_MAPS="${SONARR_IMPORT_PATH_MAPS:-/data/series|/mnt/user/media/series;/media/series|/mnt/user/media/series;/data/media/series|/mnt/user/media/series;/tv|/mnt/user/media/series}"
 
 # Semicolon-separated host roots. Every verified Sonarr importedPath must
 # resolve below one of these roots.
@@ -7259,7 +7287,7 @@ RADARR_ENABLED="${RADARR_ENABLED:-true}"
 RADARR_URL="$MC_RADARR_URL"
 RADARR_API_KEY="$MC_RADARR_API_KEY"
 
-RADARR_IMPORT_PATH_MAPS="${RADARR_IMPORT_PATH_MAPS:-/media/movies|/mnt/user/media/movies;/data/media/movies|/mnt/user/media/movies;/movies|/mnt/user/media/movies}"
+RADARR_IMPORT_PATH_MAPS="${RADARR_IMPORT_PATH_MAPS:-/data/movies|/mnt/user/media/movies;/media/movies|/mnt/user/media/movies;/data/media/movies|/mnt/user/media/movies;/movies|/mnt/user/media/movies}"
 RADARR_LIBRARY_ROOTS="${RADARR_LIBRARY_ROOTS:-/mnt/user/media/movies}"
 
 # ---------------------------------------------------------------------------
@@ -8931,6 +8959,7 @@ verify_policy_disposition() {
   local owner="$1" download_id="${2,,}" source_path="$3" proof_file="$4" item="$5"
   local receipt="$TMP_DIR/policy-receipt.json" target="$TMP_DIR/policy-current-target.json" parent="$TMP_DIR/policy-current-parent.json"
   local root key kind target_id parent_id mode file_id file endpoint resolved source_count
+  POLICY_PROOF_REASON='Policy receipt or exact download identity is unavailable'
   [[ -r "$POLICY_DISPOSITION_FILE" ]] || return 11
   arr_policy_receipt_document_valid "$POLICY_DISPOSITION_FILE" || { log ERROR 'Policy receipt schema invalid; payload preserved';return 11; }
   local item_file="$TMP_DIR/policy-sab-item.json"
@@ -8949,19 +8978,23 @@ verify_policy_disposition() {
   source_count=$(source_media_count "$source_path") || return 13
   # A second video could be a partial pack/extra required episode: preserve.
   [[ "$source_count" =~ ^[01]$ ]] || return 13
+  POLICY_PROOF_REASON="Exact native target $target_id / parent $parent_id or monitoring identity did not match the verified policy receipt"
   arr_get "$root/$kind/$target_id" "$key" "$target" && arr_get "$root/$endpoint/$parent_id" "$key" "$parent" || return 10
   jq -e --argjson id "$target_id" --argjson parent "$parent_id" --arg kind "$kind" --slurpfile receipt "$receipt" '.id==$id and .monitored==true and
     (if $kind=="episode" then .seriesId==$parent and .seasonNumber==$receipt[0].target.seasonNumber and .episodeNumber==$receipt[0].target.episodeNumber else true end)' "$target" >/dev/null || return 12
   jq -e --argjson id "$parent_id" '.id==$id and .monitored==true' "$parent" >/dev/null || return 12
+  POLICY_PROOF_REASON='Current control tags or native tag catalogue prevent automatic disposal'
   mc_cleanup_tags_allow "$owner" "$parent" || return 12
   local imported='[]'
   if [[ "$mode" == redundant ]]; then
+    POLICY_PROOF_REASON='Retained native episode/movie file ID or path changed; original receipt cannot authorize disposal'
     file_id=$(jq -r '.fileId' "$receipt"); [[ "$file_id" =~ ^[1-9][0-9]*$ ]] || return 12
     jq -e --argjson file "$file_id" '(.episodeFileId // .movieFileId)==$file and .hasFile==true' "$target" >/dev/null || return 12
     file="$TMP_DIR/policy-existing-file.json"
     arr_get "$root/${kind}file/$file_id" "$key" "$file" || return 10
     jq -e --argjson id "$file_id" --argjson parent "$parent_id" --arg kind "$kind" --slurpfile receipt "$receipt" '.id==$id and .path==$receipt[0].filePath and
       (if $kind=="episode" then .seriesId==$parent else .movieId==$parent end)' "$file" >/dev/null || return 12
+    POLICY_PROOF_REASON="No nonempty allowed host library file resolved for $(jq -r '.path' "$file"); check $owner import path mappings and destination availability"
     resolved=$(resolve_imported_path "$owner" "$(jq -r '.path' "$file")") || return 12
     imported=$(jq -nc --arg path "$resolved" '[$path]') || return 12
   else
@@ -8977,10 +9010,12 @@ verify_policy_disposition() {
       arr_get "$root/${kind}file/$file_id" "$key" "$file" || return 10
       jq -e --argjson id "$file_id" --argjson parent "$parent_id" --arg kind "$kind" '.id==$id and .size>0 and
         (.path|type)=="string" and (if $kind=="episode" then .seriesId==$parent else .movieId==$parent end)' "$file" >/dev/null || return 12
-      resolved=$(resolve_imported_path "$owner" "$(jq -r '.path' "$file")") || return 12
+      POLICY_PROOF_REASON="No nonempty allowed host library file resolved for $(jq -r '.path' "$file"); check $owner import path mappings and destination availability"
+    resolved=$(resolve_imported_path "$owner" "$(jq -r '.path' "$file")") || return 12
       imported=$(jq -nc --arg path "$resolved" '[$path]') || return 12
     fi
   fi
+  POLICY_PROOF_REASON='Exact policy, source, native retained-file identity and nonempty host destination verified'
   jq -n --arg owner "$owner" --arg id "$download_id" --argjson paths "$imported" --argjson count "$source_count" --slurpfile receipt "$receipt" \
     '{proofKind:"policy-disposition",owner:$owner,downloadId:$id,policyReceipt:$receipt[0],importEvents:0,
       latestGrabEpoch:0,verifiedImportedPaths:($paths|length),remainingSourceMediaFiles:$count,importedPaths:$paths}' >"$proof_file"
@@ -9978,6 +10013,7 @@ process_completed_jobs() {
     fi
 
     proof_file="$TMP_DIR/proof_${SCANNED}.json"
+    POLICY_PROOF_REASON=''
     verify_download_cleanup_proof "$owner" "$download_id" "$source_path" "$proof_file" "$item"
     proof_status=$?
 
@@ -9991,8 +10027,9 @@ process_completed_jobs() {
         ;;
       12)
         ((DESTINATION_UNVERIFIED++)) || true
-        log "WARNING" "Imported library destination not verified; preserving: $job_name [$download_id]"
-        policy_cleanup_record blocked 'Current target/library destination not verified' "$source_path" || return 1
+        local destination_reason="${POLICY_PROOF_REASON:-Current target/library destination not verified}"
+        log "WARNING" "Imported library destination not verified; preserving: $job_name [$download_id]; $destination_reason"
+        policy_cleanup_record blocked "$destination_reason" "$source_path" || return 1
         continue
         ;;
       13)
