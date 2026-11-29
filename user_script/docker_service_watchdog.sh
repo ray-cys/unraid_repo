@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.20.0"
+readonly SCRIPT_VERSION="3.20.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -851,6 +851,21 @@ watchdog_capture_backup_plex_windows() {
     done
 }
 
+watchdog_update_snapshot() {
+    local journal="$1" attempt
+    UPDATE_JOURNAL_SNAPSHOT="$TMP_DIR/update-journal.snapshot.json"
+    [[ "${UPDATE_JOURNAL_READ_FAILED:-false}" != true ]] || return 1
+    for attempt in 1 2 3;do
+        if [[ ! -L "$journal" ]] && timeout --kill-after=2 5 cat -- "$journal" >"$UPDATE_JOURNAL_SNAPSHOT" 2>/dev/null &&
+           [[ ! -L "$journal" ]] && jq -se 'length==1 and (.[0]|.schema==1 and (.jobs|type)=="object")' "$UPDATE_JOURNAL_SNAPSHOT" >/dev/null 2>&1;then
+            return 0
+        fi
+        ((attempt==3)) || sleep 0.1
+    done
+    UPDATE_JOURNAL_READ_FAILED=true
+    return 1
+}
+
 maintenance_active() {
     ACTIVE_MAINTENANCE_LEASE=""
     local plex_journal="${PLEX_OPERATION_JOURNAL:-/mnt/vault/cloud/logs/script/media_plex_dbrepair/active-operation.json}"
@@ -860,10 +875,12 @@ maintenance_active() {
     local name="$1" lease expires pid boot active=1 wall_now process_start actual_start owner_alive=false
     local update_journal="${UPDATE_COORDINATOR_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state.json}"
     if [[ -e "$update_journal" ]];then
-      if [[ -L "$update_journal" ]] || ! jq -e '.schema==1 and (.jobs|type)=="object"' "$update_journal" >/dev/null 2>&1;then
+      if ! watchdog_update_snapshot "$update_journal";then
         RECOVERY_BLOCKED["$name"]=1
-        observe monitor:update-journal WARNING 'Update coordinator journal invalid; automatic restart prohibited until its state is verified' 1 || return 2
-      elif jq -e --arg name "$name" 'any(.jobs[];(.kind=="docker" and .name==$name and (.status|IN("INTENT","VERIFYING","ATTENTION"))) or (.kind=="plugin" and (.status|IN("INTENT","ATTENTION"))))' "$update_journal" >/dev/null;then
+        if [[ -z "${SEEN[monitor:update-journal]+yes}" ]];then
+            observe monitor:update-journal WARNING 'Update coordinator journal could not be read as one valid document after three bounded checks; automatic restarts held for this run; journal preserved' 1 || return 2
+        fi
+      elif jq -e --arg name "$name" 'any(.jobs[];(.kind=="docker" and .name==$name and (.status|IN("INTENT","VERIFYING","ATTENTION"))) or (.kind=="plugin" and (.status|IN("INTENT","ATTENTION"))))' "$UPDATE_JOURNAL_SNAPSHOT" >/dev/null;then
         return 0
       fi
     fi

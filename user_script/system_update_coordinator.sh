@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.10.3"
+readonly SCRIPT_VERSION="1.10.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -432,7 +432,22 @@ docker_cmd(){ bounded 30 docker "$@"; }
 adapter(){ bounded 100 php "$TMP_DIR/native.php" "$@"; }
 export_lock(){ exec {EXPORT_FD}>"$STATE_EXPORT_LOCK" && flock -s -w 20 "$EXPORT_FD"; }
 export_unlock(){ [[ -z "${EXPORT_FD:-}" ]] || exec {EXPORT_FD}>&-; }
-publish(){ local from="$1" to="$2" rc=0;export_lock || return 1;sync -f "$from" && mv "$from" "$to" && sync -f "${to%/*}" || rc=$?;export_unlock;return "$rc"; }
+publish() {
+    local from="$1" to="$2" staged='' rc=0
+    [[ "$from" != "$to" && -f "$from" && ! -L "$to" && -d "${to%/*}" ]] || return 1
+    export_lock || { export_unlock;return 1; }
+    # /tmp is RAM; the destination is normally the vault. Cross-filesystem mv
+    # copies over the live file and can expose partial JSON to other scripts.
+    # Complete and sync a sibling first, then rename on the same filesystem.
+    staged=$(mktemp "${to%/*}/.update-publish.XXXXXX") || rc=1
+    if ((rc==0));then
+        cat -- "$from" >"$staged" && chmod 600 "$staged" && sync -f "$staged" &&
+          mv -f -- "$staged" "$to" && sync -f "${to%/*}" && rm -f -- "$from" || rc=$?
+    fi
+    [[ -z "$staged" || ! -e "$staged" ]] || rm -f -- "$staged"
+    export_unlock
+    return "$rc"
+}
 state_valid(){ jq -e '.schema==1 and (.items|type)=="object" and (.jobs|type)=="object" and (.outbox|type)=="array" and (.normalDeliveryIds==null or ((.normalDeliveryIds|type)=="array" and all(.normalDeliveryIds[];type=="string")))' "$1" >/dev/null 2>&1; }
 mutate(){ jq "$@" "$STATE_FILE" >"$TMP_DIR/state.next" && state_valid "$TMP_DIR/state.next" && publish "$TMP_DIR/state.next" "$STATE_FILE"; }
 policy_valid(){ jq -e '

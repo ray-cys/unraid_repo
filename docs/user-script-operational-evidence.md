@@ -1,5 +1,14 @@
 # Operational evidence and performance
 
+The update coordinator publishes journal/policy/status documents through a fully
+written, synced temporary sibling on the destination filesystem, then renames it
+into place. Moving directly from RAM to the vault is not atomic. The Docker
+watchdog reads one validated journal snapshot per maintenance decision, with three
+bounded attempts for transient reads. An unreadable/invalid document blocks
+automatic restart for that run and records one monitor finding, while retaining
+the updater's original journal. Valid pending jobs still protect their target
+applications; the normal two healthy scans resolve a transient monitor finding.
+
 `media_cleanup --status` separates the latest invocation from the full scheduled
 run and the latest terminal execute result per module. Preview results cannot
 certify a repair. The receipt set is fixed in size; it does not create a report

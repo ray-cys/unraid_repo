@@ -30,8 +30,8 @@
       "sha256": "1f508f5630c650e5f2cfe7f1d1c87b1770529945776302bc116bf4943b27f98b"
     },
     "docker_service_watchdog": {
-      "version": "3.20.0",
-      "sha256": "bd2fc728daab052c023771698bbd69e28fea7459221b4a9572e0d6ba117c1acf"
+      "version": "3.20.1",
+      "sha256": "9d3e6b5e1fa350898b324eae9851233f5bf59fcab06cbdc38c6241b77f52728f"
     },
     "host_health_monitor": {
       "version": "3.5.5",
@@ -70,8 +70,8 @@
       "sha256": "5069e118205b5cac1830a49858980de73699ede2c044b0829112aa9df7ecb74d"
     },
     "system_update_coordinator": {
-      "version": "1.10.3",
-      "sha256": "9d04c51904a6c33747f8781fc1d81eb1d289740562425a4b9421686fa2e11fdd"
+      "version": "1.10.4",
+      "sha256": "9874a85495f2cc39b4031b5c02ba07c4e23d6c9513c41af0bf682dd8e595c5d5"
     }
   }
 }
