@@ -91,6 +91,36 @@ Only producer-verified recoveries since the previous report/week are included.
 Run action and cleanup counts are explicitly producer summaries, not unique-item
 counts or actions performed by this audit.
 
+### Per-output Plex readback
+
+The optional schema-1 `run.plex_readback` field and its retained run-history
+entries are supported. Older exports without this field remain readable and are
+labelled as lacking readback evidence; neither a missing field nor an empty list
+establishes that all outputs reached Plex. Outputs awaiting their first check
+remain the responsibility of MetaFusion's item explanation and native scheduler.
+
+The weekly summary counts exact observations as `confirmed`, `different`,
+`unverifiable` or unknown. Duplicate observations from the latest run and history
+are counted once; different server/library/item/output-root/field identities stay
+separate. `confirmed` means the producer observed the expected value/artwork in
+Plex. It can be a first-time success and is not counted as a recovered incident.
+Only `recently_resolved` supplies incident recovery counts. `different` means the
+Plex value/selection differed; `unverifiable` does not establish a mismatch.
+
+Exact output, identity, write/check times, outcome and next eligible native retry
+appear in the full weekly report. Open application/readback findings show their
+specific output and retry deadline in the grouped email; individual fields and
+artwork resolve independently. A confirmed summary cannot resolve a pending
+season poster. Future retry deadlines are valid and do not make an export stale.
+Malformed or unknown readback data produces a coverage warning while preserving
+other valid findings. No observation causes this script to force a Kometa run,
+edit YAML, reapply artwork or restart an application.
+
+First-time confirmations alone do not generate an all-clear email. Existing
+weekly timing, combined email limits, failed-delivery retry and two-report
+retention are unchanged. Docker watchdog reads `/tmp/metafusion-status.json`,
+not this findings file, so it requires no change for this additive contract.
+
 Native findings with the same library/operation/reason/lifecycle are grouped for email, with an exact example, total count and the complete per-identity detail in the full report. Episode/season indices are generalized for presentation only. Provider-missing fields are not called runtime errors or a direct Plex-field audit.
 
 One combined weekly notification interleaves MetaFusion and Kometa entries so one

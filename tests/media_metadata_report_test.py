@@ -56,3 +56,66 @@ grouped=copy.deepcopy(native);grouped['open']=[dict(base_row,finding_id=str(i),t
 r=report(grouped)
 assert 'Related native findings: 100' in r['body'] and 'Example 99' in r['fullBody']
 print('Repeated native observations grouped for email without losing individual full-report records')
+
+# Schema 1 adds per-output Plex observations without requiring a version bump.
+def observation(output='metadata:item/summary',outcome='confirmed',**changes):
+    return dict(server_id='server-1',library_uuid='lib-1',library='Movies',plex_rating_key='123',
+                title='Example',output_root='/kometa/.metafusion',output=output,observed=outcome,
+                written_at=stamp(7200),checked_at=stamp(100),
+                next_eligible_at=None if outcome=='confirmed' else stamp(-7200),**changes)
+
+readback=copy.deepcopy(native)
+readback['run']['plex_readback']=[observation(),observation('/kometa/assets/Example/poster.jpg','different'),
+                                 observation('metadata:episode:1:2/writer','unverifiable')]
+readback['run_history']=[copy.deepcopy(readback['run'])]
+r=report(readback)
+assert r['metafusionReadback']['recordedChecks']==3
+assert r['metafusionReadback']['confirmed']==1 and r['metafusionReadback']['different']==1 and r['metafusionReadback']['unverifiable']==1
+assert r['metafusionResolved']==1 # First-time success must not add a recovery.
+assert 'metadata:episode:1:2/writer' in r['fullBody'] and 'Next eligible native retry:' in r['fullBody']
+assert 'Plex exposed a different value' in r['fullBody'] and 'not a confirmed mismatch' in r['fullBody']
+
+healthy=copy.deepcopy(empty);healthy['run']['plex_readback']=[observation()]
+r=report(healthy)
+assert not r['send'] and r['metafusionResolved']==0 and r['metafusionReadback']['confirmed']==1
+assert 'PLEX READBACK | confirmed' in r['fullBody']
+healthy['run']['plex_readback']=[]
+r=report(healthy);assert not r['send'] and 'Empty/missing observations do not prove every output reached Plex' in r['body']
+r=report(empty);assert not r['metafusionReadback']['exported'] and 'not exported by latest producer' in r['body']
+
+individual=copy.deepcopy(native)
+summary=copy.deepcopy(fixed);summary.update(operation='application/readback/metadata:item/summary',resolution='confirmed',recovery_evidence=observation())
+poster=copy.deepcopy(base_row);poster.update(operation='application/readback//kometa/assets/Example/poster.jpg',reason_code='unverifiable',next_action='verify_application',evidence=observation('/kometa/assets/Example/poster.jpg','unverifiable'))
+individual.update(open=[poster],recently_resolved=[summary])
+individual['run']['plex_readback']=[observation(),poster['evidence']]
+r=report(individual)
+assert r['metafusionOpen']==1 and r['metafusionResolved']==1
+for text in ('Exact Plex output: /kometa/assets/Example/poster.jpg','MetaFusion owns retry timing','Other fields/artwork remain independently tracked','not a confirmed mismatch'):
+    assert text in r['fullBody'],text
+
+malformed=copy.deepcopy(readback)
+malformed['run']['plex_readback']=[dict(observation(),checked_at='bad-time'),observation(outcome='future-outcome')]
+malformed['run_history']=[]
+r=report(malformed)
+assert r['metafusionOpen']==2 and not r['state']['metafusionEvidenceOk']
+assert r['metafusionReadback']['invalid']==1 and r['metafusionReadback']['unknown']==1
+assert 'Other valid findings and observations were retained' in r['body']
+malformed['run']['plex_readback']={}
+assert report(malformed)['metafusionOpen']==2
+
+separate=copy.deepcopy(healthy)
+separate['run']['plex_readback']=[observation(),dict(observation(),output_root='/other-kometa/.metafusion')]
+assert report(separate)['metafusionReadback']['recordedChecks']==2
+conflict=copy.deepcopy(healthy)
+conflict['run']['plex_readback']=[observation(),dict(observation(),observed='different')]
+r=report(conflict)
+assert r['metafusionReadback']['confirmed']==0 and r['metafusionReadback']['unknown']==1 and r['send']
+older=copy.deepcopy(healthy);older['run']['plex_readback']=[dict(observation(),written_at=stamp(10*86400),checked_at=stamp(9*86400))]
+assert report(older)['metafusionReadback']['recordedChecks']==0
+secret=copy.deepcopy(healthy);secret['run']['plex_readback']=[dict(observation(),output='https://example.com/poster?token=readback-secret')]
+assert 'readback-secret' not in report(secret)['fullBody']
+unidentified=copy.deepcopy(healthy);unidentified['run']['plex_readback']=[dict(observation(),plex_rating_key=None)]
+assert report(unidentified)['metafusionReadback']['confirmed']==0 and report(unidentified)['metafusionReadback']['invalid']==1
+plex_mode=copy.deepcopy(healthy);plex_mode['run'].update(mode='plex',plex_readback=[])
+assert 'not applicable to native Plex mode' in report(plex_mode)['body'] and not report(plex_mode)['send']
+print('Optional per-output readback, history deduplication, future retry times, independent recovery, legacy exports, malformed/unknown evidence and quiet confirmations passed')

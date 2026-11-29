@@ -92,7 +92,7 @@
   ],
   "media_metadata_audit": [
     "Review MetaFusion metadata/artwork findings and Kometa, Recyclarr and ImageMaid operational findings in one weekly report, with guarded template reconciliation.",
-    "Read structured MetaFusion findings and watchdog job evidence, preserve actionable error details, and reconcile only the configured personal Kometa overlay/collection templates when producer and identity guards permit.",
+    "Read structured MetaFusion findings and watchdog job evidence, preserve actionable error details, and reconcile only the configured personal Kometa overlay/collection templates when producer and identity guards permit. Include optional per-output MetaFusion Plex readback with write/check times and native retry deadlines, separating first-time confirmations from recovered incidents.",
     "MetaFusion owns generated metadata/artwork; its write lock protects coordination. docker_service_watchdog supplies job evidence and independently handles Docker availability.",
     "Incomplete inventories, active producers or appdata maintenance defer edits. This script does not update Docker images or take over MetaFusion metadata generation.",
     "Group weekly actionable findings and reconciliation outcomes; retain bounded reports and avoid routine per-run success emails."

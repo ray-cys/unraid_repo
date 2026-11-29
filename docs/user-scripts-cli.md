@@ -349,6 +349,12 @@ next eligible invocation. `--report-preview` remains read-only and available.
   reconciliation. It does not force a report before the deadline. Eligible due
   delivery updates report state and can send one grouped email.
 
+MetaFusion's optional `run.plex_readback` and retained history contribute exact
+output checks and native retry deadlines. First-time confirmations appear in
+counts/full report, independently of incident recoveries, and do not trigger
+all-clear email. Old exports remain readable; missing/empty observations are not
+proof that all changes reached Plex. See [report semantics](media-metadata-audit.md#per-output-plex-readback).
+
 Prefix each option with `us media_metadata_audit`. Preview still uses the script's
 normal coordination locks. Only two completed weekly text reports are retained.
 

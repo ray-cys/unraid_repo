@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.5.0"
+readonly SCRIPT_VERSION="3.6.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_metadata_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -11,7 +11,9 @@ fi
 #   operational findings in one weekly report, with guarded template reconciliation.
 # WORKFLOW: Read structured MetaFusion findings and watchdog job evidence, preserve actionable
 #   error details, and reconcile only the configured personal Kometa overlay/collection
-#   templates when producer and identity guards permit.
+#   templates when producer and identity guards permit. Include optional per-output MetaFusion
+#   Plex readback with write/check times and native retry deadlines, separating first-time
+#   confirmations from recovered incidents.
 # COORDINATION: MetaFusion owns generated metadata/artwork; its write lock protects
 #   coordination. docker_service_watchdog supplies job evidence and independently handles Docker
 #   availability.
@@ -333,16 +335,113 @@ def advice(message, context):
         ownership = "Known MetaFusion output path; confirm current ownership and correct the generating source/configuration instead of applying an edit that may be overwritten."
     return category, action, ownership
 cutoff = now - 7*86400
-def iso_epoch(value):
+def iso_epoch(value, future=False):
     if not isinstance(value,str):
         raise ValueError("timestamp missing")
     parsed=datetime.datetime.fromisoformat(value.replace("Z","+00:00"))
     if parsed.tzinfo is None:
         raise ValueError("timestamp has no timezone")
     result=int(parsed.timestamp())
-    if result<=0 or result>now+300:
+    if result<=0 or (not future and result>now+300):
         raise ValueError("timestamp outside valid range")
     return result
+
+# BEGIN METAFUSION READBACK REVIEW
+"""Read-only weekly adapter for optional schema-1 MetaFusion Plex observations.
+
+Embedded in media_metadata_audit's existing Python reporter. The enclosing
+reporter supplies safe(), stamp(), iso_epoch(), now, cutoff and saved.
+"""
+
+
+def metafusion_readback_review(run, histories):
+    since = max(cutoff, saved.get("lastReportAt", 0) + 1)
+    runs = {r["run_id"]: r for r in histories}
+    runs[run["run_id"]] = run
+    observations = {}
+    invalid = 0
+    available_runs = 0
+    missing_runs = 0
+    conflicts = set()
+    for source in runs.values():
+        if iso_epoch(source["finished_at"]) < since:
+            continue
+        if "plex_readback" not in source:
+            missing_runs += 1
+            continue
+        available_runs += 1
+        rows = source["plex_readback"]
+        if not isinstance(rows, list):
+            invalid += 1
+            continue
+        for row in rows:
+            try:
+                if not isinstance(row, dict) or not all(
+                    isinstance(row.get(k), str) and row[k]
+                    for k in ("output", "observed", "written_at", "checked_at")
+                ):
+                    raise ValueError("invalid observation")
+                written = iso_epoch(row["written_at"])
+                checked = iso_epoch(row["checked_at"])
+                if written > checked + 300 or checked > iso_epoch(source["finished_at"]) + 300:
+                    raise ValueError("inconsistent observation timestamps")
+                if row.get("next_eligible_at") is not None:
+                    iso_epoch(row["next_eligible_at"], future=True)
+                for key in ("server_id", "library_uuid", "plex_rating_key", "output_root"):
+                    if not isinstance(row.get(key), (str, int)) or isinstance(row[key], bool) or not str(row[key]).strip():
+                        raise ValueError("invalid exact identity")
+                if checked < since:
+                    continue
+                identity = tuple(str(row.get(k, "")) for k in (
+                    "server_id", "library_uuid", "plex_rating_key", "output_root",
+                    "output", "written_at", "checked_at",
+                ))
+                if identity in observations and observations[identity]["observed"] != row["observed"]:
+                    conflicts.add(identity)
+                observations[identity] = dict(row, checkedEpoch=checked)
+            except (ValueError, TypeError, OverflowError):
+                invalid += 1
+    for identity in conflicts:
+        observations[identity]["observed"] = "conflicting_observations"
+    invalid += len(conflicts)
+    counts = {"confirmed": 0, "different": 0, "unverifiable": 0, "unknown": 0}
+    details = []
+    for row in sorted(observations.values(), key=lambda r: (-r["checkedEpoch"], r["output"])):
+        outcome = row["observed"]
+        counts[outcome if outcome in counts else "unknown"] += 1
+        interpretation = {
+            "confirmed": "Plex readback matched this exact output; this does not certify other outputs or imply an earlier incident.",
+            "different": "Plex exposed a different value or artwork selection. MetaFusion retains this output for its native eligible retry.",
+            "unverifiable": "The check did not establish whether this output reached Plex; it is not a confirmed mismatch.",
+        }.get(outcome, "Unrecognized/conflicting readback outcome retained for review; no success or recovery inferred.")
+        details.append([
+            "", "[MetaFusion] PLEX READBACK | " + safe(outcome, 80),
+            "Library: " + safe(row.get("library") or "unknown", 180) + "; item: " + safe(row.get("title") or "use exact Plex ID", 220),
+            "Identity: server=" + safe(row.get("server_id") or "unknown", 120) + "; library UUID=" + safe(row.get("library_uuid") or "unknown", 120) + "; Plex=" + safe(row.get("plex_rating_key") or "unknown", 50) + "; season=" + safe(row.get("season_number"), 20),
+            "Output: " + safe(row["output"], 1000) + "; output root: " + safe(row.get("output_root") or "not supplied", 500),
+            "Written: " + stamp(iso_epoch(row["written_at"])) + "; checked: " + stamp(row["checkedEpoch"]),
+            "Next eligible native retry: " + (stamp(iso_epoch(row["next_eligible_at"], future=True)) if row.get("next_eligible_at") else "not scheduled by this observation"),
+            interpretation,
+        ])
+    capability = "available" if "plex_readback" in run else "not exported by latest producer"
+    if run.get("mode") == "plex":
+        capability = "not applicable to native Plex mode; direct-write verification is reported separately"
+    summary = [
+        "MetaFusion Plex readback: " + capability + "; recorded checks since previous report/week=" + str(len(observations)) +
+        "; confirmed=" + str(counts["confirmed"]) + "; different=" + str(counts["different"]) +
+        "; unverifiable=" + str(counts["unverifiable"]) + "; unknown=" + str(counts["unknown"]) + ".",
+        "Readback coverage: " + str(available_runs) + " retained run(s) export observations; " + str(missing_runs) +
+        " older run(s) have no readback field. Empty/missing observations do not prove every output reached Plex or that no first check is pending.",
+        "Readback confirmations include first-time successes; only recently_resolved findings count as incident recoveries. Exact observation details are retained in the full weekly report.",
+    ]
+    warning = None
+    if invalid or counts["unknown"]:
+        warning = "Plex readback coverage unverified: invalid records/collections=" + str(invalid) + "; unknown outcomes=" + str(counts["unknown"]) + ". Other valid findings and observations were retained."
+    stats = dict(counts, exported="plex_readback" in run, recordedChecks=len(observations), invalid=invalid,
+                 runsWithObservationsField=available_runs, legacyRunsWithoutField=missing_runs)
+    return details, summary, warning, stats
+
+# END METAFUSION READBACK REVIEW
 
 def metafusion_review():
     wrapper=data.get("metafusion") or {"status":"missing"}
@@ -352,6 +451,7 @@ def metafusion_review():
     email_groups={}
     summaries=[]
     opened=[]; fixed=[]
+    readback_blocks=[]; readback_stats={}
     try:
         if wrapper.get("status")!="available":
             raise ValueError(str(wrapper.get("status","missing")))
@@ -388,6 +488,8 @@ def metafusion_review():
         opened=unique(opened); fixed=unique(fixed)
         def priority(row):
             code=row["reason_code"]
+            if row["operation"].startswith("application/readback/") and code in ("different","unverifiable"):
+                return 0
             if row.get("evidence",{}).get("error_type") or code in ("ownership_collision","library_processing_failed","incomplete_coverage") or code.startswith("retry_"):
                 return 0
             if code in ("no_candidate_returned","source_missing","locked_skipped"):
@@ -411,7 +513,12 @@ def metafusion_review():
                    "Native history is limited to retained producer runs; missing historical exports are not reconstructed from logs."]
         if run.get("unreadable_audits"):
             problem=(problem+" " if problem else "")+"MetaFusion reported unreadable application audits; inspect native reports."
+        readback_blocks,readback_summary,readback_problem,readback_stats=metafusion_readback_review(run,histories)
+        summaries.extend(readback_summary)
+        if readback_problem:
+            problem=(problem+" " if problem else "")+readback_problem
         action_map={
+            "await_provider_update":"Provider data remains unavailable. MetaFusion retains the gap for its native eligible rechecks; no generated-output repair or manual edit is implied.",
             "review_ownership":"Compare the recorded owner and current Plex rating key using MetaFusion --explain-item. If the prior Plex item is proven absent and both records have the same provider identity/destination, use native --output-action preview, then forget only the stale artwork claim and run an exact-item artwork retry. Retain the artwork and media; do not remove another live owner or infer identity from title alone.",
             "verify_application":"Review the native application audit. Generated YAML or artwork on disk does not prove Plex applied it.",
             "inspect_retry_queue":"Review the native retry queue and failure class; correct the provider, identity or storage problem before retrying.",
@@ -420,6 +527,8 @@ def metafusion_review():
             "recheck_on_eligible_scan":"Review the provider/policy evidence and allow a subsequent eligible scan to recheck this exact item."
         }
         resolutions={
+            "confirmed":"MetaFusion read back the expected value or selected artwork from Plex for this exact output. Other fields/artwork remain independently tracked.",
+            "no_longer_in_library":"MetaFusion verified this exact item is no longer in the library; this is not proof the output was applied.",
             "destination_present":"Artwork file is present; this does not establish Plex application.",
             "filesystem_verified":"Artwork passed native filesystem verification; Plex application is a separate check.",
             "item_removed":"MetaFusion verified that this exact item was removed from Plex.",
@@ -453,19 +562,38 @@ def metafusion_review():
                     block.append("Provider field unavailable; inspect target_value_present before assuming existing metadata is missing.")
                 elif code=="locked_skipped":
                     block.append("Field update held by the configured lock/policy; an intentional hold is not a failed download.")
-                block.append("Recommended action: "+action_map.get(row.get("next_action"),"Review the exact native reason code and evidence. Unknown future reasons are retained for review."))
+                if row["operation"].startswith("application/readback/"):
+                    evidence=row.get("evidence",{})
+                    output=evidence.get("output") or row["operation"].removeprefix("application/readback/")
+                    block.append("Exact Plex output: "+safe(output,800)+"; output root: "+safe(evidence.get("output_root") or "not supplied",500))
+                    if code=="different":
+                        block.append("Plex readback differs from the expected output; other confirmed outputs are not reopened.")
+                    elif code=="unverifiable":
+                        block.append("Plex readback could not establish an outcome; this is not a confirmed mismatch.")
+                    due=evidence.get("next_eligible_at")
+                    if due:
+                        try: block.append("Next eligible native retry: "+stamp(iso_epoch(due,future=True))+" ("+str(zone)+"); MetaFusion owns retry timing. No Kometa run was forced.")
+                        except (ValueError,TypeError,OverflowError):
+                            problem=(problem+" " if problem else "")+"An open readback finding has an invalid next-eligible timestamp."
+                            block.append("Next eligible native retry: invalid/unverified producer timestamp; finding retained.")
+                    else:
+                        block.append("Next eligible native retry: not supplied; absence is not evidence of completion.")
+                    block.append("Recommended action: review this output if it remains different/unverifiable after native retries; no YAML edits, reapplication or restarts were performed by this audit.")
+                else:
+                    block.append("Recommended action: "+action_map.get(row.get("next_action"),"Review the exact native reason code and evidence. Unknown future reasons are retained for review."))
             mf_blocks.append(block)
             # Email groups are presentation only. The full report and producer
             # retain every identity/occurrence and its own recovery evidence.
             grouped_operation=re.sub(r"(?<=\.)[0-9]+(?=\.|$)","*",row["operation"])
+            grouped_operation=re.sub(r"(?<=:)[0-9]+(?=[:/]|$)","*",grouped_operation)
             grouped_operation=re.sub(r"^season [0-9]+ poster$","season * poster",grouped_operation)
-            key=(row.get("server_id"),row.get("library_uuid"),row.get("library"),grouped_operation,code,lifecycle,row.get("mode"),row.get("resolution"))
+            key=(row.get("server_id"),row.get("library_uuid"),row.get("library"),grouped_operation,code,lifecycle,row.get("mode"),row.get("resolution"),row.get("evidence",{}).get("output_root"))
             if key not in email_groups:
                 email_groups[key]={"count":0,"block":block.copy(),"operation":grouped_operation}
             email_groups[key]["count"]+=1
     except (ValueError,TypeError,KeyError,OverflowError) as error:
         problem="Native findings unavailable/unverified: "+safe(error,200)+". Await the next non-dry MetaFusion run or inspect its native exporter. No missing file is interpreted as a clean result."
-        opened=[]; fixed=[]; mf_blocks=[]; email_groups={}
+        opened=[]; fixed=[]; mf_blocks=[]; email_groups={};readback_blocks=[];readback_stats={}
         summaries=["MetaFusion findings coverage: UNVERIFIED."]
     email_blocks=[]
     for group in email_groups.values():
@@ -477,7 +605,7 @@ def metafusion_review():
         warning=["","[MetaFusion] COVERAGE UNVERIFIED",problem,
                  "Recommended action: check the producer run, findings export freshness/schema and native application-audit availability; no automatic fix was inferred."]
         mf_blocks.insert(0,warning); email_blocks.insert(0,warning)
-    return mf_blocks,email_blocks,summaries,len(opened),len(fixed),bool(problem)
+    return mf_blocks,email_blocks,summaries,len(opened),len(fixed),bool(problem),readback_blocks,readback_stats
 
 # BEGIN SCHEDULED JOB WEEKLY REPORT
 # Read only the watchdog's compact producer catalogues. Missing/stale evidence
@@ -552,7 +680,7 @@ def scheduled_job_reviews(data, now, cutoff, saved, safe, stamp):
     return blocks,summaries,active,resolved,warnings,handoff
 # END SCHEDULED JOB WEEKLY REPORT
 
-mf_blocks,mf_email_blocks,mf_summary,mf_active,mf_resolved,mf_partial=metafusion_review()
+mf_blocks,mf_email_blocks,mf_summary,mf_active,mf_resolved,mf_partial,mf_readback_blocks,mf_readback_stats=metafusion_review()
 job_blocks,job_summary,job_active,job_resolved,job_partial,job_handoff=scheduled_job_reviews(data,now,cutoff,saved,safe,stamp)
 
 # Retain raw producer failures. Exact downtime proof changes presentation, not
@@ -647,7 +775,7 @@ if shown<len(email_candidates):
     email_lines += ["",f"Email includes {shown} of {len(email_candidates)} review entries/groups. {len(email_candidates)-shown} additional entries/groups are retained with details in weekly-report.txt. All installed producers share the item/byte budget."]
 if not all_blocks:
     footer.insert(0,"No actionable findings recorded. This does not certify unprocessed items or disabled operations.")
-full_body="\n".join(header+[line for block in all_blocks for line in block]+footer)
+full_body="\n".join(header+[line for block in all_blocks+mf_readback_blocks for line in block]+footer)
 body="\n".join(email_lines+footer)
 if len(body.encode())>24000:
     body=body.encode()[:23000].decode(errors="ignore")+"\n[Email size limit reached; full details retained.]"
@@ -656,11 +784,11 @@ next_due = saved.get("nextDue", next_review()) if saved.get("scheduleKey")==sche
 due = now >= next_due
 new_state = {**saved, "schema":1, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
              "lastEvidenceAt":scan, "kometaEvidenceOk":not bool(kometa_problem),
-             "metafusionEvidenceOk":not mf_partial,"producerEvidenceOk":job_handoff,"reportCapabilities":["scheduled-job-review-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
+             "metafusionEvidenceOk":not mf_partial,"metafusionReadback":mf_readback_stats,"producerEvidenceOk":job_handoff,"reportCapabilities":["scheduled-job-review-v1","metafusion-readback-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
 if due:
     new_state["lastReportAt"] = now
 print(json.dumps({"state":new_state,"due":due,"send":due and bool(all_blocks),"actionable":active+mf_active+job_active,"resolved":resolved+mf_resolved+job_resolved,
-                  "metafusionOpen":mf_active,"metafusionResolved":mf_resolved,
+                  "metafusionOpen":mf_active,"metafusionResolved":mf_resolved,"metafusionReadback":mf_readback_stats,
                   "coverageWarnings":int(bool(kometa_problem))+int(mf_partial)+job_partial,"partial":partial or mf_partial or bool(kometa_problem) or bool(job_partial),"body":body,"fullBody":full_body,"preview":preview=="true"}))
 PYWEEKLY
 )" || { rm -f "$input" "$result" "$saved"; return 1; }
@@ -755,7 +883,7 @@ appdata_backup_deferred() {
 main() {
     if [[ ${1:-} == --version ]]; then printf 'media_metadata_audit.sh %s\n' "$SCRIPT_VERSION"; return; fi
     if [[ ${1:-} == --help ]]; then
-        printf 'Usage: bash script [--version|--weekly-report|--report-preview]\nNormal schedule unchanged: collect/report weekly before edit guards, then existing reconciliation. --weekly-report checks the weekly deadline only; no YAML edits. --report-preview prints the current review without email, state updates or YAML edits. Native MetaFusion findings join watchdog Kometa, Recyclarr and ImageMaid catalogues; no second log scan. Only two weekly reports are retained. Healthy unchanged weeks are silent. Missing/stale exports are reported as unverified. Review defaults to Sunday 11:55 Asia/Singapore, first available invocation afterward.\n'; return
+        printf 'Usage: bash script [--version|--weekly-report|--report-preview]\nNormal schedule unchanged: collect/report weekly before edit guards, then existing reconciliation. --weekly-report checks the weekly deadline only; no YAML edits. --report-preview prints the current review without email, state updates or YAML edits. Native MetaFusion findings and optional per-output Plex readback join watchdog Kometa, Recyclarr and ImageMaid catalogues; no second log scan. First-time readback confirmations are not counted as recoveries and do not generate all-clear mail. Only two weekly reports are retained. Healthy unchanged weeks are silent. Missing/stale exports are reported as unverified. Review defaults to Sunday 11:55 Asia/Singapore, first available invocation afterward.\n'; return
     fi
     case "${1:-}" in ''|--weekly-report|--report-preview) ;; *) return 2;; esac
     umask 077
