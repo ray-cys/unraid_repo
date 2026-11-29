@@ -91,11 +91,11 @@
     "Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and weekly unresolved findings while successful routine checks stay quiet."
   ],
   "media_stack_report": [
-    "Review MetaFusion, Kometa, Recyclarr and ImageMaid findings together with media health, integrity verification and cleanup outcomes in one weekly report.",
-    "Read bounded native findings, watchdog catalogues, health lifecycle state, integrity coverage and production cleanup receipts. Group similar reasons with counts and examples; retain two reports and deduplicated sampled cleanup runs. Render using Kometa or the existing ImageMaid fallback.",
-    "The media producers own immediate alerts and guarded actions. Refresh the watchdog reporting handoff every four hours; backup/update coordination protects only active reporting and its selected renderer.",
-    "Reporting performs no APIs, media scans, repairs, deletions, restarts or configuration edits. Stale or incomplete evidence stays explicit; sampled cleanup totals and retained recovery counts are not claimed as complete weekly totals.",
-    "Send one bounded weekly grouped review with findings, recorded actions, pending work and coverage limits. Exact producer evidence remains authoritative; healthy unchanged weeks stay quiet."
+    "Review media application findings, health, integrity, cleanup, Plex database maintenance, backup/restore protection and media-container updates in one weekly report.",
+    "Read bounded native findings, watchdog catalogues, health state and maintenance, backup, restore and update receipts. Group similar reasons with counts, examples and next steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid.",
+    "Producers retain urgent alerts and corrective actions. The report consumes local completion/verification evidence without waking ISS, scanning media or running updates; backup/update coordination protects only active reporting and its renderer.",
+    "Stale and unsupported evidence stays unverified. Backup execution, verified copy and sampled restore are separate results. Only completed coordinator-verified installations count as updated; candidate age does not prove a continuous lock.",
+    "Send one bounded weekly grouped review; reserve space for each owner and rotate overflow details. Report actual actions, unresolved outcomes and coverage limits; healthy unchanged evidence remains quiet."
   ],
   "media_plex_dbrepair": [
     "Run verified DBRepair checks and configured maintenance for both Plex instances while preserving their original container state.",

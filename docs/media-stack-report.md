@@ -167,7 +167,7 @@ poster repairs authorize a container restart.
 
 ## Notifications and persistent files
 
-The combined email interleaves all four producers within 20 entries and 24 KB.
+The combined email interleaves its producer sections within 20 entries and 24 KB.
 It includes actionable reasons, native recovery evidence, uncertainty and omission
 counts. The full report retains exact per-identity details and recommendations,
 including entries omitted from email. Paths, URL queries and credential-shaped
@@ -202,4 +202,28 @@ Cleanup receipts observed at the existing six daily checks are deduplicated by r
 
 Email uses a summary followed by grouped findings/actions, a shared 20-entry/24-KiB budget and explicit overflow counts. Repeated Kometa/job findings with the same reason, source and workflow status are grouped; native exact details remain in the full report. Two full reports remain the retention limit. Similar health issues show a count with bounded examples; their exact records stay in health state. The report preserves the existing Sunday deadline and delivery retry journal. Urgent alerts and producer-specific detailed weekly reviews keep their existing delivery policies; this release does not disable them.
 
-The script remains a separate read-only reporting consumer. Future candidates are Plex database-maintenance outcomes, media-backup/restore freshness and update outcomes for media containers. Add these as small producer receipt adapters; do not duplicate their actions, scan their logs again or turn this report into a second watchdog.
+The script remains a separate read-only reporting consumer. Additional receipt adapters below cover Plex maintenance, backup/restore protection and media-container updates. Producer actions and urgent notifications stay with their owners; no second log scan or corrective watchdog is added.
+
+## Plex maintenance, protection and media-container updates
+
+The weekly report now also consumes local, bounded producer documents for:
+
+- **Plex DBRepair:** latest receipt status, aggregate healthy/repaired/failed counts and recorded warnings. It does not follow the receipt's report/log paths or check the databases again. The latest native receipt currently provides aggregate results for configured Plex instances, rather than a structured per-instance breakdown.
+- **Media backup:** latest execution outcome alongside the separate schema-2 last-success receipt. Copy proof requires every named rsync job to have exit zero and a valid producer run/policy identity. A newer failed run cannot refresh an older success. The report explains rsync verification scope; it does not imply a full mirror rehash. Transfer-linked restore results are shown when exported; older receipts remain explicitly unverified for that sample.
+- **Vault backup:** latest execution outcome and the independent ISS SHA acknowledgement. The acknowledged request ID and source must match the current completed local generation plus manifest digest to establish delivery currency. No wake, SSH, hashing or remote inspection occurs. A pending new generation is reported rather than claiming an old delivered copy protects it.
+- **Restore drill:** latest recorded outcome and bounded native summary. A sample pass is distinct from full restore/boot validation. Vault-linked sample status/time remains separate: `not_due` or skipped is not a new successful sample. Producer scheduling is not changed (the local standalone restore job can remain disabled while producer-driven drills operate).
+- **Media Docker updates:** coordinator schema-1 journal, verified completed installations since the last accepted weekly report, unresolved verification and available candidates grouped by hold categories. Installer exit zero alone never counts as installed. Only coordinator `COMPLETED` jobs with valid verification timestamps qualify. Up-to-date apps and removed current candidates are omitted. Renamed containers match media families through current container/image identity; historical completed jobs can still be reported after removal. Plugins and unrelated host applications are outside this section.
+
+Freshness defaults and override environment variables:
+
+| Evidence | Allowance | Override |
+| --- | --- | --- |
+| Plex maintenance | 8 days | `PLEX_MAINTENANCE_MAX_AGE_SECONDS` |
+| Media backup success/execution | 8 days | `MEDIA_BACKUP_MAX_AGE_SECONDS` |
+| Vault delivery/execution | 3 days | `VAULT_BACKUP_MAX_AGE_SECONDS` |
+| Local restore sample | 35 days | `RESTORE_DRILL_MAX_AGE_SECONDS` |
+| Prolonged update candidate | 48 hours | `MEDIA_UPDATE_PROLONGED_SECONDS` |
+
+The updater journal must have a completed observation within an hour. Hold assessments older than an hour and candidate checks older than 24 hours are explicitly historical/unverified. Candidate age describes time since that candidate was observed, not a continuous lock or proof that every maintenance window was missed. Supported freshness overrides are one hour through 366 days; invalid values use the documented defaults. These are reporting limits, not new cron schedules or update policy.
+
+Source overrides are documented in the consolidated CLI reference. All readers retain the existing 32-MiB/ten-second limit. Missing, malformed, unsupported and future-dated evidence produces a coverage warning while other owners continue. The email reserves an entry for each owner before rotating additional detail, so a large metadata catalogue cannot crowd out backup or update findings. Counts/overflow remain bounded by the common email limit; detailed evidence remains in the two retained full reports and producer states. No corrective operation or producer notification policy is changed.

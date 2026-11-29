@@ -341,7 +341,7 @@ no capability checks or configuration-writing phases. Normal and `--weekly-repor
 runs defer collection/delivery during appdata backup or coordinated updates.
 
 - `us media_stack_report`: check the existing weekly deadline and prepare/deliver
-  the combined MetaFusion, Kometa, Recyclarr, ImageMaid, media-health, integrity and cleanup review.
+  the combined MetaFusion, Kometa, Recyclarr, ImageMaid, media-health, integrity, cleanup, Plex maintenance, backup/restore and media-container update review.
 - `--help` / `--version`: usage / release.
 - `--report-preview`: print the current full review without email, delivery
   tracking, deadline changes or application actions.
@@ -360,6 +360,8 @@ Only two full reports and bounded delivery identities are kept. See
 [report semantics](media-stack-report.md).
 
 Similar issues are grouped with counts, examples and recorded next actions. Cleanup seven-day totals cover distinct production receipts observed by the report. Source overrides: `MEDIA_HEALTH_STATE_FILE`, `MEDIA_INTEGRITY_RECEIPT_FILE`, `MEDIA_CLEANUP_RECEIPT_FILE`. Reporting reads published JSON only; urgent producer alerts and detailed reviews keep their existing policies.
+
+Additional receipt overrides: `PLEX_MAINTENANCE_RECEIPT_FILE`, `MEDIA_BACKUP_RECEIPT_FILE`, `MEDIA_BACKUP_SUCCESS_FILE`, `VAULT_BACKUP_RECEIPT_FILE`, `VAULT_BACKUP_ACK_FILE`, `VAULT_BACKUP_REQUEST_FILE`, `RESTORE_DRILL_RECEIPT_FILE`, `MEDIA_UPDATE_STATE_FILE`. See the reporting guide for freshness thresholds. Reporting never follows receipt paths, wakes ISS or executes a restore/update.
 
 ## 15. media_plex_dbrepair
 

@@ -1,33 +1,32 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.9.0"
+readonly SCRIPT_VERSION="3.10.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Review MetaFusion, Kometa, Recyclarr and ImageMaid findings together with media
-#   health, integrity verification and cleanup outcomes in one weekly report.
-# WORKFLOW: Read bounded native findings, watchdog catalogues, health lifecycle state, integrity
-#   coverage and production cleanup receipts. Group similar reasons with counts and examples;
-#   retain two reports and deduplicated sampled cleanup runs. Render using Kometa or the
-#   existing ImageMaid fallback.
-# COORDINATION: The media producers own immediate alerts and guarded actions. Refresh the
-#   watchdog reporting handoff every four hours; backup/update coordination protects only active
-#   reporting and its selected renderer.
-# LIMITS: Reporting performs no APIs, media scans, repairs, deletions, restarts or configuration
-#   edits. Stale or incomplete evidence stays explicit; sampled cleanup totals and retained
-#   recovery counts are not claimed as complete weekly totals.
-# REPORTING: Send one bounded weekly grouped review with findings, recorded actions, pending
-#   work and coverage limits. Exact producer evidence remains authoritative; healthy unchanged
-#   weeks stay quiet.
+# PURPOSE: Review media application findings, health, integrity, cleanup, Plex database
+#   maintenance, backup/restore protection and media-container updates in one weekly report.
+# WORKFLOW: Read bounded native findings, watchdog catalogues, health state and maintenance,
+#   backup, restore and update receipts. Group similar reasons with counts, examples and next
+#   steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid.
+# COORDINATION: Producers retain urgent alerts and corrective actions. The report consumes local
+#   completion/verification evidence without waking ISS, scanning media or running updates;
+#   backup/update coordination protects only active reporting and its renderer.
+# LIMITS: Stale and unsupported evidence stays unverified. Backup execution, verified copy and
+#   sampled restore are separate results. Only completed coordinator-verified installations
+#   count as updated; candidate age does not prove a continuous lock.
+# REPORTING: Send one bounded weekly grouped review; reserve space for each owner and rotate
+#   overflow details. Report actual actions, unresolved outcomes and coverage limits; healthy
+#   unchanged evidence remains quiet.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 # shellcheck disable=SC2034
 clearLog=true
 arrayStarted=true
-# MetaFusion/Kometa/Recyclarr/ImageMaid operational reporting.
+# Media application, maintenance, protection and update reporting.
 # Existing User Scripts schedule is authoritative. Reads native findings and
 # watchdog catalogues; producer applications own metadata/artwork maintenance.
 # BEGIN EMBEDDED OPERATIONS CONTRACT
@@ -163,6 +162,20 @@ METAFUSION_FINDINGS_MAX_BYTES=$((32*1024*1024))
 MEDIA_HEALTH_STATE_FILE="${MEDIA_HEALTH_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/state.json}"
 MEDIA_INTEGRITY_RECEIPT_FILE="${MEDIA_INTEGRITY_RECEIPT_FILE:-$STATUS_DIR/media_integrity_audit.json}"
 MEDIA_CLEANUP_RECEIPT_FILE="${MEDIA_CLEANUP_RECEIPT_FILE:-/mnt/vault/cloud/logs/script/media_cleanup/latest-full-run.json}"
+PLEX_MAINTENANCE_RECEIPT_FILE="${PLEX_MAINTENANCE_RECEIPT_FILE:-$STATUS_DIR/media_plex_dbrepair.json}"
+MEDIA_BACKUP_RECEIPT_FILE="${MEDIA_BACKUP_RECEIPT_FILE:-$STATUS_DIR/backup_media_remote.json}"
+MEDIA_BACKUP_SUCCESS_FILE="${MEDIA_BACKUP_SUCCESS_FILE:-$STATUS_DIR/backup_media_remote.last-success.json}"
+VAULT_BACKUP_RECEIPT_FILE="${VAULT_BACKUP_RECEIPT_FILE:-$STATUS_DIR/backup_vault_remote.json}"
+VAULT_BACKUP_ACK_FILE="${VAULT_BACKUP_ACK_FILE:-$STATUS_DIR/iss-backup-delivered.json}"
+VAULT_BACKUP_REQUEST_FILE="${VAULT_BACKUP_REQUEST_FILE:-$STATUS_DIR/iss-backup-request.json}"
+RESTORE_DRILL_RECEIPT_FILE="${RESTORE_DRILL_RECEIPT_FILE:-$STATUS_DIR/backup_restore_drill.json}"
+MEDIA_UPDATE_STATE_FILE="${MEDIA_UPDATE_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state.json}"
+# Freshness thresholds are reporting limits, not changes to producer schedules.
+PLEX_MAINTENANCE_MAX_AGE_SECONDS="${PLEX_MAINTENANCE_MAX_AGE_SECONDS:-691200}"
+MEDIA_BACKUP_MAX_AGE_SECONDS="${MEDIA_BACKUP_MAX_AGE_SECONDS:-691200}"
+VAULT_BACKUP_MAX_AGE_SECONDS="${VAULT_BACKUP_MAX_AGE_SECONDS:-259200}"
+RESTORE_DRILL_MAX_AGE_SECONDS="${RESTORE_DRILL_MAX_AGE_SECONDS:-3024000}"
+MEDIA_UPDATE_PROLONGED_SECONDS="${MEDIA_UPDATE_PROLONGED_SECONDS:-172800}"
 
 log() {
     local level="$1";shift;local line
@@ -295,7 +308,36 @@ weekly_media_report() {
          '.mediaProducers={health:$health[0],integrity:$integrity[0],cleanup:$cleanup[0]}' "$input" >"$producer_dir/input";then
         rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1
     fi
-    mv "$producer_dir/input" "$input";rm -rf "$producer_dir"
+    local key file
+    for key in plex mediaBackup mediaSuccess vaultBackup vaultAck vaultRequest restore updates;do
+        case "$key" in
+          plex) file="$PLEX_MAINTENANCE_RECEIPT_FILE";;
+          mediaBackup) file="$MEDIA_BACKUP_RECEIPT_FILE";;
+          mediaSuccess) file="$MEDIA_BACKUP_SUCCESS_FILE";;
+          vaultBackup) file="$VAULT_BACKUP_RECEIPT_FILE";;
+          vaultAck) file="$VAULT_BACKUP_ACK_FILE";;
+          vaultRequest) file="$VAULT_BACKUP_REQUEST_FILE";;
+          restore) file="$RESTORE_DRILL_RECEIPT_FILE";;
+          updates) file="$MEDIA_UPDATE_STATE_FILE";;
+        esac
+        if [[ "$key" == updates ]];then
+            stack_report_read_producer "$file" 'select(type=="object" and .schema==1 and (.items|type)=="object" and (.jobs|type)=="object") |
+              {schema,epoch:.lastCompletedAt,items:[.items[]|{kind,name,identity,available,missingScans,checkStatus,checkedAt,candidateSeenAt,holds,scheduling}],
+               jobs:[.jobs|to_entries[]|.value+{id:.key}|{id,kind,name,identity,status,reason,dispatchedAt,verifiedAt,verificationDetail}]}' "$producer_dir/$key" || { rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1; }
+        else
+            stack_report_read_producer "$file" 'select(type=="object") | {schema,name,status,summary,epoch,duration_seconds,phase,copy,verification,shutdown,mediaRestore,restoreDrill,restoreDrillEpoch,runId,policySha256,jobs,verifiedAt,requestId,source,generation,manifestSha256,completedAt}' "$producer_dir/$key" || { rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1; }
+        fi
+    done
+    if ! jq --slurpfile plex "$producer_dir/plex" --slurpfile media "$producer_dir/mediaBackup" --slurpfile success "$producer_dir/mediaSuccess" \
+        --slurpfile vault "$producer_dir/vaultBackup" --slurpfile ack "$producer_dir/vaultAck" --slurpfile request "$producer_dir/vaultRequest" \
+        --slurpfile restore "$producer_dir/restore" --slurpfile updates "$producer_dir/updates" \
+        --arg plexAge "$PLEX_MAINTENANCE_MAX_AGE_SECONDS" --arg mediaAge "$MEDIA_BACKUP_MAX_AGE_SECONDS" --arg vaultAge "$VAULT_BACKUP_MAX_AGE_SECONDS" \
+        --arg restoreAge "$RESTORE_DRILL_MAX_AGE_SECONDS" --arg holdAge "$MEDIA_UPDATE_PROLONGED_SECONDS" '
+          .protectionProducers={plex:$plex[0],mediaBackup:$media[0],mediaSuccess:$success[0],vaultBackup:$vault[0],vaultAck:$ack[0],vaultRequest:$request[0],restore:$restore[0],updates:$updates[0]} |
+          .protectionLimits={plex:($plexAge|tonumber? // 691200),mediaBackup:($mediaAge|tonumber? // 691200),vaultBackup:($vaultAge|tonumber? // 259200),restore:($restoreAge|tonumber? // 3024000),updateHold:($holdAge|tonumber? // 172800)}' "$producer_dir/input" >"$input";then
+        rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1
+    fi
+    rm -rf "$producer_dir"
     local program
     program="$(cat <<'PYWEEKLY'
 import datetime, hashlib, json, re, sys
@@ -1012,9 +1054,151 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
     return blocks,summary,active,resolved,warnings,states,history,notify
 # END MEDIA OPERATIONAL WEEKLY REPORT
 
+# BEGIN MEDIA PROTECTION WEEKLY REPORT
+# Read-only maintenance, protection and update adapters. Do not follow paths
+# supplied by receipts, invoke apps, wake ISS or independently rehash payloads.
+def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
+    from collections import defaultdict
+    wrappers=data.get('protectionProducers',{})
+    if not isinstance(wrappers,dict):wrappers={}
+    blocks=[];summary=[];states={};active=warnings=completed=0;operated=False
+    def number(v):return isinstance(v,(int,float)) and not isinstance(v,bool) and v>=0
+    def moment(v):return number(v) and 0<v<=now+300
+    def problem(label,reason):
+        nonlocal warnings
+        warnings+=1;states[label]=False
+        blocks.append(['',f'[{label}] COVERAGE UNVERIFIED',safe(reason,650),
+                       'Next action: review the owning producer receipt/execution; reporting did not rerun maintenance, wake ISS or change applications.'])
+    def read(key,label):
+        if key not in wrappers:return None
+        w=wrappers[key]
+        if not isinstance(w,dict) or w.get('status')!='available' or not isinstance(w.get('snapshot'),dict):
+            problem(label,w.get('status','Invalid producer wrapper') if isinstance(w,dict) else 'Invalid producer wrapper');return None
+        return w['snapshot']
+    def timestamp(label,obj,age,key='epoch'):
+        at=obj.get(key)
+        if not moment(at):problem(label,'Missing/invalid/future producer timestamp.');return False
+        states.setdefault(label,True)
+        if now-at>age:problem(label,'Last evidence '+stamp(at)+' exceeds the configured freshness allowance; retained results are historical. No successful new operation is inferred.')
+        return True
+    def status_attention(status):return status in ('WARNING','ATTENTION','FAILED','ERROR','CRITICAL')
+    def count(obj,key):return str(int(obj[key])) if number(obj.get(key)) else 'unknown'
+    limits=data.get('protectionLimits',{})
+    def age_limit(key,default):
+        value=limits.get(key,default) if isinstance(limits,dict) else default
+        return value if number(value) and 3600<=value<=366*86400 else default
+    for key,label,default in [('plex','Plex database maintenance',8*86400),('mediaBackup','Media backup',8*86400),('vaultBackup','Vault backup',3*86400),('restore','Restore drill',35*86400)]:
+        try:
+            obj=read(key,label)
+            if obj is None:continue
+            expected={'plex':'media_plex_dbrepair','mediaBackup':'backup_media_remote','vaultBackup':'backup_vault_remote','restore':'backup_restore_drill'}[key]
+            if obj.get('name')!=expected or not isinstance(obj.get('status'),str):problem(label,'Producer identity/status mismatch.');continue
+            if not timestamp(label,obj,age_limit(key,default)):continue
+            status=obj['status'];reason=safe(obj.get('summary','No producer summary supplied'),900)
+            operated=operated or (max(cutoff,saved.get('lastReportAt',0)+1)<=obj['epoch']<=now and status in ('OK','WARNING'))
+            if status_attention(status):active+=1
+            summary.append(f'{label}: recorded status={safe(status,30)}; observed {stamp(obj["epoch"])}'+(' (historical)' if not states[label] else '')+'.')
+            lines=['',f'[{label}] {safe(status,30)}','Observed: '+stamp(obj['epoch'])+'; runtime seconds='+count(obj,'duration_seconds')+'.','Recorded outcome: '+reason]
+            if key=='plex':
+                # The native receipt currently supplies aggregate operational counters.
+                counters=dict(re.findall(r'\b(processed|successful|failed|repaired|healthy|warnings|errors|recovered)=(\d+)\b',str(obj.get('summary',''))))
+                if counters:lines.append('Latest maintenance counts: '+'; '.join(name+'='+value for name,value in counters.items())+'.')
+                lines.append('Scope: latest recorded DBRepair run across its configured Plex instances; no new database check was performed by reporting.')
+            elif key in ('mediaBackup','vaultBackup'):
+                lines.append('Latest execution: copy='+safe(obj.get('copy','unverified'),40)+'; verification='+safe(obj.get('verification','unverified'),80)+'; phase='+safe(obj.get('phase','unknown'),40)+'; shutdown='+safe(obj.get('shutdown','not recorded'),40)+'.')
+                if key=='mediaBackup':
+                    success=read('mediaSuccess',label)
+                    if success is not None:
+                        jobs=success.get('jobs')
+                        if success.get('schema')!=2 or success.get('name')!='backup_media_remote' or success.get('status')!='OK' or success.get('copy')!='OK' or success.get('verification')!='rsync_transfer_verified' or not isinstance(success.get('runId'),str) or not success.get('runId') or not re.fullmatch(r'[a-f0-9]{64}',str(success.get('policySha256',''))) or not isinstance(jobs,list) or not jobs or not all(isinstance(j,dict) and type(j.get('exitCode')) is int and j['exitCode']==0 for j in jobs):
+                            problem(label,'Media last-success receipt does not prove complete successful rsync jobs.')
+                        elif timestamp(label,success,age_limit(key,default)):
+                            lines.append('Last proven media copy: '+stamp(success['epoch'])+'; successful jobs='+str(len(jobs))+'; shares='+', '.join(safe(j.get('name','unknown'),60) for j in jobs[:8])+'.')
+                            lines.append('Verification scope: rsync transferred-data verification; unchanged files use size/mtime. This is not a full mirror rehash or full restore test.')
+                    sample=obj.get('mediaRestore')
+                    if isinstance(sample,dict):lines.append('Transfer-linked restore sample: '+safe(sample.get('status','unknown'),40)+'; '+safe(sample.get('summary','No sample detail recorded'),650))
+                    else:lines.append('Transfer-linked restore sample: not exported by this backup receipt; no successful sample is inferred.')
+                else:
+                    ack=read('vaultAck',label);request=read('vaultRequest',label)
+                    if ack is not None:
+                        if ack.get('schema')!=1 or ack.get('verification')!='sha256' or not isinstance(ack.get('requestId'),str) or not ack.get('requestId'):
+                            problem(label,'ISS acknowledgement identity/SHA verification is invalid.')
+                        elif timestamp(label,ack,age_limit(key,default),'verifiedAt'):
+                            lines.append('Last ISS SHA-verified generation: '+safe(ack.get('source','not recorded'),220)+'; verified '+stamp(ack['verifiedAt'])+'.')
+                            if request is not None:
+                                if request.get('schema')!=1 or not isinstance(request.get('generation'),str) or not re.fullmatch(r'[a-f0-9]{64}',str(request.get('manifestSha256',''))) or not moment(request.get('completedAt')):
+                                    problem(label,'Current vault completion request is invalid; delivery currency is unknown.')
+                                else:
+                                    expected_id=request['generation'].rstrip('/').split('/')[-1]+':'+request['manifestSha256']
+                                    if ack['requestId']!=expected_id or ack.get('source')!=request['generation']:
+                                        active+=1;lines.append('Pending ISS protection: the latest completed local generation has not been acknowledged by this receipt. The owning backup consumer handles delivery.')
+                                    else:lines.append('Latest completed local generation matches the delivered request identity.')
+                    lines.append('Vault-linked restore sample: '+safe(obj.get('restoreDrill','not exported'),40)+'; recorded sample time='+stamp(obj.get('restoreDrillEpoch',0))+'. A not-due/skipped sample is not a newly passed test.')
+            else:
+                lines.append('Scope: only the producer-selected restore sample. A passed sample does not prove every app, media file or boot recovery path.')
+            lines.append('Next action: '+('Review the recorded failure/warning and the producer recovery evidence; the report does not replay operations or change backup retention.' if status_attention(status) else 'No new action was performed by reporting; follow any producer pending/deferred outcome.'))
+            blocks.append(lines)
+        except (TypeError,ValueError,KeyError,AttributeError,OverflowError):problem(label,'Malformed producer fields; other sections continue independently.')
+    label='Media container updates'
+    try:
+        obj=read('updates',label)
+        if obj is not None:
+            if obj.get('schema')!=1 or not isinstance(obj.get('items'),list) or not isinstance(obj.get('jobs'),list):
+                problem(label,'Unsupported update journal or item/job structure.')
+            elif timestamp(label,obj,3600):
+                def media(row):
+                    return isinstance(row,dict) and row.get('kind')=='docker' and bool(re.search(r'sonarr|radarr|sabnzbd|prowlarr|qbittorrent|recyclarr|bazarr|plex|kometa|metafusion|imagemaid|tautulli|seerr|lumunarr',str(row.get('name',''))+' '+str(row.get('identity','')),re.I))
+                jobs=[r for r in obj['jobs'] if media(r)]
+                pending=[r for r in jobs if r.get('status') in ('INTENT','VERIFYING','ATTENTION')]
+                installed=[r for r in jobs if r.get('status')=='COMPLETED' and moment(r.get('verifiedAt')) and max(cutoff,saved.get('lastReportAt',0)+1)<=r['verifiedAt']<=now]
+                invalid=[r for r in jobs if r.get('status')=='COMPLETED' and not moment(r.get('verifiedAt'))]
+                if invalid:problem(label,'Completed update entries lack a valid verification timestamp; they are not counted as installed.')
+                candidates=[r for r in obj['items'] if media(r) and r.get('available') is True and r.get('missingScans')==0]
+                active+=sum(r.get('status')=='ATTENTION' for r in pending)
+                completed+=len(installed)
+                summary.append(f'Media-container updates: verified installations this period={len(installed)}; unresolved verification={len(pending)}; available candidates={len(candidates)}. Unchanged/up-to-date apps are omitted.')
+                for status,rows in [('VERIFIED INSTALLED',installed),('VERIFICATION PENDING',pending)]:
+                    if not rows:continue
+                    lines=['',f'[{label}] {status} | {len(rows)} update(s)']
+                    for r in rows[:4]:
+                        lines.append('- '+safe(r.get('name','unknown'),80)+'; job='+safe(r.get('id','not recorded'),100)+'; state='+safe(r.get('status','unknown'),30)+'; verified='+stamp(r.get('verifiedAt',0)))
+                        if status=='VERIFICATION PENDING':lines.append('  Evidence: '+safe(r.get('verificationDetail') or r.get('reason') or 'Native installation/readiness verification remains unresolved; native exit zero alone is not proof of success.',500))
+                    if len(rows)>4:lines.append('Additional matching updates: '+str(len(rows)-4)+'; exact jobs remain in the update journal.')
+                    lines.append('Next action: '+('No reinstall or rollback was performed; the coordinator verified the installed identity/configuration/readiness.' if status=='VERIFIED INSTALLED' else 'Allow scheduled verification to reconcile. Review ATTENTION outcomes using the coordinator recovery evidence; this report never forces an update or rollback.'))
+                    blocks.append(lines)
+                groups=defaultdict(list)
+                for r in candidates:
+                    since=r.get('candidateSeenAt');holds=r.get('holds',{})
+                    code='CANDIDATE';why='Eligible candidate awaiting coordinator checks/maintenance slot; no hold evidence supplied.'
+                    if r.get('checkStatus')!='VERIFIED':code='CHECK UNVERIFIED';why='Candidate check is not currently verified; no installation inferred.'
+                    elif isinstance(holds,dict) and holds.get('reasons'):
+                        reasons=holds['reasons']
+                        if not isinstance(reasons,list) or not all(isinstance(h,dict) for h in reasons):raise ValueError('Invalid holds')
+                        code=', '.join(sorted({safe(h.get('code','unknown'),60) for h in reasons}))
+                        why='; '.join(safe(h.get('reason','No reason supplied'),250) for h in reasons[:3])
+                        if not moment(holds.get('at')) or now-holds['at']>3600:why+=' [Hold assessment is stale/unverified; no continuing lock is inferred.]'
+                    if not moment(r.get('checkedAt')) or now-r['checkedAt']>86400:
+                        why+=' [Candidate check is older than 24 hours or unavailable; current availability is unverified.]'
+                    prolonged=moment(since) and now-since>=age_limit('updateHold',48*3600)
+                    if prolonged:active+=1
+                    groups[('PROLONGED CANDIDATE' if prolonged else 'CANDIDATE',code)].append((r,why))
+                for (state,code),rows in sorted(groups.items()):
+                    lines=['',f'[{label}] {state} | {len(rows)} app(s) | {code}']
+                    for r,why in rows[:3]:
+                        lines.append('- '+safe(r.get('name','unknown'),80)+'; first candidate observed='+stamp(r.get('candidateSeenAt',0))+'; last checked='+stamp(r.get('checkedAt',0)))
+                        lines.append('  Recorded hold: '+why)
+                    if len(rows)>3:lines.append('Additional matching candidates: '+str(len(rows)-3)+'.')
+                    lines.append('Next action: the coordinator retries in its eligible windows. Candidate age is not continuous-lock duration; no app or lock was changed by reporting.')
+                    blocks.append(lines)
+    except (TypeError,ValueError,KeyError,AttributeError,OverflowError):problem(label,'Malformed update journal fields; verified installation is not inferred and other report sections remain available.')
+    notify=bool(active or warnings or completed or operated)
+    return blocks,summary,active,warnings,states,completed,notify
+# END MEDIA PROTECTION WEEKLY REPORT
+
 mf_blocks,mf_email_blocks,mf_summary,mf_active,mf_resolved,mf_partial,mf_readback_blocks,mf_readback_stats,mf_delivery_updates,mf_resolution_updates,mf_coverage=metafusion_review()
 job_blocks,job_summary,job_active,job_resolved,job_partial,job_handoff=scheduled_job_reviews(data,now,cutoff,saved,safe,stamp)
 media_blocks,media_summary,media_active,media_resolved,media_partial,media_states,cleanup_runs,media_notify=media_operational_reviews(data,now,cutoff,saved,safe,stamp)
+protection_blocks,protection_summary,protection_active,protection_partial,protection_states,updates_completed,protection_notify=media_protection_reviews(data,now,cutoff,saved,safe,stamp)
 
 # Retain raw producer failures. Exact downtime proof changes presentation, not
 # the native result or resolution status. A later unrelated affected run makes
@@ -1046,7 +1230,7 @@ if catalogue.get("dropped"):
     lines.append("Capture-limit events recorded: "+str(catalogue["dropped"])+"; the catalogue is bounded to 256 issues/128 distinct findings per run.")
 latest_run = max(runs, key=lambda run: run.get("finished", 0), default={})
 latest_start = latest_run.get("started", 0)
-lines += mf_summary + job_summary + media_summary
+lines += mf_summary + job_summary + media_summary + protection_summary
 if kometa_problem:
     lines.append(kometa_problem)
 lines[0]="MEDIA STACK WEEKLY REVIEW"
@@ -1090,7 +1274,9 @@ if kometa_problem:
     warning=["","[Kometa] COVERAGE UNVERIFIED",kometa_problem]
     all_blocks.append(warning);email_candidates.append(warning)
 job_groups={label:[block for block in job_blocks if block[1].startswith("["+label+"]")] for label in ("Recyclarr","ImageMaid")}
-for groups,target in (([mf_blocks,blocks,*job_groups.values(),media_blocks],all_blocks),([mf_email_blocks,blocks,*job_groups.values(),media_blocks],email_candidates)):
+media_groups={label:[block for block in media_blocks if len(block)>1 and block[1].startswith("["+label+"]")] for label in ("Media health","Media integrity","Media cleanup")}
+protection_groups={label:[block for block in protection_blocks if len(block)>1 and block[1].startswith("["+label+"]")] for label in ("Plex database maintenance","Media backup","Vault backup","Restore drill","Media container updates")}
+for groups,target in (([mf_blocks,blocks,*job_groups.values(),*media_groups.values(),*protection_groups.values()],all_blocks),([mf_email_blocks,blocks,*job_groups.values(),*media_groups.values(),*protection_groups.values()],email_candidates)):
     for index in range(max((len(group) for group in groups),default=0)):
         for group in groups:
             if index<len(group):target.append(group[index])
@@ -1130,18 +1316,23 @@ coverage_lines=[line for line in mf_summary if "-output coverage:" in line]
 email_header += coverage_lines[:4]
 if len(coverage_lines)>4:email_header.append(f"Additional native output-coverage rows: {len(coverage_lines)-4}; retained in the full report.")
 if coverage_lines:email_header.append("Managed-file evidence is a rotating sample, not a complete filesystem scan; previously verified outputs were not necessarily rechecked now.")
-email_header += media_summary
-email_header += ["Coverage warnings="+str(int(bool(kometa_problem))+int(mf_partial)+job_partial+media_partial)+". Unverified or partial coverage is explained in the owner sections; silence is not recovery proof.",
+email_header += media_summary + protection_summary
+email_header += ["Coverage warnings="+str(int(bool(kometa_problem))+int(mf_partial)+job_partial+media_partial+protection_partial)+". Unverified or partial coverage is explained in the owner sections; silence is not recovery proof.",
                  "Similar issues are grouped with counts and examples. Counts describe retained findings/observed runs, not repeated log lines."]
 if len(sys.argv)>8 and sys.argv[8]!="true":email_header.append("Renderer: "+safe(sys.argv[9],80)+"; Kometa configuration attribution omitted.")
 email_lines=email_header+["", "GROUPED FINDINGS AND ACTIONS", "---------------------------"]
 shown=0
-# Preserve the first four priority entries; rotate overflow so persistent
-# findings cannot hide every lower-ranked item indefinitely.
+# Reserve one entry per owner so a large metadata catalogue cannot hide backup,
+# integrity or update attention. Rotate the remaining detail within the budget.
 if len(email_candidates)>maximum:
-    fixed=email_candidates[:4]
-    rotating=email_candidates[4:]
-    offset=int(saved.get("reviewOffset",0))%len(rotating)
+    fixed=[];rotating=[];seen_owners=set()
+    for block in email_candidates:
+        match=re.search(r"\[([^]]+)\]",block[1] if len(block)>1 else "")
+        owner=match.group(1) if match else "unknown"
+        if owner not in seen_owners and len(fixed)<maximum:
+            seen_owners.add(owner);fixed.append(block)
+        else:rotating.append(block)
+    offset=int(saved.get("reviewOffset",0))%len(rotating) if rotating else 0
     email_candidates=fixed+rotating[offset:]+rotating[:offset]
 for block in email_candidates[:maximum]:
     if len("\n".join(email_lines+block+footer).encode())>22000:
@@ -1160,7 +1351,7 @@ next_due = saved.get("nextDue", next_review()) if saved.get("scheduleKey")==sche
 due = now >= next_due
 new_state = {**saved, "schema":1, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
              "renderer":(sys.argv[9] if len(sys.argv)>9 else "not supplied"), "lastEvidenceAt":scan, "kometaEvidenceOk":not bool(kometa_problem),
-             "metafusionEvidenceOk":not mf_partial,"metafusionReadback":mf_readback_stats,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"reportCapabilities":["scheduled-job-review-v1","metafusion-readback-v2","metafusion-extraction-coverage-v1","media-operations-review-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
+             "metafusionEvidenceOk":not mf_partial,"metafusionReadback":mf_readback_stats,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-readback-v2","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
 if due:
     new_state["lastReportAt"] = now
     if mf_delivery_updates or mf_resolution_updates:
@@ -1171,9 +1362,9 @@ if due:
                 new_state["metafusionDeliveryTrackingLimitedAt"]=now
                 body+="\nDelivery tracking limit reached: "+str(evicted)+" older identities expired; old retained observations may be reported again."
                 full_body+="\nDelivery tracking limit reached: "+str(evicted)+" older identities expired; old retained observations may be reported again."
-print(json.dumps({"state":new_state,"due":due,"send":due and (bool(mf_blocks or blocks or job_blocks or kometa_problem) or media_notify),"actionable":active+mf_active+job_active+media_active,"resolved":resolved+mf_resolved+job_resolved+media_resolved,
+print(json.dumps({"state":new_state,"due":due,"send":due and (bool(mf_blocks or blocks or job_blocks or kometa_problem) or media_notify or protection_notify),"actionable":active+mf_active+job_active+media_active+protection_active,"resolved":resolved+mf_resolved+job_resolved+media_resolved,
                   "metafusionOpen":mf_active,"metafusionResolved":mf_resolved,"metafusionReadback":mf_readback_stats,"metafusionExtractionCoverage":mf_coverage,
-                  "coverageWarnings":int(bool(kometa_problem))+int(mf_partial)+job_partial+media_partial,"partial":partial or mf_partial or bool(kometa_problem) or bool(job_partial) or bool(media_partial),"body":body,"fullBody":full_body,"preview":preview=="true"}))
+                  "coverageWarnings":int(bool(kometa_problem))+int(mf_partial)+job_partial+media_partial+protection_partial,"partial":partial or mf_partial or bool(kometa_problem) or bool(job_partial) or bool(media_partial) or bool(protection_partial),"verifiedMediaUpdates":updates_completed,"body":body,"fullBody":full_body,"preview":preview=="true"}))
 PYWEEKLY
 )" || { rm -f "$input" "$result" "$saved"; return 1; }
     stack_report_render "$program" "$epoch" "$input" "$result" "$preview" || rc=$?
@@ -1267,7 +1458,7 @@ appdata_backup_deferred() {
 main() {
     if [[ ${1:-} == --version ]]; then printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"; return; fi
     if [[ ${1:-} == --help ]]; then
-        printf 'Usage: bash script [--version|--weekly-report|--report-preview]\nNormal and --weekly-report runs check the weekly reporting deadline. MetaFusion owns metadata/artwork maintenance; this script reads operational evidence only. --weekly-report checks the weekly deadline only; no YAML edits. --report-preview prints the current review without email, state updates or YAML edits. Native MetaFusion findings and optional per-output Plex readback join watchdog Kometa, Recyclarr and ImageMaid catalogues, media-health lifecycle state, integrity coverage and full-scope cleanup receipts; no second log scan or media scan. Similar issues are grouped with counts and examples; cleanup totals cover observed production receipts only. First-time readback confirmations are not counted as recoveries and do not generate all-clear mail. Only two weekly reports are retained. Healthy unchanged weeks are silent. Missing/stale exports are reported as unverified. Review defaults to Sunday 11:55 Asia/Singapore, first available invocation afterward.\n'; return
+        printf 'Usage: bash script [--version|--weekly-report|--report-preview]\nNormal and --weekly-report runs check the weekly reporting deadline. MetaFusion owns metadata/artwork maintenance; this script reads operational evidence only. --weekly-report checks the weekly deadline only; no YAML edits. --report-preview prints the current review without email, state updates or YAML edits. Native MetaFusion findings and optional per-output Plex readback join watchdog Kometa, Recyclarr and ImageMaid catalogues, media-health lifecycle state, integrity coverage and full-scope cleanup receipts; no second log scan or media scan. Similar issues are grouped with counts and examples; cleanup totals cover observed production receipts only. Plex DB maintenance, media/vault backup proof, restore samples and verified/pending media Docker updates are included from local receipts. Up-to-date apps are omitted; prolonged candidates default to 48 hours. No ISS wake, API call, update, database check or restore is triggered. First-time readback confirmations are not counted as recoveries and do not generate all-clear mail. Only two weekly reports are retained. Healthy unchanged weeks are silent. Missing/stale exports are reported as unverified. Review defaults to Sunday 11:55 Asia/Singapore, first available invocation afterward.\n'; return
     fi
     case "${1:-}" in ''|--weekly-report|--report-preview) ;; *) return 2;; esac
     umask 077

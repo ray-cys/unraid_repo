@@ -1,0 +1,138 @@
+# Read-only maintenance, protection and update adapters. Do not follow paths
+# supplied by receipts, invoke apps, wake ISS or independently rehash payloads.
+def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
+    from collections import defaultdict
+    wrappers=data.get('protectionProducers',{})
+    if not isinstance(wrappers,dict):wrappers={}
+    blocks=[];summary=[];states={};active=warnings=completed=0;operated=False
+    def number(v):return isinstance(v,(int,float)) and not isinstance(v,bool) and v>=0
+    def moment(v):return number(v) and 0<v<=now+300
+    def problem(label,reason):
+        nonlocal warnings
+        warnings+=1;states[label]=False
+        blocks.append(['',f'[{label}] COVERAGE UNVERIFIED',safe(reason,650),
+                       'Next action: review the owning producer receipt/execution; reporting did not rerun maintenance, wake ISS or change applications.'])
+    def read(key,label):
+        if key not in wrappers:return None
+        w=wrappers[key]
+        if not isinstance(w,dict) or w.get('status')!='available' or not isinstance(w.get('snapshot'),dict):
+            problem(label,w.get('status','Invalid producer wrapper') if isinstance(w,dict) else 'Invalid producer wrapper');return None
+        return w['snapshot']
+    def timestamp(label,obj,age,key='epoch'):
+        at=obj.get(key)
+        if not moment(at):problem(label,'Missing/invalid/future producer timestamp.');return False
+        states.setdefault(label,True)
+        if now-at>age:problem(label,'Last evidence '+stamp(at)+' exceeds the configured freshness allowance; retained results are historical. No successful new operation is inferred.')
+        return True
+    def status_attention(status):return status in ('WARNING','ATTENTION','FAILED','ERROR','CRITICAL')
+    def count(obj,key):return str(int(obj[key])) if number(obj.get(key)) else 'unknown'
+    limits=data.get('protectionLimits',{})
+    def age_limit(key,default):
+        value=limits.get(key,default) if isinstance(limits,dict) else default
+        return value if number(value) and 3600<=value<=366*86400 else default
+    for key,label,default in [('plex','Plex database maintenance',8*86400),('mediaBackup','Media backup',8*86400),('vaultBackup','Vault backup',3*86400),('restore','Restore drill',35*86400)]:
+        try:
+            obj=read(key,label)
+            if obj is None:continue
+            expected={'plex':'media_plex_dbrepair','mediaBackup':'backup_media_remote','vaultBackup':'backup_vault_remote','restore':'backup_restore_drill'}[key]
+            if obj.get('name')!=expected or not isinstance(obj.get('status'),str):problem(label,'Producer identity/status mismatch.');continue
+            if not timestamp(label,obj,age_limit(key,default)):continue
+            status=obj['status'];reason=safe(obj.get('summary','No producer summary supplied'),900)
+            operated=operated or (max(cutoff,saved.get('lastReportAt',0)+1)<=obj['epoch']<=now and status in ('OK','WARNING'))
+            if status_attention(status):active+=1
+            summary.append(f'{label}: recorded status={safe(status,30)}; observed {stamp(obj["epoch"])}'+(' (historical)' if not states[label] else '')+'.')
+            lines=['',f'[{label}] {safe(status,30)}','Observed: '+stamp(obj['epoch'])+'; runtime seconds='+count(obj,'duration_seconds')+'.','Recorded outcome: '+reason]
+            if key=='plex':
+                # The native receipt currently supplies aggregate operational counters.
+                counters=dict(re.findall(r'\b(processed|successful|failed|repaired|healthy|warnings|errors|recovered)=(\d+)\b',str(obj.get('summary',''))))
+                if counters:lines.append('Latest maintenance counts: '+'; '.join(name+'='+value for name,value in counters.items())+'.')
+                lines.append('Scope: latest recorded DBRepair run across its configured Plex instances; no new database check was performed by reporting.')
+            elif key in ('mediaBackup','vaultBackup'):
+                lines.append('Latest execution: copy='+safe(obj.get('copy','unverified'),40)+'; verification='+safe(obj.get('verification','unverified'),80)+'; phase='+safe(obj.get('phase','unknown'),40)+'; shutdown='+safe(obj.get('shutdown','not recorded'),40)+'.')
+                if key=='mediaBackup':
+                    success=read('mediaSuccess',label)
+                    if success is not None:
+                        jobs=success.get('jobs')
+                        if success.get('schema')!=2 or success.get('name')!='backup_media_remote' or success.get('status')!='OK' or success.get('copy')!='OK' or success.get('verification')!='rsync_transfer_verified' or not isinstance(success.get('runId'),str) or not success.get('runId') or not re.fullmatch(r'[a-f0-9]{64}',str(success.get('policySha256',''))) or not isinstance(jobs,list) or not jobs or not all(isinstance(j,dict) and type(j.get('exitCode')) is int and j['exitCode']==0 for j in jobs):
+                            problem(label,'Media last-success receipt does not prove complete successful rsync jobs.')
+                        elif timestamp(label,success,age_limit(key,default)):
+                            lines.append('Last proven media copy: '+stamp(success['epoch'])+'; successful jobs='+str(len(jobs))+'; shares='+', '.join(safe(j.get('name','unknown'),60) for j in jobs[:8])+'.')
+                            lines.append('Verification scope: rsync transferred-data verification; unchanged files use size/mtime. This is not a full mirror rehash or full restore test.')
+                    sample=obj.get('mediaRestore')
+                    if isinstance(sample,dict):lines.append('Transfer-linked restore sample: '+safe(sample.get('status','unknown'),40)+'; '+safe(sample.get('summary','No sample detail recorded'),650))
+                    else:lines.append('Transfer-linked restore sample: not exported by this backup receipt; no successful sample is inferred.')
+                else:
+                    ack=read('vaultAck',label);request=read('vaultRequest',label)
+                    if ack is not None:
+                        if ack.get('schema')!=1 or ack.get('verification')!='sha256' or not isinstance(ack.get('requestId'),str) or not ack.get('requestId'):
+                            problem(label,'ISS acknowledgement identity/SHA verification is invalid.')
+                        elif timestamp(label,ack,age_limit(key,default),'verifiedAt'):
+                            lines.append('Last ISS SHA-verified generation: '+safe(ack.get('source','not recorded'),220)+'; verified '+stamp(ack['verifiedAt'])+'.')
+                            if request is not None:
+                                if request.get('schema')!=1 or not isinstance(request.get('generation'),str) or not re.fullmatch(r'[a-f0-9]{64}',str(request.get('manifestSha256',''))) or not moment(request.get('completedAt')):
+                                    problem(label,'Current vault completion request is invalid; delivery currency is unknown.')
+                                else:
+                                    expected_id=request['generation'].rstrip('/').split('/')[-1]+':'+request['manifestSha256']
+                                    if ack['requestId']!=expected_id or ack.get('source')!=request['generation']:
+                                        active+=1;lines.append('Pending ISS protection: the latest completed local generation has not been acknowledged by this receipt. The owning backup consumer handles delivery.')
+                                    else:lines.append('Latest completed local generation matches the delivered request identity.')
+                    lines.append('Vault-linked restore sample: '+safe(obj.get('restoreDrill','not exported'),40)+'; recorded sample time='+stamp(obj.get('restoreDrillEpoch',0))+'. A not-due/skipped sample is not a newly passed test.')
+            else:
+                lines.append('Scope: only the producer-selected restore sample. A passed sample does not prove every app, media file or boot recovery path.')
+            lines.append('Next action: '+('Review the recorded failure/warning and the producer recovery evidence; the report does not replay operations or change backup retention.' if status_attention(status) else 'No new action was performed by reporting; follow any producer pending/deferred outcome.'))
+            blocks.append(lines)
+        except (TypeError,ValueError,KeyError,AttributeError,OverflowError):problem(label,'Malformed producer fields; other sections continue independently.')
+    label='Media container updates'
+    try:
+        obj=read('updates',label)
+        if obj is not None:
+            if obj.get('schema')!=1 or not isinstance(obj.get('items'),list) or not isinstance(obj.get('jobs'),list):
+                problem(label,'Unsupported update journal or item/job structure.')
+            elif timestamp(label,obj,3600):
+                def media(row):
+                    return isinstance(row,dict) and row.get('kind')=='docker' and bool(re.search(r'sonarr|radarr|sabnzbd|prowlarr|qbittorrent|recyclarr|bazarr|plex|kometa|metafusion|imagemaid|tautulli|seerr|lumunarr',str(row.get('name',''))+' '+str(row.get('identity','')),re.I))
+                jobs=[r for r in obj['jobs'] if media(r)]
+                pending=[r for r in jobs if r.get('status') in ('INTENT','VERIFYING','ATTENTION')]
+                installed=[r for r in jobs if r.get('status')=='COMPLETED' and moment(r.get('verifiedAt')) and max(cutoff,saved.get('lastReportAt',0)+1)<=r['verifiedAt']<=now]
+                invalid=[r for r in jobs if r.get('status')=='COMPLETED' and not moment(r.get('verifiedAt'))]
+                if invalid:problem(label,'Completed update entries lack a valid verification timestamp; they are not counted as installed.')
+                candidates=[r for r in obj['items'] if media(r) and r.get('available') is True and r.get('missingScans')==0]
+                active+=sum(r.get('status')=='ATTENTION' for r in pending)
+                completed+=len(installed)
+                summary.append(f'Media-container updates: verified installations this period={len(installed)}; unresolved verification={len(pending)}; available candidates={len(candidates)}. Unchanged/up-to-date apps are omitted.')
+                for status,rows in [('VERIFIED INSTALLED',installed),('VERIFICATION PENDING',pending)]:
+                    if not rows:continue
+                    lines=['',f'[{label}] {status} | {len(rows)} update(s)']
+                    for r in rows[:4]:
+                        lines.append('- '+safe(r.get('name','unknown'),80)+'; job='+safe(r.get('id','not recorded'),100)+'; state='+safe(r.get('status','unknown'),30)+'; verified='+stamp(r.get('verifiedAt',0)))
+                        if status=='VERIFICATION PENDING':lines.append('  Evidence: '+safe(r.get('verificationDetail') or r.get('reason') or 'Native installation/readiness verification remains unresolved; native exit zero alone is not proof of success.',500))
+                    if len(rows)>4:lines.append('Additional matching updates: '+str(len(rows)-4)+'; exact jobs remain in the update journal.')
+                    lines.append('Next action: '+('No reinstall or rollback was performed; the coordinator verified the installed identity/configuration/readiness.' if status=='VERIFIED INSTALLED' else 'Allow scheduled verification to reconcile. Review ATTENTION outcomes using the coordinator recovery evidence; this report never forces an update or rollback.'))
+                    blocks.append(lines)
+                groups=defaultdict(list)
+                for r in candidates:
+                    since=r.get('candidateSeenAt');holds=r.get('holds',{})
+                    code='CANDIDATE';why='Eligible candidate awaiting coordinator checks/maintenance slot; no hold evidence supplied.'
+                    if r.get('checkStatus')!='VERIFIED':code='CHECK UNVERIFIED';why='Candidate check is not currently verified; no installation inferred.'
+                    elif isinstance(holds,dict) and holds.get('reasons'):
+                        reasons=holds['reasons']
+                        if not isinstance(reasons,list) or not all(isinstance(h,dict) for h in reasons):raise ValueError('Invalid holds')
+                        code=', '.join(sorted({safe(h.get('code','unknown'),60) for h in reasons}))
+                        why='; '.join(safe(h.get('reason','No reason supplied'),250) for h in reasons[:3])
+                        if not moment(holds.get('at')) or now-holds['at']>3600:why+=' [Hold assessment is stale/unverified; no continuing lock is inferred.]'
+                    if not moment(r.get('checkedAt')) or now-r['checkedAt']>86400:
+                        why+=' [Candidate check is older than 24 hours or unavailable; current availability is unverified.]'
+                    prolonged=moment(since) and now-since>=age_limit('updateHold',48*3600)
+                    if prolonged:active+=1
+                    groups[('PROLONGED CANDIDATE' if prolonged else 'CANDIDATE',code)].append((r,why))
+                for (state,code),rows in sorted(groups.items()):
+                    lines=['',f'[{label}] {state} | {len(rows)} app(s) | {code}']
+                    for r,why in rows[:3]:
+                        lines.append('- '+safe(r.get('name','unknown'),80)+'; first candidate observed='+stamp(r.get('candidateSeenAt',0))+'; last checked='+stamp(r.get('checkedAt',0)))
+                        lines.append('  Recorded hold: '+why)
+                    if len(rows)>3:lines.append('Additional matching candidates: '+str(len(rows)-3)+'.')
+                    lines.append('Next action: the coordinator retries in its eligible windows. Candidate age is not continuous-lock duration; no app or lock was changed by reporting.')
+                    blocks.append(lines)
+    except (TypeError,ValueError,KeyError,AttributeError,OverflowError):problem(label,'Malformed update journal fields; verified installation is not inferred and other report sections remain available.')
+    notify=bool(active or warnings or completed or operated)
+    return blocks,summary,active,warnings,states,completed,notify
