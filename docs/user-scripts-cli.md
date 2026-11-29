@@ -336,27 +336,25 @@ when enabled.
 
 ## 14. media_metadata_audit
 
-Normal and `--weekly-report` invocations defer collection, email and reconciliation
-during the same appdata lease/grace. Pending weekly delivery is retained for the
-next eligible invocation. `--report-preview` remains read-only and available.
+This is reporting-only. MetaFusion owns metadata/artwork maintenance; there are
+no capability checks or configuration-writing phases. Normal and `--weekly-report`
+runs defer collection/delivery during appdata backup or coordinated updates.
 
-- `us media_metadata_audit`: check the weekly review deadline and then perform
-  existing guarded metadata/configuration reconciliation when eligible.
+- `us media_metadata_audit`: check the existing weekly deadline and prepare/deliver
+  the combined MetaFusion, Kometa, Recyclarr and ImageMaid operational review.
 - `--help` / `--version`: usage / release.
-- `--report-preview`: print current MetaFusion/Kometa/Recyclarr/ImageMaid review;
-  no email, report-state updates or YAML edits.
-- `--weekly-report`: check the existing weekly deadline only; no configuration
-  reconciliation. It does not force a report before the deadline. Eligible due
-  delivery updates report state and can send one grouped email.
+- `--report-preview`: print the current full review without email, delivery
+  tracking, deadline changes or application actions.
+- `--weekly-report`: same reporting workflow as a normal run; it does not force
+  an extra email before the deadline.
 
-MetaFusion's optional `run.plex_readback` and retained history contribute exact
-output checks and native retry deadlines. First-time confirmations appear in
-counts/full report, independently of incident recoveries, and do not trigger
-all-clear email. Old exports remain readable; missing/empty observations are not
-proof that all changes reached Plex. See [report semantics](media-metadata-audit.md#per-output-plex-readback).
-
-Prefix each option with `us media_metadata_audit`. Preview still uses the script's
-normal coordination locks. Only two completed weekly text reports are retained.
+Prefix options with `us media_metadata_audit`. The existing Kometa Python runtime
+renders the report read-only. Exact Plex readbacks, newly published historical
+checks, native incident recoveries, extraction coverage and managed-file evidence
+remain distinct. First-time confirmations alone stay quiet. Pending delivery
+retains exact events; tracking advances after acceptance or a quiet due report.
+Only two full reports and bounded delivery identities are kept. See
+[report semantics](media-metadata-audit.md).
 
 ## 15. media_plex_dbrepair
 

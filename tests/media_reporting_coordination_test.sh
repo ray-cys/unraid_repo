@@ -33,9 +33,9 @@ exec {METADATA_EXPORT_FD}>"$STATE_EXPORT_LOCK";flock -s "$METADATA_EXPORT_FD"
 metadata_notify "$fixture/notify" -i warning -d 'Metadata fixture' -m 'Retained exact evidence'
 flock -s -n "$METADATA_EXPORT_FD"
 STATE_DIR="$fixture/metadata";STATUS_DIR="$fixture/status";mkdir "$STATE_DIR"
-METADATA_STATUS=DEFERRED;METADATA_SUMMARY='MetaFusion active; no configuration changes';METADATA_WEEKLY_STATUS=FAILED;METADATA_STARTED=100;METADATA_PHASE=reconciliation
+METADATA_STATUS=DEFERRED;METADATA_SUMMARY='Scheduled application maintenance active; reporting deferred';METADATA_WEEKLY_STATUS=FAILED;METADATA_STARTED=100;METADATA_PHASE=weekly-report
 metadata_finish 0 >"$fixture/metadata-console"
-jq -e '.status=="DEFERRED" and .weeklyReportStatus=="FAILED" and (.summary|contains("no configuration changes"))' "$STATUS_DIR/media_metadata_audit.json" >/dev/null
+jq -e '.status=="DEFERRED" and .weeklyReportStatus=="FAILED" and (.summary|contains("reporting deferred"))' "$STATUS_DIR/media_metadata_audit.json" >/dev/null
 printf 'Metadata notification releases/reacquires export lease and deferred run preserves separate reporting failure\n'
 METADATA
 bash <<'MAINTENANCE'

@@ -91,11 +91,11 @@
     "Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and weekly unresolved findings while successful routine checks stay quiet."
   ],
   "media_metadata_audit": [
-    "Review MetaFusion metadata/artwork findings and Kometa, Recyclarr and ImageMaid operational findings in one weekly report, with guarded template reconciliation.",
-    "Read structured MetaFusion findings and watchdog job evidence, preserve actionable error details, and reconcile only the configured personal Kometa overlay/collection templates when producer and identity guards permit. Include optional per-output MetaFusion Plex readback with write/check times and native retry deadlines, separating first-time confirmations from recovered incidents.",
-    "MetaFusion owns generated metadata/artwork; its write lock protects coordination. docker_service_watchdog supplies job evidence and independently handles Docker availability.",
-    "Incomplete inventories, active producers or appdata maintenance defer edits. This script does not update Docker images or take over MetaFusion metadata generation.",
-    "Group weekly actionable findings and reconciliation outcomes; retain bounded reports and avoid routine per-run success emails."
+    "Review MetaFusion metadata/artwork evidence and Kometa, Recyclarr and ImageMaid operational findings in one weekly report.",
+    "Read native findings, extraction coverage, durable Plex readback observations and watchdog catalogues; preserve exact output identities, observation/publication times, verified recoveries and native repair status. Track delivered events only when the report is accepted or a healthy due report completes silently.",
+    "MetaFusion owns metadata/artwork generation, maintenance and native repair. docker_service_watchdog supplies job evidence and independently handles Docker availability. Existing backup/update coordination defers collection during planned downtime.",
+    "This is a reporting-only script: no application capability requirement, configuration edits, generated-output changes, native repair invocation or container actions. Partial samples, previous verification and local file presence do not prove current Plex application.",
+    "Group weekly actionable findings, native recovery evidence and coverage limits; retain two reports and bounded delivery identities. Healthy unchanged weeks and first-time confirmations stay quiet."
   ],
   "media_plex_dbrepair": [
     "Run verified DBRepair checks and configured maintenance for both Plex instances while preserving their original container state.",

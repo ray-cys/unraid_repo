@@ -11,7 +11,9 @@ WATCHDOG_STATE_FILE="$fixture/watchdog.json"
 METAFUSION_FINDINGS_FILE="$fixture/findings.json"
 NOTIFY_BIN="$fixture/notify"
 now=$(date +%s)
-jq -n --arg stamp "$(date -u +%FT%TZ)" '{schema_version:1,generated_at:$stamp,run:{run_id:"native",status:"completed",finished_at:$stamp},open:[],recently_resolved:[],run_history:[]}' >"$METAFUSION_FINDINGS_FILE"
+jq -n --arg stamp "$(date -u +%FT%TZ)" '{schema_version:1,generated_at:$stamp,
+run:{run_id:"native",status:"completed",finished_at:$stamp,plex_readback:[{server_id:"server",library_uuid:"library",plex_rating_key:"123",output_root:"/kometa/.metafusion",output:"metadata:item/summary",written_at:$stamp,checked_at:$stamp,observed:"confirmed",next_eligible_at:null,sequence:1}]},
+open:[],recently_resolved:[],run_history:[]}' >"$METAFUSION_FINDINGS_FILE"
 jq -n --argjson now "$now" '{jobs:{kometa:{runLog:{gap:false,backlog:false,maintenance:{schema:1,trackingSince:($now-86400),lastScanAt:$now,runs:[],issues:{one:{id:"one",message:"YAML Error: duplicate key",context:{file:"config/collections/test.yml"},severity:"ERROR",firstSeen:($now-100),lastSeen:($now-10),affectedRuns:[],resolvedAt:0}}}}}}}' >"$WATCHDOG_STATE_FILE"
 jq -n --argjson now "$now" '{schema:1,scheduleKey:"Asia/Singapore/7/11/55",nextDue:($now-1),lastCheckedAt:($now-20)}' >"$STATE_DIR/weekly-report-state.json"
 # Python runs locally in the fixture; real deployment runs it read-only in Kometa.
@@ -22,6 +24,8 @@ before=$(sha256sum "$STATE_DIR/weekly-report-state.json")
 if weekly_media_report false; then echo 'Failed notification accepted' >&2; exit 1; fi
 [[ "$before" == "$(sha256sum "$STATE_DIR/weekly-report-state.json")" ]]
 [[ -f "$STATE_DIR/weekly-pending-notification.json" ]]
+jq -e '.metafusionReadbackDelivered==null' "$STATE_DIR/weekly-report-state.json" >/dev/null
+jq -e '(.state.metafusionReadbackDelivered|length)==1' "$STATE_DIR/weekly-pending-notification.json" >/dev/null
 # A newer snapshot cannot replace an undelivered historical resolution/report.
 jq '.jobs.kometa.runLog.maintenance.issues.one.message="NEW evidence after failed send"' "$WATCHDOG_STATE_FILE" >"$fixture/new-evidence";mv "$fixture/new-evidence" "$WATCHDOG_STATE_FILE"
 weekly_media_report true >"$fixture/preview.txt"
@@ -34,6 +38,7 @@ weekly_media_report false
 grep -q 'duplicate key' "$fixture/delivered-body"
 if grep -q 'NEW evidence after failed send' "$fixture/delivered-body";then exit 1;fi
 jq -e --argjson now "$now" '.nextDue>$now and .lastCheckedAt>=$now' "$STATE_DIR/weekly-report-state.json" >/dev/null
+jq -e '(.metafusionReadbackDelivered|length)==1' "$STATE_DIR/weekly-report-state.json" >/dev/null
 printf 'Failed delivery retries without deadline advancement; preview is read-only; successful delivery occurs once\n'
 )
 (

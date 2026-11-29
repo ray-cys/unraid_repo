@@ -234,15 +234,15 @@ Source: [media_integrity_audit.sh](../user_script/media_integrity_audit.sh).
 
 Source: [media_metadata_audit.sh](../user_script/media_metadata_audit.sh).
 
-**Purpose.** Review MetaFusion metadata/artwork findings and Kometa, Recyclarr and ImageMaid operational findings in one weekly report, with guarded template reconciliation.
+**Purpose.** Review MetaFusion metadata/artwork evidence and Kometa, Recyclarr and ImageMaid operational findings in one weekly report.
 
-**Workflow.** Read structured MetaFusion findings and watchdog job evidence, preserve actionable error details, and reconcile only the configured personal Kometa overlay/collection templates when producer and identity guards permit. Include optional per-output MetaFusion Plex readback with write/check times and native retry deadlines, separating first-time confirmations from recovered incidents.
+**Workflow.** Read native findings, extraction coverage, durable Plex readback observations and watchdog catalogues; preserve exact output identities, observation/publication times, verified recoveries and native repair status. Track delivered events only when the report is accepted or a healthy due report completes silently.
 
-**Coordination.** MetaFusion owns generated metadata/artwork; its write lock protects coordination. docker_service_watchdog supplies job evidence and independently handles Docker availability.
+**Coordination.** MetaFusion owns metadata/artwork generation, maintenance and native repair. docker_service_watchdog supplies job evidence and independently handles Docker availability. Existing backup/update coordination defers collection during planned downtime.
 
-**Limits.** Incomplete inventories, active producers or appdata maintenance defer edits. This script does not update Docker images or take over MetaFusion metadata generation.
+**Limits.** This is a reporting-only script: no application capability requirement, configuration edits, generated-output changes, native repair invocation or container actions. Partial samples, previous verification and local file presence do not prove current Plex application.
 
-**Reporting.** Group weekly actionable findings and reconciliation outcomes; retain bounded reports and avoid routine per-run success emails.
+**Reporting.** Group weekly actionable findings, native recovery evidence and coverage limits; retain two reports and bounded delivery identities. Healthy unchanged weeks and first-time confirmations stay quiet.
 
 
 ## media-plex-dbrepair

@@ -1,183 +1,159 @@
-# Media metadata weekly maintenance review
+# Media metadata operational review
 
-The Docker watchdog remains the single native-log reader. Its native parser extends
-its existing incremental cursor with a redacted catalogue of configuration and
-processing findings. Media metadata audit owns combined weekly presentation and delivery.
-No Docker image, entrypoint, scheduler or application configuration is changed by
-the reporting module. Existing guarded personal-template edits remain separate.
+`media_metadata_audit` is a reporting-only User Script. It reads MetaFusion's
+native findings and Docker Service Watchdog's Kometa, Recyclarr and ImageMaid
+catalogues, then prepares one combined **Media Stack Weekly Review**. It does
+not inspect application reconciliation capabilities, obtain a producer writer
+lock, modify YAML, start repairs, run a sync or restart a container. MetaFusion
+owns metadata/artwork generation and maintenance.
 
-The default review deadline is Sunday 11:55 Asia/Singapore. Existing preflight
-cron already includes that time; if delayed, delivery occurs on the next available
-invocation. Initialization schedules the next future review and sends no immediate
-backfill email. No recorded findings/fixes means no weekly all-clear email.
-
-The report identifies observed library/source/scope, message, issue ID, affected
-run count, first/last occurrence, diagnostic category and recommended action. A
-uniquely referenced source can be associated with its library using the current
-local config. Shared/missing attribution remains unknown; candidate files are not
-presented as proven origins. Known MetaFusion output paths carry a reminder to
-confirm ownership and fix generating inputs rather than overwrite generated YAML.
-
-Read-only reporting runs before configuration-edit idle/maintenance guards and
-does not obtain a writer lock or edit YAML. The report module's regular check is
-recorded in weekly-report-state.json. Failed notification leaves its deadline
-unchanged. Watchdog suppresses only routine Kometa job-errors/job-warnings emails
-while that heartbeat/deadline is healthy. Added scheduled-job producers use their own validated handoff as described below. It retains those observations and all
-urgent fatal, service-availability, overdue-job and recovery safeguards. If the
-handoff is absent/stale, immediate routine reporting resumes automatically.
-
-Collection/overlay/playlist/library fixes require two completed normal runs with
-positive same-scope completion evidence and no findings for that scope. A file
-loading scope also requires error-free normal run evidence. A skipped collection,
-a partial log or one clean run never proves resolution. An unseen unresolved
-finding is labelled resolution-unverified; its original diagnostic is retained.
-
-The reader retains up to 256 issues, 128 distinct maintenance findings per run,
-150 affected-run timestamps per issue and 150 recent normal-run records (21-day
-run window). Unresolved issues remain until verified or bounded catalogue eviction;
-resolved issues expire after 21 days. Capture limits/log gaps are disclosed.
-Runtime severity counters keep their existing independent 32-reason caps. Large
-JSON is passed through files/stdin, avoiding operating-system argument limits.
-
-The email has up to 20 prioritized entries and a 24 KB budget. The latest full
-review uses weekly-report.txt, with weekly-report.previous.txt retaining its predecessor;
-there is no accumulating collection of full-log copies. Full reviews retain all
-catalogued messages and recommended actions, including entries omitted from email.
-Paths, signed URL queries and credential-shaped fields are redacted before storage
-and again before rendering. All report/state files remain private.
-
-Manual review on Unraid:
+The native User Scripts schedule remains authoritative. The weekly deadline is
+Sunday 11:55 Asia/Singapore; delayed delivery occurs at the next eligible run.
+Normal and `--weekly-report` invocations perform the same reporting workflow.
+Initialization sets the next future deadline without an immediate backfill email.
+Healthy unchanged weeks and first-time readback confirmations do not generate
+all-clear email.
 
 ```bash
-preflight=/boot/config/plugins/user.scripts/scripts/media_metadata_audit/script
-/bin/bash "$preflight" --report-preview
-/bin/bash "$preflight" --weekly-report
+audit=/boot/config/plugins/user.scripts/scripts/media_metadata_audit/script
+/bin/bash "$audit" --report-preview
+/bin/bash "$audit" --weekly-report
+/bin/bash "$audit" --version
 ```
 
-Preview sends no email, updates no report state and performs no YAML edits.
-`--weekly-report` respects the deadline; it does not force an extra email. Normal
-invocation also performs the existing reconciliation afterward. Bootstrap starts
-from the available previous/current logs; seven-day coverage becomes available
-only as new runs are observed, not by inventing missing history.
+Preview prints the full current review without email, report-state updates or
+application changes. `--weekly-report` honours the existing deadline; it does
+not force an extra email. Appdata backup and update coordination defer normal
+collection/delivery during planned downtime. There is no idle-state or
+reconciliation-capability prerequisite. The audit lock serializes its own
+reporting, while the shared export lock protects persistent evidence.
 
-## Combined native MetaFusion review (media_metadata_audit v3.0)
+## MetaFusion evidence
 
-The installed User Script is now `media_metadata_audit`. Its source filename,
-state root, status receipt, watchdog handoff, backup-state export and scheduler
-reference use the same name. The old state directory is moved once during
-installation, preserving `nextDue` and delivery history; no duplicate job remains.
-Docker images, startup, environment, native schedulers and app configuration are
-not changed by the rename. Existing personal-template reconciliation remains
-behind its existing guards; reporting runs independently before those guards.
+The reader consumes the existing bind-mounted
+`/mnt/cache/appdata/metafusion/reports/findings-latest.json`, schema version 1.
+It supports older exports as well as optional new fields. Missing, malformed,
+future-dated, over-32-MiB, stale (eight hours) or incomplete exports are reported
+as unverified. One producer's failed coverage does not prevent the other
+producers' findings from being presented.
 
-The second source is MetaFusion `schema_version:1`
-`/config/reports/findings-latest.json` on its existing host bind mount. It contains
-`run`, 30-day `run_history`, persistent `open` findings and `recently_resolved`
-findings. No native log parser or duplicate report collector is introduced.
-The native export is read-only and may not exist until the first non-dry run
-following the producer upgrade. Missing, invalid, future-dated, over-32-MiB,
-stale (eight-hour) or incomplete coverage is explicitly reported. Kometa evidence
-can fail independently: MetaFusion findings still render, while the watchdog
-retains immediate routine Kometa reporting.
+Open findings retain their exact server, library, Plex/TMDb identity, operation,
+reason, evidence and first/last checks. They remain open until native evidence
+resolves them; skipped processing, unchanged output and absence from a later
+sample are not recovery proof. Known provider gaps, policy holds, processing
+failures and output-ownership conflicts stay distinct. Suggested checks respect
+native ownership; this audit never overwrites generated output.
 
-MetaFusion detail includes exact server/library/Plex/TMDb/season/episode identity,
-component/mode, operation, reason code, provider and destination/ownership evidence,
-observation counts, first/last checks, suggested actions and native resolution
-proof. Stable IDs plus first-seen times distinguish recurrences. Open findings
-are never aged out by the consumer or resolved because a later run skipped them.
-Provider-no-candidate, field-unavailable, policy-held and processing-failure cases
-remain distinct. A local artwork file is not reported as proof of Plex application.
-Only producer-verified recoveries since the previous report/week are included.
-Run action and cleanup counts are explicitly producer summaries, not unique-item
-counts or actions performed by this audit.
+### Plex readback and delayed publication
 
-### Per-output Plex readback
+Optional `run.plex_readback` and retained `run_history` observations identify
+individual metadata fields and artwork paths. The report distinguishes:
 
-The optional schema-1 `run.plex_readback` field and its retained run-history
-entries are supported. Older exports without this field remain readable and are
-labelled as lacking readback evidence; neither a missing field nor an empty list
-establishes that all outputs reached Plex. Outputs awaiting their first check
-remain the responsibility of MetaFusion's item explanation and native scheduler.
+- `confirmed`: Plex matched this exact output at the recorded check time.
+- `different`: Plex exposed a different value or artwork selection.
+- `unverifiable`: the check could not establish an outcome; it is not a proven mismatch.
+- Unknown/conflicting outcomes: retained as unverified evidence for review.
 
-The weekly summary counts exact observations as `confirmed`, `different`,
-`unverifiable` or unknown. Duplicate observations from the latest run and history
-are counted once; different server/library/item/output-root/field identities stay
-separate. `confirmed` means the producer observed the expected value/artwork in
-Plex. It can be a first-time success and is not counted as a recovered incident.
-Only `recently_resolved` supplies incident recovery counts. `different` means the
-Plex value/selection differed; `unverifiable` does not establish a mismatch.
+The full report includes exact identity, output root/path, write/check times,
+publication time, native sequence and next eligible native retry where supplied.
+Email includes counts and specific open-output details within the shared budget.
+A confirmed summary does not resolve a pending season poster. First-time
+confirmations are observations, not recovered incidents. Only exact native
+`recently_resolved` findings supply incident recovery counts.
 
-Exact output, identity, write/check times, outcome and next eligible native retry
-appear in the full weekly report. Open application/readback findings show their
-specific output and retry deadline in the grouped email; individual fields and
-artwork resolve independently. A confirmed summary cannot resolve a pending
-season poster. Future retry deadlines are valid and do not make an export stale.
-Malformed or unknown readback data produces a coverage warning while preserving
-other valid findings. No observation causes this script to force a Kometa run,
-edit YAML, reapply artwork or restart an application.
+A durable outbox may publish a check after an interruption, even when its check
+time predates the previous weekly report. Sequenced events use exact identities
+and delivery fingerprints instead of being discarded by check age. Historical
+checks retain their original time and are explicitly not current Plex verification.
+Matching newly published confirmations can report their exact historical recovery.
+Sequence numbers alone are not identities: restored databases, different output
+roots and different Plex objects cannot collapse into one event.
 
-First-time confirmations alone do not generate an all-clear email. Existing
-weekly timing, combined email limits, failed-delivery retry and two-report
-retention are unchanged. Docker watchdog reads `/tmp/metafusion-status.json`,
-not this findings file, so it requires no change for this additive contract.
+Delivery tracking advances only when the existing report is accepted or a quiet,
+healthy due report completes. Preview and ordinary checks before the deadline do
+not consume observations. An undelivered report retains its exact events and
+proposed tracking state for retry, even when newer evidence arrives. Readback
+tracking retains up to 4096 identities and recovery tracking up to 8192, with a
+45-day horizon; bound eviction is disclosed. Source histories remain limited by
+native retention. Reports cannot reconstruct observations never exported.
 
-Native findings with the same library/operation/reason/lifecycle are grouped for email, with an exact example, total count and the complete per-identity detail in the full report. Episode/season indices are generalized for presentation only. Provider-missing fields are not called runtime errors or a direct Plex-field audit.
+Empty or absent readback data does not prove every output reached Plex or that
+no first check is pending. Native Plex mode uses its direct-write verification;
+automatic Kometa readback is not applicable there. Malformed readback data causes
+a coverage warning without discarding other valid findings. No readback outcome
+forces a Kometa run, edits YAML or reapplies artwork.
 
-One combined weekly notification interleaves MetaFusion and Kometa entries so one
-source cannot monopolize all 20 positions. It retains the 24-KB bound, explicit
-omission counts, one overwritten full report, redaction and failed-delivery retry.
-Missing coverage is reportable even if there are no findings. When both sources
-are fresh and have no findings/recoveries, no all-clear email is sent.
+### Extraction coverage and managed posters
 
-## Recyclarr and ImageMaid weekly review (v3.4)
+Optional `run.extraction_coverage` reports configured output counts per library:
+current native evidence, previously verified, provider missing, deferred,
+policy protected, never checked, unknown child inventories and managed-file samples.
+Counts describe outputs, not unique titles. Previously verified is not current
+verification. In Kometa mode metadata coverage concerns generated output; Plex
+application is established separately by native readback.
 
-The existing Sunday 11:55 Singapore-time deadline now covers MetaFusion, Kometa,
-Recyclarr and ImageMaid in one **Media Stack Weekly Review**. Script schedules,
-container images, entrypoints, native schedules and application settings stay as
-configured. Reporting never runs Recyclarr sync or ImageMaid cleanup.
+Managed-file checks rotate through a native sample, not the entire filesystem.
+`managed_file/...` findings distinguish the owning native check from provider
+artwork gaps. MetaFusion repairs eligible missing managed movie/series/season
+poster paths using its durable queue: up to eight queued destinations per
+library per run, with a 24-hour wait when an attempted output remains missing.
+The current findings export does not expose every queue deadline or distinguish
+all missing/empty cases, so the audit does not invent a queued repair or due time.
+Empty, unreadable, unexpected, excluded or changed destinations require the
+native policy/review indicated by evidence.
 
-Docker Service Watchdog remains the only job-log reader. Recyclarr outcomes match
-native `/cron.sh` scheduler command/position/iteration, with errors/warnings from
-that run; per-Arr `Completed at` lines cannot establish whole-job success.
-ImageMaid uses full start/terminal/footer evidence and native severity records,
-including explicit completed-operation counters when present. No counter is
-invented when the producer does not record one. ImageMaid's weekly completion
-allowance is 192 hours (weekly schedule plus one-day grace), not five days.
+A native `verified` managed-file recovery means a nonempty regular file was
+observed. It does not prove MetaFusion performed the repair—the file could have
+been restored manually—and it does not prove Plex selected that image. Unknown
+future coverage states remain visible; malformed library coverage preserves the
+valid libraries and produces a coverage warning.
 
-Compact producer catalogues live in the existing watchdog `state.json` beneath
-`.jobs[actualContainerName].weeklyReview`. Recent run receipts and resolved causes
-retain 14 days, capped at 128 runs and 256 causes per producer; unresolved causes
-remain until verified or the disclosed bound is reached. Recurrence retains
-recent recovery timestamps. Repeated/overlapping scans do not multiply events,
-and late historical errors cannot reopen a later proven clean outcome. A complete
-clean native job can resolve processing causes; deadline/evidence conditions
-require their own current valid watchdog recovery. Unknown, incomplete or capped
-capture cannot silently establish a clean history. Cached outcomes from before
-collection began are explicitly retained history, without invented reasons.
+## Kometa, Recyclarr and ImageMaid
 
-The weekly email groups sources fairly within the existing 20-entry/24 KB budget.
-It includes native reasons, source paths when recorded, first/last observations,
-recorded recurrence/recovery and specific suggested checks. Healthy unchanged
-weeks are silent. Confirmed removed applications are retired from the report;
-missing/stale evidence for an installed producer is reported as unverified.
-The native report consumer receives actual discovered profile/container identities,
-so known application removal does not require executable edits.
+Docker Service Watchdog remains the only native-log collector. Kometa catalogue
+context retains source/library/collection/overlay scope, severity, occurrences
+and exact recovery evidence. Two completed normal runs with positive same-scope
+completion and no findings establish scope recovery. Skipped collections,
+partial logs and one clean run do not. Current configuration can be read for
+unambiguous library attribution; it is never changed.
 
-Only routine `job-errors`/`job-warnings` emails are delegated for a producer with
-current successful report/collector evidence. Lost/stale handoff restores ordinary
-watchdog reporting. Availability, fatal failures, missed deadlines and restart
-permissions remain independent. Optional catalogue failure preserves old evidence
-and reports the collection problem without stopping container availability checks.
+Recyclarr uses native `/cron.sh` whole-job scheduler identity and recorded
+errors/warnings. Per-instance `Completed at` lines do not prove whole-job success.
+ImageMaid uses complete native start/terminal/footer evidence, reasons and
+operation counts only when recorded. Its weekly completion allowance is 192
+hours. Neither application is run or reconfigured by this script.
 
-Only `weekly-report.txt` and `weekly-report.previous.txt` are retained. They rotate
-on a new weekly report, never on ordinary four-hour checks or repeated delivery of
-the same pending report. Undelivered report JSON is retry state, not another
-historical report; its exact reasons/recoveries are retained until delivery succeeds.
-`--report-preview` remains read-only; `--weekly-report` honours the existing due
-time and performs no configuration reconciliation.
+Producer catalogues remain in the watchdog's existing `state.json`. Recent run
+receipts and resolved causes retain 14 days, capped at 128 runs and 256 causes per
+producer. Missing/stale/gapped/capped evidence cannot establish a clean history.
+Confirmed removed applications retire from reporting; no script edit recreates
+them. Actual discovered container/profile identities are used.
 
-The standalone reducer is generated from `tools/job_weekly_review.php` with
-`tools/sync_job_weekly_review.py`; presentation comes from
-`tools/job_stack_report.py` with `tools/sync_job_stack_report.py`. No runtime helper
-installation or host Python package is required. PHP is native to Unraid and the
-existing Kometa/ImageMaid Python runtimes remain read-only reporting workers.
+Only routine job-error/job-warning email is delegated when that producer has a
+current valid reporting handoff. Stale or failed handoff restores ordinary
+watchdog reporting. Availability, fatal errors, missed deadlines and restart
+permissions remain independent. Neither native content findings nor pending
+poster repairs authorize a container restart.
+
+## Notifications and persistent files
+
+The combined email interleaves all four producers within 20 entries and 24 KB.
+It includes actionable reasons, native recovery evidence, uncertainty and omission
+counts. The full report retains exact per-identity details and recommendations,
+including entries omitted from email. Paths, URL queries and credential-shaped
+fields are redacted before presentation.
+
+Only `weekly-report.txt` and `weekly-report.previous.txt` are retained. They
+rotate on a new weekly report, not ordinary checks or retries. Persistent
+`weekly-report-state.json` contains the deadline, handoff freshness and bounded
+delivery fingerprints. `weekly-pending-notification.json` exists only while an
+exact report awaits accepted delivery. The log, audit lock, execution receipt and
+latest status receipt use the existing shared operational format. No
+reconciliation ledger or per-run configuration status is produced.
+
+The adapters are maintained in `tools/metafusion_readback_review.py` and
+`tools/metafusion_extraction_review.py`, embedded with
+`tools/sync_metafusion_readback_review.py`. Scheduled-job reducer/presentation
+helpers remain embedded through their existing generators. There is no new
+runtime helper installation or Unraid Python/package requirement; the existing
+Kometa Python runtime executes the read-only report.
