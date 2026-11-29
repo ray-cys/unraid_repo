@@ -252,3 +252,39 @@ blocked because `/data/series` was missing from those mappings, not because the
 native policy rejection needed another import. Failed policy proofs now record
 the specific identity/control-tag/path stage in the durable cleanup receipt, so
 `media_health_monitor` can present that reason without inventing a new failure.
+
+## Dynamic FCP ignores and remote-backup start notices (29 November 2026)
+
+The host watchdog honours an ordinary FCP event only when its source matches
+FCP's native root/logger syslog format and it ends with ` ** Ignored`. The plugin
+writes that suffix from its own ignore decision. Future ignored messages need no
+new script pattern; messages from other applications and FCP messages without the
+suffix remain eligible for ordinary matching. Critical matches bypass ignores;
+independent temperature, storage, mount and other host probes stay active.
+Existing ordinary incident evidence is retained and may be classified
+`ignored-by-fcp`; critical records are never automatically downgraded by this rule.
+
+Both remote producers send one normal startup notice immediately before the
+first real payload rsync attempt, after readiness, capabilities, destinations,
+space, leases and required manifests have passed. The notice identifies ISS,
+wake outcome, readiness wait, configured sources, first transfer path and original
+attempt time. It does not claim verified completion. A previously reachable ISS
+needs no redundant wake packet. Existing etherwake/wakeonlan support is retained;
+no replacement WoL sender or package/configuration change is introduced.
+
+Shared code lives in `tools/backup_start_notification.sh`, embedded with
+`python3 tools/sync_backup_start_notification.py`. Configure
+`BACKUP_START_NOTIFY_ENABLED` and `BACKUP_START_NOTIFY_REMINDER_SECONDS` in each
+producer's notification section. A shared per-run attempt marker/lock prevents
+adaptive workers and rsync retries from generating duplicate startup mail.
+`start-notification.json` in each existing log directory retains only the latest
+startup delivery evidence. Vault retries of the same appdata request use a
+24-hour accepted-delivery cooldown; a new request is independent. Idle checks,
+failed preflight, dry runs and manifest hashing alone do not send startup notices.
+
+Startup delivery calls the bounded native notification transport independently
+of the producer's final-result latch and failure-incident cooldown. Missing/failed
+startup delivery logs the problem and never stops copying or suppresses a later
+failure/completion notification. Normal durable delivery retry machinery retains
+the original timestamp/context. Notices apply to new invocations; a backup which
+already started cannot be given a retrospective startup event.

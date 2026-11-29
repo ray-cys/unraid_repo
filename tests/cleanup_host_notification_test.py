@@ -51,8 +51,11 @@ jq -n --arg line "$line" '{schema:1,incidents:{"WARNING:old":{severity:"WARNING"
 printf '%s\n' "$line" >"$STATE_DIR/input"
 filter_matching_errors "$STATE_DIR/input" "$STATE_DIR/matches"
 [[ ! -s "$STATE_DIR/matches" ]]
-jq -e '.incidents["WARNING:old"].disposition=="expected-managed-mount" and .incidents["WARNING:old"].observations==4' "$STATE_DIR/incidents.json" >/dev/null
+jq -e '.incidents["WARNING:old"].disposition=="ignored-by-fcp" and .incidents["WARNING:old"].observations==4' "$STATE_DIR/incidents.json" >/dev/null
 ram_present=false
+# A genuine FCP ignore remains respected without hardware-specific exceptions.
+is_ignored_line "$line"
+printf '%s\n' "${line% ** Ignored}" >"$STATE_DIR/input"
 filter_matching_errors "$STATE_DIR/input" "$STATE_DIR/matches"
 [[ $(wc -l <"$STATE_DIR/matches") == 1 ]]
 # Alert body starts with actual evidence; critical events never use the exception.

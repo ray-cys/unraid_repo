@@ -92,7 +92,7 @@ Source: [backup_media_remote.sh](../user_script/backup_media_remote.sh).
 
 **Limits.** This is a mirror: source removals can propagate. Compatibility uses available features rather than requiring identical rsync versions. Shutdown acknowledgement and observed shutdown are separate results. Reconstruct Write is skipped when ISS has no parity; unknown resource evidence restricts concurrency. Priority is not a hard bandwidth or CPU limit.
 
-**Reporting.** Report transfer, verification and shutdown outcomes; retain failed delivery evidence for retry.
+**Reporting.** Report transfer, verification and shutdown outcomes; retain failed delivery evidence for retry. Send one deduplicated startup notice at the first real transfer attempt after readiness/preflight; final delivery remains independent.
 
 
 ## backup-vault-remote
@@ -107,7 +107,7 @@ Source: [backup_vault_remote.sh](../user_script/backup_vault_remote.sh).
 
 **Limits.** An idle scheduled check does not start a transfer or wake ISS. Invalid, stale or changed requests are withheld. Dry run is disabled for production; hashing and transfer profiling remain separate. Reconstruct Write is skipped when ISS has no parity; unknown resource evidence restricts concurrency. Priority is not a hard bandwidth or CPU limit.
 
-**Reporting.** Report generation, verification, retention, restore-check and shutdown results, including unresolved failures; idle checks stay quiet.
+**Reporting.** Report generation, verification, retention, restore-check and shutdown results, including unresolved failures; idle checks stay quiet. Send one startup notice per real request/transfer with a 24-hour same-request retry cooldown; idle checks and dry runs stay quiet.
 
 
 ## backup-restore-drill
@@ -176,7 +176,7 @@ Source: [host_health_watchdog.sh](../user_script/host_health_watchdog.sh).
 
 **Purpose.** Monitor fast-changing host conditions and syslog without repeating daily SMART maintenance or waking disks solely for temperature checks.
 
-**Workflow.** Process bounded resumable syslog input and probe mounts, memory, capacity/inodes, native temperatures, LAN and monitoring freshness; persist confirmed findings and shared host status.
+**Workflow.** Process bounded resumable syslog input and probe mounts, memory, capacity/inodes, native temperatures, LAN and monitoring freshness; persist confirmed findings and shared host status. Honour FCP-marked ordinary ignores dynamically while critical events and independent probes remain active.
 
 **Coordination.** Shares lifecycle evidence with host_health_monitor, checks external Raspberry Pi observer freshness and consumes central execution/checkpoint evidence.
 

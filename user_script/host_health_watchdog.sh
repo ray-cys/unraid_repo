@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.10.7"
+readonly SCRIPT_VERSION="1.11.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -11,7 +11,8 @@ fi
 #   maintenance or waking disks solely for temperature checks.
 # WORKFLOW: Process bounded resumable syslog input and probe mounts, memory, capacity/inodes,
 #   native temperatures, LAN and monitoring freshness; persist confirmed findings and shared
-#   host status.
+#   host status. Honour FCP-marked ordinary ignores dynamically while critical events and
+#   independent probes remain active.
 # COORDINATION: Shares lifecycle evidence with host_health_monitor, checks external Raspberry Pi
 #   observer freshness and consumes central execution/checkpoint evidence.
 # LIMITS: Distinguish unavailable collectors from confirmed faults. Critical conditions notify
@@ -759,6 +760,13 @@ Repeated identical incidents retain the normal daily reminder limit; unread norm
 # ERROR FILTERING
 ###############################################################################
 
+syslog_fcp_explicitly_ignored() {
+    # Trust only FCP's own logger format and terminal ignore marker. Other
+    # applications saying "ignored" are not automatically suppressed.
+    local pattern='^([A-Z][a-z]{2}[[:space:]]+[0-9]{1,2}[[:space:]]+[0-9:]+|[0-9]{4}-[^[:space:]]+)[[:space:]]+[^[:space:]]+[[:space:]]+(root|logger)(\[[0-9]+\])?:[[:space:]]+Fix Common Problems:.*[[:space:]]+\*\*[[:space:]]+Ignored[[:space:]]*$'
+    [[ "$1" =~ $pattern ]]
+}
+
 syslog_expected_ramlogs_mount() {
     [[ "$1" == *'Fix Common Problems: Error: Invalid folder ramlogs contained within /mnt ** Ignored' ]] || return 1
     mountpoint -q /mnt/ramlogs && [[ $(findmnt -n -o FSTYPE --mountpoint /mnt/ramlogs 2>/dev/null) == tmpfs ]]
@@ -767,7 +775,7 @@ syslog_expected_ramlogs_mount() {
 syslog_reconcile_expected_incidents() {
     # Preserve the original observation; classify proven managed infrastructure,
     # never infer recovery merely because new lines stopped appearing.
-    local root target rows="$STATE_DIR/expected-incident-ids.jsonl" id example next now
+    local root target rows="$STATE_DIR/expected-incident-ids.jsonl" id example next now disposition reason
     : >"$rows"
     for root in "$STATE_DIR" "${SYSLOG_INCIDENT_ROOT:-/mnt/vault/cloud/logs/script/host_health_watchdog}";do
         [[ -d "$root" && ! -L "$root" ]] || continue
@@ -775,22 +783,28 @@ syslog_reconcile_expected_incidents() {
         jq -e '.schema==1 and (.incidents|type)=="object"' "$target" >/dev/null || return 1
         : >"$rows"
         while IFS=$'\t' read -r id example;do
-            if syslog_expected_ramlogs_mount "$example";then jq -nc --arg id "$id" '$id' >>"$rows";fi
-        done < <(jq -r '.incidents|to_entries[]|select(.value.severity!="CRITICAL" and .value.disposition!="expected-managed-mount")|[.key,.value.example]|@tsv' "$target")
+            disposition='';reason=''
+            if syslog_fcp_explicitly_ignored "$example";then
+                disposition='ignored-by-fcp';reason='Fix Common Problems explicitly marked this ordinary event ignored; original observation retained'
+            elif syslog_expected_ramlogs_mount "$example";then
+                disposition='expected-managed-mount';reason='Exact ignored FCP warning refers to the confirmed /mnt/ramlogs tmpfs mount; original observation retained'
+            fi
+            [[ -z "$disposition" ]] || jq -nc --arg id "$id" --arg disposition "$disposition" --arg reason "$reason" '{id:$id,disposition:$disposition,reason:$reason}' >>"$rows"
+        done < <(jq -r '.incidents|to_entries[]|select(.value.severity!="CRITICAL" and .value.disposition!="ignored-by-fcp" and .value.disposition!="expected-managed-mount")|[.key,.value.example]|@tsv' "$target")
         [[ -s "$rows" ]] || continue
         now=$(date +%s);next=$(mktemp "$root/.incidents-reclassified.XXXXXX") || return 1
         jq --slurpfile ids "$rows" --argjson now "$now" '
-          reduce $ids[] as $id (.;.incidents[$id].disposition="expected-managed-mount"|
-            .incidents[$id].status="INFORMATIONAL"|.incidents[$id].requiresAttention=false|
-            .incidents[$id].reclassifiedAt=$now|
-            .incidents[$id].reason="Exact ignored FCP warning refers to the confirmed /mnt/ramlogs tmpfs mount; original observation retained")' "$target" >"$next" && chmod 600 "$next" && mv "$next" "$target" || return 1
-        log SYSLOG INFO 'Reclassified known ramlogs mount warning as expected infrastructure; original incident retained.'
+          reduce $ids[] as $row (.;.incidents[$row.id].disposition=$row.disposition|
+            .incidents[$row.id].status="INFORMATIONAL"|.incidents[$row.id].requiresAttention=false|
+            .incidents[$row.id].reclassifiedAt=$now|.incidents[$row.id].reason=$row.reason)' "$target" >"$next" && chmod 600 "$next" && mv "$next" "$target" || return 1
+        log SYSLOG INFO 'Reclassified explicitly ignored FCP/verified infrastructure warnings; original incidents retained; critical incidents unchanged.'
     done
 }
 
 is_ignored_line() {
     local line="$1"
     local regex=""
+    syslog_fcp_explicitly_ignored "$line" && return 0
     syslog_expected_ramlogs_mount "$line" && return 0
 
     for regex in "${IGNORE_REGEX[@]}"; do

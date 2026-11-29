@@ -388,3 +388,16 @@ Only explicit control labels prevent guarded disposal/recovery. Cleanup changes
 its configured lifecycle tags using fresh native assignments; unrelated tags and
 tag definitions are preserved. Sonarr's own automatic tag-removal rules remain
 independent; Hubble currently enables native removal of `hd` and `uhd`.
+
+Remote backup startup notices require no new command or schedule. Both producers
+notify once at their first real transfer attempt after readiness/preflight;
+`BACKUP_START_NOTIFY_ENABLED` controls this, and
+`BACKUP_START_NOTIFY_REMINDER_SECONDS` controls same-request startup reminders.
+Vault idle checks and dry runs do not send startup mail. Final results/failures
+are independent. Latest delivery evidence is `start-notification.json` under the
+producer's existing log directory. A running invocation keeps its loaded code;
+new startup notification behavior applies to subsequent invocations.
+
+Host syslog filtering dynamically honours ordinary FCP messages carrying its
+native `** Ignored` marker. Critical events bypass this suppression and existing
+host probes remain independent; no additional CLI acknowledgement is required.

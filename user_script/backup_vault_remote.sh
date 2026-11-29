@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.25.1"
+readonly SCRIPT_VERSION="1.26.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -22,7 +22,9 @@ fi
 #   profiling remain separate. Reconstruct Write is skipped when ISS has no parity; unknown
 #   resource evidence restricts concurrency. Priority is not a hard bandwidth or CPU limit.
 # REPORTING: Report generation, verification, retention, restore-check and shutdown results,
-#   including unresolved failures; idle checks stay quiet.
+#   including unresolved failures; idle checks stay quiet. Send one startup notice per real
+#   request/transfer with a 24-hour same-request retry cooldown; idle checks and dry runs stay
+#   quiet.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 clearLog=true
@@ -422,6 +424,9 @@ LOG_DIR="/mnt/vault/cloud/logs/script/backup_vault_remote"
 MAX_LOGS=5
 STATUS_DIR="/mnt/vault/cloud/logs/script/user_scripts_status"
 NOTIFY_BIN="/usr/local/emhttp/webGui/scripts/notify"
+# One real-transfer start notice; no idle, dry-run or per-worker/retry notices.
+BACKUP_START_NOTIFY_ENABLED=true
+BACKUP_START_NOTIFY_REMINDER_SECONDS=86400 # Same vault request retry cooldown.
 # Same pending generation + failure reason: initial alert, then one reminder/day.
 # New generations/reasons/severity notify immediately; verified completion includes
 # recovery in its normal report. Failed sends never consume the reminder budget.
@@ -777,6 +782,79 @@ vault_notification_state_ready() {
       ' "$VAULT_NOTIFICATION_STATE" >/dev/null 2>&1
 }
 
+backup_start_log() { log WARN "$1"; }
+
+# BEGIN EMBEDDED BACKUP START NOTIFICATION
+# shellcheck shell=bash
+# Embedded in both remote producers. This is progress delivery, never the final
+# outcome latch. A single run marker serializes adaptive workers and retries.
+BACKUP_START_NOTIFY_ENABLED="${BACKUP_START_NOTIFY_ENABLED:-true}"
+BACKUP_START_NOTIFY_REMINDER_SECONDS="${BACKUP_START_NOTIFY_REMINDER_SECONDS:-86400}"
+BACKUP_START_CONTEXT_READY=false
+BACKUP_WAKE_STATE='Readiness not checked'
+BACKUP_WAKE_STARTED_AT=0
+BACKUP_READY_AT=0
+
+backup_start_prepare() {
+    local identity="$1" work="$2" descriptor label source destination rest
+    BACKUP_START_CONTEXT_READY=false
+    [[ "$BACKUP_START_NOTIFY_ENABLED" == true && "${DRY_RUN:-false}" != true ]] || return 0
+    [[ -d "$work" && -d "$LOG_DIR" && "$BACKUP_START_NOTIFY_REMINDER_SECONDS" =~ ^[1-9][0-9]*$ ]] || return 0
+    BACKUP_START_ID="$identity"
+    BACKUP_START_MARKER="$work/start-notification.attempted"
+    BACKUP_START_STATE="$LOG_DIR/start-notification.json"
+    BACKUP_START_JOBS=''
+    for descriptor in "${BACKUP_JOBS[@]}";do
+        IFS='|' read -r label source destination rest <<<"$descriptor"
+        BACKUP_START_JOBS+="- $label: $source"$'\n'
+    done
+    BACKUP_START_CONTEXT_READY=true
+}
+
+backup_start_notify() (
+    [[ "${BACKUP_START_CONTEXT_READY:-false}" == true && "${DRY_RUN:-false}" != true ]] || return 0
+    local label="$1" source="$2" destination="$3" fd now previous='' accepted=0 status=failed next body waited=0
+    [[ ! -L "$BACKUP_START_MARKER" && ! -L "$BACKUP_START_STATE" ]] || return 0
+    exec {fd}>"$BACKUP_START_MARKER.lock" || return 0
+    flock -x -w 40 "$fd" || return 0
+    [[ ! -e "$BACKUP_START_MARKER" ]] || return 0
+    # Mark ATTEMPT before delivery. A timeout may follow accepted mail; another
+    # worker must never replay it. Persistent native delivery retries retain the
+    # original timestamp/context, rather than manufacturing a new start event.
+    : >"$BACKUP_START_MARKER" || return 0
+    now=$(date +%s)
+    if [[ -f "$BACKUP_START_STATE" ]];then
+        if ! jq -e '.schema==1 and (.identity|type)=="string" and (.lastAcceptedAt|type)=="number"' "$BACKUP_START_STATE" >/dev/null;then
+            backup_start_log 'Startup notification evidence is invalid; preserved for review; transfer continues';return 0
+        fi
+        IFS=$'\t' read -r previous accepted < <(jq -r '[.identity,.lastAcceptedAt]|@tsv' "$BACKUP_START_STATE")
+        if [[ "$previous" == "$BACKUP_START_ID" ]] && ((accepted>0 && now>=accepted && now-accepted<BACKUP_START_NOTIFY_REMINDER_SECONDS));then return 0;fi
+    fi
+    if ((BACKUP_READY_AT>0 && BACKUP_WAKE_STARTED_AT>0 && BACKUP_READY_AT>=BACKUP_WAKE_STARTED_AT));then waited=$((BACKUP_READY_AT-BACKUP_WAKE_STARTED_AT));fi
+    body="Destination: $DEST_NAS ($REMOTE)"$'\n'
+    body+="Wake/readiness: $BACKUP_WAKE_STATE"$'\n'
+    body+="SSH and array readiness confirmed; wait=${waited}s. Destination, space and transfer capability checks passed."$'\n'
+    body+="Transfer attempt: $(date '+%Y-%m-%d %H:%M:%S %Z'); first job=$label."$'\n'
+    body+="Current path: $source -> $destination"$'\n'
+    body+="Configured jobs:"$'\n'"${BACKUP_START_JOBS:0:6000}"
+    body+="Completion and verification results follow separately."$'\n'"Log: $LOG_FILE"
+    if [[ -x "$NOTIFY_BIN" ]] && USR_OPS_DELIVERY_CONTEXT="startup:$OPS_SCRIPT_ID:$BACKUP_START_ID" \
+       usr_ops_notify timeout --kill-after=5 30 "$NOTIFY_BIN" -i normal -s "$NOTIFY_SUBJECT" -d 'ISS ready; backup transfer starting' -m "$body";then
+        status=sent;accepted="$now"
+    else
+        [[ "$previous" == "$BACKUP_START_ID" ]] || accepted=0
+        backup_start_log 'Startup notification delivery unavailable/failed; transfer continues and final failure notification remains enabled'
+    fi
+    next=$(mktemp "$LOG_DIR/.start-notification.XXXXXX") || return 0
+    if jq -n --arg identity "$BACKUP_START_ID" --arg delivery "$status" --arg wake "$BACKUP_WAKE_STATE" --arg job "$label" \
+      --argjson at "$now" --argjson accepted "$accepted" --argjson ready "$BACKUP_READY_AT" --argjson wait "$waited" \
+      '{schema:1,identity:$identity,deliveryStatus:$delivery,attemptedAt:$at,lastAcceptedAt:$accepted,readyAt:$ready,readinessWaitSeconds:$wait,wake:$wake,firstJob:$job}' >"$next";then
+        chmod 600 "$next" && sync -- "$next" && mv "$next" "$BACKUP_START_STATE" && sync -- "$LOG_DIR" || rm -f "$next"
+    else rm -f "$next";fi
+    return 0
+)
+# END EMBEDDED BACKUP START NOTIFICATION
+
 notify_unraid() {
     BACKUP_NOTIFIED=true
     local importance="$1" description="$2" message="$3"
@@ -935,11 +1013,17 @@ validate_configuration() {
 }
 
 send_wol() {
+    BACKUP_WAKE_STARTED_AT=$(date +%s)
+    BACKUP_WAKE_STATE='Wake-on-LAN disabled; normal readiness checks used'
     [[ "$ENABLE_WOL" == true ]] || return 0
+    if BACKUP_SSH_COMMAND_TIMEOUT=10 ssh_exec true >/dev/null 2>&1;then
+        BACKUP_WAKE_STATE='ISS was already reachable; no wake packet needed';return 0
+    fi
+    BACKUP_WAKE_STATE='Wake packet not confirmed; readiness checks determine availability'
     if command -v etherwake >/dev/null 2>&1; then
-        etherwake "$REMOTE_MAC" >/dev/null 2>&1 || true
+        if etherwake "$REMOTE_MAC" >/dev/null 2>&1;then BACKUP_WAKE_STATE='Wake packet sent using etherwake';fi
     elif command -v wakeonlan >/dev/null 2>&1; then
-        wakeonlan "$REMOTE_MAC" >/dev/null 2>&1 || true
+        if wakeonlan "$REMOTE_MAC" >/dev/null 2>&1;then BACKUP_WAKE_STATE='Wake packet sent using wakeonlan';fi
     else
         log WARN "Wake-on-LAN tool not found; continuing with SSH readiness checks"
     fi
@@ -1554,6 +1638,7 @@ transfer_job() {
         before=${SOURCE_FINGERPRINT[$label]}
         if [[ "$DRY_RUN" == true ]]; then log INFO "[DRY RUN] Would transfer ${MANIFEST_FILES[$label]} files from $source"; return 0; fi
         backup_phase "transfer-$label"
+        backup_start_notify "$label" "$source" "$REMOTE:$destination"
         profile_started=$(usr_ops_now_ms);started=$(date +%s); args=("${RSYNC_ARGS[@]}")
         [[ "$force_checksum" != true ]] || args+=(--checksum)
         "${PRIORITY_PREFIX[@]}" rsync "${args[@]}" "$source/" "$REMOTE:$destination/" 2>&1 | tail --bytes="$MAX_RAW_LOG_BYTES" >"$output"
@@ -2293,6 +2378,7 @@ main() {
         [[ "$matched" == true ]] || { log ERROR "Producer advanced; pending request will be retried on the next check"; return 1; }
     fi
     wait_for_remote || return 1
+    BACKUP_READY_AT=$(date +%s)
     backup_phase capabilities
     backup_capabilities || { log ERROR "Local/ISS capability validation failed; no backup was published. ISS is left available for retry."; return 1; }
     backup_acquire_lease || { log ERROR "ISS is already in use by another backup, or lease acquisition failed"; return 1; }
@@ -2308,6 +2394,7 @@ main() {
     fi
 
     if [[ "$DRY_RUN" != true ]]; then vault_space_preflight || return 1; fi
+    backup_start_prepare "${ISS_REQUEST_ID:-$GENERATION_NAME}" "$TMP_DIR"
     if [[ "$DRY_RUN" != true ]];then ba_init || { log ERROR 'Adaptive controller could not initialise safely';return 1; };fi
     if [[ "$BA_ACTIVE" == true ]];then
         RSYNC_ARGS+=("--rsync-path=$BA_RSYNC_PATH")
