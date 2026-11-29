@@ -83,6 +83,43 @@ sufficient capacity. It is not an inspection command.
   receipts and show whether the first native receipt is still pending; no transfer, SSH or wake.
 - `us backup_media_remote --version`: release only. No `--help` mode.
 
+After a successful live copy, the mirror calls `backup_restore_drill` while ISS
+is already awake and the same remote-use lease is held. It samples **movies and
+series only**, never Secure, downloads or recycling folders. Defaults are at most
+two whole files, 8 GiB combined and ten minutes total. Restores go into unique
+`/mnt/vault/restore_drill/media-sample.*` staging, outside all library paths.
+SHA-256 is compared against the stable Hubble source; the test payload is removed
+on completion/interruption. A source change, timeout or empty eligible selection
+is unverified, not a corruption diagnosis. Passing covers only the named sample,
+not the full mirror or playback. Bounded title-directory selection is randomized;
+least-recent checks within that window are balanced between movies and series.
+
+The existing final backup email includes file-level restore outcomes and measured
+transfer rates. Failed/unverified checks require attention without rewriting a
+successful copy receipt as a failed transfer. There is no separate drill success
+email, remote wake or additional cron. The regular appdata/boot drill is unchanged.
+
+Media-only environment overrides:
+
+- `MEDIA_RESTORE_DRILL_ENABLED=true`; `MEDIA_RESTORE_DRILL_FILES=2` (1–4).
+- `MEDIA_RESTORE_DRILL_MAX_BYTES=8589934592` (maximum 32 GiB); staging must also
+  retain at least 1 GiB free beyond the selected file.
+- `MEDIA_RESTORE_DRILL_SECONDS=600` (30–1800 seconds, including discovery/copy/hashes).
+- `MEDIA_PERFORMANCE_ENABLED=true`; `MEDIA_PERFORMANCE_INTERVAL=60` (30–300 seconds).
+
+Read-only performance observations record both hosts' CPU busy/I/O-wait, per-disk
+read/write rates and utilization, per-interface network rates and negotiated link
+information where available. Interface counters are **not summed** across bridges
+and their members. Missing counters, counter resets and sample limits remain
+visible; whole-host activity includes competing workloads and does not prove a
+bottleneck. Priorities, concurrency, bandwidth and rsync verification are unchanged.
+Raw samples stay in temporary RAM storage; the collector is capped at 1440 timed
+observations per host plus an ending snapshot. Per-attempt duration and rsync bytes
+are kept in the compact report. The two newest reports of each type are retained:
+`performance-latest.json[.previous]` and `media-restore-latest.json[.previous]` in
+the mirror's existing log directory. Bounded sample coverage (2048 recent keys)
+lives in `backup_restore_drill/media-coverage.json`; this is not full-library coverage.
+
 Both remote backup scripts use bounded adaptive admission by default. They start
 one job, sample Hubble and ISS every 30 seconds, and admit up to two independent
 jobs after five quiet minutes. CPU and I/O priorities recover independently;
@@ -112,6 +149,12 @@ See [adaptive backup safeguards](user-script-operational-evidence.md#adaptive-re
 - `us backup_restore_drill --generation-root /mnt/user/backup/vault_versions/hubble-STAMP`:
   test that specific generation on the host holding it; this performs a real drill.
 - `us backup_restore_drill --help` / `--version`: usage / release.
+
+`--media-mirror-plan PLAN_JSON RESULT_JSON` and `--media-mirror-worker` are internal
+interfaces used by the mirror backup. The plan contains validated paths, limits,
+SSH transport options and the current ISS lease token. Do not reuse old plans or
+run these commands independently: they do not wake ISS or obtain a new backup
+lease. Media sample evidence is separate from appdata/boot drill freshness.
 
 A drill verifies recoverability; it does not restore live application data.
 

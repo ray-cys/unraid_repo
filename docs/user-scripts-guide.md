@@ -86,13 +86,13 @@ Source: [backup_media_remote.sh](../user_script/backup_media_remote.sh).
 
 **Purpose.** Maintain a remote mirror of configured media shares on ISS for recovery after loss of Hubble.
 
-**Workflow.** Check local/remote mounts, paths, space and rsync capabilities; wake ISS if needed, transfer under a shared remote-use lease, publish completion evidence and request shutdown when safe. Adapt CPU/I/O priority on both hosts and admit at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct Write setting and restore its previous runtime mode.
+**Workflow.** Check local/remote mounts, paths, space and rsync capabilities; wake ISS if needed, transfer under a shared remote-use lease, publish completion evidence and request shutdown when safe. Adapt CPU/I/O priority on both hosts and admit at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct Write setting and restore its previous runtime mode. Measure transfer CPU/network/disk counters and request a bounded isolated media restore sample before shutdown; transfer settings stay unchanged.
 
-**Coordination.** Shares ISS coordination with backup_vault_remote; backup_health_audit reads its completion/verification receipt.
+**Coordination.** Shares ISS coordination with backup_vault_remote; backup_health_audit reads its completion/verification receipt. Calls backup_restore_drill against the already-awake mirror under the same ISS lease.
 
 **Limits.** This is a mirror: source removals can propagate. Compatibility uses available features rather than requiring identical rsync versions. Shutdown acknowledgement and observed shutdown are separate results. Reconstruct Write is skipped when ISS has no parity; unknown resource evidence restricts concurrency. Priority is not a hard bandwidth or CPU limit.
 
-**Reporting.** Report transfer, verification and shutdown outcomes; retain failed delivery evidence for retry. Send one deduplicated startup notice at the first real transfer attempt after readiness/preflight; final delivery remains independent.
+**Reporting.** Report transfer, verification and shutdown outcomes; retain failed delivery evidence for retry. Send one deduplicated startup notice at the first real transfer attempt after readiness/preflight; final delivery remains independent. Include restore sample outcomes and measurement coverage in the existing final notification; no additional success email.
 
 
 ## backup-vault-remote
@@ -116,9 +116,9 @@ Source: [backup_restore_drill.sh](../user_script/backup_restore_drill.sh).
 
 **Purpose.** Exercise selected backup extraction and content checks in isolated temporary staging without replacing live applications.
 
-**Workflow.** Select eligible completed archives using coverage history, verify and extract within resource limits, inspect expected database/configuration contents, record coverage and remove temporary payloads.
+**Workflow.** Select eligible completed archives using coverage history, verify and extract within resource limits, inspect expected database/configuration contents, record coverage and remove temporary payloads. When called by backup_media_remote, restore a bounded movies/series sample from ISS to isolated Hubble staging, compare SHA-256 with stable source files and remove test copies.
 
-**Coordination.** Uses appdata/boot recovery evidence locally or a completed ISS generation when called by backup_vault_remote; backup_health_audit tracks drill freshness.
+**Coordination.** Uses appdata/boot recovery evidence locally or a completed ISS generation when called by backup_vault_remote; backup_health_audit tracks drill freshness. The media mode reuses the calling mirror backup lease and notification; it never wakes ISS or replaces archive-drill freshness evidence.
 
 **Limits.** A sample passing does not certify every archive, a running restored application or a bootable server. Live appdata and container state are not replaced.
 

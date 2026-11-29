@@ -14,12 +14,12 @@
       "sha256": "d56be32b0d41f34324209d9691dd006464caf30fd7a98dfeaf8408756644b3dd"
     },
     "backup_media_remote": {
-      "version": "2.12.0",
-      "sha256": "e9044ac03deed14bb8d29e3c4586ca2de95a6f798404e6d2523dfdd6c17dc991"
+      "version": "2.13.0",
+      "sha256": "294909756ad1664bf84020211572993b9863f486c3f814448138b90d79d7160e"
     },
     "backup_restore_drill": {
-      "version": "1.6.2",
-      "sha256": "87194f0a2ec9981c173d9a82c4330f6a7f84430515337af727a3a2ec86d34cb9"
+      "version": "1.7.0",
+      "sha256": "93659af4fc879444ba3ed64a9c6ebd4f8fdfb881d0a472cbced4a10f248f495e"
     },
     "backup_vault_remote": {
       "version": "1.26.0",

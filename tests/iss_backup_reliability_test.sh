@@ -7,6 +7,10 @@ TEST_ROOT=$(mktemp -d /tmp/iss-backup-tests.XXXXXX)
 trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 TEST_ROOT=$(realpath "$TEST_ROOT")
 export TEST_ROOT ROOT
+# These fixtures exercise serial transfer/lease/receipt behavior. Adaptive
+# priorities and bounded media samples have their own isolated test suites.
+export BACKUP_ADAPTIVE_ENABLED=false BACKUP_ISS_RECONSTRUCT_WRITE=false
+export MEDIA_RESTORE_DRILL_ENABLED=false MEDIA_PERFORMANCE_ENABLED=false
 # GNU interfaces match Unraid; macOS CI/development can use Homebrew tools.
 export PATH="/opt/homebrew/opt/findutils/libexec/gnubin:/opt/homebrew/opt/coreutils/libexec/gnubin:/opt/homebrew/bin:$PATH"
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
