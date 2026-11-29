@@ -58,8 +58,8 @@
       "sha256": "333bf7371c8d96648edcf305db2f2c728f7fa27b7f21fe251c41d9d7abcdc961"
     },
     "media_stack_report": {
-      "version": "3.8.0",
-      "sha256": "c37bdf8e2ccdb0a87a11147199344c41e63893420c9ccddc1cb994dca51be858"
+      "version": "3.9.0",
+      "sha256": "73b32bda5f975b87947b5851c882c84b2544f6fd46a2e4220c6e7402a7a53570"
     },
     "media_torrent_management": {
       "version": "3.7.2",

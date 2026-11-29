@@ -187,3 +187,19 @@ The adapters are maintained in `tools/metafusion_readback_review.py` and
 helpers remain embedded through their existing generators. There is no new
 runtime helper installation or Unraid Python/package requirement; the existing
 Kometa or ImageMaid Python runtime executes the read-only report.
+
+## Media health, integrity and cleanup overview
+
+The weekly review also reads these bounded, atomic producer documents:
+
+- `media_health_monitor/state.json`: supported state version 17, current issue lifecycle and per-collector coverage. Health evidence older than 20 minutes is historical. Issues group by application, classification, severity and workflow state; groups show counts, up to three examples and recorded reasons. Acknowledged issues remain included. Administrative/unknown-outcome closures remain distinct from recorded lifecycle resolutions. A resolved issue is not independently asserted to prove an import.
+- `user_scripts_status/media_integrity_audit.json`: schema 1/evidence schema 2, verification coverage, actual scan/decode timestamps, latest run counters, library progress, replacement eligibility and native finding examples. Evidence older than eight days is historical. Pending verification is not corruption; a retained recovered-action count is not a weekly recovery total.
+- `media_cleanup/latest-full-run.json`: schema 1, full-scope production receipt. Preview/manual module runs and active runs are not completion evidence. Each module shows its outcome, reason, completed actions, protection counts and pending work. Evidence older than two days is historical. Arr episode/season/series unmonitoring, retirement, sidecar quarantine, empty-directory removal, SAB payload cleanup and bin purges retain their own meanings.
+
+`MEDIA_HEALTH_STATE_FILE`, `MEDIA_INTEGRITY_RECEIPT_FILE` and `MEDIA_CLEANUP_RECEIPT_FILE` can override these defaults. Each document is limited to 32 MiB with a ten-second parse bound. Missing, malformed, unsupported, future-dated or stale evidence cannot imply a clean system. No APIs or media-directory scans are added. No producer state is changed. Producer execution, source fields and coverage remain authoritative.
+
+Cleanup receipts observed at the existing six daily checks are deduplicated by run ID. Up to 64 receipts within 14 days are retained inside the existing weekly state. Seven-day totals explicitly cover **observed production runs**, including committed actions in a deferred/failed run. Runs overwritten between checks cannot be reconstructed. The renderer never subtracts cumulative counters or manufactures full-week totals. Existing pre-deployment history is not backfilled.
+
+Email uses a summary followed by grouped findings/actions, a shared 20-entry/24-KiB budget and explicit overflow counts. Repeated Kometa/job findings with the same reason, source and workflow status are grouped; native exact details remain in the full report. Two full reports remain the retention limit. Similar health issues show a count with bounded examples; their exact records stay in health state. The report preserves the existing Sunday deadline and delivery retry journal. Urgent alerts and producer-specific detailed weekly reviews keep their existing delivery policies; this release does not disable them.
+
+The script remains a separate read-only reporting consumer. Future candidates are Plex database-maintenance outcomes, media-backup/restore freshness and update outcomes for media containers. Add these as small producer receipt adapters; do not duplicate their actions, scan their logs again or turn this report into a second watchdog.

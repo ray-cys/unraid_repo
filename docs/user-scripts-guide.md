@@ -234,15 +234,15 @@ Source: [media_integrity_audit.sh](../user_script/media_integrity_audit.sh).
 
 Source: [media_stack_report.sh](../user_script/media_stack_report.sh).
 
-**Purpose.** Review MetaFusion metadata/artwork evidence and Kometa, Recyclarr and ImageMaid operational findings in one weekly report.
+**Purpose.** Review MetaFusion, Kometa, Recyclarr and ImageMaid findings together with media health, integrity verification and cleanup outcomes in one weekly report.
 
-**Workflow.** Read native findings, extraction coverage, durable Plex readback observations and watchdog catalogues; preserve exact output identities, observation/publication times, verified recoveries and native repair status. Track delivered events only when the report is accepted or a healthy due report completes silently. Refresh the watchdog handoff every four hours, render with Kometa or the existing ImageMaid fallback, and send due grouped reports weekly.
+**Workflow.** Read bounded native findings, watchdog catalogues, health lifecycle state, integrity coverage and production cleanup receipts. Group similar reasons with counts and examples; retain two reports and deduplicated sampled cleanup runs. Render using Kometa or the existing ImageMaid fallback.
 
-**Coordination.** MetaFusion owns metadata/artwork generation, maintenance and native repair. docker_service_watchdog supplies job evidence and independently handles Docker availability. Existing backup/update coordination defers collection during planned downtime. Updates coordinate only with the selected renderer lease; reporting is not a protected future producer schedule. Fallback rendering omits Kometa configuration attribution.
+**Coordination.** The media producers own immediate alerts and guarded actions. Refresh the watchdog reporting handoff every four hours; backup/update coordination protects only active reporting and its selected renderer.
 
-**Limits.** This is a reporting-only script: no application capability requirement, configuration edits, generated-output changes, native repair invocation or container actions. Partial samples, previous verification and local file presence do not prove current Plex application.
+**Limits.** Reporting performs no APIs, media scans, repairs, deletions, restarts or configuration edits. Stale or incomplete evidence stays explicit; sampled cleanup totals and retained recovery counts are not claimed as complete weekly totals.
 
-**Reporting.** Group weekly actionable findings, native recovery evidence and coverage limits; retain two reports and bounded delivery identities. Healthy unchanged weeks and first-time confirmations stay quiet.
+**Reporting.** Send one bounded weekly grouped review with findings, recorded actions, pending work and coverage limits. Exact producer evidence remains authoritative; healthy unchanged weeks stay quiet.
 
 
 ## media-plex-dbrepair

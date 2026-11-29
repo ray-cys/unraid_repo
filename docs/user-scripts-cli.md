@@ -341,7 +341,7 @@ no capability checks or configuration-writing phases. Normal and `--weekly-repor
 runs defer collection/delivery during appdata backup or coordinated updates.
 
 - `us media_stack_report`: check the existing weekly deadline and prepare/deliver
-  the combined MetaFusion, Kometa, Recyclarr and ImageMaid operational review.
+  the combined MetaFusion, Kometa, Recyclarr, ImageMaid, media-health, integrity and cleanup review.
 - `--help` / `--version`: usage / release.
 - `--report-preview`: print the current full review without email, delivery
   tracking, deadline changes or application actions.
@@ -358,6 +358,8 @@ remain distinct. First-time confirmations alone stay quiet. Pending delivery
 retains exact events; tracking advances after acceptance or a quiet due report.
 Only two full reports and bounded delivery identities are kept. See
 [report semantics](media-stack-report.md).
+
+Similar issues are grouped with counts, examples and recorded next actions. Cleanup seven-day totals cover distinct production receipts observed by the report. Source overrides: `MEDIA_HEALTH_STATE_FILE`, `MEDIA_INTEGRITY_RECEIPT_FILE`, `MEDIA_CLEANUP_RECEIPT_FILE`. Reporting reads published JSON only; urgent producer alerts and detailed reviews keep their existing policies.
 
 ## 15. media_plex_dbrepair
 
