@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.12.1"
+readonly SCRIPT_VERSION="3.12.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
@@ -283,7 +283,7 @@ SKIP_APPDATA_DIRS=(
 # has been promoted. With MAX_BACKUPS=1, the previous generation remains
 # available for the entire backup operation.
 #
-MAX_BACKUPS="${MAX_BACKUPS:-1}"
+MAX_BACKUPS="${MAX_BACKUPS:-2}"
 
 # Number of failed/incomplete ".partial" backup directories to retain.
 #
