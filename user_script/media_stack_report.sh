@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.10.1"
+readonly SCRIPT_VERSION="3.10.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -41,6 +41,40 @@ usr_ops_log_line() {
     if ((${#line}>4096));then line="${line:0:4050} ... [truncated]";fi
     printf '%s\n' "$line"
 }
+
+# BEGIN MEDIA NOTIFICATION PRESENTATION
+# Presentation only. Delivery, severity, journals and automation remain producer-owned.
+media_ops_notify() {
+    local -a media_args=("$@")
+    local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
+    for ((i=0;i<${#media_args[@]};i++));do
+      case "${media_args[$i]}" in
+        -i) media_importance="${media_args[$((i+1))]:-normal}";;
+        -d) media_summary="${media_args[$((i+1))]:-}";;
+        -m) media_index=$((i+1));media_message="${media_args[$media_index]:-}";;
+      esac
+    done
+    # Modern issue pages and intentionally complete weekly chunks already have
+    # their own semantic renderer. Never truncate or reinterpret those bodies.
+    if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
+      media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
+        def short($n): if length>$n then .[0:$n]+"…" else . end;
+        ($raw|split("\n")|map(select(length>0))) as $lines |
+        ($lines|map(select(test("^(Action:|Recovery:|No .* (started|performed|changed)|.* (preserved|retained|restored|skipped|not attempted))";"i")))|.[0:3]|join(" ")) as $actions |
+        "Finding: "+($summary|short(220))+"\n"+($raw|short(1000))+
+        "\nAction taken: "+(if $actions!="" then ($actions|short(500)) else "No additional corrective action is asserted by this notice." end)+
+        "\nRecommended next step: "+(if $importance=="normal" then "No intervention indicated unless a pending condition is listed above."
+          elif $profile=="media_cleanup" then "Review the stated blocker; the next daily run retries eligible work."
+          elif $profile=="media_integrity_audit" then "Review the verifier/storage evidence; an unverified check alone does not authorize replacement."
+          elif $profile=="media_plex_dbrepair" then "Review the database result and final Plex/container state before another maintenance attempt."
+          else "Review the affected application or workflow and its stated blocker." end)') || media_rendered="$media_message"
+      if ((media_index>=0));then media_args[$media_index]="$media_rendered";else media_args+=(-m "$media_rendered");fi
+    fi
+    usr_ops_notify "${media_args[@]}"
+}
+
+# END MEDIA NOTIFICATION PRESENTATION
 
 usr_ops_notify() {
     local -a args=("$@")
@@ -187,7 +221,7 @@ log() {
 stack_report_notify() {
     local released=false rc=0
     if [[ -n "${STACK_REPORT_EXPORT_FD:-}" ]];then exec {STACK_REPORT_EXPORT_FD}>&-;released=true;fi
-    usr_ops_notify "$@" || rc=$?
+    media_ops_notify "$@" || rc=$?
     if [[ "$released" == true ]];then
         exec {STACK_REPORT_EXPORT_FD}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || { STACK_REPORT_EXPORT_LOST=true;return 75; }
         flock -s -w 20 "$STACK_REPORT_EXPORT_FD" || { exec {STACK_REPORT_EXPORT_FD}>&-;STACK_REPORT_EXPORT_LOST=true;return 75; }
@@ -1313,21 +1347,27 @@ def grouped_email_blocks(candidates):
         if len(rows)>3:merged.append(f"Additional matching findings: {len(rows)-3}; full report retains their exact evidence.")
         result.append(merged)
     return result
+def concise_email_block(block):
+    heading=block[1] if len(block)>1 else "[Media] Review"
+    rows=[safe(line,600) for line in block[2:] if line.strip()]
+    reasons=[line for line in rows if line.startswith(("Message:","Reason:","Finding:","Condition:","Evidence:","Meaning:"))]
+    finding=" ".join(reasons[:2] or rows[:1])
+    steps=[line.split(":",1)[1].strip() for line in rows if line.startswith(("Recommended action:","Next action:","Recommended next step:","Next eligible native retry:"))]
+    facts=[line for line in rows if line not in reasons and not line.startswith(("Recommended action:","Next action:","Recommended next step:","Issue ID:","YAML/source:","File ownership:"))]
+    refs=[line for line in rows if line.startswith(("Issue ID:","YAML/source:","Reference:","Container:"))]
+    return ["",safe(heading,200),"Finding: "+safe(finding or heading,650),
+            "Action taken: Weekly reporting only; no corrective action was performed by this report."]+[
+            "Producer evidence: "+safe(line,450) for line in facts[:8]]+[
+            "Recommended next step: "+safe(" ".join(steps[:2]) or "Review the owning application and the stated finding; retain uncertain outcomes for verification.",650)]+(
+            ["Reference: "+safe("; ".join(refs[:2]),350)] if refs else [])
 email_candidates=grouped_email_blocks(email_candidates)
-email_header=["MEDIA STACK WEEKLY REVIEW",lines[1],"","AT A GLANCE","-----------",
-    f"MetaFusion: open native findings={mf_active}; newly recorded verified recoveries={mf_resolved}. Provider/source gaps are not automatically processing errors.",
-    f"Kometa: recorded runs={len(runs)}; findings needing review={active}; recorded resolutions={resolved}."]
-if partial:email_header.append("Kometa: Coverage is partial; retained history does not establish a complete clean week.")
-email_header += [line for line in job_summary if re.match(r"^(Recyclarr|ImageMaid) \(",line)]
-email_header += [line for line in mf_summary if line.startswith(("MetaFusion Plex readback:","Readback coverage:"))]
-coverage_lines=[line for line in mf_summary if "-output coverage:" in line]
-email_header += coverage_lines[:4]
-if len(coverage_lines)>4:email_header.append(f"Additional native output-coverage rows: {len(coverage_lines)-4}; retained in the full report.")
-if coverage_lines:email_header.append("Managed-file evidence is a rotating sample, not a complete filesystem scan; previously verified outputs were not necessarily rechecked now.")
-email_header += media_summary + protection_summary
-email_header += ["Coverage warnings="+str(int(bool(kometa_problem))+int(mf_partial)+job_partial+media_partial+protection_partial)+". Unverified or partial coverage is explained in the owner sections; silence is not recovery proof.",
-                 "Similar issues are grouped with counts and examples. Counts describe retained findings/observed runs, not repeated log lines."]
-if len(sys.argv)>8 and sys.argv[8]!="true":email_header.append("Renderer: "+safe(sys.argv[9],80)+"; Kometa configuration attribution omitted.")
+email_candidates=[concise_email_block(block) for block in email_candidates]
+email_header=["MEDIA STACK WEEKLY REVIEW",lines[1],
+    "Finding: "+str(active+mf_active+job_active+media_active+protection_active)+" retained findings need review; "+str(resolved+mf_resolved+job_resolved+media_resolved)+" recorded resolutions/recoveries.",
+    "Coverage: "+("partial/unverified evidence exists; see the affected producer groups." if partial or mf_partial or kometa_problem or job_partial or media_partial or protection_partial else "producer evidence available; this does not certify every media file or output."),
+    "Related findings are grouped by owner, reason and outcome; full evidence is retained in weekly-report.txt."]
+# Keep administrative closures, sampled/unknown proof and backlog scope visible.
+email_header += [line for line in mf_summary+media_summary+protection_summary if re.search(r"not |unknown|unverified|incomplete|closures|observed|pending|coverage|retired|quarantined",line,re.I)]
 email_lines=email_header+["", "GROUPED FINDINGS AND ACTIONS", "---------------------------"]
 shown=0
 # Reserve one entry per owner so a large metadata catalogue cannot hide backup,
@@ -1343,7 +1383,7 @@ if len(email_candidates)>maximum:
     offset=int(saved.get("reviewOffset",0))%len(rotating) if rotating else 0
     email_candidates=fixed+rotating[offset:]+rotating[:offset]
 for block in email_candidates[:maximum]:
-    if len("\n".join(email_lines+block+footer).encode())>22000:
+    if len("\n".join(email_lines+block+["Reference: weekly-report.txt"]).encode())>22000:
         break
     email_lines.extend(block); shown+=1
 if shown<len(email_candidates):
@@ -1351,7 +1391,7 @@ if shown<len(email_candidates):
 if not all_blocks:
     footer.insert(0,"No actionable findings recorded. This does not certify unprocessed items or disabled operations.")
 full_body="\n".join(header+[line for block in all_blocks+mf_readback_blocks for line in block]+footer)
-body="\n".join(email_lines+footer)
+body="\n".join(email_lines+["", "Reference: weekly-report.txt retains detailed evidence and coverage. Corrective actions remain with the owning application/script."])
 if len(body.encode())>24000:
     body=body.encode()[:23000].decode(errors="ignore")+"\n[Email size limit reached; full details retained.]"
 schedule_key = f"{zone}/{weekday}/{hour}/{minute}"

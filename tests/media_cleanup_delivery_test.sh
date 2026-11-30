@@ -33,19 +33,17 @@ jq '.lastSentDate=""' "$MC_ROOT/notification-outbox.json" >"$fixture/next"; mv "
 printf '#!/bin/bash\nexit 1\n' >"$MC_NOTIFY_BIN"
 if mc_flush; then echo 'Failed delivery accepted' >&2; exit 1; fi
 jq -e '.lastSentDate=="" and (.events|length)==1' "$MC_ROOT/notification-outbox.json" >/dev/null
-# Oversized UTF-8 + another report progress without losing either remainder.
+# Oversized full detail is preserved in bounded receipts; summarized events
+# are acknowledged completely, so their raw tails do not become daily emails.
 printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>%q\n' "$fixture/mail" >"$MC_NOTIFY_BIN"
 large=$(jq -nr '[range(0;6000)|"漢"]|join("")')
 mc_collect arr -i alert -s 'Large report' -m "$large"
+cp "$MC_ROOT/notification-outbox.json" "$fixture/full-source"
 mc_flush
-jq -e '.events|length==2' "$MC_ROOT/notification-outbox.json" >/dev/null
-remaining=$(jq -r '.events[]|select(.module=="arr")|.message|utf8bytelength' "$MC_ROOT/notification-outbox.json")
-(( remaining>0 && remaining<18000 ))
-for ((n=0;n<10;n++)); do
- jq '.lastSentDate=""' "$MC_ROOT/notification-outbox.json" >"$fixture/next"; mv "$fixture/next" "$MC_ROOT/notification-outbox.json"
- mc_flush
- done
 jq -e '.events|length==0' "$MC_ROOT/notification-outbox.json" >/dev/null
+jq -e --slurpfile original "$fixture/full-source" 'all(.events[];. as $event|any($original[0].events[];.id==$event.id and .message==$event.originalMessage))' "$MC_ROOT/notification-latest.json" >/dev/null
+[[ -f "$MC_ROOT/notification-previous.json" ]]
+grep -q 'Finding:' "$fixture/mail";grep -q 'Recommended next step:' "$fixture/mail"
 # One common bounded log; stale and excess generations are removed.
 for ((n=0;n<150;n++)); do mc_write_line "INFO fixture $n $(printf '%300s' x)"; done
 for file in "$MC_ROOT/media-cleanup.log"*; do (( $(stat -c %s "$file")<=MC_LOG_MAX_BYTES )); done

@@ -57,13 +57,13 @@ with tempfile.TemporaryDirectory() as temp:
     due=start['state']['nextDue']
     review=report(due+60,start['state'])
     assert review['send'] and review['actionable']==3
-    for text in ('broken.yml','Example','line 12','Recommended action:','First observed:','Affected recorded runs','OBSERVED in latest recorded run'):
+    for text in ('broken.yml','Example','line 12','Recommended next step:','First observed:','Affected recorded runs','OBSERVED in latest recorded run'):
         assert text in review['body'],text
     assert 'private-secret' not in review['body']
     assert not report(due+120,review['state'])['send'],'Duplicate weekly notification'
     empty={**cat,'issues':{}}
     assert not report(due+60,start['state'],empty)['send'],'Empty all-clear email'
-    assert 'Coverage is partial' in report(due+60,start['state'],partial=True)['body']
+    assert 'Coverage: partial/unverified' in report(due+60,start['state'],partial=True)['body']
     print('Weekly initialization, actionable details, timezone deadline, quiet-empty runs, partial coverage and once-weekly rendering passed')
 
     maintenance={**empty,'issues':{'backup-only':{'id':'backup-only','message':'Config Error: No libraries were found in config','severity':'FATAL','context':{},'firstSeen':due-90,'lastSeen':due-80,'affectedRuns':[due-90],'maintenanceProofs':[{'status':'maintenance-blocked','nativeResult':'failed','successNotClaimed':True,'stoppedAt':due-100,'startedAt':due-90,'finishedAt':due-80,'restartedAt':due-70}]}}}

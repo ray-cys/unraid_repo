@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.9.0"
+readonly SCRIPT_VERSION="2.9.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -295,6 +295,40 @@ usr_ops_log_line() {
     if ((${#line}>4096));then line="${line:0:4050} ... [truncated]";fi
     printf '%s\n' "$line"
 }
+
+# BEGIN MEDIA NOTIFICATION PRESENTATION
+# Presentation only. Delivery, severity, journals and automation remain producer-owned.
+media_ops_notify() {
+    local -a media_args=("$@")
+    local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
+    for ((i=0;i<${#media_args[@]};i++));do
+      case "${media_args[$i]}" in
+        -i) media_importance="${media_args[$((i+1))]:-normal}";;
+        -d) media_summary="${media_args[$((i+1))]:-}";;
+        -m) media_index=$((i+1));media_message="${media_args[$media_index]:-}";;
+      esac
+    done
+    # Modern issue pages and intentionally complete weekly chunks already have
+    # their own semantic renderer. Never truncate or reinterpret those bodies.
+    if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
+      media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
+        def short($n): if length>$n then .[0:$n]+"…" else . end;
+        ($raw|split("\n")|map(select(length>0))) as $lines |
+        ($lines|map(select(test("^(Action:|Recovery:|No .* (started|performed|changed)|.* (preserved|retained|restored|skipped|not attempted))";"i")))|.[0:3]|join(" ")) as $actions |
+        "Finding: "+($summary|short(220))+"\n"+($raw|short(1000))+
+        "\nAction taken: "+(if $actions!="" then ($actions|short(500)) else "No additional corrective action is asserted by this notice." end)+
+        "\nRecommended next step: "+(if $importance=="normal" then "No intervention indicated unless a pending condition is listed above."
+          elif $profile=="media_cleanup" then "Review the stated blocker; the next daily run retries eligible work."
+          elif $profile=="media_integrity_audit" then "Review the verifier/storage evidence; an unverified check alone does not authorize replacement."
+          elif $profile=="media_plex_dbrepair" then "Review the database result and final Plex/container state before another maintenance attempt."
+          else "Review the affected application or workflow and its stated blocker." end)') || media_rendered="$media_message"
+      if ((media_index>=0));then media_args[$media_index]="$media_rendered";else media_args+=(-m "$media_rendered");fi
+    fi
+    usr_ops_notify "${media_args[@]}"
+}
+
+# END MEDIA NOTIFICATION PRESENTATION
 
 usr_ops_notify() {
     local -a args=("$@")
@@ -705,7 +739,7 @@ finish() {
         marker="/tmp/media-integrity-preflight-$(date +%F).notified"
         printf 'Media integrity audit failed before normal reporting: %s (exit %s)\n' "${FAILURE_REASON:-${GUARD_REASON:-Startup or report persistence failed}}" "$rc" >&2
         if [[ ! -e "$marker" && -x "$NOTIFY_BIN" ]] && command -v timeout >/dev/null; then
-            if usr_ops_notify timeout 30 "$NOTIFY_BIN" -i alert -s 'Media Integrity Audit' -d 'Audit could not complete normal reporting' \
+            if media_ops_notify timeout 30 "$NOTIFY_BIN" -i alert -s 'Media Integrity Audit' -d 'Audit could not complete normal reporting' \
               -m "Failure: ${FAILURE_REASON:-${GUARD_REASON:-Startup or persistent reporting failed}} (exit $rc).
 No unverified scan/recovery was marked healthy. Existing recovery originals, intent records and deletion-sync holds remain protected. Correct the missing command/storage/configuration or reporting failure before the next run; review the User Scripts console for the failing operation."; then : >"$marker";fi
         fi
@@ -792,7 +826,7 @@ commit_checkpoint() {
 integrity_notify() {
     local released=false rc=0
     if [[ -n "${INTEGRITY_REPORT_EXPORT_FD:-}" ]];then exec {INTEGRITY_REPORT_EXPORT_FD}>&-;released=true;fi
-    usr_ops_notify "$@" || rc=$?
+    media_ops_notify "$@" || rc=$?
     if [[ "$released" == true ]];then
       exec {INTEGRITY_REPORT_EXPORT_FD}>"$STATE_EXPORT_LOCK" || { INTEGRITY_REPORT_EXPORT_LOST=true;return 75; }
       flock -s -w 20 "$INTEGRITY_REPORT_EXPORT_FD" || { exec {INTEGRITY_REPORT_EXPORT_FD}>&-;INTEGRITY_REPORT_EXPORT_LOST=true;return 75; }
@@ -919,6 +953,36 @@ render_report() {
        findingKeys:[$actionable|sort_by(.value.issue.id)[]|.value.issue.id+":"+.value.issue.kind+":"+(.value.issue.confirmed|tostring)+":"+((.value.issue.confirmedRuns // 0)>=2|tostring)],
        recoveryAttentionKeys:[$attention[].notice],displayedFindingIds:[$displayed[].value.issue.id],noticeKeys:([$notices[:$max][].notice]+[$reclassified[:$max][].notice]),
        summary:("Media integrity: "+$effective+"; findings="+($issues|length|tostring)+"; replacement candidates="+($candidates|length|tostring)+"; replacement updates="+($notices|length|tostring)+"; fully verified="+($progress[0].overall.verified|tostring)+"/"+($progress[0].overall.total|tostring)),
+       emailBody:(["Finding: Media integrity "+$effective+"; replacement candidates="+($candidates|length|tostring)+"; other actionable findings="+(($actionable|length)-($candidates|length)|tostring),
+        "Run: "+$mode+"; "+$reason,
+        "Checked this run: "+(($progress[0].run.uniqueFilesAttempted // "not recorded")|tostring)+" unique files; fully verified this run="+(($progress[0].run.uniqueFilesCompleted // "not recorded")|tostring),
+        "Coverage: fully verified="+($progress[0].overall.verified|tostring)+"/"+($progress[0].overall.total|tostring)+"; remaining="+($progress[0].overall.workRemaining|tostring)+". Metadata checks alone do not prove full decode integrity.",
+        "Folders: complete="+($progress[0].directories.complete|tostring)+"; pending="+($progress[0].directories.pending|tostring)+"; blocked="+($progress[0].directories.blocked|tostring),
+        "Last attempted file: "+(($progress[0].lastActivity.attempt.path // "not recorded")|.[0:180]),
+        "Action taken: Automatic replacement is "+(if $enabled then "enabled with exact-target safeguards" else "disabled" end)+". Library files are retained until native Arr replacement; no forced import or manual library deletion."]+
+        (if $note!="" then ["State finding: "+$note[0:300]] else [] end)+
+        [$progress[0].libraries[]|"Library "+.name+": fully verified="+(.counts.verified|tostring)+"/"+(.counts.total|tostring)+"; remaining="+(.counts.workRemaining|tostring)]+
+        [$progress[0].directories.recent[:2][]|"Recent folder: "+.path[0:160]+"; "+.status]+
+        [$progress[0].directories.pendingExamples[:2][]|"Pending folder: "+.path[0:160]+"; remaining="+(.counts.workRemaining|tostring)]+
+        [$notices[:$max][]|"\n["+.value.app+"] "+.value.path[0:140]+" — "+.value.status+
+          "\nFinding: Replacement workflow update."+
+          "\nAction taken: "+.value.reason[0:240]+
+          "\nRecommended next step: "+(if (.value.status=="recovered" or .value.status=="resolved") then "No further action for this verified workflow outcome."
+            elif .value.status=="blocked" or .value.status=="review" then "Review this blocker; original media remains protected."
+            else "Await native download/import and full replacement verification; neither a search nor an import alone proves integrity." end)+
+          "\nReference: integrity:"+.key]+
+        [$reclassified[:$max][]|"\nFinding: "+.path[0:140]+"; earlier evidence reclassified.\nAction taken: "+.resolution[0:200]+"\nRecommended next step: No replacement authorized by this reclassification.\nReference: "+.id]+
+        [$displayed[]|"\nFinding: "+.key[0:140]+" — "+.value.issue.kind+"; confirming runs="+((.value.issue.confirmedRuns // 0)|tostring)+
+          "\nEvidence: "+((.value.issue.evidence // "")|.[0:200])+
+          "\nAction taken: "+(if replacement_candidate then "Corruption evidence confirmed; replacement remains subject to the recovery setting and exact Arr safeguards."
+            else "Finding retained; this check does not authorize replacement." end)+
+          "\nRecommended next step: "+(if replacement_candidate then (if $enabled then "Follow the verified replacement workflow update." else "Review confirmed corruption before enabling automatic recovery." end)
+            elif .value.issue.kind=="read_error" then "Check storage, mount and drive health before retrying."
+            elif .value.issue.kind=="decode_error" then "Await an independent confirming scan; no replacement is authorized yet."
+            else "Review the verifier/stream evidence; a recoverable, additional-track or audit failure does not justify automatic replacement." end)+
+          "\nReference: "+.value.issue.id]+
+        ["\nRecommended next step: "+(if $effective=="FAILED" then "Review the failed audit stage above; successful prior coverage and recovery journals remain retained." else "Follow the per-item next steps; successful unchanged checks remain silent." end),
+         "Showing "+($displayed|length|tostring)+"/"+($actionable|length|tostring)+" actionable findings and "+([$notices[:$max][]]|length|tostring)+" replacement updates. Detailed ranges, stream evidence and remaining records are retained in latest-report.txt."]|join("\n")),
        body:(["Media integrity audit: "+$effective,"Automatic replacement: "+(if $enabled then "ENABLED" else "DISABLED; original files remain unchanged" end),
         "Run: "+$mode+"; "+$reason,"Finding categories: replacement candidates="+($candidates|length|tostring)+"; audit/review findings="+(($issues|length)-($candidates|length)|tostring),"Checks passed: quick="+(($stats[0].quickPassed // 0)|tostring)+"; ranges="+(($stats[0].segmentsPassed // 0)|tostring)+"; full planned-range cycles="+(($stats[0].cyclesCompleted // 0)|tostring),
         "Coverage: known files="+($progress[0].overall.total|tostring)+"; fully decoded current versions="+($progress[0].overall.verified|tostring)+"; pending current-cycle verification="+($progress[0].overall.awaitingVerification|tostring),
@@ -941,6 +1005,9 @@ render_report() {
        ["", "Full verification requires all planned decode ranges; a download/import event alone does not prove integrity. Native bin retention continues independently. Verification alerts before the observed native retention expires (or after 24 hours when no deadline applies); no rollback is guaranteed. --recovery-status includes bounded transition history."]|join("\n"))}' >"$temp" || return 1
     body=$(jq -r .body "$temp"|head -c 23000|iconv -f UTF-8 -t UTF-8 -c || true)
     printf '%s\n' "$body" >"$STATE_DIR/latest-report.txt.new" && mv "$STATE_DIR/latest-report.txt.new" "$STATE_DIR/latest-report.txt" || return 1
+    # Detailed producer body remains available to status/report consumers.
+    # Only external notification presentation is concise.
+    body=$(jq -r .emailBody "$temp") || return 1
     signature=$(jq -c '{status,findingKeys,recoveryAttentionKeys,capacityKey:.progress.capacity.status,note:$note,reason:$reason}' --arg note "$RECOVERY_NOTE" --arg reason "$( [[ "$status" != FAILED ]] || printf '%s' "$reason" )" "$temp"|sha256sum|awk '{print $1}')
     previous=$(jq -r '.signature // ""' "$TMP_DIR/delivery.json");last=$(jq -r '.sentAt // 0' "$TMP_DIR/delivery.json")
     jq -e '.auditAttention==true or .actionableFindings>0 or .recoveryAttention>0 or .status=="FAILED" or (.status=="WARNING" and .activeFindings==0)'  "$temp" >/dev/null && attention=true
@@ -2254,7 +2321,7 @@ main() {
         printf 'Vault unavailable; no shadow state, scan or recovery started.\n' >&2
         local marker
         marker="/tmp/media-integrity-storage-failure-$(date +%F)"
-        if [[ ! -e "$marker" && -x "$NOTIFY_BIN" ]] && usr_ops_notify timeout 30 "$NOTIFY_BIN" -i alert -s 'Media Integrity Audit' -d 'Required vault storage unavailable' -m 'No audit or recovery was started. Persistent state was preserved; no media or Arr action was performed. Check the vault mount and next scheduled audit.'; then : >"$marker";fi
+        if [[ ! -e "$marker" && -x "$NOTIFY_BIN" ]] && media_ops_notify timeout 30 "$NOTIFY_BIN" -i alert -s 'Media Integrity Audit' -d 'Required vault storage unavailable' -m 'No audit or recovery was started. Persistent state was preserved; no media or Arr action was performed. Check the vault mount and next scheduled audit.'; then : >"$marker";fi
         return 1
     }
     [[ "$STATE_DIR" == "$VAULT_MOUNT"/cloud/logs/script/media_integrity_audit && ! -L "$STATE_DIR" && ! -L "$STATUS_DIR" ]] || return 1

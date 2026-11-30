@@ -23,7 +23,7 @@ def report(native_value=native,cat=catalogue,wrapper=None,saved_value=None):
     return json.loads(subprocess.check_output([sys.executable,'-c',reporter,str(now),'Asia/Singapore','7','11','55','20','false'],input=json.dumps(data).encode()))
 r=report()
 assert r['send'] and r['metafusionOpen']==2 and r['metafusionResolved']==1
-for text in ['PERSISTENT','server=server-1','Plex=123','Provider returned no artwork candidate','target_value_present','existing metadata','filesystem verification','Recommended action:']:
+for text in ['PERSISTENT','server=server-1','Plex=123','Provider returned no artwork candidate','target_value_present','existing metadata','filesystem verification','Recommended next step:']:
     assert text in r['body'],text
 assert 'private-secret' not in r['fullBody'] and 'another-secret' not in r['fullBody']
 assert 'does not establish Plex application' not in r['body'] or 'RESOLVED' in r['body']

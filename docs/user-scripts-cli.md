@@ -459,3 +459,5 @@ new startup notification behavior applies to subsequent invocations.
 Host syslog filtering dynamically honours ordinary FCP messages carrying its
 native `** Ignored` marker. Critical events bypass this suppression and existing
 host probes remain independent; no additional CLI acknowledgement is required.
+
+Media email presentation and the two retained cleanup delivery receipts are documented in [Media notifications](media-notifications.md). Existing commands, schedules and side effects remain unchanged; Media Torrent Management remains console-only.

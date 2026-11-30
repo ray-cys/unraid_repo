@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.31.1"
+readonly SCRIPT_VERSION="3.31.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -660,6 +660,40 @@ usr_ops_log_line() {
     if ((${#line}>4096));then line="${line:0:4050} ... [truncated]";fi
     printf '%s\n' "$line"
 }
+
+# BEGIN MEDIA NOTIFICATION PRESENTATION
+# Presentation only. Delivery, severity, journals and automation remain producer-owned.
+media_ops_notify() {
+    local -a media_args=("$@")
+    local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
+    for ((i=0;i<${#media_args[@]};i++));do
+      case "${media_args[$i]}" in
+        -i) media_importance="${media_args[$((i+1))]:-normal}";;
+        -d) media_summary="${media_args[$((i+1))]:-}";;
+        -m) media_index=$((i+1));media_message="${media_args[$media_index]:-}";;
+      esac
+    done
+    # Modern issue pages and intentionally complete weekly chunks already have
+    # their own semantic renderer. Never truncate or reinterpret those bodies.
+    if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
+      media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
+        def short($n): if length>$n then .[0:$n]+"…" else . end;
+        ($raw|split("\n")|map(select(length>0))) as $lines |
+        ($lines|map(select(test("^(Action:|Recovery:|No .* (started|performed|changed)|.* (preserved|retained|restored|skipped|not attempted))";"i")))|.[0:3]|join(" ")) as $actions |
+        "Finding: "+($summary|short(220))+"\n"+($raw|short(1000))+
+        "\nAction taken: "+(if $actions!="" then ($actions|short(500)) else "No additional corrective action is asserted by this notice." end)+
+        "\nRecommended next step: "+(if $importance=="normal" then "No intervention indicated unless a pending condition is listed above."
+          elif $profile=="media_cleanup" then "Review the stated blocker; the next daily run retries eligible work."
+          elif $profile=="media_integrity_audit" then "Review the verifier/storage evidence; an unverified check alone does not authorize replacement."
+          elif $profile=="media_plex_dbrepair" then "Review the database result and final Plex/container state before another maintenance attempt."
+          else "Review the affected application or workflow and its stated blocker." end)') || media_rendered="$media_message"
+      if ((media_index>=0));then media_args[$media_index]="$media_rendered";else media_args+=(-m "$media_rendered");fi
+    fi
+    usr_ops_notify "${media_args[@]}"
+}
+
+# END MEDIA NOTIFICATION PRESENTATION
 
 usr_ops_notify() {
     local -a args=("$@")
@@ -2220,7 +2254,7 @@ notify() {
         exec {STATE_EXPORT_FD}>&-
         MONITOR_STATE_LEASE_HELD=false;lease_released=true
     fi
-    usr_ops_notify timeout --signal=TERM --kill-after=5 "$MONITOR_NOTIFY_TIMEOUT_SECONDS" "$NOTIFY" \
+    media_ops_notify timeout --signal=TERM --kill-after=5 "$MONITOR_NOTIFY_TIMEOUT_SECONDS" "$NOTIFY" \
         -i "$importance" \
         -s "Media Health Monitor" \
         -d "$description" \

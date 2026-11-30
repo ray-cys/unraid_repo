@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.13.2"
+MC_VERSION="1.13.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -300,6 +300,59 @@ usr_ops_log_line() {
     printf '%s\n' "$line"
 }
 
+# BEGIN MEDIA NOTIFICATION PRESENTATION
+# Presentation only. Delivery, severity, journals and automation remain producer-owned.
+media_ops_notify() {
+    local -a media_args=("$@")
+    local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
+    for ((i=0;i<${#media_args[@]};i++));do
+      case "${media_args[$i]}" in
+        -i) media_importance="${media_args[$((i+1))]:-normal}";;
+        -d) media_summary="${media_args[$((i+1))]:-}";;
+        -m) media_index=$((i+1));media_message="${media_args[$media_index]:-}";;
+      esac
+    done
+    # Modern issue pages and intentionally complete weekly chunks already have
+    # their own semantic renderer. Never truncate or reinterpret those bodies.
+    if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
+      media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
+        def short($n): if length>$n then .[0:$n]+"…" else . end;
+        ($raw|split("\n")|map(select(length>0))) as $lines |
+        ($lines|map(select(test("^(Action:|Recovery:|No .* (started|performed|changed)|.* (preserved|retained|restored|skipped|not attempted))";"i")))|.[0:3]|join(" ")) as $actions |
+        "Finding: "+($summary|short(220))+"\n"+($raw|short(1000))+
+        "\nAction taken: "+(if $actions!="" then ($actions|short(500)) else "No additional corrective action is asserted by this notice." end)+
+        "\nRecommended next step: "+(if $importance=="normal" then "No intervention indicated unless a pending condition is listed above."
+          elif $profile=="media_cleanup" then "Review the stated blocker; the next daily run retries eligible work."
+          elif $profile=="media_integrity_audit" then "Review the verifier/storage evidence; an unverified check alone does not authorize replacement."
+          elif $profile=="media_plex_dbrepair" then "Review the database result and final Plex/container state before another maintenance attempt."
+          else "Review the affected application or workflow and its stated blocker." end)') || media_rendered="$media_message"
+      if ((media_index>=0));then media_args[$media_index]="$media_rendered";else media_args+=(-m "$media_rendered");fi
+    fi
+    usr_ops_notify "${media_args[@]}"
+}
+
+# A central cleanup event remains an exact independent journal/delivery record.
+# This renderer does not merge identities or infer that deferred work succeeded.
+mc_email_events() {
+    jq '
+      def short($n): gsub("[\\r\\n]+";" ") | if length>$n then .[0:$n]+"…" else . end;
+      def render:
+        (.message|split("\n")|map(select(length>0))) as $lines |
+        ($lines|map(select(test("\\[WARNING\\]|\\[ERROR\\]|blocked|unverified|failed|preserving:";"i")))|.[0:2]|join(" ")|short(220)) as $blocker |
+        ($lines|map(select(test("^(Sidecars quarantined:|Quarantined |Removed |Purged |All episodes|The fully deleted|Exact |Backup cleanup:|Completed downloads:|Quarantine purge:|Lifecycle |Current result:)";"i")))|.[0:4]|join(" ")|short(340)) as $actions |
+        "["+.module+"] "+(.subject|short(150))+
+        "\nFinding: "+(.description|short(200))+(if $blocker!="" then " — "+$blocker else "" end)+
+        "\nAction taken: "+(if $actions!="" then $actions else ($lines|.[0:2]|join(" ")|short(340)) end)+
+        "\nRecommended next step: "+(if .importance=="normal" then "No intervention indicated; pending eligible work is reconsidered on schedule." else "Review the preserved item or phase blocker; eligible work retries on the next daily run." end)+
+        "\nReference: "+.id[0:12]+" | Collected: "+(.epoch|strflocaltime("%Y-%m-%d %H:%M %Z"));
+      . as $state | [.events[] | . as $original |
+        (if (.topic // "")!="" and $state.topics[.topic].status=="healthy" then .importance="normal" | .description+="; historical report, current condition resolved" else . end) |
+        . as $effective | render | explode | map(select(.!=8205 and .!=8419 and .!=65039 and (. < 9728 or . > 10175) and (. < 126976 or . > 129791))) | implode as $rendered | $effective+{originalMessage:$original.message,message:$rendered,consumed:($original.message|length)}]
+    '
+}
+# END MEDIA NOTIFICATION PRESENTATION
+
 usr_ops_notify() {
     local -a args=("$@")
     local i importance=normal summary='' message='' index=-1 status=UPDATE
@@ -598,34 +651,27 @@ mc_flush() (
     jq -e '.events|length>0' "$MC_ROOT/notification-outbox.json" >/dev/null || return 0
     selected=$(mktemp "$MC_ROOT/.selected.XXXXXX") || return 1
     body=$(mktemp "$MC_ROOT/.email.XXXXXX") || return 1
-    # Split a single large report on UTF-8 characters so even old oversized
-    # outboxes can progress. The remainder stays under the same event ID.
+    # Budget complete concise events; full source messages are retained in the
+    # last two accepted delivery receipts rather than emailed as diagnostic parts.
+    mc_email_events <"$MC_ROOT/notification-outbox.json" >"$selected.rendered" || return 1
     jq --argjson budget "$((MC_MAIL_MAX_BYTES-2000))" '
-      def prefix($s;$b): reduce ($s|explode[]) as $c ({s:"",n:0,full:false};
-        ($c|[.]|implode) as $v | ($v|utf8bytelength) as $n |
-        if .full or .n+$n>$b then .full=true else .s+=$v | .n+=$n end) | .s;
-      . as $state | .events |= map(. as $e | if ($e.topic // "")!="" and $state.topics[$e.topic].status=="healthy" then
-        .importance="normal" | .description+="; historical report, current condition resolved (body describes the original event)" else . end) |
-      reduce (.events|sort_by([if .importance=="alert" then 0 elif .importance=="warning" then 1 else 2 end,.epoch])[]) as $e
-        ({items:[],bytes:0}; ("["+$e.module+"] "+$e.subject+"\nCollected for delivery: "+($e.epoch|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+"\n"+$e.description+"\n") as $h |
-         ($budget-.bytes-($h|utf8bytelength)-4) as $remaining |
-         if $remaining<256 then . else prefix($e.message;$remaining) as $p |
-           .items += [$e+{message:$p,consumed:($p|length)}] | .bytes += (($h+$p)|utf8bytelength)+4 end)
-      | .items' "$MC_ROOT/notification-outbox.json" >"$selected" || return 1
-    count=$(jq length "$selected"); (( count>0 )) || return 1
-    jq -r '.[] | ("["+.module+"] "+.subject+"\nCollected for delivery: "+(.epoch|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+"\n"+.description+"\n"+.message+"\n")
-      | explode | map(select(.!=8205 and .!=8419 and .!=65039 and (. < 9728 or . > 10175) and (. < 126976 or . > 129791))) | implode' "$selected" >"$body" || return 1
-    printf '\nCurrent run outcomes: %s\nReports retain their original observation time. Pending detail is retained for subsequent daily delivery.\n' "${MC_OUTCOMES:-notification retry only}" >>"$body"
-    mc_backlog_metrics >"$selected.backlog" || return 1
-    jq -r '"Queue before delivery: \(.pendingSections) section(s), \(.pendingBytes) bytes; oldest pending age: \((.oldestAgeSeconds/86400)|floor) day(s)."' "$selected.backlog" >>"$body" || return 1
-    rm -f -- "$selected.backlog"
+      reduce (sort_by([if .importance=="alert" then 0 elif .importance=="warning" then 1 else 2 end,.epoch])[]) as $e
+        ({items:[],bytes:0}; (($e.message|utf8bytelength)+4) as $size |
+          if .bytes+$size<=$budget then .items+=[$e] | .bytes+=$size else . end) | .items' "$selected.rendered" >"$selected" || return 1
+    rm -f -- "$selected.rendered"
+    count=$(jq length "$selected"); ((count>0)) || return 1
+    jq -r '.[]|.message+"\n"' "$selected" >"$body" || return 1
+    printf '\nRun outcome: %s\n' "${MC_OUTCOMES:-notification retry only; no new cleanup performed}" >>"$body"
     importance=$(jq -r 'if any(.[];.importance=="alert") then "alert" elif any(.[];.importance=="warning") then "warning" else "normal" end' "$selected")
     exec {MC_EXPORT_FD}>&-
-    usr_ops_notify timeout --signal=TERM --kill-after=5 "$MC_NOTIFY_TIMEOUT_SECONDS" "$MC_NOTIFY_BIN" -i "$importance" -s "Media Cleanup" -d "Daily cleanup actions and attention" -m "$(cat "$body")"
+    media_ops_notify timeout --signal=TERM --kill-after=5 "$MC_NOTIFY_TIMEOUT_SECONDS" "$MC_NOTIFY_BIN" -i "$importance" -s "Media Cleanup" -d "Daily cleanup actions and attention" -m "$(cat "$body")"
     rc=$?
     if (( rc==0 )); then
         mc_export_guard || return 1
         tmp=$(mktemp "$MC_ROOT/.outbox.XXXXXX") || return 1
+        # Keep bounded full evidence before acknowledging summarized events.
+        [[ ! -f "$MC_ROOT/notification-latest.json" ]] || cp -p "$MC_ROOT/notification-latest.json" "$MC_ROOT/notification-previous.json" || return 1
+        jq -n --argjson at "$(date +%s)" --slurpfile events "$selected" '{schema:1,acceptedAt:$at,events:$events[0]}' >"$tmp.receipt" && chmod 600 "$tmp.receipt" && mc_publish "$tmp.receipt" "$MC_ROOT/notification-latest.json" || return 1
         jq -c --arg day "$today" --argjson sentAt "$(date +%s)" --slurpfile sent "$selected" '
            . as $state | .lastSentDate=$day | .events = [ $state.events[] | . as $e |
              ([$sent[0][] | select(.id==$e.id)][0] // null) as $s |
@@ -1091,7 +1137,7 @@ mc_emergency_notice() (
     [[ ! -r "$marker" || "$(cat "$marker")" != "$today" ]] || return 0
     # Respect the accepted-email cap even if only the status destination failed.
     if [[ -r "$MC_ROOT/notification-outbox.json" ]] && jq -e --arg day "$today" '.lastSentDate==$day' "$MC_ROOT/notification-outbox.json" >/dev/null 2>&1; then return 0;fi
-    usr_ops_notify timeout --signal=TERM --kill-after=5 "$MC_NOTIFY_TIMEOUT_SECONDS" "$MC_NOTIFY_BIN" -i alert -s 'Media Cleanup' -d 'Cleanup control-plane attention' -m "$detail" || return 1
+    media_ops_notify timeout --signal=TERM --kill-after=5 "$MC_NOTIFY_TIMEOUT_SECONDS" "$MC_NOTIFY_BIN" -i alert -s 'Media Cleanup' -d 'Cleanup control-plane attention' -m "$detail" || return 1
     printf '%s' "$today" >"$marker"
 )
 
@@ -2572,7 +2618,7 @@ send_grouped_notification() {
     description="$(strip_notification_emoji "$description")"
     body="$(strip_notification_emoji "$body")"
 
-    if ! usr_ops_notify "$NOTIFY_BIN" \
+    if ! media_ops_notify "$NOTIFY_BIN" \
         -i "$importance" \
         -s "Arr Delete Sync" \
         -d "$description" \
@@ -2618,7 +2664,7 @@ notify_preflight_failure() {
     local reason="$1" marker="/tmp/arr-delete-preflight-$(date +%F).notified"
     printf '%s\n' "$reason" >&2
     [[ ! -e "$marker" && -x "$NOTIFY_BIN" ]] || return 0
-    if usr_ops_notify "$NOTIFY_BIN" -i alert -s "Arr Delete Sync" -d "Preflight failed; cleanup preserved" \
+    if media_ops_notify "$NOTIFY_BIN" -i alert -s "Arr Delete Sync" -d "Preflight failed; cleanup preserved" \
       -m "$reason"$'\n'"No Arr API changes, sidecar moves, folder removals or retirements were attempted. Existing state and media were preserved." >/dev/null 2>&1; then : >"$marker"; fi
 }
 
@@ -8128,7 +8174,7 @@ initialize() {
     storage_reason="Required log storage $required_log_mount is unavailable. No backup deletions, quarantine moves, purges or restores were attempted."
     printf '%s\n' "$storage_reason" >&2
     if [[ ! -e "$storage_marker" && -x "$NOTIFY" ]] && is_true "$SEND_NOTIFICATIONS"; then
-      if usr_ops_notify "$NOTIFY" -i alert -s "SABnzbd Cleanup" -d "Storage preflight failed" -m "$storage_reason" >/dev/null 2>&1; then : >"$storage_marker"; fi
+      if media_ops_notify "$NOTIFY" -i alert -s "SABnzbd Cleanup" -d "Storage preflight failed" -m "$storage_reason" >/dev/null 2>&1; then : >"$storage_marker"; fi
     fi
     return 1
   fi
@@ -11591,7 +11637,7 @@ main() {
     if ! mountpoint -q /mnt/vault || ! mountpoint -q /mnt/user; then
         RESULT_SUMMARY="Required mounts are unavailable: /mnt/vault and/or /mnt/user; no purge or restore was attempted"
         printf '%s\n' "$RESULT_SUMMARY" >&2
-        if [[ -x "$NOTIFY_BIN" ]]; then usr_ops_notify "$NOTIFY_BIN" -i alert -s "Quarantine Lifecycle" -d "Required storage unavailable" -m "$RESULT_SUMMARY" >/dev/null 2>&1 || true; NOTIFICATION_ATTEMPTED=true; fi
+        if [[ -x "$NOTIFY_BIN" ]]; then media_ops_notify "$NOTIFY_BIN" -i alert -s "Quarantine Lifecycle" -d "Required storage unavailable" -m "$RESULT_SUMMARY" >/dev/null 2>&1 || true; NOTIFICATION_ATTEMPTED=true; fi
         return 1
     fi
     mkdir -p -- "$LOG_DIR" || return 1

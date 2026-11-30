@@ -344,10 +344,10 @@ write_run_report || fail "structured run report failed"
 update_notifications
 [[ "$(wc -l <"$MOCK_NOTIFY_COUNT" | tr -d '[:space:]')" -eq 1 ]] ||
     fail "successful repair did not send exactly one notification"
-assert_contains "$MOCK_NOTIFY_LOG" "Database checks:"
-assert_contains "$MOCK_NOTIFY_LOG" "Maintenance:"
-assert_contains "$MOCK_NOTIFY_LOG" "Plex status: Container running; server process detected."
-assert_contains "$MOCK_NOTIFY_LOG" "DBRepair: 99.12.34; exit code: 0"
+assert_contains "$MOCK_NOTIFY_LOG" "Finding:"
+assert_contains "$MOCK_NOTIFY_LOG" "Action taken:"
+assert_contains "$MOCK_NOTIFY_LOG" "Final state: Container running; server process detected."
+assert_contains "$MOCK_NOTIFY_LOG" "DBRepair 99.12.34; exit=0"
 assert_contains "$RUN_REPORT_FILE" "Plex DBRepair run report"
 
 : >"$MOCK_NOTIFY_LOG"
