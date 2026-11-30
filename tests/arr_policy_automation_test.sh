@@ -49,6 +49,11 @@ hold() { if check; then echo 'unsafe candidate admitted' >&2; exit 1; fi; }
 check
 jq -e '.mode=="redundant" and .fileId==21' "$fixture/candidate.json" >/dev/null
 original="$item"
+# A before/after-rename mismatch is not a proven redundant download.
+item=$(jq '.statusMessages[0].messages=["Not a Custom Format upgrade. AfterRename: [x] (10) do not improve on Existing: [y] (20) even though BeforeRename: [z] (30) did."]' <<<"$original")
+hold
+[[ "$POLICY_CANDIDATE_REASON" == *'Before/after-renaming Custom Format scores disagree'* ]]
+item="$original"
 # importBlocked with ordinary tags is the same exact lower-score policy case.
 item=$(jq '.trackedDownloadState="importBlocked"' <<<"$original")
 fixture_series=$(jq '.tags=[2]' <<<"$fixture_series");check

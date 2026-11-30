@@ -84,7 +84,7 @@ printf 'Independent stale/changed-checkpoint and successful-scan freshness; reti
  eval "$(sed -n '/^notification_record_text() {/,/^}/p' "$repo/user_script/media_health_monitor.sh")"
  GROUP_NOTIFICATION_ITEM_MAX_CHARS=4096
  rendered=$(notification_record_text '{"source":"SABnzbd","title":"Recorded failure","classification":"SAB_ERROR","severity":"ERROR","age":48,"ackId":"fixture","detail":"Original native event"}')
- [[ "$rendered" == *'recorded application event'* && "$rendered" == *'Tracked issue age: 48h'* && "$rendered" == *'Ack ID: fixture'* && "$rendered" == *'Original native event'* ]]
+ [[ "$rendered" == *'recorded application event'* && "$rendered" == *'Tracked issue age: 48h'* && "$rendered" == *'Reference: fixture'* && "$rendered" == *'Original native event'* ]]
  rendered=$(notification_record_text '{"classification":"DOWNLOAD_FLOW_REVIEW_REQUIRED","severity":"WARNING"}')
  [[ "$rendered" == *'historical outcome remains unverified'* ]]
  rendered=$(notification_record_text '{"classification":"ARR_API_UNREACHABLE","severity":"ERROR"}')

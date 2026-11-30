@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory(prefix='policy-handoff.') as d:
  policy_report_actions
  [[ $(wc -l <"$TMP_DIR/queued.jsonl") == 2 ]]
  notification_record_text '{"event":"progress","source":"Sonarr","title":"Show","classification":"ARR_POLICY_AUTOMATION","severity":"INFO","detail":"Waiting for import"}' >"$2/rendered"
- grep -q '\[PROGRESS\]' "$2/rendered"
+ grep -q '^  PROGRESS$' "$2/rendered"
  printf 'Exact handoff, pending/imported outcomes, progress/completed mail and duplicate suppression passed\n' 
  '''
  subprocess.run([BASH,'-eu','-c',code,'fixture',str(R),str(t)],check=True)

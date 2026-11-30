@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.31.0"
+readonly SCRIPT_VERSION="3.31.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -7729,6 +7729,14 @@ queue_group_notification() {
       incident_id=$(jq -r --arg id "$download_id" --arg app "$source" '.actions|to_entries[]|select(.value.app==$app and (.value.downloadId // "")!="" and ((.value.downloadId|ascii_downcase)==($id|ascii_downcase)))|.key' "$recovery_file" 2>/dev/null|head -n 1)
       [[ -z "$incident_id" ]] || detail+=$'\n'"Recovery owner: Media Integrity Audit; incident integrity:$incident_id. This health event reports independent workflow evidence; replacement outcome is recorded by the recovery owner."
     fi
+    local automation_snapshot='{}'
+    if [[ "$classification" == CF_REJECT* && -f "${STATE_FILE:-}" ]];then
+      download_id=$(printf '%s\n' "$detail" | sed -n 's/^Download ID: //p' | head -n 1)
+      if [[ -n "$download_id" ]];then
+        automation_snapshot=$(jq -c --arg id "${download_id,,}" --arg app "$source" --argjson now "${START_TIME:-0}" '
+          .monitor.policyHolds[$id] // {} | if .app==$app and .checkedAt==$now then . else {} end' "$STATE_FILE") || return 1
+      fi
+    fi
     printf '%s' "$detail" >"$TMP_DIR/notification-detail.txt" || return 1
 
     jq -nc \
@@ -7742,6 +7750,7 @@ queue_group_notification() {
         --rawfile detail "$TMP_DIR/notification-detail.txt" \
         --arg event "$event" \
         --arg ackId "$ack_id" \
+        --argjson automation "$automation_snapshot" \
         '{
             issueKey: $issueKey,
             signature: $signature,
@@ -7752,7 +7761,8 @@ queue_group_notification() {
             age: $age,
             detail: $detail,
             event: $event,
-            ackId: $ackId
+            ackId: $ackId,
+            automation: $automation
         }' \
         >"$TMP_DIR/notification-new-record.json" || return 1
     cat "$TMP_DIR/notification-new-record.json" >>"$NOTIFICATION_BATCH" || return 1
@@ -7791,78 +7801,65 @@ batch_highest_severity() {
 }
 
 notification_record_text() {
-
     local record="$1"
-    local rendered
-
-    rendered=$(jq -r '
-        (.event // "new") as $event
-        | (.detail // "") as $detail
-        | (.ackId // "") as $ackId
-        | "- [" + (.source // "Unknown") + "] " + (.title // "Unknown")
-          + "\n  "
-          + (.classification // "UNKNOWN")
-          + (
-                if $event == "resolved"
-                then " [RESOLVED]"
-                elif $event == "progress"
-                then " [" + (.severity // "INFO") + "] [PROGRESS]"
-                elif $event == "completed"
-                then " [" + (.severity // "INFO") + "] [COMPLETED]"
-                elif $event == "reconciled"
-                then " [" + (.severity // "INFO") + "] [AUTO-RECONCILED]"
-                elif $event == "batch-dismissed"
-                then " [" + (.severity // "INFO") + "] [BATCH DISMISSED]"
-                elif $event == "dismissed"
-                then " [" + (.severity // "INFO") + "] [MANUALLY DISMISSED]"
-                elif $event == "reminder"
-                then " [" + (.severity // "INFO") + "] [REMINDER]"
-                elif $event == "flapping"
-                then " [" + (.severity // "INFO") + "] [FLAPPING]"
-                else " [" + (.severity // "INFO") + "]"
-            end
-          )
-          + (if ((.classification // "") | test("^(ARR_DOWNLOAD_FAILED_HISTORY|SAB_DOWNLOAD_FAILED_.*|SAB_ERROR|SAB_WARNING)$"))
-             then "\n  Evidence: recorded application event; this event alone does not prove a current service or import failure."
-             elif .classification == "DOWNLOAD_FLOW_REVIEW_REQUIRED"
-             then "\n  Evidence: historical outcome remains unverified; current API evidence does not prove import or cancellation."
-             else "" end)
-          + (
-                if ($event == "new" or $event == "reminder" or $event == "flapping") and $ackId != ""
-                then "\n  Ack ID: " + $ackId
-                else ""
-            end
-          )
-          + (
-                if $event == "flapping"
-                then "\n  Lifecycle: repeated raise/resolve transitions detected; routine notifications are temporarily suppressed."
-                else ""
-            end
-          )
-          + (
-                if (.age // "") != "" and (.age // "") != "0"
-                then "\n  Tracked issue age: " + (.age | tostring) + "h"
-                else ""
-            end
-          )
-          + (if (.queuedAt // 0)>0 then "\n  Queued: "+(.queuedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z")) else "" end)
-          + (
-                if $detail != ""
-                then "\n  " + ($detail | gsub("\n"; "\n  "))
-                else ""
-            end
-          )
-        ' <<<"$record")
-
-    printf '%s' "$rendered" |
-        jq -Rs -r \
-            --argjson maximum "$GROUP_NOTIFICATION_ITEM_MAX_CHARS" \
-            '
-            if length > $maximum
-            then .[0:$maximum] + "\n  Detail shortened; see persistent log."
-            else .
-            end
-            '
+    # Presentation only: the durable outbox/state retain the complete evidence.
+    jq -r '
+      def short($n): gsub("[\\r\\n\\t]+";" ") | gsub(" +";" ") | if length>$n then .[0:$n]+"…" else . end;
+      def firstline($pattern): [.detail // "" | split("\n")[] | select(test($pattern))][0] // "";
+      (.event // "new") as $event | (.classification // "UNKNOWN") as $class |
+      (.detail // "") as $detail |
+      (if $event=="resolved" then "RESOLVED" elif $event=="completed" then "COMPLETED"
+       elif $event=="reconciled" then "AUTO-RECONCILED" elif $event=="progress" then "PROGRESS"
+       elif $event=="reminder" then "REMINDER" elif $event=="flapping" then "REPEATED CHANGES"
+       elif $event=="dismissed" or $event=="batch-dismissed" then "DISMISSED"
+       elif .severity=="ERROR" or .severity=="WARNING" then "REVIEW REQUIRED" else "UPDATE" end) as $label |
+      (firstline("^Arr detail: ") | sub("^Arr detail: ";"")) as $native |
+      (if $native!="" then $native else $detail end) as $reason |
+      ([try ($reason | capture("AfterRename:.*?\\((?<after>-?[0-9]+)\\).*?Existing:.*?\\((?<existing>-?[0-9]+)\\).*?BeforeRename:.*?\\((?<before>-?[0-9]+)\\)")) catch null][0] // null) as $renamed |
+      ([try ($reason | capture("New:.*?\\((?<new>-?[0-9]+)\\).*?Existing:.*?\\((?<existing>-?[0-9]+)\\)")) catch null][0] // null) as $scores |
+      (if $class|startswith("CF_REJECT") then
+        if $renamed!=null then "Import held: score changes from "+$renamed.before+" before renaming to "+$renamed.after+" afterward; existing media scores "+$renamed.existing+"."
+        elif $scores!=null then "Import held: downloaded release scores "+$scores.new+"; existing media scores "+$scores.existing+"."
+        elif $native!="" then ($native|short(480)) else "Custom Format scoring or requirements prevented automatic import." end
+       elif $class=="ARR_POLICY_AUTOMATION" or ($class|startswith("ARR_POLICY_")) then
+         (firstline("^Workflow: ") | sub("\\. Download ID:.*$";"") |
+          if .=="Workflow: resolved" then "Download disposition and guarded cleanup completed; any required replacement import was verified."
+          elif .=="Workflow: cleanup_blocked" then "Download disposition was processed, but guarded cleanup remains blocked."
+          elif .=="Workflow: cleanup_pending" then "Download disposition was processed; guarded cleanup is pending."
+          elif .=="Workflow: replacement_import_pending" then "Rejected download handling is in progress; replacement import remains unverified."
+          elif .=="Workflow: rejection_unverified" then "Download rejection outcome remains unverified."
+          elif .=="Workflow: manual_hold" then "Cleanup is held by a restore request."
+          elif .=="" then ($detail|split("\n")[0]|short(380)) else . end)
+       else ([$detail|split("\n")[]|select(length>0)|select(test("^(Release:|Queue:|Download ID:|Queue scope:|Pack evidence:|Import retries:|SAB status:) ")|not)]|.[0:2]|join(" ")|short(560)) end) as $finding |
+      ([ $detail|split("\n")[]|select(test("^(Action:|Recovery evidence:|Queue removal and native disposition verified\\.|Payload quarantined:|Redundant release ignored|Exact release blocklisted|A fresh policy-compliant file|Checkpoint:|Cleanup:)")) ]|map(short(330))|.[0:3]|join(" ")) as $actions |
+      (if ($event|IN("resolved","completed","reconciled")) then "No further action for this reported outcome."
+       elif ($event|IN("dismissed","batch-dismissed")) then "Dismissal changes reporting only; it does not prove recovery."
+       elif $renamed!=null then "Review Radarr/Sonarr naming and Custom Format matching; automatic rejection is withheld."
+       elif (.automation.reason // "")!="" then
+         if .automation.reason|test("Eligible|Verified candidate|grace|window|budget|stable observations";"i") then "No manual action while guarded automation waits; a later update reports verified disposal or its blocker."
+         else (.automation.reason|short(360)) end
+       elif ($class|startswith("CF_REJECT")) then "Await guarded policy evaluation; a lower score alone does not authorize disposal."
+       elif $class|test("API_UNREACHABLE|SAB.*UNREACHABLE") then "Check application availability and connectivity; monitoring will retry."
+       elif $class|test("PERMISSION|ACCESS|SPACE|DISK|PATH") then "Correct the reported storage, path or access condition; another download may not fix it."
+       elif $class|test("DOWNLOAD_FLOW_REVIEW_REQUIRED") then "Review the historical download outcome; import or cancellation has not been proven."
+       elif $event=="progress" then "Await verified completion; review any cleanup or processing blocker shown above."
+       else "Review the stated finding; detailed evidence is retained in the monitor state and logs." end) as $next |
+      "- ["+(.source // "Unknown"|short(60))+"] "+(.title // "Unknown"|short(240))+"\n  "+$label+
+      (if $event=="weekly" then "\n  "+$detail else
+       "\n  Finding: "+(if $finding=="" then $class else $finding end)+
+       (if ($class|test("^(ARR_DOWNLOAD_FAILED_HISTORY|SAB_DOWNLOAD_FAILED_.*|SAB_ERROR|SAB_WARNING)$")) then "\n  Evidence: recorded application event; not proof of a current failure."
+        elif $class=="DOWNLOAD_FLOW_REVIEW_REQUIRED" then "\n  Evidence: historical outcome remains unverified." else "" end)+
+       "\n  Action taken: "+(if $actions!="" then $actions
+         elif $renamed!=null then "No rejection/import action is recorded in this issue notice; payload and library media remain protected."
+         elif ($event|IN("resolved","completed","reconciled")) then "Outcome recorded from the evidence above; no additional action is implied."
+         else "No corrective action is recorded in this issue notice." end)+
+       (if (.automation.reason // "")!="" then "\n  Automatic handling: "+(.automation.reason|short(400)) else "" end)+
+       "\n  Recommended next step: "+$next+
+       (if (.ackId // "")!="" then "\n  Reference: "+.ackId else "" end)+
+       (if (.age // "0"|tostring)!="0" and (.age // ""|tostring)!="" then " | Tracked issue age: "+(.age|tostring)+"h" else "" end)+
+       (if (.queuedAt // 0)>0 then "\n  Observed/queued: "+(.queuedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z")) else "" end)
+       end)
+    ' <<<"$record"
 }
 
 notification_text_bytes() {
@@ -7943,12 +7940,11 @@ send_notification_page() {
         description+=" - Batch ${page_number}/${page_total}"
     fi
 
-    body="Health/activity updates: ${batch_total}"$'\n'
-    body+="This batch: ${page_items} | Info: ${info_new} | Warnings: ${warning_new} | Errors: ${error_new} | Resolved: ${resolved}"$'\n'
-    body+="Workflow progress: ${progress} | Completed: ${completed}"$'\n'
-    body+="Auto-reconciled: ${reconciled} | Manually dismissed: ${dismissed}"$'\n'
-    body+="Reminders: ${reminders} | Flapping: ${flapping}"$'\n'
-
+    body="Updates in this email: ${page_items}"$'\n'
+    (( warning_new + error_new == 0 )) || body+="Review required: $((warning_new + error_new))"$'\n'
+    (( resolved + reconciled + completed == 0 )) || body+="Resolved/completed: $((resolved + reconciled + completed))"$'\n'
+    (( progress == 0 )) || body+="Actions in progress: ${progress}"$'\n'
+    (( reminders == 0 )) || body+="Reminders: ${reminders}"$'\n'
     if (( page_total > 1 )); then
         body+="Batch: ${page_number}/${page_total}"$'\n'
     fi
@@ -7962,7 +7958,7 @@ send_notification_page() {
     while IFS= read -r group; do
         count=$(jq 'length' <<<"$group")
         if (( count > 1 )); then
-            body+="$(jq -r '.[0] | "- ["+.source+"] "+.title+"\n  "+.classification+" ["+.severity+"] ["+(.event // "new")+"]"' <<<"$group")"$'\n'
+            body+="$(notification_record_text "$(jq -c '.[0]' <<<"$group")" | head -n 2)"$'\n'
             body+="  Related records: $count. Each download retains its own lifecycle and Ack ID."$'\n'
             while IFS= read -r member; do
                 entry=$(notification_record_text "$member")
@@ -7977,12 +7973,10 @@ send_notification_page() {
     done <"$group_file"
 
     if [[ "${MONITOR_OUTBOX_ACTIVE:-false}" == true ]];then
-      body+="Collection coverage: $(jq -r '.monitor.operationalSummary.collectionComplete|if . then "complete" else "partial; previous evidence retained" end' "$STATE_FILE")."$'\n'
-      body+="Workflow attention: $(jq -r '.monitor.operationalSummary|"\(.activeWorkflowWarnings) warning(s), \(.activeWorkflowErrors) error(s); monitor errors: \(.monitorErrors)"' "$STATE_FILE")."$'\n'
+      if ! jq -e '.monitor.operationalSummary.collectionComplete==true' "$STATE_FILE" >/dev/null;then
+        body+="Coverage: partial; previous evidence retained."$'\n'
+      fi
     fi
-    body+="Pending messages retain their original observation and action details."$'\n'
-    body+="Monitor schedule: every five minutes recommended"$'\n'
-    body+="Runtime: $(runtime)"
 
     MONITOR_NOTIFY_DURABLE_PAGE=true notify \
         "$importance" \
@@ -17631,7 +17625,12 @@ policy_build_candidate() {
     queue_id=$(jq -r '.id' <<<"$item")
     [[ "$queue_id" =~ ^[1-9][0-9]*$ ]] || return 1
     local mode; mode=$(policy_queue_reason "$item")
-    [[ "$mode" != hold ]] || return 1
+    if [[ "$mode" == hold ]];then
+        if jq -e 'any(.statusMessages[]?.messages[]?;test("BeforeRename|AfterRename";"i"))' <<<"$item" >/dev/null;then
+            POLICY_CANDIDATE_REASON='Before/after-renaming Custom Format scores disagree; automatic rejection withheld. Review naming and matching rules.'
+        fi
+        return 1
+    fi
     POLICY_CANDIDATE_REASON='Require completed Usenet and an allowlisted importPending/importBlocked rejection'
     # Completed Usenet only; multi-file and multi-episode releases fail closed.
     jq -e '(.protocol|ascii_downcase)=="usenet" and (.status|ascii_downcase)=="completed" and

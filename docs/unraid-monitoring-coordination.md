@@ -182,3 +182,23 @@ producer lock and cannot acknowledge or mutate incidents. Hubble also checks the
 Pi observer's execution/mail state, using explicit private enrollment metadata.
 See `external_scripts/README.md` for its schedule, retention, delivery semantics
 and maintenance CLI.
+
+## Concise media-health notifications
+
+Media Health Monitor emails use Finding, Action taken, Recommended next step and
+Reference. Routine emails omit zero counters, queue/pack diagnostics, release-name
+repetition, runtime and schedule advice. Same-title/classification/event records
+remain grouped with their own references. Original queued timestamps, durable
+per-record delivery acknowledgements and full weekly-report chunks are retained.
+Complete pending records keep their original technical detail; concise email
+presentation does not alter classification, dismissal, recovery or mutation rules.
+
+Custom Format notices snapshot only the same scan's exact download/application
+policy hold. They explain grace, stability, action-window and budget deferrals
+without claiming a rejection has occurred. Supported lower/equal-score redundant
+releases already hand off to guarded cleanup after native queue disposition and
+exact existing-file/profile/quality/revision proof. They do not remove the Arr
+movie/series or add a title exclusion. BeforeRename/AfterRename disagreements
+remain protected and now identify naming/Custom Format review explicitly. Empty
+or missing proof, mixed import failures and uncertain mutation outcomes retain
+existing guards; a successful command alone never proves import or quarantine.
