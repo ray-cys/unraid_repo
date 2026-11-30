@@ -30,8 +30,8 @@
       "sha256": "1f508f5630c650e5f2cfe7f1d1c87b1770529945776302bc116bf4943b27f98b"
     },
     "docker_service_watchdog": {
-      "version": "3.20.2",
-      "sha256": "877118dcccaf52cdc1a7e55c26bd1b13e27de3c2edd7e973e655ec4e5b1c1c75"
+      "version": "3.20.3",
+      "sha256": "6c778d7769999557b3db544c2e51f0986f83f67454bd218a0f71d1d296e5a93d"
     },
     "host_health_monitor": {
       "version": "3.5.5",

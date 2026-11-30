@@ -89,3 +89,9 @@ Standalone script helpers are generated with
 `python3 tools/sync_watchdog_job_maintenance.py`. Fixtures cover correlation,
 unknown/mixed failures, authenticated target identity, current-run counters,
 reboot/recreation, active leases and weekly historical presentation.
+
+## Scheduler readiness and processing notifications
+
+Post-install `--readiness` checks resident Kometa/ImageMaid processes and recent native startup/progress evidence. A recreated scheduler waiting for its first configured run does not need to finish a content-processing job before its installed image/configuration can be verified. `--update-readiness` remains stricter: a native whole-run completion and idle state are required before starting a new installer. Stopped/OOM/unhealthy containers, absent scheduler processes, stale/unrecognized logs and active dispatch-time jobs stay guarded. Native log freshness follows the configured `JOB_RULES` completion allowance, including weekly ImageMaid.
+
+Processing errors and warnings are tracked by producer plus native completion epoch. The observation counter counts watchdog polls of that completed run; it is not a count of failed application runs. A new completed run gets its own tracking age and bounded prior history. Notifications say **processing findings remain active** or **active findings require review**; cleared findings have separate wording. Processing findings never authorize a Docker restart by themselves. Actual application configuration and producer result evidence remain unchanged.

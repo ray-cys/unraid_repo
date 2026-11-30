@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.20.2"
+readonly SCRIPT_VERSION="3.20.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -512,7 +512,7 @@ EXTERNAL_SERVICES=(pihole) # Owned by dns_redundancy_watchdog.sh.
 DISABLED_SERVICES=()       # Explicitly ignored, intentionally disabled services.
 DISCOVER_UNCLASSIFIED=true
 # profile|max completion age hours|max runtime hours|evidence source
-# Actual schedule + grace: Wed/Sun Imagemaid -> 120h; four-hour jobs -> 6h.
+# Actual schedule + grace: weekly ImageMaid -> 192h; four-hour jobs -> 6h.
 # Recyclarr: Wed/Sun 06:00; longest gap 96h + 24h grace, two successes per 8 days.
 # Sources: runlog:/container/path (Kometa/ImageMaid full native run logs);
 # native:/container/path (Metafusion); log:/container/path; a host JSON
@@ -1854,9 +1854,9 @@ check_job() {
             log INFO "$name: native scheduled run active; started_epoch=$started; previous_completion_epoch=$finished; previous_result=$result" || return 1
         fi
         if [[ "$result" == completed-errors ]]; then
-            observe "$name:job-errors" WARNING "Run completed with processing errors; finished_epoch=$finished. $detail; log=${source#runlog:}. Docker availability is checked separately" || return 1
+            observe "$name:job-errors" WARNING "Run completed with processing errors; finished_epoch=$finished. $detail; log=${source#runlog:}. Docker availability is checked separately" "$FAILURE_CONFIRM_SCANS" "$profile:$finished" || return 1
         elif [[ "$result" == completed-warnings ]]; then
-            observe "$name:job-warnings" WARNING "Run completed with warnings; finished_epoch=$finished. $detail; log=${source#runlog:}" || return 1
+            observe "$name:job-warnings" WARNING "Run completed with warnings; finished_epoch=$finished. $detail; log=${source#runlog:}" "$FAILURE_CONFIRM_SCANS" "$profile:$finished" || return 1
         elif [[ "$result" == success ]] && (( started <= finished )); then
             log INFO "$name: native run completed without reported errors or warnings; finished_epoch=$finished; log=${source#runlog:}" || return 1
         fi
@@ -1904,7 +1904,13 @@ retire_inventory_service() {
 # reported findings; job outcome remains monitored separately. Update readiness
 # additionally requires an idle job so a native recreation does not interrupt it.
 scheduler_readiness() {
-    local name="$1" purpose="$2" processes file profile="$1"
+    local name="$1" purpose="$2" processes file profile="$1" rule configured_profile log_age configured_age configured_runtime configured_source
+    log_age=6;[[ "$name" != imagemaid ]] || log_age=192
+    for rule in "${JOB_RULES[@]}";do
+        IFS='|' read -r configured_profile configured_age configured_runtime configured_source <<<"$rule"
+        [[ "$configured_profile" != "$profile" ]] || { log_age="$configured_age";break; }
+    done
+    [[ "$log_age" =~ ^[1-9][0-9]*$ ]] && ((log_age<=8760)) || return 1
     processes=$(docker_cmd top "$name" -eo pid,comm,args) || return 1
     if [[ "$name" == recyclarr ]];then
       grep -q 'supercronic' <<<"$processes" || return 1
@@ -1916,14 +1922,15 @@ scheduler_readiness() {
     fi
     case "$name" in kometa) file=/config/logs/meta.log;;imagemaid) file=/config/logs/imagemaid.log;;*) return 1;;esac
     grep -Eq "(^|[ /])$name\\.py([[:space:]]|$)" <<<"$processes" || return 1
-    docker_cmd exec -i "$name" python3 - "$profile" "$file" "$purpose" <<'PY'
+    docker_cmd exec -i "$name" python3 - "$profile" "$file" "$purpose" "$log_age" <<'PY'
 import datetime, json, os, re, stat, sys, time
 from zoneinfo import ZoneInfo
-profile, path, purpose = sys.argv[1:]
+profile, path, purpose = sys.argv[1:4]
+max_age=int(sys.argv[4]) if len(sys.argv)>4 else (6 if profile=='kometa' else 192)
 fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
 with os.fdopen(fd,'rb') as f:
     info=os.fstat(f.fileno());assert stat.S_ISREG(info.st_mode)
-    assert 0 <= time.time()-info.st_mtime <= (6 if profile=='kometa' else 120)*3600
+    assert 0 <= time.time()-info.st_mtime <= max_age*3600
     head=f.read(65536).decode('utf-8','replace')
     f.seek(max(0,info.st_size-262144));tail=f.read(262144).decode('utf-8','replace')
 zone=ZoneInfo('Asia/Singapore')
@@ -1940,11 +1947,21 @@ for line in (head+'\n'+tail).splitlines():
         if 'Validating Options' in line:started=max(started,t)
         if 'ImageMaid Finished' in line:finished=max(finished,t)
         if 'Total Runtime' in line:runtime=True
-assert started>0,'Native run start is not recognized'
-idle=runtime and finished>=started
+# Health verifies the resident scheduler and native startup/progress evidence.
+# A recreated scheduler may wait hours before its first scheduled job; that is
+# not a failed installation. Dispatching a new update still requires an idle run.
+native_startup=any(stamp(line)>0 and re.search(r'\['+re.escape(profile)+r'\.py:\d+\]',line) for line in (head+'\n'+tail).splitlines())
+assert started>0 or (purpose=='health' and native_startup),'Native scheduler startup/run evidence is not recognized'
+idle=started>0 and runtime and finished>=started
 ready=idle if purpose=='update' else True
+if idle:
+    detail='Scheduler process and native whole-run completion verified; job findings remain independently monitored'
+elif purpose=='health':
+    detail='Scheduler process and recent native startup/progress verified; current job may be active or awaiting its schedule. Completion and processing findings are monitored separately'
+else:
+    detail='Native scheduled job is active or completion is unproven; update deferred'
 print(json.dumps({'ready':bool(ready),'classification':'ready' if ready else 'busy','source':'native-scheduler',
- 'detail':('Scheduler process and native whole-run completion verified; job findings remain independently monitored' if idle else 'Native scheduled job is active or completion is unproven; update deferred')}))
+ 'detail':detail}))
 PY
 }
 
@@ -3109,14 +3126,17 @@ notify_changes() {
     local retired_pending
     retired_pending=$(jq -r '(.inventoryOutbox // {})|length' "$STATE_WORK")
     if [[ "$current" == "$previous" && "$retired_pending" == 0 ]]; then mutate --argjson current "$current" '.notification.issues=$current'; return $?; fi
-    description="Docker watchdog UPDATED"
+    description="Docker watchdog: active findings require review"
+    if [[ "$current" != '{}' ]] && jq -e 'all(keys[];test(":job-(errors|warnings|partial)$"))' <<<"$current" >/dev/null;then
+        description="Docker watchdog: processing findings remain active"
+    fi
     [[ "$current" != '{}' ]] || description="Docker watchdog findings cleared"
     if [[ "$current" == '{}' ]] && jq -e 'any(.observations|to_entries[];.value.active and (.key|endswith(":job-partial")))' "$STATE_WORK" >/dev/null;then description="Service availability clear; partial job findings delegated to weekly review";fi
     if ((retired_pending>0));then description='Monitoring inventory updated';fi
     if jq -e 'any(.[]; . == "CRITICAL")' <<<"$current" >/dev/null; then importance=alert
     elif [[ "$current" != '{}' ]]; then importance=warning; fi
     body="$(TZ=Asia/Singapore jq -r --argjson now "$NOW" --argjson current "$current" '.observations | to_entries[] | .key as $key | select($current|has($key)) |
-        "[\(.value.severity)] \(.key)\n  Condition: \(.value.message)\n  Observed duration: \(($now - .value.first) / 60 | floor)m; \(if (.value.evidenceIdentity // "")!="" then "monitor observations for this run" else "consecutive failed checks" end): \(.value.bad)" + (if (.value.runFinishedAt // 0)>0 then "\n  Native run finished: "+(.value.runFinishedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z")) else "" end)' "$STATE_WORK")"
+        "[\(.value.severity)] \(.key)\n  Condition: \(.value.message)\n  \(if (.value.evidenceIdentity // "")!="" then "Tracking this completed run" else "Condition tracked" end): \(($now - .value.first) / 60 | floor)m; monitor observations: \(.value.bad)" + (if (.value.runFinishedAt // 0)>0 then "\n  Native run finished: "+(.value.runFinishedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z")) else "" end)' "$STATE_WORK")"
     body+=$'\n'"$(jq -r --argjson current "$current" --argjson previous "$previous" '
         . as $root | (.inventory // {}) as $inventory | ($previous|keys)-($current|keys)|.[]|. as $key|
         if ($inventory[($key|split(":")[0])].retiredAt // 0)>0 then "Retired alert: "+$key

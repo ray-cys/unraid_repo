@@ -211,6 +211,7 @@ native_finished="$(date -d '2026-11-22 16:01:00' +%s)"
 mutate --argjson received "$((native_finished+2))" --arg source "$path" '.jobs={kometa:{firstSeen:$received,started:0,finished:$received,success:0,result:"completed-unverified",scanned:$received,history:[],logState:{},runLog:{version:1,source:$source,containerId:"native-1",gap:true}}}'
 for pass in 1 2; do SEEN=(); check_service 'kometa||always|1'; finish_observations; done
 jq -e '.observations["kometa:job-errors"].active == true' "$STATE_WORK" >/dev/null || fail 'partial failure not confirmed'
+jq -e --arg id "kometa:$native_finished" '.observations["kometa:job-errors"].evidenceIdentity==$id and .observations["kometa:job-errors"].runFinishedAt>0' "$STATE_WORK" >/dev/null || fail 'processing warning lacks exact native-run identity'
 jq -e --argjson native "$native_finished" '.jobs.kometa.result == "completed-errors" and .jobs.kometa.finished == $native' "$STATE_WORK" >/dev/null || fail 'Docker receive timestamp prevented native evidence upgrade'
 [[ ${#RECOVERY_CANDIDATES[@]} == 0 && ! -e "$TEST_ROOT/restarts" ]] || fail 'job failure restarted a healthy container'
 : >"$path"; begin '2026-11-22 17:00:00'; end_run '2026-11-22 17:01:00'

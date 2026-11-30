@@ -43,6 +43,19 @@ class Readiness(unittest.TestCase):
         self.assertTrue(self.scheduler(text,'imagemaid')['ready'])
         self.assertFalse(self.scheduler(self.line('Validating Options'),'imagemaid')['ready'])
         self.assertTrue(self.scheduler(self.line('Validating Options'),'imagemaid','health')['ready'])
+    def test_scheduler_startup_before_first_job(self):
+        startup=self.line('Kometa scheduler initialized').replace('[app.py:1]','[kometa.py:656]')
+        result=self.scheduler(startup,purpose='health')
+        self.assertTrue(result['ready'])
+        self.assertIn('awaiting its schedule',result['detail'])
+        self.assertNotIn('update deferred',result['detail'])
+        with self.assertRaises(AssertionError):self.scheduler(startup,purpose='update')
+        with self.assertRaises(AssertionError):self.scheduler(self.line('unrelated output'),purpose='health')
+    def test_health_during_job_does_not_authorize_update(self):
+        text=self.line('Starting 16:00 Run')
+        result=self.scheduler(text,purpose='health')
+        self.assertTrue(result['ready']);self.assertNotIn('update deferred',result['detail'])
+        self.assertFalse(self.scheduler(text,purpose='update')['ready'])
     def test_malformed_native_log_fails_closed(self):
         with self.assertRaises(AssertionError):self.scheduler('unrecognized content\n')
     def sab(self,queue,history,purpose='update',tools=0):

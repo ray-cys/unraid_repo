@@ -336,6 +336,8 @@ Prefix each option with `us media_integrity_audit`. No CLI bypasses
 replacement/recycling; recovery modes can contact Arr and submit guarded work
 when enabled.
 
+Scheduler readiness distinguishes `--readiness` (post-install resident scheduler/startup health) from `--update-readiness` (safe idle state before another update). Processing warnings retain their exact completed-run identity; notification observation counts are watchdog checks, not failed jobs.
+
 ## 14. media_stack_report
 
 This is reporting-only. MetaFusion owns metadata/artwork maintenance; there are
