@@ -3,7 +3,7 @@
 # Standalone behavior and original runtime paths are retained for reference.
 
 ###############################################################################
-# SABnzbd Cleanup v2.8.0
+# SABnzbd Cleanup v2.8.1
 #
 # PURPOSE / PERSONAL USE CASE
 # ---------------------------
@@ -137,7 +137,7 @@ set -uo pipefail
 # CONFIGURATION
 ###############################################################################
 
-VERSION="2.8.0"
+VERSION="2.8.1"
 
 # ---------------------------------------------------------------------------
 # Execution behavior
@@ -155,7 +155,7 @@ PURGE_QUARANTINE="${PURGE_QUARANTINE:-true}"
 # SABnzbd backup retention
 # ---------------------------------------------------------------------------
 
-SAB_BACKUP_DIR="${SAB_BACKUP_DIR:-/mnt/vault/backup/arr_db/sabnzbd}"
+SAB_BACKUP_DIR="${SAB_BACKUP_DIR:-/mnt/vault/backup/arr_backup/sabnzbd}"
 NZB_BACKUP_DIR="${NZB_BACKUP_DIR:-${SAB_BACKUP_DIR}/nzb}"
 
 NZB_RETENTION_DAYS="${NZB_RETENTION_DAYS:-60}"
@@ -381,7 +381,7 @@ is_false() {
 }
 
 OPS_SCRIPT_NAME="arr_sabnzbd_cleanup"
-OPS_SCRIPT_VERSION="2.8.0"
+OPS_SCRIPT_VERSION="2.8.1"
 OPS_RUN_ID="$(date '+%Y%m%d_%H%M%S')_$$"
 OPS_ATTENTION_DETAILS=""
 OPS_ATTENTION_FILE=""

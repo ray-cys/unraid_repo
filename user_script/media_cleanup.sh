@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.13.1"
+MC_VERSION="1.13.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -7218,7 +7218,7 @@ PURGE_QUARANTINE="${PURGE_QUARANTINE:-true}"
 # SABnzbd backup retention
 # ---------------------------------------------------------------------------
 
-SAB_BACKUP_DIR="${SAB_BACKUP_DIR:-/mnt/vault/backup/arr_db/sabnzbd}"
+SAB_BACKUP_DIR="${SAB_BACKUP_DIR:-/mnt/vault/backup/arr_backup/sabnzbd}"
 NZB_BACKUP_DIR="${NZB_BACKUP_DIR:-${SAB_BACKUP_DIR}/nzb}"
 
 NZB_RETENTION_DAYS="${NZB_RETENTION_DAYS:-60}"
