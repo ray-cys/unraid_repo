@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.20.3"
+readonly SCRIPT_VERSION="3.20.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -1109,6 +1109,13 @@ def redact(message, maximum=240):
     message = re.sub(r"(?i)([\"']?(?:api[_-]?key|token|password|secret|authorization)[\"']?\s*[:=]\s*)[\"']?[^\s,;|]+", r"\1[REDACTED]", message)
     return message[:maximum]
 
+# Native zero-match notices describe an optional badge, not failed processing.
+# Do not generalize this to missing files, invalid filters or ERROR/FATAL records.
+def empty_overlay_notice(level, message):
+    return profile == "kometa" and level in ("INFO", "WARNING", "WARN") and bool(
+        re.fullmatch(r"No Items found for Overlay File \(\d+\) \S[^\r\n]*", message.strip()))
+
+
 def new_run(epoch=0, full=False, mode="normal", prelude=None):
     return {"startedAt": epoch, "full": full, "mode": mode, "terminal": False,
             "closed": False, "summary": False, "previousSuccess": state["successfulAt"],
@@ -1122,6 +1129,10 @@ def timestamp(stamp):
 
 def finding(run, level, message):
     if not message.strip(" |-=*\t"):
+        return
+    if empty_overlay_notice(level, message):
+        info = run.setdefault("informational", {})
+        info["emptyOverlayNotices"] = info.get("emptyOverlayNotices", 0) + 1
         return
     group = "fatal" if level in ("CRITICAL", "FATAL") else "errors" if level == "ERROR" else "warnings"
     bucket = run["findings"].setdefault(group, {"keys": [], "examples": []})
@@ -1199,6 +1210,8 @@ def maintenance_context(run, banner):
 def maintenance_finding(run, level, message, epoch):
     if profile != "kometa" or run.get("maintenanceSummary") or run.get("mode") != "normal":
         return
+    if empty_overlay_notice(level, message):
+        level = "INFO"
     message = redact(message, 900)
     if not message.strip(" |-=*\t"):
         return
@@ -1259,7 +1272,8 @@ def finish(run, epoch):
     result = outcome(run)
     maintenance_finish(run, epoch)
     state["completed"] = {"startedAt": run["startedAt"], "finishedAt": epoch,
-                          "result": result, "findings": copy.deepcopy(run["findings"])}
+                          "result": result, "findings": copy.deepcopy(run["findings"]),
+                          "informational": copy.deepcopy(run.get("informational", {}))}
     if profile == "imagemaid":
         reasons=[]
         for bucket, severity in (("fatal","FATAL"),("errors","ERROR"),("warnings","WARNING")):
@@ -1282,6 +1296,32 @@ def finish(run, epoch):
     if run["full"]:
         state["gap"] = False
     run["closed"] = True
+
+# Reclassify retained exact notices without rescanning logs or calling an absent
+# warning a recovery. Truncated buckets retain uncertainty and their old result.
+if profile == "kometa":
+    known = set()
+    for issue in state.get("maintenance", {}).get("issues", {}).values():
+        if empty_overlay_notice(issue.get("severity"), issue.get("message", "")):
+            known.add(issue["message"])
+            issue["severity"] = "INFO"
+            issue["classification"] = "expected-empty-overlay"
+    for run in (state.get("active", {}), state.get("completed", {})):
+        bucket = run.get("findings", {}).get("warnings", {})
+        known.update(m for m in bucket.get("examples", []) if empty_overlay_notice("WARNING", m))
+        keys = {hashlib.sha256(m.encode()).hexdigest()[:24] for m in known}
+        removed = [k for k in bucket.get("keys", []) if k in keys]
+        if removed:
+            bucket["keys"] = [k for k in bucket.get("keys", []) if k not in keys]
+            bucket["examples"] = [m for m in bucket.get("examples", []) if not empty_overlay_notice("WARNING", m)]
+            run.setdefault("informational", {})["reclassifiedEmptyOverlayReasons"] = len(removed)
+            if not bucket["keys"] and not bucket.get("truncated"):
+                run["findings"].pop("warnings", None)
+                if run.get("result") == "completed-warnings":
+                    run["result"] = "success"
+                    state["successfulAt"] = max(state.get("successfulAt", 0), run.get("finishedAt", 0))
+    state["emptyOverlayPolicy"] = 1
+
 
 def consume(raw):
     text = ansi.sub("", raw.decode("utf-8", errors="replace")).rstrip("\r\n")
