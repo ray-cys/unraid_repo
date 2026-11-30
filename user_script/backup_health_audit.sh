@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.15.1"
+readonly SCRIPT_VERSION="1.15.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -328,8 +328,8 @@ US_CRON_VERIFY
 set -uo pipefail
 STATUS_DIR="${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}"
 STATE_DIR="${STATE_DIR:-/mnt/vault/cloud/logs/script/backup_health_audit}"
-APPDATA_ROOT="${APPDATA_ROOT:-/mnt/vault/backup/cache}"
-FLASH_ROOT="${FLASH_ROOT:-/mnt/vault/backup/flash}"
+APPDATA_ROOT="${APPDATA_ROOT:-/mnt/vault/backup/cache_backup}"
+FLASH_ROOT="${FLASH_ROOT:-/mnt/vault/backup/boot_disk_backup}"
 REMOTE_LOG_ROOT="${REMOTE_LOG_ROOT:-/mnt/vault/cloud/logs/script/backup_media_remote}"
 UNRAID_VERSION_FILE="${UNRAID_VERSION_FILE:-/etc/unraid-version}"
 DISK_HEALTH_RECEIPT="${DISK_HEALTH_RECEIPT:-/mnt/vault/cloud/logs/script/host_health_monitor/state/monitor_receipt.json}"

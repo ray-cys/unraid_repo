@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.10.5"
+readonly SCRIPT_VERSION="1.10.6"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -817,14 +817,14 @@ backup_evidence() {
     BACKUP_REASON="Verified backup required since $(TZ=Asia/Singapore date -d "@$cutoff" '+%Y-%m-%d %H:%M SGT'); $(jq -r .source <<<"$window")"
     if [[ "$kind" == docker ]];then
       source="$STATUS_DIR/iss-backup-request.json"
-      jq -e --argjson cutoff "$cutoff" '.schema==1 and .completedAt>=$cutoff and (.generation|startswith("/mnt/vault/backup/cache/backup_")) and (.manifestSha256|test("^[a-f0-9]{64}$"))' "$source" >/dev/null || return 1
+      jq -e --argjson cutoff "$cutoff" '.schema==1 and .completedAt>=$cutoff and (.generation|startswith("/mnt/vault/backup/cache_backup/backup_")) and (.manifestSha256|test("^[a-f0-9]{64}$"))' "$source" >/dev/null || return 1
       manifest=$(jq -r .generation "$source")/backup_manifest.tsv
       [[ -f "$manifest" && ! -L "$manifest" ]] || return 1
       hash=$(sha256sum "$manifest"|cut -d' ' -f1)
       [[ "$hash" == "$(jq -r .manifestSha256 "$source")" ]] || return 1
       cp "$source" "$TMP_DIR/backup-evidence.json"
     else
-      source=/mnt/vault/backup/flash/.backup_boot_disk_state.json
+      source=/mnt/vault/backup/boot_disk_backup/.backup_boot_disk_state.json
       jq -e --argjson cutoff "$cutoff" '.successfulAt>=$cutoff and (.archiveSha256|test("^[a-f0-9]{64}$"))' "$source" >/dev/null || return 1
       [[ -f "$(jq -r .backupFile "$source")" ]] || return 1
       cp "$source" "$TMP_DIR/backup-evidence.json"

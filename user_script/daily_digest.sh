@@ -1,5 +1,5 @@
 #!/bin/bash
-# Weekly Unraid Operations Audit v2.0
+# Weekly Unraid Operations Audit v2.0.1
 # Retains the historical daily_digest.sh filename. Repository storage does not
 # install or schedule this script. If enabled later, run weekly after backups
 # (example: 0 12 * * 1). Adjust rules to match your actual job schedules first.
@@ -10,7 +10,7 @@
 
 set -uo pipefail
 umask 077
-readonly SCRIPT_VERSION="2.0"
+readonly SCRIPT_VERSION="2.0.1"
 
 ###############################################################################
 # CONFIGURATION
@@ -35,8 +35,8 @@ RECEIPT_RULES=(
     "pre_post_reboot_audit|/mnt/vault/cloud/logs/user_scripts_status/pre_post_reboot_audit.json|0|0"
 )
 
-APPDATA_BACKUP_ROOT="/mnt/vault/backup/cache"
-FLASH_BACKUP_ROOT="/mnt/vault/backup/flash"
+APPDATA_BACKUP_ROOT="/mnt/vault/backup/cache_backup"
+FLASH_BACKUP_ROOT="/mnt/vault/backup/boot_disk_backup"
 FLASH_STATE_FILE="${FLASH_BACKUP_ROOT}/.backup_boot_disk_state.json"
 BACKUP_MAX_AGE_HOURS=192
 

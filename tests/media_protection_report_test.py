@@ -3,7 +3,7 @@ import copy,json,subprocess,sys
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 s=(root/'user_script/media_stack_report.sh').read_text();program=s.split("<<'PYWEEKLY'\n",1)[1].split('\nPYWEEKLY\n',1)[0]
-now=1795971000;manifest='a'*64;generation='/mnt/vault/backup/cache/backup_example'
+now=1795971000;manifest='a'*64;generation='/mnt/vault/backup/cache_backup/backup_example'
 base={'saved':{'schema':1,'scheduleKey':'Asia/Singapore/7/11/55','nextDue':now-1,'lastReportAt':now-8*86400},'catalogue':{'schema':1,'lastScanAt':now,'trackingSince':now-8*86400,'issues':{},'runs':[]},'metafusion':{'status':'available','snapshot':{'schema_version':1,'generated_at':now,'run':{'run_id':'r','status':'completed','finished_at':now,'libraries':{}},'open':[],'recently_resolved':[],'run_history':[]}}}
 def receipt(name,**kw):return dict(name=name,status='OK',epoch=now-100,summary='Producer completed',duration_seconds=100,**kw)
 producers={'plex':receipt('media_plex_dbrepair',summaryx='ignored'),'mediaBackup':receipt('backup_media_remote',copy='OK',verification='rsync_transfer_verified',shutdown='offline_observed'),

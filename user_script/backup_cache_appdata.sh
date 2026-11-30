@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.12.0"
+readonly SCRIPT_VERSION="3.12.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
@@ -228,7 +228,7 @@ set -uo pipefail
 # ---------------------------------------------------------------------------
 
 SRC_DIR="${SRC_DIR:-/mnt/cache/appdata}"
-DEST_DIR="${DEST_DIR:-/mnt/vault/backup/cache}"
+DEST_DIR="${DEST_DIR:-/mnt/vault/backup/cache_backup}"
 DEST_MOUNT_ROOT="${DEST_MOUNT_ROOT:-/mnt/vault}"
 
 LOG_DIR="${LOG_DIR:-/mnt/vault/cloud/logs/script/backup_cache_appdata}"

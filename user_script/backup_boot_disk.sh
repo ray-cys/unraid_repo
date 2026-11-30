@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.3.4"
+readonly SCRIPT_VERSION="3.3.5"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_boot_disk.sh %s\n' "$SCRIPT_VERSION"
@@ -177,7 +177,7 @@ set -uo pipefail
 # CONFIGURATION
 ###############################################################################
 
-BACKUP_DIR="${BACKUP_DIR:-/mnt/vault/backup/flash}"
+BACKUP_DIR="${BACKUP_DIR:-/mnt/vault/backup/boot_disk_backup}"
 POOL_PATH="${POOL_PATH:-/mnt/vault}"
 BOOT_SOURCE="${BOOT_SOURCE:-/boot}"
 

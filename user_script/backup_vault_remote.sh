@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.26.1"
+readonly SCRIPT_VERSION="1.26.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -336,8 +336,8 @@ REMOTE_VERSION_ROOT="/mnt/user/backup/vault_versions"
 
 # label|local source
 BACKUP_JOBS=(
-    "appdata|/mnt/vault/backup/cache"
-    "flash|/mnt/vault/backup/flash"
+    "appdata|/mnt/vault/backup/cache_backup"
+    "flash|/mnt/vault/backup/boot_disk_backup"
     "user_scripts|/boot/config/plugins/user.scripts"
     "github|/mnt/vault/cloud/github"
     "photos|/mnt/vault/cloud/photos"
