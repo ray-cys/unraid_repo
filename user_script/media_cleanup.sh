@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.16.1"
+MC_VERSION="1.17.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -660,6 +660,12 @@ MC_LOCK_WAIT_SECONDS=20
 # Soft deadline: stop at safe boundaries; never interrupt a committed move or
 # its read-back. Limits reset each invocation; no manual reset is required.
 MC_MAX_RUNTIME_SECONDS=2700
+# A first missing observation and newly discovered sidecars can be confirmed
+# before midnight within the same job. Scoped CLI operations remain single-pass.
+MC_CONFIRM_RECHECK_ENABLED=true
+MC_CONFIRM_MAX_PASSES=3
+MC_CONFIRM_RECHECK_SECONDS=300
+MC_CONFIRM_MIN_REMAINING_SECONDS=600
 MC_ARR_CONSECUTIVE_FAILURES=3
 MC_ARR_MAX_READ_REQUESTS=4096       # Shared planning GET budget; action read-back is exempt.
 MC_ARR_MAX_MUTATIONS=50            # Attempted mutation requests per application.
@@ -889,7 +895,7 @@ mc_help() {
       '       /bin/bash SCRIPT sab [--dry-run|--execute|--no-purge|--inspect|--restore WRAPPER|--pending-operations|--resolve-operation ID NOTE|--recover-orphan NAME --execute]' \
       '       /bin/bash SCRIPT quarantine [--dry-run|--execute] [audit|purge|restore RUN_ID movies|series RELATIVE_PATH|--pending-operations|--resolve-operation ID NOTE]' \
       '--status: saved full-run, latest invocation and per-module outcomes; no API, media scan or cleanup.' \
-      'No arguments: Arr, SAB cleanup, metadata retention sequentially; one daily grouped notification.' \
+      'No arguments: Arr with up to three fresh confirmation passes separated by five minutes, then SAB and retention once; one daily grouped notification. Shared 45-minute runtime and all action guards apply.' \
       'Preview: records observations/logs without payload or Arr mutations. Module --help provides further details.' \
       "State/logs: $MC_ROOT; original quarantine payload roots and retention are preserved."
 }
@@ -949,6 +955,10 @@ mc_run_module() {
     local module="$1";shift
     local rc=0 start=$(date +%s) status=COMPLETED reason='Native workflow completed' preview="$MC_TMP/$module.output" next
     MC_ACTIVE_MODULE=$module
+    # A follow-up must never reuse a preceding pass receipt after an early
+    # failure. Keep shared counters/circuits and durable journals intact.
+    rm -f -- "$MC_TMP/$module.result.json"
+    if [[ "$module" == arr ]];then rm -f -- "$MC_TMP/arr-SONARR.metrics.json" "$MC_TMP/arr-RADARR.metrics.json";fi
     mc_record_status || { mc_self_failure "Cannot persist start of $module; module was not started";return 1; }
     mc_log INFO "Starting module=$module" || { mc_self_failure "Cannot write operational log; $module not started";return 1; }
     # Give only this job a process group. The supervisor waits for tee so output
@@ -1004,6 +1014,91 @@ mc_run_module() {
     return 0
 }
 
+# BEGIN SAME-RUN CONFIRMATION
+# Same-invocation fresh Arr observations; no second timer or weakened proof.
+mc_confirmation_wait() {
+    local remaining=$MC_CONFIRM_RECHECK_SECONDS step
+    while ((remaining>0));do
+      mc_work_allowed arr || return 1
+      step=$((remaining<5 ? remaining : 5))
+      sleep "$step"
+      remaining=$((remaining-step))
+    done
+}
+mc_confirmation_pending() {
+    [[ -f "$MC_TMP/arr.result.json" ]] || return 1
+    jq -e '(.status|IN("COMPLETED","WARNING")) and
+      any(.metrics.applications[]?; .inventoryComplete==true and (.errors // 0)==0 and
+        ((.awaitingConfirmation // 0)>0 or (.lateSidecarsAwaitingConfirmation // 0)>0))' "$MC_TMP/arr.result.json" >/dev/null
+}
+mc_confirmation_merge() {
+    local next="$MC_TMP/confirmation-merged.json"
+    jq --argjson waited "$MC_CONFIRM_WAITED_SECONDS" '
+      def summed($a;$key):[$a[]|.[$key] // 0]|add // 0;
+      [.[]|select(.module=="arr")] as $passes |
+      if ($passes|length)<2 then . else
+        $passes[-1] as $last |
+        ($last+{reason:($last.reason+"; fresh confirmation passes="+($passes|length|tostring)+"; wait="+($waited|tostring)+"s"),passes:$passes,confirmationPasses:($passes|length),confirmationWaitSeconds:$waited,
+          duration_seconds:([$passes[].duration_seconds]|add),
+          metrics:(($last.metrics // {})+{applications:([$passes[].metrics.applications[]?.application]|unique|map(
+            . as $app | [$passes[].metrics.applications[]?|select(.application==$app)] as $rows |
+            $rows[-1] |
+            .inventoryComplete=(if any($last.metrics.applications[]?;.application==$app) then .inventoryComplete else false end) |
+            .actionsComplete=(if any($last.metrics.applications[]?;.application==$app) then .actionsComplete else false end) |
+            .episodeActions=summed($rows;"episodeActions") |
+            .seasonActions=summed($rows;"seasonActions") |
+            .seriesActions=summed($rows;"seriesActions") |
+            .tagActions=summed($rows;"tagActions") |
+            .sidecarsQuarantined=summed($rows;"sidecarsQuarantined") |
+            .foldersRemoved=summed($rows;"foldersRemoved") |
+            .retired=summed($rows;"retired") |
+            .errors=summed($rows;"errors")))})}) as $combined |
+        [.[]|select(.module!="arr")]+[$combined] end' "$MC_TMP/outcomes.json" >"$next" && mv "$next" "$MC_TMP/outcomes.json" || return 1
+    MC_OUTCOMES=$(jq -r 'map(.module+"="+.status+" ("+(.duration_seconds|tostring)+"s): "+.reason)|join("; ")' "$MC_TMP/outcomes.json") || return 1
+    MC_RESULT=$(jq -r 'if any(.[];.status=="FAILED") then "ATTENTION" elif any(.[];.status=="WARNING") then "WARNING" elif any(.[];.status=="DEFERRED") then "DEFERRED" else "RUNNING" end' "$MC_TMP/outcomes.json") || return 1
+}
+mc_confirmation_rechecks() {
+    local pass=1 now remaining
+    MC_CONFIRM_WAITED_SECONDS=0
+    [[ "$MC_CONFIRM_RECHECK_ENABLED" == true && "$MC_DRY_RUN" != true ]] || return 0
+    [[ -f "$MC_TMP/arr.result.json" ]] || return 0
+    while ((pass<MC_CONFIRM_MAX_PASSES)) && mc_confirmation_pending;do
+      now=$(date +%s);remaining=$((MC_DEADLINE-now))
+      if ((remaining<MC_CONFIRM_RECHECK_SECONDS+MC_CONFIRM_MIN_REMAINING_SECONDS));then
+        mc_log INFO 'Arr confirmation follow-up deferred: insufficient shared runtime budget; committed work retained'
+        break
+      fi
+      # The first pass must provide complete, fresh evidence before another
+      # observation is admitted. Failed/limited modules are not blindly retried.
+      mc_log INFO "Arr confirmation follow-up pending: next pass=$((pass+1))/$MC_CONFIRM_MAX_PASSES; waiting ${MC_CONFIRM_RECHECK_SECONDS}s; native guards and shared action budgets remain active"
+      mc_confirmation_wait || break
+      MC_CONFIRM_WAITED_SECONDS=$((MC_CONFIRM_WAITED_SECONDS+MC_CONFIRM_RECHECK_SECONDS))
+      mc_work_allowed arr || break
+      pass=$((pass+1))
+      mc_run_module arr all "${MC_ARGS[@]}" || return 1
+      # Each native pass persists fresh observations. Keep raw outcomes until
+      # all passes end so per-pass actions are counted exactly once below.
+    done
+    mc_confirmation_merge || return 1
+    local pending=0
+    if [[ -f "$MC_TMP/arr.result.json" ]];then
+      pending=$(jq '[.metrics.applications[]?|(.awaitingConfirmation // 0)+(.lateSidecarsAwaitingConfirmation // 0)]|add // 0' "$MC_TMP/arr.result.json") || return 1
+    else pending=unverified;fi
+    local summary="$MC_TMP/confirmation-summary.json"
+    jq --arg pending "$pending" --argjson passes "$pass" --argjson waited "$MC_CONFIRM_WAITED_SECONDS" '
+      map(if .module=="arr" then .confirmationPasses=$passes | .confirmationWaitSeconds=$waited |
+        .confirmationRemainingRecords=(if $pending=="unverified" then null else ($pending|tonumber) end) |
+        if $pending!="unverified" and ($pending|tonumber)>0 and (.status|IN("COMPLETED","WARNING")) then
+          .status="DEFERRED" | .reason+=("; "+$pending+" confirmation record(s) remain protected after bounded follow-up; no unverified sidecar move was performed")
+        else . end else . end)' "$MC_TMP/outcomes.json" >"$summary" && mv "$summary" "$MC_TMP/outcomes.json" || return 1
+    mc_confirmation_merge || return 1
+    if [[ "$pending" != unverified ]] && ((pending>0));then
+      mc_note arr deferred 'Arr confirmation pending' "$pending record(s) still need fresh proof or an eligible maintenance opportunity. Completed actions are retained; no confirmation or safety guard was bypassed." || return 1
+    fi
+    mc_log INFO "Arr confirmation review complete: passes=$pass; wait=${MC_CONFIRM_WAITED_SECONDS}s; pending confirmation records=$pending; one grouped delivery remains at run completion"
+}
+# END SAME-RUN CONFIRMATION
+
 mc_main() {
     local fd self rc=0 module previous="" oldrun="" oldphase="" oldboot="" oldstatus=""
     if [[ "${1:-}" == --collect-notification ]]; then shift;mc_collect "$@";return $?;fi
@@ -1029,6 +1124,9 @@ mc_main() {
     for self in MC_ARR_MAX_READ_REQUESTS MC_MAX_RUNTIME_SECONDS MC_ARR_CONSECUTIVE_FAILURES MC_ARR_MAX_MUTATIONS MC_ARR_MAX_RETIREMENTS MC_SONARR_MAX_RETIREMENTS MC_RADARR_MAX_RETIREMENTS MC_RADARR_MAX_TAG_MOVIES;do
       [[ "${!self}" =~ ^[1-9][0-9]*$ ]] || { printf 'Invalid positive limit: %s\n' "$self" >&2;return 2; }
     done
+    [[ "$MC_CONFIRM_RECHECK_ENABLED" == true || "$MC_CONFIRM_RECHECK_ENABLED" == false ]] || return 2
+    [[ "$MC_CONFIRM_MAX_PASSES" =~ ^[1-3]$ && "$MC_CONFIRM_RECHECK_SECONDS" =~ ^[1-9][0-9]*$ && "$MC_CONFIRM_MIN_REMAINING_SECONDS" =~ ^[1-9][0-9]*$ ]] || return 2
+    ((MC_CONFIRM_RECHECK_SECONDS>=300 && MC_CONFIRM_RECHECK_SECONDS<=1800 && MC_CONFIRM_MIN_REMAINING_SECONDS>=600)) || return 2
     MC_STARTED=$(date +%s);MC_DEADLINE=$((MC_STARTED+MC_MAX_RUNTIME_SECONDS));MC_GUARDS_ACTIVE=true;MC_RUN_ID="$(date '+%Y%m%d_%H%M%S')_$$"
     MC_BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || printf unknown)
     if [[ -f "$MC_ROOT/latest-run.json" ]]; then
@@ -1063,7 +1161,8 @@ mc_main() {
         for module in arr sab quarantine; do
           MC_MODULE=$module
           case "$module" in
-            arr) mc_run_module arr all "${MC_ARGS[@]}" || { mc_self_failure 'Arr orchestration failed';rc=1; };;
+            arr) mc_run_module arr all "${MC_ARGS[@]}" || { mc_self_failure 'Arr orchestration failed';rc=1; }
+                 if ((rc==0));then mc_confirmation_rechecks || { mc_self_failure 'Arr confirmation follow-up failed; existing actions retained';rc=1; };fi;;
             sab) mc_run_module sab "${MC_ARGS[@]}" || { mc_self_failure 'SAB orchestration failed';rc=1; };;
             quarantine) if [[ "$MC_DRY_RUN" == true ]]; then mc_run_module quarantine audit;else mc_run_module quarantine purge;fi || { mc_self_failure 'Quarantine orchestration failed';rc=1; };;
           esac
@@ -1679,14 +1778,19 @@ mc_arr_metrics() {
     log INFO "PERFORMANCE | discovery=${discovery}ms history=${history}ms reconciliation=${reconciliation}ms state=${state}ms publication=${publication}ms filesystem=${filesystem}ms planning-reads=$requests sidecar-reused=$reused sidecar-captured=$captured | nested timings may overlap"
     other=$((total*1000-api-hashing)); ((other>=0)) || other=0
     log INFO "TIMING | total=${total}s api=${api}ms sidecar-capture=${hashing}ms planning-state-other=${other}ms"
-    jq -n --argjson cacheMissReasons "$misses" --argjson discovery "$discovery" --argjson history "$history" --argjson reconciliation "$reconciliation" --argjson state "$state" --argjson publication "$publication" --argjson filesystem "$filesystem" --argjson reused "$reused" --argjson captured "$captured" --argjson requests "$requests" --arg app "$APP_CONTEXT" --argjson actionsComplete "$actions_complete" --argjson inventoryComplete "$inventory_complete" --argjson api "$api" --argjson hashing "$hashing" --argjson other "$other" \
+    local awaiting=0 late_awaiting=0
+    if [[ -f "${STATE_FILE:-}" ]];then
+      awaiting=$(jq --arg now "$RUN_AT" --argjson needed "$CONFIRMATION_RUNS" '[((.episodes // {})+(.movies // {}))[]|select(.lastObservedAt==$now and .everHadFile==true and (.missingRuns // 0)>0 and (.missingRuns // 0)<$needed)]|length' "$STATE_FILE") || return 1
+      late_awaiting=$(jq --arg now "$RUN_AT" '[.sidecarManifests[]?|select(.cleanupPending==true and .cleanupLastAttemptAt==$now)|(.lateSidecarCandidates // [])|length]|add // 0' "$STATE_FILE") || return 1
+    fi
+    jq -n --argjson awaiting "$awaiting" --argjson lateAwaiting "$late_awaiting" --argjson cacheMissReasons "$misses" --argjson discovery "$discovery" --argjson history "$history" --argjson reconciliation "$reconciliation" --argjson state "$state" --argjson publication "$publication" --argjson filesystem "$filesystem" --argjson reused "$reused" --argjson captured "$captured" --argjson requests "$requests" --arg app "$APP_CONTEXT" --argjson actionsComplete "$actions_complete" --argjson inventoryComplete "$inventory_complete" --argjson api "$api" --argjson hashing "$hashing" --argjson other "$other" \
       --argjson scanned "$((${SERIES_SCANNED:-0}+${MOVIES_SCANNED:-0}))" --argjson present "${FILES_PRESENT:-0}" \
       --argjson sidecars "${SIDECARS_CAPTURED:-0}" --argjson moved "${SIDECARS_QUARANTINED:-0}" --argjson folders "${FOLDERS_REMOVED:-0}" \
       --argjson retired "${ARR_REMOVALS:-0}" --argjson episodeActions "${EPISODE_ACTIONS:-0}" --argjson seasonActions "${SEASON_ACTIONS:-0}" \
       --argjson seriesActions "${SERIES_ACTIONS:-0}" --argjson tagActions "${TAG_ACTIONS:-0}" \
       --argjson confirmed "$((${EPISODES_CONFIRMED:-0}+${MOVIES_CONFIRMED:-0}))" --argjson pending "${FOLDER_CLEANUP_PENDING:-0}" --argjson mover "${MOVER_DEFERRALS:-0}" \
       --argjson errors "$((${API_FAILURES:-0}+${HISTORY_FAILURES:-0}+${SIDECAR_FAILURES:-0}))" \
-      '{application:$app,inventoryComplete:$inventoryComplete,actionsComplete:$actionsComplete,confirmedCandidates:$confirmed,episodeActions:$episodeActions,seasonActions:$seasonActions,seriesActions:$seriesActions,tagActions:$tagActions,scanned:$scanned,filesPresent:$present,sidecarsCaptured:$sidecars,sidecarsQuarantined:$moved,foldersRemoved:$folders,
+      '{application:$app,awaitingConfirmation:$awaiting,lateSidecarsAwaitingConfirmation:$lateAwaiting,inventoryComplete:$inventoryComplete,actionsComplete:$actionsComplete,confirmedCandidates:$confirmed,episodeActions:$episodeActions,seasonActions:$seasonActions,seriesActions:$seriesActions,tagActions:$tagActions,scanned:$scanned,filesPresent:$present,sidecarsCaptured:$sidecars,sidecarsQuarantined:$moved,foldersRemoved:$folders,
         retired:$retired,pendingFolderCleanup:$pending,moverDeferrals:$mover,errors:$errors,planningReads:$requests,sidecarInventoriesReused:$reused,sidecarInventoriesCaptured:$captured,cacheMissReasons:$cacheMissReasons,timingMs:{discovery:$discovery,history:$history,reconciliation:$reconciliation,state:$state,publication:$publication,filesystem:$filesystem,api:$api,sidecarCapture:$hashing,planningStateOther:$other}}' >"$MC_TMP/arr-$APP_CONTEXT.metrics.json" || return 1
     if (( ${MOVER_DEFERRALS:-0}>0 || ${FOLDER_CLEANUP_PENDING:-0}>0 )); then
       jq -n --arg reason "Mover deferrals=${MOVER_DEFERRALS:-0}; pending folders=${FOLDER_CLEANUP_PENDING:-0}; completed actions retained" \

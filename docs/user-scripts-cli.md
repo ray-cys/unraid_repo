@@ -550,3 +550,9 @@ performing probes, mutations or notification delivery. The hourly audit replaces
 `overdue-work.json` and `overdue-work.txt` in its existing directory. See
 [backup and maintenance tracking](hubble-automation-backlog.md) for evidence
 semantics, retry budgets, cleanup limits and mirror deletion guards.
+
+Full execute-mode `media_cleanup` now performs up to three fresh Arr confirmation
+passes, five minutes apart, only while eligible confirmation work remains. All
+passes share the 45-minute budget and existing safeguards; SAB/retention run once
+and grouped notification delivery follows. Scoped commands and previews do not
+repeat. See [pre-Mover cleanup](hubble-automation-backlog.md#cleanup-before-mover).

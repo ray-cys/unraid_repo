@@ -110,3 +110,37 @@ explicit execute-mode evidence rather than old console logs. Missing proof stays
 unverified. State normalization and adapters needed for retained backups remain.
 No stored journal, backup, application setting or description is deleted by this
 code cleanup.
+
+## Cleanup before Mover
+
+The native User Scripts slot is **23:10 daily** (`10 23 * * *`), before Hubble's
+current 00:10 Mover schedule and after the evening update-admission window.
+There is one scheduled invocation and one grouped daily delivery.
+
+An execute-mode full cleanup runs Arr first. When fresh, complete native results
+show missing media awaiting its second observation or newly discovered sidecars
+awaiting an unchanged-file observation, it waits five minutes and performs another
+fresh native Arr pass. At most three passes are admitted: one detects missing media,
+a second can confirm it and discover remaining sidecars, and a third can confirm
+those sidecars. Sidecars already recorded before deletion normally need fewer
+passes. If no confirmation is pending, there is no extra wait/pass.
+
+The passes share the same 45-minute deadline, API/read/write budgets and native
+journals; no new cron, reduced confirmation count or automatic guard bypass is
+introduced. A follow-up needs at least ten minutes of remaining runtime after its
+wait. Failed/deferred native results do not authorize blind retries. Each pass has
+fresh read caches and outcome receipts, so early failure cannot reuse prior proof.
+Only observations made during the current pass admit another confirmation pass;
+absent catalogue IDs and stale pending state do not trigger repeated inventory.
+
+Actions across all passes are totaled once in a single Arr outcome, retaining each
+pass's evidence. Missing final metrics remain incomplete; successful earlier actions
+stay recorded. Remaining confirmation records are reported as deferred. SAB cleanup
+and quarantine retention execute once afterward; email delivery occurs at the end.
+Scoped Arr CLI commands and previews remain single-pass.
+
+This improves same-evening confirmation for eligible files; it cannot promise all
+files are processed before Mover. Age/stability thresholds, native API availability,
+Mover activity, files returning/changing, runtime/action budgets and other safety
+holds still protect affected items. Bin/quarantine folders inside the media share
+are not exempted from subsequent Mover processing by this scheduling change.
