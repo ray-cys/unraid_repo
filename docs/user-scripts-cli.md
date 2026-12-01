@@ -61,6 +61,12 @@ change or manual maintenance command is needed. Per-directory results append
 (including stopped containers) proves no owner; `[owner unknown]` means inventory
 could not be verified. Neither label changes backup eligibility.
 
+Plex backup paths are discovered from server settings and all installed Docker
+mounts, including stopped containers. `source-discovery.json` in the existing log
+directory records verified mappings; each generation manifest retains them.
+Optional `PLEX_BACKUP_SOURCE_OVERRIDES` entries use `"appdata-directory|/host/path"`
+for unusual mappings. There is no separate source-discovery CLI.
+
 No help, preview or restore CLI is implemented. Storage-mode overrides are
 configuration inputs, not CLI options. A supported one-run example is:
 

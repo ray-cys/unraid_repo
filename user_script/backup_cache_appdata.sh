@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.12.3"
+readonly SCRIPT_VERSION="3.13.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
@@ -9,15 +9,17 @@ fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Create verified Docker appdata archives, including configured directories without a
 #   container owner, and optionally mirror additional shares.
-# WORKFLOW: Estimate space, identify container owners, stop the required running containers,
-#   archive and validate each directory, then restore its containers. Publish the completed
-#   generation before deleting the previous successful generation.
+# WORKFLOW: Discover Plex backup sources from server settings and installed Docker mounts,
+#   estimate space, stop required container owners, archive and validate each directory, then
+#   restore its containers. Publish the completed generation before deleting the previous
+#   successful generation.
 # COORDINATION: A whole-run backup lease defers dependent monitoring and updates. Successful
 #   completion requests an ISS copy through backup_vault_remote; backup_health_audit and
 #   backup_restore_drill inspect its evidence.
-# LIMITS: Only configured sources are backed up; exclusions are intentional. Prior successful
-#   protection is retained if a replacement cannot be completed. Container recovery takes
-#   priority over continuing archives.
+# LIMITS: Only the configured appdata root, discovered Plex backup sources and explicit extras
+#   are backed up; exclusions are intentional. Missing or ambiguous expected sources stop
+#   preflight. Prior successful protection is retained if a replacement cannot be completed.
+#   Container recovery takes priority over continuing archives.
 # REPORTING: Report archive results, non-container directories, space, container recovery and
 #   finalization; unsuccessful runs do not publish ISS completion requests.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
@@ -34,7 +36,7 @@ clearLog=true
 #
 # Appdata workflow:
 #
-#   1. Validate source/destination
+#   1. Discover Plex settings/host mounts and validate source/destination
 #   2. Estimate compressed size from the last verified generation, measuring
 #      only applications that do not have usable archive history
 #   3. Select the vault or an alternate verified staging location
@@ -394,26 +396,13 @@ APPDATA_EXCLUDES=(
     "qbittorrent|qBittorrent/logs"
 )
 
-# Plex instances:
-#
-# Format: "label|top-level-appdata-directory|database-backup-host-path"
-#
-# The label becomes part of the verified archive name. Each instance receives
-# the same conservative list of regenerable exclusions, while Metadata,
-# preferences, plug-ins, scanners, live databases and Media remain protected.
-# Media includes generated previews/analysis and is intentionally backed up for
-# fuller restoration of both instances. It can be large and compress poorly;
-# capacity preflight/staging still applies. Cache and temporary diagnostics below
-# remain excluded. See https://support.plex.tv/articles/201539237-backing-up-plex-media-server-data/
-PLEX_HUBBLE_APPDATA_DIR="${PLEX_HUBBLE_APPDATA_DIR:-plex-media-server}"
-PLEX_NODE_APPDATA_DIR="${PLEX_NODE_APPDATA_DIR:-plex-media}"
-PLEX_HUBBLE_DATABASE_BACKUP_PATH="${PLEX_HUBBLE_DATABASE_BACKUP_PATH-/mnt/vault/backup/plex_database_backup/hubble}"
-PLEX_NODE_DATABASE_BACKUP_PATH="${PLEX_NODE_DATABASE_BACKUP_PATH-/mnt/vault/backup/plex_database_backup/node}"
-
-PLEX_INSTANCES=(
-    "hubble|${PLEX_HUBBLE_APPDATA_DIR}|${PLEX_HUBBLE_DATABASE_BACKUP_PATH}"
-    "node|${PLEX_NODE_APPDATA_DIR}|${PLEX_NODE_DATABASE_BACKUP_PATH}"
-)
+# Plex sources are discovered from Preferences.xml and the complete installed
+# Docker inventory (including stopped containers). The configured container
+# backup path is resolved through the longest matching mount. External host
+# paths are never inferred from directory names. Media and Metadata are kept.
+# Optional explicit exceptions: "top-level-appdata-directory|absolute-host-path".
+# Normal installations need no entries; overrides still receive safety checks.
+PLEX_BACKUP_SOURCE_OVERRIDES=()
 
 PLEX_REGENERABLE_PATHS=(
     "Library/Application Support/Plex Media Server/Cache"
@@ -444,23 +433,6 @@ APPDATA_PATH_ALIASES=(
 EXTRA_ARCHIVE_SOURCES=(
     # "another-archive|owning-appdata-directory|/absolute/source/path"
 )
-
-for plex_instance in "${PLEX_INSTANCES[@]}"; do
-    IFS='|' read -r plex_label plex_appdata plex_database_path \
-        <<<"$plex_instance"
-
-    for plex_relative_path in "${PLEX_REGENERABLE_PATHS[@]}"; do
-        APPDATA_EXCLUDES+=("${plex_appdata}|${plex_relative_path}")
-    done
-
-    if [ -n "$plex_database_path" ]; then
-        EXTRA_ARCHIVE_SOURCES+=(
-            "plex-${plex_label}-database-backups|${plex_appdata}|${plex_database_path}"
-        )
-    fi
-done
-unset plex_instance plex_label plex_appdata plex_database_path plex_relative_path
-
 
 # ---------------------------------------------------------------------------
 # Process priority
@@ -1128,7 +1100,7 @@ validate_configuration() {
     local required_command=""
 
     for required_command in \
-        awk df du find flock gzip rsync sha256sum sort stat tar tee
+        awk df du find flock gzip rsync sha256sum sort stat tar tee docker jq php realpath
     do
         if ! command -v "$required_command" >/dev/null 2>&1; then
             log "PREFLIGHT" "ERROR" \
@@ -1439,6 +1411,186 @@ refresh_destination_space() {
     return 0
 }
 
+
+# Read-only source discovery precedes every container stop. Only a validated,
+# complete inventory can replace the last successful source-discovery record.
+resolve_plex_backup_sources() {
+    php /dev/stdin "$@" <<'APPDATA_DISCOVERY_PHP'
+<?php
+function failSource($message) { throw new RuntimeException($message); }
+function pathBelow($path,$root) { return $root==='/' || $path===$root || str_starts_with($path,$root.'/'); }
+function cleanPath($path) {
+    if (!is_string($path) || $path==='' || $path[0]!=='/' || preg_match('/[\x00-\x1f|]/',$path)) failSource('Invalid absolute source/mount path');
+    $parts=[];
+    foreach(explode('/',$path) as $part) {
+        if ($part==='' || $part==='.') continue;
+        if ($part==='..') failSource('Parent traversal in source/mount path');
+        $parts[]=$part;
+    }
+    return '/'.implode('/',$parts);
+}
+function existingPath($path) {
+    $path=cleanPath($path); $real=realpath($path);
+    if ($real===false || !is_dir($real) || !is_readable($real)) failSource('Backup source unavailable or unreadable: '.$path);
+    return cleanPath($real);
+}
+function sourceAlias($path,$root,$aliases) {
+    foreach($aliases as $alias) if(pathBelow($path,$alias)) return $root.substr($path,strlen($alias));
+    return $path;
+}
+function containerMount($containerPath,$mounts) {
+    $best=null; $length=-1;
+    foreach($mounts as $mount) {
+        $dest=cleanPath($mount['Destination']);
+        if(pathBelow($containerPath,$dest) && strlen($dest)>$length) { $best=$mount; $length=strlen($dest); }
+        elseif(pathBelow($containerPath,$dest) && strlen($dest)===$length) failSource('Ambiguous overlapping Docker mount: '.$dest);
+    }
+    if($best===null || ($best['Type']??'')!=='bind') failSource('Backup path has no verifiable host bind mount: '.$containerPath);
+    return cleanPath(rtrim($best['Source'],'/').'/'.ltrim(substr($containerPath,$length),'/'));
+}
+try {
+    if(!function_exists('simplexml_load_string')) failSource('Required PHP SimpleXML XML parser unavailable');
+    [$self,$root,$inventoryFile,$previousFile,$overrideFile,$aliasesFile,$skipFile,$destination,$staging]=$argv;
+    $root=existingPath($root);
+    $inventory=json_decode(file_get_contents($inventoryFile),true,512,JSON_THROW_ON_ERROR);
+    $overrides=json_decode(file_get_contents($overrideFile),true,512,JSON_THROW_ON_ERROR);
+    $aliases=json_decode(file_get_contents($aliasesFile),true,512,JSON_THROW_ON_ERROR);
+    $skip=json_decode(file_get_contents($skipFile),true,512,JSON_THROW_ON_ERROR);
+    $previous=is_file($previousFile)?json_decode(file_get_contents($previousFile),true,512,JSON_THROW_ON_ERROR):null;
+    if($previous!==null && (($previous['schema']??0)!==1 || !is_array($previous['sources']??null))) failSource('Previous source discovery record is invalid');
+    $old=[]; foreach($previous['sources']??[] as $row) $old[$row['owner']]=$row;
+    $override=[];
+    foreach($overrides as $entry) {
+        $parts=explode('|',$entry);
+        if(count($parts)!==2 || isset($override[$parts[0]])) failSource('Invalid or duplicate Plex source override');
+        $override[$parts[0]]=cleanPath($parts[1]);
+    }
+    foreach($aliases as &$alias) $alias=cleanPath($alias); unset($alias);
+    usort($aliases,fn($a,$b)=>strlen($b)<=>strlen($a));
+    $sources=[]; $names=[]; $paths=[];
+    $entries=scandir($root); if($entries===false) failSource('Cannot enumerate appdata source: '.$root);
+    foreach($entries as $owner) {
+        if($owner==='.' || $owner==='..' || in_array($owner,$skip,true) || !is_dir($root.'/'.$owner)) continue;
+        $app=existingPath($root.'/'.$owner);
+        if(dirname($app)!==$root) failSource('Appdata source escapes its root: '.$owner);
+        $data=$app.'/Library/Application Support/Plex Media Server';
+        if(!is_dir($data)) {
+            if(isset($old[$owner]) || isset($override[$owner])) failSource('Expected Plex preferences/data missing for appdata: '.$owner);
+            continue;
+        }
+        $prefs=$data.'/Preferences.xml';
+        if(is_link($prefs) || !is_file($prefs) || !is_readable($prefs) || filesize($prefs)>4194304) failSource('Plex preferences unavailable or oversized: '.$prefs);
+        $xml=file_get_contents($prefs);
+        if($xml===false || stripos($xml,'<!DOCTYPE')!==false || stripos($xml,'<!ENTITY')!==false) failSource('Unsafe Plex preferences XML: '.$prefs);
+        libxml_use_internal_errors(true);
+        $settings=simplexml_load_string($xml,'SimpleXMLElement',LIBXML_NONET);
+        if($settings===false || $settings->getName()!=='Preferences') failSource('Invalid Plex preferences XML: '.$prefs);
+        $backup=trim((string)($settings['ButlerDatabaseBackupPath']??''));
+        $candidates=[];
+        foreach($inventory as $container) {
+            $mounts=$container['Mounts'];
+            foreach($mounts as $mount) {
+                if(($mount['Type']??'')!=='bind') continue;
+                $host=sourceAlias(cleanPath($mount['Source']),$root,$aliases);
+                // Canonicalize existing host aliases without allowing a broader
+                // parent mount to hide a more specific container mount.
+                $real=realpath($host); if($real!==false) $host=cleanPath($real);
+                if(!pathBelow($prefs,$host)) continue;
+                $containerPrefs=cleanPath(rtrim($mount['Destination'],'/').'/'.ltrim(substr($prefs,strlen($host)),'/'));
+                // Sidecars such as ImageMaid also mount Plex data, but do not
+                // own the server. Recognize the server configuration layout or
+                // a Plex server image; never use the container display name.
+                $image=preg_replace('/[:@].*$/','',basename($container['Image']??''));
+                if($containerPrefs!=='/config/Library/Application Support/Plex Media Server/Preferences.xml' && !preg_match('/(?:^|[-_])plex(?:$|[-_])/i',$image)) continue;
+                $roundtrip=sourceAlias(containerMount($containerPrefs,$mounts),$root,$aliases);
+                if(realpath($roundtrip)!==realpath($prefs)) continue;
+                $candidates[$container['Name']]=['container'=>ltrim($container['Name'],'/'),'mounts'=>$mounts,'data'=>dirname($containerPrefs)];
+            }
+        }
+        if(count($candidates)>1) failSource('Multiple containers mount Plex preferences for '.$owner.'; source ownership is ambiguous');
+        if(count($candidates)===0 && !isset($override[$owner])) failSource('No installed Docker owner for Plex appdata: '.$owner);
+        $candidate=$candidates?array_values($candidates)[0]:null;
+        $containerPath=$backup!==''?cleanPath($backup):($candidate?cleanPath($candidate['data'].'/Plug-in Support/Databases'):'');
+        if(isset($override[$owner])) $host=$override[$owner];
+        else $host=sourceAlias(containerMount($containerPath,$candidate['mounts']),$root,$aliases);
+        $host=existingPath($host);
+        foreach([$destination,$staging] as $protected) {
+            $protected=cleanPath($protected); $protected=realpath($protected)?:$protected;
+            if(pathBelow($host,$protected) || pathBelow($protected,$host)) failSource('Plex backup source overlaps backup destination/staging: '.$host);
+        }
+        $internal=pathBelow($host,$app);
+        if($internal) foreach(['Cache','Codecs','Crash Reports','Diagnostics','Logs','Updates','Plug-in Support/Caches'] as $excluded)
+            if(pathBelow($host,$data.'/'.$excluded) || pathBelow($data.'/'.$excluded,$host)) failSource('Plex backup source overlaps an excluded path: '.$host);
+        if(!$internal && (pathBelow($host,$root) || pathBelow($root,$host))) failSource('External Plex source overlaps another appdata source: '.$host);
+        foreach($paths as $other) if(pathBelow($host,$other) || pathBelow($other,$host)) failSource('Plex backup sources overlap: '.$host);
+        $paths[]=$host;
+        $archive=$old[$owner]['archiveName']??($owner.'-database-backups');
+        if(!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/D',$archive) || isset($names[$archive])) failSource('Invalid or duplicate discovered archive name');
+        $names[$archive]=true;
+        $sources[]=['owner'=>$owner,'container'=>$candidate['container']??null,'containerBackupPath'=>$containerPath,'hostPath'=>$host,'archiveName'=>$archive,'includedInAppdata'=>$internal,'method'=>isset($override[$owner])?'explicit_override':($backup===''?'plex_default_and_docker_mount':'plex_setting_and_docker_mount')];
+        unset($override[$owner],$old[$owner]);
+    }
+    if($override) failSource('Plex source override owner not found or excluded: '.implode(', ',array_keys($override)));
+    foreach($old as $owner=>$row) {
+        if(in_array($owner,$skip,true)) continue;
+        foreach($inventory as $container) if(ltrim($container['Name'],'/')===($row['container']??'')) failSource('Previously discovered Plex appdata disappeared while its container remains installed: '.$owner);
+    }
+    echo json_encode(['schema'=>1,'observedAt'=>time(),'sources'=>$sources],JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR)."\n";
+} catch(Throwable $error) {
+    // Never print the XML or Docker environment; only controlled path diagnostics.
+    $message=$error instanceof RuntimeException?$error->getMessage():'Source discovery input could not be parsed';
+    echo json_encode(['error'=>$message],JSON_UNESCAPED_SLASHES)."\n"; exit(1);
+}
+APPDATA_DISCOVERY_PHP
+}
+
+discover_plex_backup_sources() {
+    local inventory ids verified_ids result row owner path archive relative previous next
+    local -a installed=()
+    APPDATA_SOURCE_ERROR=""
+    previous="$LOG_DIR/source-discovery.json"
+    if ! ids=$(docker ps -aq 2>/dev/null); then
+        APPDATA_SOURCE_ERROR="Cannot discover backup sources: installed Docker inventory unavailable"
+        log PREFLIGHT ERROR "$APPDATA_SOURCE_ERROR"; return 1
+    fi
+    if [[ -n "$ids" ]]; then mapfile -t installed <<<"$ids"; fi
+    inventory="$TEMP_DIR/source-containers.json"
+    if ((${#installed[@]})); then
+        if ! (set -o pipefail; docker inspect "${installed[@]}" 2>/dev/null | jq '[.[]|{Name,Mounts,Image:.Config.Image}]' >"$inventory"); then
+            APPDATA_SOURCE_ERROR="Cannot discover backup sources: Docker inspection failed"
+            log PREFLIGHT ERROR "$APPDATA_SOURCE_ERROR"; return 1
+        fi
+    else printf '[]\n' >"$inventory"; fi
+    if ! jq -e --argjson count "${#installed[@]}" 'type=="array" and length==$count and all(.[]; (.Name|type)=="string" and (.Mounts|type)=="array" and all(.Mounts[]; (.Destination|type)=="string" and (.Type|type)=="string" and (if .Type=="bind" then (.Source|type)=="string" else true end)))' "$inventory" >/dev/null; then
+        APPDATA_SOURCE_ERROR="Cannot discover backup sources: incomplete/invalid Docker inventory"
+        log PREFLIGHT ERROR "$APPDATA_SOURCE_ERROR"; return 1
+    fi
+    if ! verified_ids=$(docker ps -aq 2>/dev/null) || [[ $(LC_ALL=C sort <<<"$ids") != $(LC_ALL=C sort <<<"$verified_ids") ]]; then
+        APPDATA_SOURCE_ERROR="Installed Docker inventory changed during source discovery; retry after container changes finish"
+        log PREFLIGHT ERROR "$APPDATA_SOURCE_ERROR"; return 1
+    fi
+    printf '%s\n' "${PLEX_BACKUP_SOURCE_OVERRIDES[@]}" | jq -Rsc 'split("\n")|map(select(length>0))' >"$TEMP_DIR/source-overrides.json"
+    printf '%s\n' "${APPDATA_PATH_ALIASES[@]}" | jq -Rsc 'split("\n")|map(select(length>0))' >"$TEMP_DIR/source-aliases.json"
+    printf '%s\n' "${SKIP_APPDATA_DIRS[@]}" | jq -Rsc 'split("\n")|map(select(length>0))' >"$TEMP_DIR/source-skips.json"
+    if ! result=$(resolve_plex_backup_sources "$SRC_DIR" "$inventory" "$previous" "$TEMP_DIR/source-overrides.json" "$TEMP_DIR/source-aliases.json" "$TEMP_DIR/source-skips.json" "$DEST_DIR" "$STAGING_DIR"); then
+        APPDATA_SOURCE_ERROR="$(jq -r '.error // "Plex source discovery failed"' <<<"$result" 2>/dev/null)"
+        log PREFLIGHT ERROR "$APPDATA_SOURCE_ERROR"; return 1
+    fi
+    PLEX_SOURCE_DISCOVERY_JSON="$result"
+    while IFS= read -r row; do
+        owner=$(jq -r '.owner' <<<"$row");path=$(jq -r '.hostPath' <<<"$row");archive=$(jq -r '.archiveName' <<<"$row")
+        for relative in "${PLEX_REGENERABLE_PATHS[@]}"; do APPDATA_EXCLUDES+=("$owner|$relative"); done
+        if [[ $(jq -r '.includedInAppdata' <<<"$row") == false ]]; then EXTRA_ARCHIVE_SOURCES+=("$archive|$owner|$path"); fi
+        log PREFLIGHT INFO "Plex source discovered: owner=$owner; backup=$path; archive=$archive; method=$(jq -r '.method' <<<"$row"); included-in-appdata=$(jq -r '.includedInAppdata' <<<"$row")"
+    done < <(jq -c '.sources[]' <<<"$result")
+    if [[ -f "$previous" ]] && ! diff -q <(jq -S '.sources' "$previous") <(jq -S '.sources' <<<"$result") >/dev/null; then
+        log PREFLIGHT INFO "Plex source mappings changed; current Docker/Plex settings verified; previous successful backups retained"
+    fi
+    next=$(mktemp "$LOG_DIR/.source-discovery.XXXXXX") || return 1
+    if ! printf '%s\n' "$result" >"$next" || ! chmod 600 "$next" || ! mv -f "$next" "$previous"; then
+        rm -f "$next";APPDATA_SOURCE_ERROR="Cannot record verified Plex source discovery";log PREFLIGHT ERROR "$APPDATA_SOURCE_ERROR";return 1
+    fi
+}
 
 collect_appdata_directories() {
     local directory=""
@@ -2567,6 +2719,8 @@ create_backup_manifest() {
     local manifest="${WORK_DIR}/backup_manifest.tsv"
     local checksum_file="${WORK_DIR}/backup_manifest.tsv.sha256"
     local archive_count=0
+    local source_discovery="${PLEX_SOURCE_DISCOVERY_JSON:-}"
+    [[ -n "$source_discovery" ]] || source_discovery='{}'
 
     [ -s "$MANIFEST_DATA_FILE" ] || return 1
 
@@ -2578,6 +2732,7 @@ create_backup_manifest() {
         printf '# created=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
         printf '# source=%s\n' "$SRC_DIR"
         printf '# archive_count=%s\n' "$archive_count"
+        printf '# source_discovery=%s\n' "$source_discovery"
         printf '# raw_bytes_note=tar stream bytes when available; legacy 0 means unknown, never an empty archive\n'
         printf '# fields=raw_bytes\\tarchive_bytes\\tsha256\\tname\n'
         LC_ALL=C sort -t $'\t' -k4,4 "$MANIFEST_DATA_FILE"
@@ -3982,7 +4137,7 @@ ${LOG_FILE}"
         fi
     fi
 
-    if ! collect_appdata_directories; then
+    if ! discover_plex_backup_sources || ! collect_appdata_directories; then
         notify_source_validation_failure
         return 1
     fi

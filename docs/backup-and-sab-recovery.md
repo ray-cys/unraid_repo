@@ -78,13 +78,37 @@ finalization. Compression, manifest, capacity and retention guards are unchanged
 Interrupted runs explicitly report sources not attempted, alongside actual archive
 failures, so successful partial work cannot be mistaken for a complete backup.
 
-## Appdata external Plex database backups
+## Appdata Plex source discovery
 
-`backup_cache_appdata` includes `/mnt/vault/backup/plex_database_backup/hubble`
-and `/mnt/vault/backup/plex_database_backup/node` as independent archives beside
-their respective Plex appdata owners. These paths match the current Plex `/backup`
-bind mounts. An unavailable required external source fails preflight before
-container shutdown; it is not reported as an empty appdata directory. The alert
-includes the exact failing source and the number of sources already discovered.
-Existing successful backups remain protected. If the host directories are renamed
-again, update the corresponding `PLEX_*_DATABASE_BACKUP_PATH` setting as well.
+`backup_cache_appdata` enumerates appdata directories, including non-container
+applications. For each Plex data directory, it reads `ButlerDatabaseBackupPath`
+from `Preferences.xml` and resolves that container path through a complete Docker
+mount inventory, including stopped containers. It distinguishes the Plex server
+from consumers such as ImageMaid. The most specific mount wins; named-volume or
+unmapped backup locations require an explicit host-path override.
+
+Host directory renames require only the corresponding Docker mount update.
+No Docker/application settings are changed by discovery. Plex's native default
+backup directory is already inside appdata and receives no duplicate archive.
+External backups become independent verified archives immediately after their
+owning appdata archive; shared-container stop/restart coordination is retained.
+
+Configuration exceptions use `PLEX_BACKUP_SOURCE_OVERRIDES` entries in the form
+`"appdata-directory|/absolute/host/source"`. Other extra sources continue to use
+`EXTRA_ARCHIVE_SOURCES`. Neither list needs entries for ordinary Plex installs.
+Sources must exist and be readable; overlapping backups, destinations, excluded
+paths and ambiguous ownership fail preflight. Removed instances are retired only
+when their appdata and installed owner are both absent from a complete inventory.
+
+`source-discovery.json` in the existing log directory holds the latest verified
+mapping, with stable archive names based on appdata owner. Changes are logged;
+the generation manifest also records the mappings. Renaming an external host
+path does not rename its archive. Initial automatic archive names are
+`<appdata-owner>-database-backups`; prior generations remain independently
+restorable with their original archive names. No fixed Hubble/Node paths or
+instance lists are used.
+
+Preflight failures identify the actual source problem and discovered source
+counts. They occur before container stops or appdata archiving and preserve the
+previous successful generation. A missing expected source is never silently
+skipped or replaced with an unverified directory.

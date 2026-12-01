@@ -56,11 +56,11 @@ Source: [backup_cache_appdata.sh](../user_script/backup_cache_appdata.sh).
 
 **Purpose.** Create verified Docker appdata archives, including configured directories without a container owner, and optionally mirror additional shares.
 
-**Workflow.** Estimate space, identify container owners, stop the required running containers, archive and validate each directory, then restore its containers. Publish the completed generation before deleting the previous successful generation.
+**Workflow.** Discover Plex backup sources from server settings and installed Docker mounts, estimate space, stop required container owners, archive and validate each directory, then restore its containers. Publish the completed generation before deleting the previous successful generation.
 
 **Coordination.** A whole-run backup lease defers dependent monitoring and updates. Successful completion requests an ISS copy through backup_vault_remote; backup_health_audit and backup_restore_drill inspect its evidence.
 
-**Limits.** Only configured sources are backed up; exclusions are intentional. Prior successful protection is retained if a replacement cannot be completed. Container recovery takes priority over continuing archives.
+**Limits.** Only the configured appdata root, discovered Plex backup sources and explicit extras are backed up; exclusions are intentional. Missing or ambiguous expected sources stop preflight. Prior successful protection is retained if a replacement cannot be completed. Container recovery takes priority over continuing archives.
 
 **Reporting.** Report archive results, non-container directories, space, container recovery and finalization; unsuccessful runs do not publish ISS completion requests.
 

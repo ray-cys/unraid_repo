@@ -6,8 +6,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="${REPO_ROOT}/user_script/backup_cache_appdata.sh"
 TEST_ROOT="$(mktemp -d /tmp/backup_cache_appdata_test.XXXXXX)"
 export DOCKER_MAINTENANCE_DIR="$TEST_ROOT/maintenance"
-TEST_PLEX_HUBBLE_DATABASE_BACKUP_PATH=""
-TEST_PLEX_NODE_DATABASE_BACKUP_PATH=""
 
 cleanup() {
     case "$TEST_ROOT" in
@@ -51,7 +49,12 @@ make_mocks() {
 
     cat >"$root/bin/docker" <<'EOF'
 #!/bin/sh
-case "$1" in ps|info) exit 0;; *) exit 1;; esac
+case "$1" in
+    ps) if [ "${2:-}" = -aq ] && [ -f "$MOCK_DOCKER_INVENTORY" ];then jq -r '.[].Name' "$MOCK_DOCKER_INVENTORY";fi;;
+    inspect) cat "$MOCK_DOCKER_INVENTORY";;
+    info) exit 0;;
+    *) exit 1;;
+esac
 EOF
     chmod +x "$root/bin/docker"
 
@@ -138,8 +141,7 @@ run_backup() {
         LOCK_FILE="$root/appdata.lock" \
         NOTIFY_BIN="$root/bin/notify" \
         MOCK_NOTIFY_LOG="$root/notify.log" \
-        PLEX_HUBBLE_DATABASE_BACKUP_PATH="$TEST_PLEX_HUBBLE_DATABASE_BACKUP_PATH" \
-        PLEX_NODE_DATABASE_BACKUP_PATH="$TEST_PLEX_NODE_DATABASE_BACKUP_PATH" \
+        MOCK_DOCKER_INVENTORY="$root/docker-inventory.json" \
         "$@" \
         bash "$SCRIPT" >"$output" 2>&1
 }
@@ -179,9 +181,7 @@ count_generations() {
 
 (
     unset PIGZ_THREADS PIGZ_AUTO_RESERVE PIGZ_AUTO_MIN PIGZ_AUTO_MAX \
-        PIGZ_LEVEL REPORT_LARGEST_ARCHIVES USE_LOW_PRIORITY_IO \
-        PLEX_HUBBLE_DATABASE_BACKUP_PATH \
-        PLEX_NODE_DATABASE_BACKUP_PATH
+        PIGZ_LEVEL REPORT_LARGEST_ARCHIVES USE_LOW_PRIORITY_IO
 
     # shellcheck disable=SC1090
     source "$SCRIPT"
@@ -201,8 +201,7 @@ count_generations() {
     [ "$PIGZ_LEVEL" -eq 3 ]
     [ "$REPORT_LARGEST_ARCHIVES" -eq 10 ]
     [ "$USE_LOW_PRIORITY_IO" = "false" ]
-    [ "$PLEX_HUBBLE_DATABASE_BACKUP_PATH" = "/mnt/vault/backup/plex_database_backup/hubble" ]
-    [ "$PLEX_NODE_DATABASE_BACKUP_PATH" = "/mnt/vault/backup/plex_database_backup/node" ]
+    [ "${#PLEX_BACKUP_SOURCE_OVERRIDES[@]}" -eq 0 ]
 ) || fail "performance-oriented compression defaults are incorrect"
 
 
@@ -390,8 +389,10 @@ mkdir -p \
     "$DIRECT_ROOT/plex-db-hubble" \
     "$DIRECT_ROOT/plex-db-node"
 
-TEST_PLEX_HUBBLE_DATABASE_BACKUP_PATH="$DIRECT_ROOT/plex-db-hubble"
-TEST_PLEX_NODE_DATABASE_BACKUP_PATH="$DIRECT_ROOT/plex-db-node"
+for owner in plex-media-server plex-media; do
+    printf '<Preferences ButlerDatabaseBackupPath="/backup"/>' >"$DIRECT_ROOT/source/$owner/Library/Application Support/Plex Media Server/Preferences.xml"
+done
+jq -n --arg root "$DIRECT_ROOT" '[{Name:"/plex-media-server",Config:{Image:"plexinc/pms-docker"},Mounts:[{Type:"bind",Source:($root+"/source/plex-media-server"),Destination:"/config"},{Type:"bind",Source:($root+"/plex-db-hubble"),Destination:"/backup"}]},{Name:"/plex-media",Config:{Image:"plexinc/pms-docker"},Mounts:[{Type:"bind",Source:($root+"/source/plex-media"),Destination:"/config"},{Type:"bind",Source:($root+"/plex-db-node"),Destination:"/backup"}]}]' >"$DIRECT_ROOT/docker-inventory.json"
 
 printf 'application data\n' >"$DIRECT_ROOT/source/app-one/data.txt"
 printf 'regenerable cache\n' \
@@ -428,31 +429,32 @@ mapfile -t DIRECT_ARCHIVE_ORDER < <(
         "$DIRECT_ROOT/direct.out"
 )
 
-PLEX_HUBBLE_ORDER_VALID=false
-PLEX_NODE_ORDER_VALID=false
+PLEX_PRIMARY_ORDER_VALID=false
+PLEX_SECONDARY_ORDER_VALID=false
 for ((i = 0; i < ${#DIRECT_ARCHIVE_ORDER[@]} - 1; i++)); do
     if [ "${DIRECT_ARCHIVE_ORDER[$i]}" = "plex-media-server" ] &&
-       [ "${DIRECT_ARCHIVE_ORDER[$((i + 1))]}" = "plex-hubble-database-backups" ]
+       [ "${DIRECT_ARCHIVE_ORDER[$((i + 1))]}" = "plex-media-server-database-backups" ]
     then
-        PLEX_HUBBLE_ORDER_VALID=true
+        PLEX_PRIMARY_ORDER_VALID=true
     fi
 
     if [ "${DIRECT_ARCHIVE_ORDER[$i]}" = "plex-media" ] &&
-       [ "${DIRECT_ARCHIVE_ORDER[$((i + 1))]}" = "plex-node-database-backups" ]
+       [ "${DIRECT_ARCHIVE_ORDER[$((i + 1))]}" = "plex-media-database-backups" ]
     then
-        PLEX_NODE_ORDER_VALID=true
+        PLEX_SECONDARY_ORDER_VALID=true
     fi
 done
-[ "$PLEX_HUBBLE_ORDER_VALID" = "true" ] ||
+[ "$PLEX_PRIMARY_ORDER_VALID" = "true" ] ||
     fail "Hubble Plex database backup archive was not adjacent to its owner"
-[ "$PLEX_NODE_ORDER_VALID" = "true" ] ||
+[ "$PLEX_SECONDARY_ORDER_VALID" = "true" ] ||
     fail "Node Plex database backup archive was not adjacent to its owner"
 
 DIRECT_GENERATION="$(newest_generation "$DIRECT_ROOT")"
 assert_file "$DIRECT_GENERATION/backup_manifest.tsv"
 assert_file "$DIRECT_GENERATION/backup_manifest.tsv.sha256"
-assert_file "$DIRECT_GENERATION/plex-hubble-database-backups.tar.gz"
-assert_file "$DIRECT_GENERATION/plex-node-database-backups.tar.gz"
+assert_file "$DIRECT_GENERATION/plex-media-server-database-backups.tar.gz"
+assert_file "$DIRECT_GENERATION/plex-media-database-backups.tar.gz"
+sed -n 's/^# source_discovery=//p' "$DIRECT_GENERATION/backup_manifest.tsv" | jq -e '.schema==1 and (.sources|length)==2' >/dev/null || fail "manifest source mappings invalid"
 
 (
     cd "$DIRECT_GENERATION" &&
@@ -475,12 +477,12 @@ tar -tzf "$DIRECT_GENERATION/radarr.tar.gz" >"$DIRECT_ROOT/radarr.list"
 assert_contains "$DIRECT_ROOT/radarr.list" "radarr/config.xml"
 assert_not_contains "$DIRECT_ROOT/radarr.list" "radarr/logs/radarr.txt"
 
-tar -tzf "$DIRECT_GENERATION/plex-hubble-database-backups.tar.gz" \
+tar -tzf "$DIRECT_GENERATION/plex-media-server-database-backups.tar.gz" \
     >"$DIRECT_ROOT/plex-db-hubble.list"
 assert_contains "$DIRECT_ROOT/plex-db-hubble.list" \
     "plex-db-hubble/com.plexapp.plugins.library.db-2026-11-21"
 
-tar -tzf "$DIRECT_GENERATION/plex-node-database-backups.tar.gz" \
+tar -tzf "$DIRECT_GENERATION/plex-media-database-backups.tar.gz" \
     >"$DIRECT_ROOT/plex-db-node.list"
 assert_contains "$DIRECT_ROOT/plex-db-node.list" \
     "plex-db-node/com.plexapp.plugins.library.db-2026-11-21"
@@ -601,8 +603,6 @@ run_backup "$DIRECT_ROOT" auto "$DIRECT_ROOT/checksum-recovery.out" ||
 # Silent SIGKILL is classified, not retried, and leaves no partial backup
 ###############################################################################
 
-TEST_PLEX_HUBBLE_DATABASE_BACKUP_PATH=""
-TEST_PLEX_NODE_DATABASE_BACKUP_PATH=""
 
 FAIL_ROOT="${TEST_ROOT}/pipeline-failure"
 make_layout "$FAIL_ROOT"

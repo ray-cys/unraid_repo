@@ -6,8 +6,8 @@
       "sha256": "0e7d5f8f3162a904c05da3fb6085297dc0a511586f6cab24c194efcf06ee45a5"
     },
     "backup_cache_appdata": {
-      "version": "3.12.3",
-      "sha256": "fc6977813e3c1bd109e9307f382586f1fc6657a5e73cc4d6316ff4107e2fd798"
+      "version": "3.13.0",
+      "sha256": "c2e6d64609ef77a5d14debd366b18575009f0050d2b413649dc8042ddcd658f4"
     },
     "backup_health_audit": {
       "version": "1.15.2",
