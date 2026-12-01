@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.16.0"
+MC_VERSION="1.16.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -223,10 +223,6 @@ mc_native_roots_safe() {
 
 # BEGIN EMBEDDED ARR API CONTRACT
 # shellcheck shell=bash
-# Embedded at release time: no runtime dependency or shared mutable state.
-# Discovery chooses only implemented contracts, never an arbitrary advertised API.
-# Each producer owns its cache/evidence under its existing lock. Requests already
-# journalled retain their API root; discovery never translates an uncertain write.
 arr_contract_get() {
     local url="$1" key="$2" output="$3" http
     http=$(curl --silent --show-error --connect-timeout 4 --max-time 15 --max-filesize 16777216 \
@@ -373,8 +369,6 @@ arr_contract_write_allowed() {
     esac
 }
 
-# Unknown ordinary labels are allowed dynamically; unknown IDs / malformed
-# catalogues fail closed. No tag is added, removed, renamed or deleted here.
 arr_contract_tags_allow() {
     local object="$1" catalog="$2" denied="$3"
     jq -e --slurpfile catalog "$catalog" --argjson denied "$denied" '

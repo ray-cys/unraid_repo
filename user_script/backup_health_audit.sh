@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.17.0"
+readonly SCRIPT_VERSION="1.17.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -570,26 +570,13 @@ audit_snapshot_execution() {
 # or claiming that a complete scheduled cleanup ran successfully.
 audit_cleanup_repaired() {
     local root="${AUDIT_CLEANUP_ROOT:-/mnt/vault/cloud/logs/script/media_cleanup}"
-    local full="$STATUS_DIR/media_cleanup.json" latest="$root/latest-run.json" modules="$root/latest-module-results.json" saved='{"schema":1,"modules":{}}' recent='{}' run preview legacy=false summary
+    local full="$STATUS_DIR/media_cleanup.json" latest="$root/latest-run.json" modules="$root/latest-module-results.json" saved='{"schema":1,"modules":{}}' recent='{}' summary
     [[ -f "$full" && ! -L "$full" ]] || return 1
     if [[ -f "$modules" && ! -L "$modules" ]];then saved=$(jq -ce 'select(.schema==1 and (.modules|type)=="object")' "$modules") || return 1;fi
     if [[ -f "$latest" && ! -L "$latest" ]];then recent=$(jq -ce 'select(.schema==1)' "$latest") || return 1;fi
-    preview=$(jq -r 'if has("dryRun") then (.dryRun|tostring) else "unknown" end' <<< "$recent")
-    if [[ "$preview" == unknown ]];then
-        run=$(jq -r '.runId // ""' <<< "$recent")
-        if [[ "$run" =~ ^[A-Za-z0-9_]+$ ]];then
-          # Older module receipts omitted preview mode. Exact matching start-log
-          # evidence is required; its absence cannot turn a preview into a repair.
-          local file
-          for file in "$root/media-cleanup.log" "$root/media-cleanup.log.1" "$root/media-cleanup.log.2";do
-            [[ -f "$file" && ! -L "$file" ]] || continue
-            if grep -F "run=$run |" "$file" | grep -F 'Started mode=arr preview=false' >/dev/null;then legacy=true;break;fi
-          done
-        fi
-    fi
-    summary=$(jq -nr --slurpfile full "$full" --argjson recent "$recent" --argjson saved "$saved" --argjson legacy "$legacy" --argjson now "$NOW" --argjson execution "$(cat "$record")" '
+    summary=$(jq -nr --slurpfile full "$full" --argjson recent "$recent" --argjson saved "$saved" --argjson now "$NOW" --argjson execution "$(cat "$record")" '
       $full[0] as $f | [$f.modules[]?|select(.status=="FAILED")|.module] as $failed |
-      ($saved.modules + (if $recent.dryRun==false or $legacy then
+      ($saved.modules + (if $recent.dryRun==false then
        ([$recent.modules[]?|{key:.module,value:(.+{epoch:$recent.epoch,bootId:$recent.bootId,runId:$recent.runId,dryRun:false})}]|from_entries) else {} end)) as $repairs |
       select(($failed|length)>0 and $f.bootId==$execution.boot and $f.startedAt>=$execution.startedAt-5 and $f.epoch<=$execution.finishedAt+5) |
       select(all($failed[];. as $m|$repairs[$m] as $r|$r.status=="COMPLETED" and $r.exit==0 and $r.dryRun==false and $r.bootId==$f.bootId and $r.epoch>$f.epoch and $r.epoch<=$now+300 and $r.runId!=$f.runId and
@@ -763,17 +750,8 @@ audit_backups() {
         copy_epoch=$(jq -r .epoch "$mirror_success")
         ACTIONS+=("Media mirror: structured per-job completion recorded; transferred-file checksums verified by rsync; unchanged files were not fully rehashed.")
         if [[ -f "$mirror_attempt" ]] && jq -e --argjson completed "$copy_epoch" '.epoch>$completed' "$mirror_attempt" >/dev/null;then finding "Media mirror: latest attempt did not complete verification. $(jq -r '.lastError // .status' "$mirror_attempt") Previous successful evidence retained.";fi
-    elif [[ -f "$STATUS_DIR/backup_media_remote.json" ]] && jq -e '.copy=="OK" and .verification=="rsync_transfer_verified"' "$STATUS_DIR/backup_media_remote.json" >/dev/null; then
-        copy_epoch=$(jq -r .epoch "$STATUS_DIR/backup_media_remote.json")
     else
-        # Cutover compatibility: the previous successful mirror predates atomic
-        # receipts. A bounded, anchored success line is legacy log evidence only.
-        log=$(latest_path "$REMOTE_LOG_ROOT" f 'backup_media_remote_*.log')
-        if [[ -n "$log" ]]; then
-            created=$(tail -n 80 "$REMOTE_LOG_ROOT/$log" | sed -n '/Remote backup completed successfully/s/^\(.\{19\}\).*/\1/p' | tail -n 1)
-            [[ -z "$created" ]] || copy_epoch=$(date -d "$created" +%s 2>/dev/null || printf 0)
-            (( copy_epoch==0 )) || ACTIONS+=('Mirror freshness obtained from legacy completion log; next successful mirror should publish its verification receipt.')
-        fi
+        finding 'Media mirror: structured last-success receipt missing or invalid; completion is unverified'
     fi
     check_age 'Media/Secure mirror' "$copy_epoch" "$MIRROR_MAX_AGE_SECONDS"
     request="$STATUS_DIR/iss-backup-request.json"; delivered="$STATUS_DIR/iss-backup-delivered.json"

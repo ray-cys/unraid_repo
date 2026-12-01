@@ -64,10 +64,23 @@ separate complete catalogue discovery from completed actions; a budget deferral
 retains remaining work without reporting an API error.
 
 The media mirror inspects a complete dry-run deletion plan before real transfer,
-including every retry and total-size preflight mode. Default limits are 500 entries,
-5% of source-plus-deleted entries, and 100 GiB of regular-file deletion. Any limit
-exceeded, incomplete planning, ambiguous filename encoding or failed destination
-size inventory withholds the real job and reports the reason. The existing rsync
+including every retry and total-size preflight mode. Policies match exact ISS
+backup destinations, independently of their common `/mnt/user` filesystem:
+
+| ISS destination | Deleted entries | Deleted-entry percentage | Byte cap |
+| --- | --- | --- | --- |
+| `/mnt/user/media` | 2,000 | 20% | Disabled |
+| `/mnt/user/secure` | 2,000 | 20% | Disabled |
+| Other/unconfigured destinations | 500 | 5% | 100 GiB |
+
+The percentage uses source-plus-deleted entry counts, including directories; it is
+not a percentage of physical disk capacity. Large shows or files over 100 GiB can
+be removed automatically in media/secure while share-wide deletion remains guarded.
+No remote per-file byte sizing is performed when that destination's byte cap is
+disabled. Configure `MIRROR_DELETION_POLICIES` as `destination|entries|percent|bytes`;
+only bytes accepts zero to disable that cap. Duplicate/invalid matching policies,
+exceeded limits or incomplete planning withhold the affected job. Retired job
+policies are not acted on; new destinations inherit conservative fallback limits. The existing rsync
 10,000-deletion ceiling remains secondary protection. This is not a filesystem
 transaction: changes after planning remain possible. No automatic bypass exists;
 review intentional bulk removals before changing the configured thresholds.
@@ -81,3 +94,19 @@ Media health groups repeated historical reasons once per weekly title/classifica
 while keeping individual download/ack IDs. Guarded cleanup warnings include the
 current exact-ID cleanup blocker. Historical unknown outcomes retain the existing
 20-day guarded archival policy; they are not relabelled successful imports.
+
+## Runtime code pruning
+
+All 19 installed scripts were checked for obsolete paths and unreferenced shell
+helpers. The Arr contract and Plex verifier generators now embed only helpers
+reachable from their actual consumers. The complete canonical modules remain
+available for tests and future callers; production scripts stay standalone.
+
+The watchdog uses only `RECOVER_UNEXPECTED_EXITS` for stopped-container recovery,
+with the same native crash proof. Obsolete DBRepair shell archival/log cleanup is
+removed; only the validated native executable is used. Backup audit freshness
+requires the structured media-mirror receipt, and repair reconciliation requires
+explicit execute-mode evidence rather than old console logs. Missing proof stays
+unverified. State normalization and adapters needed for retained backups remain.
+No stored journal, backup, application setting or description is deleted by this
+code cleanup.

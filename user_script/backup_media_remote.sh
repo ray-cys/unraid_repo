@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.14.0"
+readonly SCRIPT_VERSION="2.15.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_media_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -773,6 +773,14 @@ MAX_DELETIONS=10000
 MAX_PLANNED_DELETE_FILES=500
 MAX_PLANNED_DELETE_PERCENT=5
 MAX_PLANNED_DELETE_BYTES=$((100 * 1024 * 1024 * 1024))
+# Exact ISS destination|maximum deleted entries|maximum percent|maximum bytes.
+# A zero byte limit disables byte sizing/capping for that destination only.
+# Limits are evaluated independently, even when shares use the same /mnt/user mount.
+MIRROR_DELETION_POLICIES=(
+    "/mnt/user/media|2000|20|0"
+    "/mnt/user/secure|2000|20|0"
+)
+
 backup_destination() {
     local label="$1" source="$2" destination="$3" identity expected actual dest_q
     [[ "$destination" == /mnt/user/* && "$destination" != *'/../'* && "$destination" != *$'\n'* ]] || return 1
@@ -1741,9 +1749,26 @@ ${excerpt}"
 }
 
 
+mirror_deletion_policy() {
+    local dest="$1" row path files percent bytes extra matches=0
+    DELETE_FILE_LIMIT=$MAX_PLANNED_DELETE_FILES
+    DELETE_PERCENT_LIMIT=$MAX_PLANNED_DELETE_PERCENT
+    DELETE_BYTE_LIMIT=$MAX_PLANNED_DELETE_BYTES
+    for row in "${MIRROR_DELETION_POLICIES[@]}";do
+      IFS='|' read -r path files percent bytes extra <<<"$row"
+      [[ "$path" == "$dest" ]] || continue
+      matches=$((matches+1))
+      [[ -z "$extra" && "$files" =~ ^[1-9][0-9]*$ && "$percent" =~ ^[1-9][0-9]*$ && "$bytes" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
+      ((percent<=100 && files<=MAX_DELETIONS && matches==1)) || return 1
+      DELETE_FILE_LIMIT=$files;DELETE_PERCENT_LIMIT=$percent;DELETE_BYTE_LIMIT=$bytes
+    done
+}
+
 mirror_deletion_guard() {
     local label="$1" src="$2" dest="$3" excludes="$4" bandwidth="$5"
     local plan="${6:-$BACKUP_TMP/deletion-plan-${label//[^a-zA-Z0-9]/_}.txt}" rc=0 count total bytes
+    local byte_report='not measured (byte cap disabled)'
+    mirror_deletion_policy "$dest" || { PREFLIGHT_FAILURE_DETAIL="Invalid or duplicate deletion policy for $dest; job withheld";return 1; }
     local -a args=()
     build_rsync_args args "$excludes" "$bandwidth" preflight
     # The dry-run ceiling is removed so planning is complete; the real rsync
@@ -1758,10 +1783,10 @@ mirror_deletion_guard() {
     [[ "$count" =~ ^[0-9]+$ && "$bytes" =~ ^[0-9]+$ && "$total" =~ ^[0-9]+$ ]] || { PREFLIGHT_FAILURE_DETAIL="Deletion plan statistics invalid for $label; transfer withheld";return 1; }
     # rsync does not reliably supply deleted sizes; obtain bounded metadata
     # from the destination for each planned deletion, not a media payload read.
-    if ((count>MAX_PLANNED_DELETE_FILES));then
-      PREFLIGHT_FAILURE_DETAIL="Mass deletion held for $label: $count planned entries exceed $MAX_PLANNED_DELETE_FILES; no real transfer authorized";log PREFLIGHT ERROR "$PREFLIGHT_FAILURE_DETAIL";return 1
+    if ((count>DELETE_FILE_LIMIT));then
+      PREFLIGHT_FAILURE_DETAIL="Mass deletion held for $label: $count planned entries exceed $DELETE_FILE_LIMIT; no real transfer authorized";log PREFLIGHT ERROR "$PREFLIGHT_FAILURE_DETAIL";return 1
     fi
-    if ((count>0));then
+    if ((count>0 && DELETE_BYTE_LIMIT>0));then
       local paths="$BACKUP_TMP/deletion-paths" sizes="$BACKUP_TMP/deletion-sizes"
       awk -F'|' '$1 ~ /^\*deleting/ {p=$0;sub(/^[^|]*\|[^|]*\|/,"",p);print p}' "$plan" >"$paths"
       # Unknown/nonstandard filenames fail closed; never interpret them as shell.
@@ -1775,11 +1800,12 @@ mirror_deletion_guard() {
 ') >"$sizes" || { PREFLIGHT_FAILURE_DETAIL='Remote deletion size inventory unavailable';return 1; }
       read -r bytes <"$sizes";[[ "$bytes" =~ ^[0-9]+$ ]] || return 1
     fi
-    if ((count>MAX_PLANNED_DELETE_FILES || bytes>MAX_PLANNED_DELETE_BYTES || (count>0 && count*100>MAX_PLANNED_DELETE_PERCENT*(total+count))));then
-      PREFLIGHT_FAILURE_DETAIL="Mass deletion held for $label: proposed=$count entries, $bytes bytes, source entries=$total; thresholds=$MAX_PLANNED_DELETE_FILES entries/$MAX_PLANNED_DELETE_PERCENT percent/$MAX_PLANNED_DELETE_BYTES bytes. Existing ISS data retained; review the exact source removals before changing policy."
+    ((DELETE_BYTE_LIMIT==0)) || byte_report="$bytes"
+    if ((count>DELETE_FILE_LIMIT || (DELETE_BYTE_LIMIT>0 && bytes>DELETE_BYTE_LIMIT) || (count>0 && count*100>DELETE_PERCENT_LIMIT*(total+count))));then
+      PREFLIGHT_FAILURE_DETAIL="Mass deletion held for $label: destination=$dest; proposed=$count entries; bytes=$byte_report; source entries=$total; thresholds=$DELETE_FILE_LIMIT entries/$DELETE_PERCENT_LIMIT percent/$DELETE_BYTE_LIMIT bytes. Existing ISS data retained; review the exact source removals before changing policy."
       log PREFLIGHT ERROR "$PREFLIGHT_FAILURE_DETAIL";return 1
     fi
-    log PREFLIGHT INFO "Deletion plan accepted for $label: entries=$count; bytes=$bytes; source entries=$total"
+    log PREFLIGHT INFO "Deletion plan accepted for $label: destination=$dest; entries=$count; bytes=$byte_report; source entries=$total; limits=$DELETE_FILE_LIMIT entries/$DELETE_PERCENT_LIMIT percent; byte cap=$DELETE_BYTE_LIMIT"
 }
 
 preflight_space() {
@@ -3357,7 +3383,7 @@ main() {
            ($s.epoch|type)=="number" and $s.epoch>0 and $s.epoch<=$now+300 and ($s.jobs|type)=="array" and ($s.jobs|length)>0 and all($s.jobs[];.exitCode==0))
          then "VERIFIED_TRANSFER_RECEIPT" else "INVALID_OR_UNSUPPORTED_RECEIPT" end) as $status |
         {scope:$scope,scriptVersion:$version,evidenceStatus:$status,lastVerifiedSuccess:$s,lastFailedAttempt:$attempt[0],
-         nextAction:(if $status=="AWAITING_NATIVE_COMPLETION_RECEIPT" then "Next normal scheduled mirror must publish its receipt; legacy freshness remains separately visible in the backup audit. No remote wake or transfer was performed." elif $status=="VERIFIED_TRANSFER_RECEIPT" then "Transferred-data verification recorded; unchanged mirror files are not fully rehashed." else "Review retained receipt; no verification claim or automatic deletion of evidence." end)}' ;return $?;;
+         nextAction:(if $status=="AWAITING_NATIVE_COMPLETION_RECEIPT" then "Next normal scheduled mirror must publish its structured receipt; freshness remains unverified until then. No remote wake or transfer was performed." elif $status=="VERIFIED_TRANSFER_RECEIPT" then "Transferred-data verification recorded; unchanged mirror files are not fully rehashed." else "Review retained receipt; no verification claim or automatic deletion of evidence." end)}' ;return $?;;
       --version) printf 'backup_media_remote.sh %s\n' "$SCRIPT_VERSION";return 0;;
       '') ;; *) printf 'Usage: bash script [--evidence-status|--version]\n';return 2;;
     esac

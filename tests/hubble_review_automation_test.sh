@@ -34,7 +34,19 @@ MAX_PLANNED_DELETE_FILES=500;MAX_PLANNED_DELETE_BYTES=10
 if mirror_deletion_guard fixture /source /dest '' 0;then exit 1;fi
 MAX_PLANNED_DELETE_BYTES=100;rsync(){ return 23; }
 if mirror_deletion_guard fixture /source /dest '' 0;then exit 1;fi
-printf 'PASS: mirror deletion count/byte limits and uncertain planning veto\n'
+# Large files on the configured media/secure destinations have no byte cap.
+MAX_PLANNED_DELETE_FILES=500;MAX_PLANNED_DELETE_BYTES=1
+rsync(){ printf '%s\n' '*deleting  |536870912000|large.mkv' 'Number of files: 1000 (reg: 999, dir: 1)'; }
+backup_ssh(){ printf 'Unexpected remote size walk\n' >&2;return 1; }
+mirror_deletion_guard Media /source /mnt/user/media '' 0
+mirror_deletion_guard Secure /source /mnt/user/secure '' 0
+# Each destination is independent and configured policy is unambiguous.
+MIRROR_DELETION_POLICIES+=("/mnt/user/media|2000|20|0")
+if mirror_deletion_guard Media /source /mnt/user/media '' 0;then exit 1;fi
+MIRROR_DELETION_POLICIES=("/mnt/user/media|2000|20|0")
+rsync(){ printf '%s\n' '*deleting  |0|large.mkv' 'Number of files: 1 (dir: 1)'; }
+if mirror_deletion_guard Media /source /mnt/user/media '' 0;then exit 1;fi
+printf 'PASS: per-destination policy, >100-GiB removals, no byte-size walk, count/percentage guards and ambiguous-plan veto\n'
 MIRROR
 bash <<'BUDGET'
 set -euo pipefail

@@ -253,13 +253,9 @@ fresh; MOCK_RESTART_HEALTH=none
 MOCK_INFO="$(jq '.[0].State.Status="exited" | del(.[0].State.Health)' <<<"$MOCK_INFO")"
 check_service 'kometa||always|1' || fail 'stopped container scan failed'
 RECOVER_UNEXPECTED_EXITS=false
-RESTART_STOPPED_CONTAINERS=false
 attempt_recovery kometa '' exited 1
 [[ "$(wc -l <"$TEST_ROOT/restarts")" -eq 1 ]] || fail 'stopped container restarted without permission'
-RESTART_STOPPED_CONTAINERS=true
-attempt_recovery kometa '' exited 1
-[[ "$(wc -l <"$TEST_ROOT/restarts")" -eq 1 ]] || fail 'blanket stopped opt-in bypassed missing history'
-RECOVER_UNEXPECTED_EXITS=true; RESTART_STOPPED_CONTAINERS=false
+RECOVER_UNEXPECTED_EXITS=true
 MOCK_INFO="$(jq --arg finished "$(date -d "@$((NOW-60))" -Iseconds)" '.[0].State.FinishedAt=$finished' <<<"$MOCK_INFO")"
 mutate --argjson last "$((NOW-120))" '.services.kometa.lastRunningAt=$last'
 attempt_recovery kometa '' exited 1

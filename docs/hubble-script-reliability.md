@@ -18,7 +18,7 @@ Docker updates with verified differing digests remain `CANDIDATE` while waiting.
 
 Maintain shared code in `tools/operations_contract.sh` and `tools/user_scripts_catalog.sh`, then run their synchronization helpers. Standalone scripts need no runtime library installation. Live descriptions remain user-owned and are preserved byte-for-byte during deployment.
 
-The media mirror now publishes schema-2 per-job completion evidence before shutdown and notification. A later failed attempt cannot replace its last successful receipt. Verification means rsync completed with statistics and final source/lease checks; it does not mean unchanged media was fully rehashed. Earlier log-based successes remain explicitly legacy evidence until a real new transfer completes. `backup_media_remote --evidence-status` is read-only and does not wake ISS.
+The media mirror now publishes schema-2 per-job completion evidence before shutdown and notification. A later failed attempt cannot replace its last successful receipt. Verification means rsync completed with statistics and final source/lease checks; it does not mean unchanged media was fully rehashed. Backup audit freshness requires this structured receipt; old log messages are not accepted as completion proof. `backup_media_remote --evidence-status` is read-only and does not wake ISS.
 
 UI-reachable SABnzbd, Bazarr, Tautulli and PhotoPrism receive bounded native backend probes. Credentials remain inside the existing containers, response bodies are not logged, and unavailable/disabled authentication is reported as unverified configuration rather than a restart instruction. Docker health, maintenance and bounded recovery rules remain active.
 

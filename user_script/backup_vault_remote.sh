@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.29.0"
+readonly SCRIPT_VERSION="1.29.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -1262,10 +1262,6 @@ vault_restore_drill_due() {
 }
 
 # Private disposable native Plex verifier; never reads production database files.
-plex_sqlite_run() {
-    local root="$1";shift
-    env LD_LIBRARY_PATH="$root/lib" LD_LOADER_PATH="$root/lib/ld-musl-x86_64.so.1" "$root/Plex SQLite" "$@"
-}
 plex_sqlite_bundle_valid() {
     local root="$1" file count
     [[ -d "$root" && ! -L "$root" && -f "$root/SHA256SUMS" && ! -L "$root/SHA256SUMS" ]] || return 1
@@ -1277,6 +1273,7 @@ plex_sqlite_bundle_valid() {
     (cd "$root" && sha256sum -c --status SHA256SUMS) || return 1
     timeout 8 env LD_LIBRARY_PATH="$root/lib" LD_LOADER_PATH="$root/lib/ld-musl-x86_64.so.1" "$root/Plex SQLite" :memory: 'select sqlite_version();' >/dev/null 2>&1
 }
+
 plex_sqlite_prepare_bundle() {
     local root="$1" container base=/usr/lib/plexmediaserver file
     command -v docker >/dev/null || return 1

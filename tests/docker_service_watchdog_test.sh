@@ -107,7 +107,7 @@ rm "$DOCKER_MAINTENANCE_DIR/service.manual.json"
 # Attempts are reserved durably, failures consume budget, cooldown prevents
 # immediate retries, and verified recovery records its evidence.
 fresh; AUTO_RESTART=true; RESTART_COOLDOWN_SECONDS=1; MAX_RESTART_ATTEMPTS=1
-RESTART_STOPPED_CONTAINERS=false; MOCK_ENDPOINT=false; make_info running unhealthy
+MOCK_ENDPOINT=false; make_info running unhealthy
 scan 'service|http://fixture|always|1'; scan 'service|http://fixture|always|1'
 MOCK_RESTART_FAIL=true
 scan 'service|http://fixture|always|1'

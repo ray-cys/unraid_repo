@@ -155,7 +155,7 @@ prepare_latest_release || fail "verified release preparation failed"
 [[ -x "$STAGED_BINARY" ]] || fail "release executable was not staged"
 
 ###############################################################################
-# Persistent /config installation and legacy shell retirement
+# Persistent native /config installation; unrelated old files stay untouched
 ###############################################################################
 
 MOCK_CONTAINER_ROOT="${TEST_ROOT}/container"
@@ -170,7 +170,7 @@ container_path() {
 docker() {
     local operation="${1:-}"
     shift || true
-    local source destination path command code target previous staged legacy archive
+    local source destination path command code target previous staged
 
     case "$operation" in
         cp)
@@ -217,16 +217,7 @@ docker() {
                         staged="$(container_path "$3")"
                         [[ ! -e "$target" ]] || cp -f "$target" "$previous"
                         mv -f "$staged" "$target"
-                    else
-                        legacy="$(container_path "$1")"
-                        archive="$(container_path "$2")"
-                        if [[ -f "$legacy" ]]; then
-                            if [[ ! -e "$archive" ]]; then
-                                mv "$legacy" "$archive"
-                            else
-                                rm -f "$legacy"
-                            fi
-                        fi
+
                     fi
                     ;;
                 *) return 1 ;;
@@ -244,8 +235,8 @@ install_or_resolve_dbrepair plex-media-server ||
     fail "installed executable version was not validated"
 [[ -x "${MOCK_CONTAINER_ROOT}/config/DBRepair/DBRepair" ]] ||
     fail "current DBRepair executable is missing from persistent config"
-[[ -f "${MOCK_CONTAINER_ROOT}/config/DBRepair/DBRepair.sh.legacy" ]] ||
-    fail "obsolete DBRepair.sh was not retired"
+[[ -f "${MOCK_CONTAINER_ROOT}/config/DBRepair/DBRepair.sh" ]] ||
+    fail "unrelated old file was modified"
 [[ "$CONTAINERS_UPDATED" -eq 1 ]] || fail "container update was not counted"
 
 ###############################################################################

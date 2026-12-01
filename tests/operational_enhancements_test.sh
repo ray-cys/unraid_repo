@@ -48,9 +48,9 @@ if audit_cleanup_repaired;then exit 1;fi
 jq 'del(.dryRun)|.modules[0].metrics.applications[0].application="SONARR"' "$AUDIT_CLEANUP_ROOT/latest-run.json" > "$fixture/next";mv "$fixture/next" "$AUDIT_CLEANUP_ROOT/latest-run.json"
 if audit_cleanup_repaired;then exit 1;fi
 printf 'date | INFO | media_cleanup | run=repair | phase=MAIN | Started mode=arr preview=false\n' > "$AUDIT_CLEANUP_ROOT/media-cleanup.log"
-audit_cleanup_repaired
+if audit_cleanup_repaired;then exit 1;fi
 jq -e '.executionStatus=="FAILED"' "$record" >/dev/null
-printf 'PASS: exact failed application repair proof, wrong-app/preview veto, bounded legacy log proof; original execution remains failed\n'
+printf 'PASS: exact failed application repair proof, wrong-app/preview veto, old ambiguous receipts cannot certify repair; original execution remains failed\n'
 AUDIT
 bash <<'WATCHDOG'
 set -euo pipefail

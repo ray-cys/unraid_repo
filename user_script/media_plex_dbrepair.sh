@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly VERSION="3.6.5"
+readonly VERSION="3.6.6"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_plex_dbrepair.sh %s\n' "$VERSION"
@@ -212,8 +212,6 @@ CONTAINERS=(
 DBREPAIR_INSTALL_DIR="/config/DBRepair"
 DBREPAIR_PATH="${DBREPAIR_INSTALL_DIR}/DBRepair"
 DBREPAIR_PREVIOUS_PATH="${DBREPAIR_INSTALL_DIR}/DBRepair.previous"
-LEGACY_DBREPAIR_PATH="${DBREPAIR_INSTALL_DIR}/DBRepair.sh"
-LEGACY_DBREPAIR_ARCHIVE="${DBREPAIR_INSTALL_DIR}/DBRepair.sh.legacy"
 DBREPAIR_ARGS=("automatic" "exit")
 DBREPAIR_TIMEOUT_SECONDS=14400
 
@@ -407,17 +405,7 @@ rotate_log() {
     mv -f -- "$LOG_FILE" "${LOG_FILE}.1"
 }
 
-cleanup_legacy_logs() {
-    local old_log removed=0
-    while IFS= read -r -d '' old_log; do
-        rm -f -- "$old_log" || continue
-        removed=$((removed + 1))
-    done < <(
-        find "$LOG_DIR" -mindepth 1 -maxdepth 1 -type f \
-            -name 'media_plex_dbrepair-[0-9]*_[0-9]*.log' -print0 2>/dev/null
-    )
-    (( removed == 0 )) || log INFO "Removed $removed legacy timestamp log file(s)"
-}
+
 
 prune_reports() {
     local report removed=0
@@ -657,7 +645,7 @@ read_container_tool_version() {
 
 install_or_resolve_dbrepair() {
     local container="$1" container_arch current_version staged_version
-    local current_usable=0 staged_path="${DBREPAIR_PATH}.new"
+    local staged_path="${DBREPAIR_PATH}.new"
 
     RESULT_UPDATE["$container"]=""
     docker exec -u 0 "$container" mkdir -p "$DBREPAIR_INSTALL_DIR" \
@@ -667,7 +655,6 @@ install_or_resolve_dbrepair() {
     }
 
     current_version="$(read_container_tool_version "$container" "$DBREPAIR_PATH" || true)"
-    [[ -n "$current_version" ]] && current_usable=1
 
     if (( DOWNLOAD_READY == 1 )); then
         container_arch="$(docker exec -u 0 "$container" uname -m 2>/dev/null || true)"
@@ -690,7 +677,6 @@ install_or_resolve_dbrepair() {
                ' sh "$DBREPAIR_PATH" "$DBREPAIR_PREVIOUS_PATH" "$staged_path" \
                >/dev/null 2>&1; then
                 current_version="$staged_version"
-                current_usable=1
                 CONTAINERS_UPDATED=$((CONTAINERS_UPDATED + 1))
                 RESULT_UPDATE["$container"]="Installed verified DBRepair ${current_version}"
                 log INFO "[$container] Installed verified DBRepair ${current_version}"
@@ -720,23 +706,11 @@ install_or_resolve_dbrepair() {
         RESULT_UPDATE["$container"]+="; no usable current DBRepair executable is installed"
         return 1
     fi
-    current_usable=1
 
-    docker exec -u 0 "$container" sh -c '
-        legacy="$1"
-        archive="$2"
-        if [ -f "$legacy" ]; then
-            if [ ! -e "$archive" ]; then
-                mv "$legacy" "$archive"
-            else
-                rm -f "$legacy"
-            fi
-        fi
-    ' sh "$LEGACY_DBREPAIR_PATH" "$LEGACY_DBREPAIR_ARCHIVE" \
-        >/dev/null 2>&1 || true
+
 
     RESULT_VERSION["$container"]="$current_version"
-    (( current_usable == 1 ))
+    return 0
 }
 
 ###############################################################################
@@ -1041,7 +1015,7 @@ process_container_impl() {
 
     if ! install_or_resolve_dbrepair "$container"; then
         RESULT_FINDING["$container"]="Validated DBRepair executable unavailable."
-        RESULT_ACTION["$container"]="Maintenance skipped; legacy DBRepair.sh execution disabled."
+        RESULT_ACTION["$container"]="Maintenance skipped; no verified DBRepair executable is available."
         RESULT_FINAL_STATE["$container"]="Container state restoration pending."
         restore_container_state "$container" "$originally_running" || true
         CONTAINERS_FAILED=$((CONTAINERS_FAILED + 1))
@@ -1333,7 +1307,6 @@ main() {
     exec {STATE_EXPORT_FD}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 1
     flock -s -n "$STATE_EXPORT_FD" || return 0
     RUNTIME_DIR="$(mktemp -d /tmp/media_plex_dbrepair.XXXXXX)" || return 1
-    cleanup_legacy_logs
     prune_reports || warn "Old DBRepair reports could not be pruned"
     initialize_notification_state || {
         error "Notification state could not be initialized"
