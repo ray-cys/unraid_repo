@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.9.1"
+readonly SCRIPT_VERSION="1.9.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
@@ -490,11 +490,15 @@ selected_archive() {
 }
 
 validate_archive_paths() {
-    local archive="$1"
+    local archive="$1" members="${2:-/dev/null}"
+    : >"$members" || return 1
+    # Validate all names and select Plex recovery members in the same read.
+    # Do not inflate a large archive twice just to obtain the member list.
     tar -tzf "$archive" 2>/dev/null |
-        awk '
+        awk -v members="$members" '
             /^\// { bad=1 }
             /(^|\/)\.\.(\/|$)/ { bad=1 }
+            members!="/dev/null" && /(^|\/)Library\/Application Support\/Plex Media Server\/(Preferences.xml|Plug-in Support\/Databases\/[^\/]+\.db(-wal|-shm)?)$/ {print > members}
             END { exit bad }
         '
 }
@@ -765,10 +769,10 @@ drill_appdata() {
         [[ $(file_bytes "$archive") == "${SELECTED_BYTES[$i]}" ]] || return 1
         hash=$(sha256sum "$archive" | awk '{print $1}') || return 1
         [[ "$hash" == "${SELECTED_HASHES[$i]}" ]] || { log ERROR "Producer checksum mismatch: $name"; return 1; }
-        validate_archive_paths "$archive" || { log ERROR "Unsafe/unreadable tar: $name"; return 1; }
+        local members=/dev/null
+        if [[ "${PLEX_SELECTIVE[$name]:-false}" == true ]];then members="$WORK_DIR/plex-members.list";fi
+        validate_archive_paths "$archive" "$members" || { log ERROR "Unsafe/unreadable tar: $name"; return 1; }
         if [[ "${PLEX_SELECTIVE[$name]:-false}" == true ]];then
-            local members="$WORK_DIR/plex-members.list"
-            tar -tzf "$archive" | awk '/(^|\/)Library\/Application Support\/Plex Media Server\/(Preferences.xml|Plug-in Support\/Databases\/[^/]+\.db(-wal|-shm)?)$/ {print}' >"$members" || return 1
             [[ -s "$members" ]] && grep -q '/Preferences.xml$' "$members" && grep -Eq '/Plug-in Support/Databases/[^/]+\.db$' "$members" || { log ERROR "Plex database/preferences restore members missing: $name";return 1; }
             PLEX_EXTRACT_MEMBERS="$members" bounded_extract "$archive" "$WORK_DIR/appdata/$name" || return 1
             SELECTIVE_CHECKED+=("$name")
@@ -1007,7 +1011,7 @@ check_sqlite_databases() {
         result=$(head -c 4096 "$WORK_DIR/sqlite.stdout");diagnostic=$(head -c 4096 "$WORK_DIR/sqlite.stderr")
         status=UNVERIFIED;reason='SQLite execution incomplete; no integrity conclusion'
         if ((rc==124 || rc==137 || rc==143));then reason='SQLite time limit/interruption; no integrity conclusion'
-        elif [[ "$result $diagnostic" == *'no such collation'* || "$result $diagnostic" == *'no such function'* ]];then reason='SQLite build lacks application extension'
+        elif [[ "$result $diagnostic" == *'no such collation'* || "$result $diagnostic" == *'no such function'* || "$result $diagnostic" == *'unknown tokenizer'* ]];then reason='SQLite build lacks application tokenizer/extension'
         elif ((rc==0)) && [[ "$result" == ok && ! -s "$WORK_DIR/sqlite.stderr" ]];then status=PASSED;reason='quick_check returned ok'
         elif [[ "$result $diagnostic" == *'database disk image is malformed'* || "$result $diagnostic" == *'file is not a database'* ]] || { ((rc==0)) && [[ -n "$result" && "$result" != ok ]]; };then
             status=FAILED;reason='SQLite reported integrity errors'

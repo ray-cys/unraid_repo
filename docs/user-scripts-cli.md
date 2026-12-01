@@ -183,7 +183,9 @@ bounded limits. Timeout, interruption and missing application extensions mean
 The receipt records database paths, sizes, elapsed time, exit codes and outcomes;
 `verificationComplete` prevents incomplete checks satisfying the weekly cadence.
 The vault parent retains the latest two remote drill receipts and includes the
-specific failure or incomplete-check reason in its notification.
+specific failure or incomplete-check reason in its notification. Plex recovery-member
+selection shares the full archive path-validation pass, avoiding a redundant
+read/decompression of the large archive.
 
 ## 6. backup_vault_remote
 

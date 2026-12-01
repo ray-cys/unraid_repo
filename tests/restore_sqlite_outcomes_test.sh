@@ -18,10 +18,11 @@ timeout() {
     corrupt) printf 'Error: database disk image is malformed\n' >&2;return 11;;
     result) printf '*** in database main ***\nPage 4: invalid page number\n';;
     extension) printf 'Error: no such collation sequence: icu_root\n' >&2;return 1;;
+    tokenizer) printf 'Error: unknown tokenizer: collating\n' >&2;return 1;;
     empty) :;;
   esac
 }
-for OUTCOME in ok timeout io corrupt result extension empty;do
+for OUTCOME in ok timeout io corrupt result extension tokenizer empty;do
  DATABASES_CHECKED=0;DATABASES_FAILED=0;DATABASES_PASSED=0;DATABASES_UNVERIFIED=0
  SQLITE_COVERAGE_COMPLETE=true;SQLITE_ELAPSED_SECONDS=0;DRILL_WARNINGS=0
  : >"$WORK_DIR/sqlite-checks.jsonl"
@@ -39,3 +40,17 @@ mv "$WORK_DIR" "$FINAL_DIR"
 write_receipt WARNING fixture
 jq -e '.verificationComplete==false and .databases.unverified==1 and (.databases.checks[0].reason|contains("incomplete"))' "$STATUS_DIR/backup_restore_drill.json" >/dev/null
 printf 'SQLite outcome and receipt fixtures passed\n'
+
+# The safety scan also selects only Plex database/preferences members.
+plex="$root/plex/Library/Application Support/Plex Media Server"
+mkdir -p "$plex/Plug-in Support/Databases" "$plex/Metadata"
+printf '<Preferences/>\n' >"$plex/Preferences.xml"
+printf 'SQLite format 3' >"$plex/Plug-in Support/Databases/library.db"
+printf 'not selected\n' >"$plex/Metadata/poster.jpg"
+tar -czf "$root/plex.tar.gz" -C "$root/plex" .
+validate_archive_paths "$root/plex.tar.gz" "$root/members"
+[[ $(wc -l <"$root/members") == 2 ]]
+grep -q 'Preferences.xml$' "$root/members"
+grep -q 'library.db$' "$root/members"
+! grep -q 'poster.jpg' "$root/members"
+printf 'Plex selection and path validation share one archive read\n'
