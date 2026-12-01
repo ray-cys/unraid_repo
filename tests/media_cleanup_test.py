@@ -129,7 +129,8 @@ jq -n '[range(1;10)|. as $id|{id:$id,title:("Fixture "+($id|tostring)),year:2026
 radarr_process_retirements "$2/movies.json"
 # Compare retirement decisions; the merged script also keeps bounded audit history.
 jq -cS '(.movies // {})|=(with_entries(.value|=del(.retirementHistory,.lifecycleTags))|with_entries(select(.value!={})))' "$WORK_STATE"
-sort "$events"
+# Notification cardinality/wording is covered by media_cleanup_outcomes_test.sh.
+# Compare native state and counters here; unified outcomes intentionally replace pairs.
 printf 'cancelled=%s; removed=%s; started=%s\n' "$RETIREMENTS_CANCELLED" "$ARR_REMOVALS" "$RETIREMENTS_STARTED"
 '''
     results=[]

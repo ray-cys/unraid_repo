@@ -42,16 +42,16 @@
       "sha256": "c6641b360be36a333c47f0819f1b38378cae210b7eeb99eb60af6d37b542c65e"
     },
     "media_cleanup": {
-      "version": "1.14.0",
-      "sha256": "090ea3eed00454bdc87ec0726672cb652b63f9135e40f5e3df1c502b862dbece"
+      "version": "1.15.0",
+      "sha256": "4269a5fbedba22d5778558553b9f8de513c8b030ca34125a7f425097fb99c6f3"
     },
     "media_health_monitor": {
-      "version": "3.32.0",
-      "sha256": "d483799e16c450358e900720c18e62e032d719bef7db13ca036efef2049af6c8"
+      "version": "3.32.1",
+      "sha256": "fca28503c7cd32bd3ed3b85aacf984fb19bc13e3646951e70165b3d5101d7bbe"
     },
     "media_integrity_audit": {
-      "version": "2.10.0",
-      "sha256": "0ecd4f1d530197533bb05e7646c5e579efd567665a33d8c4a8e34a391ae7ccea"
+      "version": "2.10.1",
+      "sha256": "3a2f6f3a60fa1ee8252f96e8496c495b9c7c9ed47742ce0ae19d2e170eb63a5c"
     },
     "media_plex_dbrepair": {
       "version": "3.6.5",

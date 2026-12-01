@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.32.0"
+readonly SCRIPT_VERSION="3.32.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -168,6 +168,8 @@ pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"'
 #   warnings remain distinct from active faults.
 # REPORTING: Group new/changed/reminder/restored and automated-action results. Weekly backlog
 #   review retains two reports; acknowledgement/dismissal commands are documented separately.
+#   Rejection reports distinguish download-client disposition from native Arr recycling; library
+#   media remains unchanged by rejection.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 
@@ -8032,7 +8034,7 @@ notification_record_text() {
           elif .=="Workflow: manual_hold" then "Cleanup is held by a restore request."
           elif .=="" then ($detail|split("\n")[0]|short(380)) else . end)
        else ([$detail|split("\n")[]|select(length>0)|select(test("^(Release:|Queue:|Download ID:|Queue scope:|Pack evidence:|Import retries:|SAB status:) ")|not)]|.[0:2]|join(" ")|short(560)) end) as $finding |
-      ([ $detail|split("\n")[]|select(test("^(Action:|Recovery evidence:|Queue removal and native disposition verified\\.|Payload quarantined:|Redundant release ignored|Exact release blocklisted|A fresh policy-compliant file|Checkpoint:|Cleanup:)")) ]|map(short(330))|.[0:3]|join(" ")) as $actions |
+      ([ $detail|split("\n")[]|select(test("^(Action:|Recovery evidence:|Queue removal and download-client disposition verified[.;]|Payload quarantined:|Redundant release ignored|Exact release blocklisted|A fresh policy-compliant file|Checkpoint:|Cleanup:)")) ]|map(short(330))|.[0:3]|join(" ")) as $actions |
       (if ($event|IN("resolved","completed","reconciled")) then "No further action for this reported outcome."
        elif ($event|IN("dismissed","batch-dismissed")) then "Dismissal changes reporting only; it does not prove recovery."
        elif $renamed!=null then "Review Radarr/Sonarr naming and Custom Format matching; automatic rejection is withheld."
@@ -18129,7 +18131,7 @@ policy_report_actions() {
         if [ "$status" = done ]; then
             if [[ "$(jq -r '.cleanup.status // "pending"' <<<"$action")" == quarantined ]];then
                 detail+="Payload quarantined: $(jq -r .cleanup.sourcePath <<<"$action") -> $(jq -r .cleanup.quarantinePath <<<"$action"). Committed source-removal receipt verified; configured quarantine retention applies."$'\n'
-            else detail+="Queue removal and native disposition verified. Payload retained pending guarded quarantine by media_cleanup; library unchanged by rejection."$'\n';fi
+            else detail+="Queue removal and download-client disposition verified; native Arr recycle bin not used. Payload retained for script-managed media_cleanup quarantine; library unchanged by rejection."$'\n';fi
             if [ "$(jq -r '.mode' <<<"$action")" = replace ]; then
                 if [ "$(jq -r '.replacementState // "waiting"' <<<"$action")" = import_verified ]; then
                     if [[ "$(jq -r '.resolutionSource // ""' <<<"$action")" == verified-current-file ]];then

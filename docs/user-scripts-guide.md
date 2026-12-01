@@ -197,7 +197,7 @@ Source: [media_cleanup.sh](../user_script/media_cleanup.sh).
 
 **Limits.** Whole-item retirement uses the configured 30-day hold and native record removal with deleteFiles=false; partial season deletion does not retire a surviving series. Unknown ownership, active work and Mover defer unsafe cleanup.
 
-**Reporting.** Deliver one daily grouped account of actions, blockers, failures and recovery; retained entries keep their original observation times.
+**Reporting.** Deliver one daily grouped account of actions, blockers, failures and recovery. A verified retirement or completed folder cleanup closes prior attention in the same outcome. File disposition distinguishes script-managed quarantine, no file movement and unverified native recycling; retained details keep original observation times.
 
 
 ## media-health-monitor
@@ -212,7 +212,7 @@ Source: [media_health_monitor.sh](../user_script/media_health_monitor.sh).
 
 **Limits.** No title-only import proof or blanket dismissal. Mutations use configured four-hour action windows; uncertain ownership or required pack media prevents rejection. Historical warnings remain distinct from active faults.
 
-**Reporting.** Group new/changed/reminder/restored and automated-action results. Weekly backlog review retains two reports; acknowledgement/dismissal commands are documented separately.
+**Reporting.** Group new/changed/reminder/restored and automated-action results. Weekly backlog review retains two reports; acknowledgement/dismissal commands are documented separately. Rejection reports distinguish download-client disposition from native Arr recycling; library media remains unchanged by rejection.
 
 
 ## media-integrity-audit
@@ -227,7 +227,7 @@ Source: [media_integrity_audit.sh](../user_script/media_integrity_audit.sh).
 
 **Limits.** Automatic recovery is disabled by default. If enabled, exact Arr identities and repeated evidence gate replacement; the original stays in place and Arr owns import/recycling. A successful import alone does not prove integrity.
 
-**Reporting.** Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and weekly unresolved findings while successful routine checks stay quiet.
+**Reporting.** Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and weekly unresolved findings while successful routine checks stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit; configured retention is not movement proof.
 
 
 ## media-stack-report

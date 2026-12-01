@@ -34,17 +34,19 @@ media_ops_notify() {
 mc_email_events() {
     jq '
       def short($n): gsub("[\\r\\n]+";" ") | if length>$n then .[0:$n]+"…" else . end;
+      def structured: .presentation.schema==1 and (.presentation.finding|type)=="string" and (.presentation.action|type)=="string" and (.presentation.nextStep|type)=="string";
       def render:
         (.message|split("\n")|map(select(length>0))) as $lines |
         ($lines|map(select(test("\\[WARNING\\]|\\[ERROR\\]|blocked|unverified|failed|preserving:";"i")))|.[0:2]|join(" ")|short(220)) as $blocker |
         ($lines|map(select(test("^(Sidecars quarantined:|Quarantined |Removed |Purged |All episodes|The fully deleted|Exact |Backup cleanup:|Completed downloads:|Quarantine purge:|Lifecycle |Current result:)";"i")))|.[0:4]|join(" ")|short(340)) as $actions |
         "["+.module+"] "+(.subject|short(150))+
-        "\nFinding: "+(.description|short(200))+(if $blocker!="" then " — "+$blocker else "" end)+
-        "\nAction taken: "+(if $actions!="" then $actions else ($lines|.[0:2]|join(" ")|short(340)) end)+
-        "\nRecommended next step: "+(if .importance=="normal" then "No intervention indicated; pending eligible work is reconsidered on schedule." else "Review the preserved item or phase blocker; eligible work retries on the next daily run." end)+
+        "\nFinding: "+(if structured then (.presentation.finding|short(200)) else (.description|short(200)) end)+(if $blocker!="" then " — "+$blocker else "" end)+
+        "\nAction taken: "+(if structured then (.presentation.action|short(340)) elif $actions!="" then $actions else ($lines|.[0:2]|join(" ")|short(340)) end)+
+        (if (.presentation.disposition.text|type)=="string" then "\nFiles: "+(.presentation.disposition.text|short(400)) elif (.fileDisposition.text|type)=="string" then "\nFiles: "+(.fileDisposition.text|short(400)) else "" end)+
+        "\nRecommended next step: "+(if structured then .presentation.nextStep else (if .importance=="normal" then "No intervention indicated; pending eligible work is reconsidered on schedule." else "Review the preserved item or phase blocker; eligible work retries on the next daily run." end) end)+
         "\nReference: "+.id[0:12]+" | Collected: "+(.epoch|strflocaltime("%Y-%m-%d %H:%M %Z"));
       . as $state | [.events[] | . as $original |
-        (if (.topic // "")!="" and $state.topics[.topic].status=="healthy" then .importance="normal" | .description+="; historical report, current condition resolved" else . end) |
+        (if (structured|not) and (.topic // "")!="" and $state.topics[.topic].status=="healthy" then .importance="normal" | .description+="; historical report, current condition resolved" else . end) |
         . as $effective | render | explode | map(select(.!=8205 and .!=8419 and .!=65039 and (. < 9728 or . > 10175) and (. < 126976 or . > 129791))) | implode as $rendered | $effective+{originalMessage:$original.message,message:$rendered,consumed:($original.message|length)}]
     '
 }

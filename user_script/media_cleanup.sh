@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.14.0"
+MC_VERSION="1.15.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -185,8 +185,10 @@ pd_translate() {
 # LIMITS: Whole-item retirement uses the configured 30-day hold and native record removal with
 #   deleteFiles=false; partial season deletion does not retire a surviving series. Unknown
 #   ownership, active work and Mover defer unsafe cleanup.
-# REPORTING: Deliver one daily grouped account of actions, blockers, failures and recovery;
-#   retained entries keep their original observation times.
+# REPORTING: Deliver one daily grouped account of actions, blockers, failures and recovery. A
+#   verified retirement or completed folder cleanup closes prior attention in the same outcome.
+#   File disposition distinguishes script-managed quarantine, no file movement and unverified
+#   native recycling; retained details keep original observation times.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 
@@ -533,17 +535,19 @@ media_ops_notify() {
 mc_email_events() {
     jq '
       def short($n): gsub("[\\r\\n]+";" ") | if length>$n then .[0:$n]+"…" else . end;
+      def structured: .presentation.schema==1 and (.presentation.finding|type)=="string" and (.presentation.action|type)=="string" and (.presentation.nextStep|type)=="string";
       def render:
         (.message|split("\n")|map(select(length>0))) as $lines |
         ($lines|map(select(test("\\[WARNING\\]|\\[ERROR\\]|blocked|unverified|failed|preserving:";"i")))|.[0:2]|join(" ")|short(220)) as $blocker |
         ($lines|map(select(test("^(Sidecars quarantined:|Quarantined |Removed |Purged |All episodes|The fully deleted|Exact |Backup cleanup:|Completed downloads:|Quarantine purge:|Lifecycle |Current result:)";"i")))|.[0:4]|join(" ")|short(340)) as $actions |
         "["+.module+"] "+(.subject|short(150))+
-        "\nFinding: "+(.description|short(200))+(if $blocker!="" then " — "+$blocker else "" end)+
-        "\nAction taken: "+(if $actions!="" then $actions else ($lines|.[0:2]|join(" ")|short(340)) end)+
-        "\nRecommended next step: "+(if .importance=="normal" then "No intervention indicated; pending eligible work is reconsidered on schedule." else "Review the preserved item or phase blocker; eligible work retries on the next daily run." end)+
+        "\nFinding: "+(if structured then (.presentation.finding|short(200)) else (.description|short(200)) end)+(if $blocker!="" then " — "+$blocker else "" end)+
+        "\nAction taken: "+(if structured then (.presentation.action|short(340)) elif $actions!="" then $actions else ($lines|.[0:2]|join(" ")|short(340)) end)+
+        (if (.presentation.disposition.text|type)=="string" then "\nFiles: "+(.presentation.disposition.text|short(400)) elif (.fileDisposition.text|type)=="string" then "\nFiles: "+(.fileDisposition.text|short(400)) else "" end)+
+        "\nRecommended next step: "+(if structured then .presentation.nextStep else (if .importance=="normal" then "No intervention indicated; pending eligible work is reconsidered on schedule." else "Review the preserved item or phase blocker; eligible work retries on the next daily run." end) end)+
         "\nReference: "+.id[0:12]+" | Collected: "+(.epoch|strflocaltime("%Y-%m-%d %H:%M %Z"));
       . as $state | [.events[] | . as $original |
-        (if (.topic // "")!="" and $state.topics[.topic].status=="healthy" then .importance="normal" | .description+="; historical report, current condition resolved" else . end) |
+        (if (structured|not) and (.topic // "")!="" and $state.topics[.topic].status=="healthy" then .importance="normal" | .description+="; historical report, current condition resolved" else . end) |
         . as $effective | render | explode | map(select(.!=8205 and .!=8419 and .!=65039 and (. < 9728 or . > 10175) and (. < 126976 or . > 129791))) | implode as $rendered | $effective+{originalMessage:$original.message,message:$rendered,consumed:($original.message|length)}]
     '
 }
@@ -1269,7 +1273,8 @@ mc_handoff_arr() (
       {events:[.[] | . as $e | {nativeId:($e|to_entries|sort_by(.key)|from_entries|tojson),module:"arr",kind:.event,
         topic:(if .key!="" then "arr:"+.key else "" end),eventGroup:(.app+"|"+.runId+"|"+.key+"|"+.event+"|"+(.title|sub(" \\(detail part [0-9]+\\)$";""))+"|"+.signature),
         importance:(if .severity=="ERROR" then "alert" elif .event=="attention" then "warning" else "normal" end),
-        subject:("["+.app+"] "+.title),description:(.event+"; observed "+.queuedAt),message:.detail,epoch:$now}],
+        subject:("["+.app+"] "+.title),description:(.event+"; observed "+.queuedAt),message:.detail,epoch:$now}
+          + (if .presentation.schema==1 then {presentation:.presentation} else {} end)],
        topics:(reduce (.[]|select(.key!="" and (.event=="resolved" or .event=="attention"))) as $e ({};
          .["arr:"+$e.key]={status:(if $e.event=="resolved" then "healthy" else "attention" end),summary:$e.title}))}' "$batch" >"$work" && mc_accept_records "$work"
 )
@@ -1279,10 +1284,12 @@ mc_handoff_ops() (
     local module="$1" work
     work=$(mktemp /tmp/media-cleanup-ops-events.XXXXXX) || return 1
     trap 'rm -f -- "$work"' EXIT
-    jq --arg module "$module" --argjson now "$(date +%s)" '
+    jq --arg module "$module" --argjson now "$(date +%s)" --arg storage "${QUARANTINE_DIR:-${QUARANTINE_ROOT:-}}" '
       {events:[.outbox[]|{nativeId:(.id+"|"+.queuedAt),module:$module,kind:.kind,
         topic:(if .topic!="" then $module+":"+.topic else "" end),eventGroup:(.eventId+"|"+.queuedAt),
-        importance:.importance,subject:.subject,description:(.description+"; observed "+.queuedAt),message:.message,epoch:$now}],
+        importance:.importance,subject:.subject,description:(.description+"; observed "+.queuedAt),message:.message,epoch:$now}
+          + (if $module=="sab" or $module=="quarantine" then {fileDisposition:{nativeArrBin:"not_used",manager:"media_cleanup",root:$storage,
+              text:(if $module=="sab" then "Script-managed download quarantine: "+$storage+". SABnzbd has no native recycle bin." else "Script-managed metadata quarantine: "+$storage+". Native Arr recycle bin not used by this action." end)}} else {} end)],
        topics:(.topics|with_entries(.key=($module+":"+.key)))}' "$OPS_NOTIFICATION_STATE" >"$work" && mc_accept_records "$work"
 )
 
@@ -2450,37 +2457,46 @@ initialize_grouped_notifications() {
 }
 
 append_notification_record() {
-    local event="$1"
-    local severity="$2"
-    local app_name="$3"
-    local key="$4"
-    local signature="$5"
-    local title="$6"
-    local detail="$7"
-
+    local event="$1" severity="$2" app_name="$3" key="$4" signature="$5" title="$6" detail="$7"
+    local presentation="${8:-}" file rc=0
+    [[ -n "$presentation" ]] || presentation='{}'
     [[ "$SEND_GROUPED_NOTIFICATIONS" == true ]] || return 0
     [[ -n "$NOTIFICATION_BATCH" && -f "$NOTIFICATION_BATCH" ]] || return 0
+    jq -e 'type=="object"' <<<"$presentation" >/dev/null || return 1
+    file=$(mktemp "$RUNTIME_DIR/.notification-detail.XXXXXX") || return 1
+    printf '%s' "$detail" >"$file" || { rm -f "$file";return 1; }
+    jq -cn --arg event "$event" --arg severity "$severity" --arg app "$app_name" \
+        --arg key "$key" --arg signature "$signature" --arg title "$title" \
+        --rawfile detail "$file" --argjson presentation "$presentation" \
+        --arg run "$RUN_ID" --arg queuedAt "$(date -Iseconds)" --argjson chunk "$NOTIFICATION_ITEM_MAX_CHARS" '
+        (if $presentation.schema==1 then [$detail|length,1]|max else $chunk end) as $size |
+        range(0;([$detail|length,1]|max);$size) as $offset | {
+            runId:$run,queuedAt:$queuedAt,chunkOffset:$offset,event:$event,severity:$severity,
+            app:$app,key:$key,signature:$signature,
+            title:($title+if ($detail|length)>$size then " (detail part "+(($offset/$size+1)|tostring)+")" else "" end),
+            detail:$detail[$offset:$offset+$size]
+        } + (if $presentation.schema==1 then {presentation:$presentation} else {} end)' >>"$NOTIFICATION_BATCH" || rc=$?
+    rm -f "$file";return "$rc"
+}
 
-    jq -cn \
-        --arg event "$event" \
-        --arg severity "$severity" \
-        --arg app "$app_name" \
-        --arg key "$key" \
-        --arg signature "$signature" \
-        --arg title "$title" \
-        --arg detail "$detail" \
-        --arg run "$RUN_ID" --arg queuedAt "$(date -Iseconds)" \
-        --argjson chunk "$NOTIFICATION_ITEM_MAX_CHARS" \
-        'range(0;([$detail|length,1]|max);$chunk) as $offset | {
-            runId:$run,queuedAt:$queuedAt,chunkOffset:$offset,
-            event: $event,
-            severity: $severity,
-            app: $app,
-            key: $key,
-            signature: $signature,
-            title: ($title + if ($detail|length)>$chunk then " (detail part " + (($offset/$chunk+1)|tostring) + ")" else "" end),
-            detail: $detail[$offset:$offset+$chunk]
-        }' >> "$NOTIFICATION_BATCH"
+# One outcome carries both the completed action and resolution of prior attention.
+# The API action journal remains the source of native-write verification.
+queue_retirement_outcome() {
+    local app="$1" id="$2" title="$3" outcome="$4" detail="$5" key presentation event=resolved preview=false
+    [[ "$id" =~ ^[1-9][0-9]*$ && ( "$app" == Sonarr || "$app" == Radarr ) && ( "$outcome" == completed || "$outcome" == cancelled ) ]] || return 1
+    key="retirement:${app,,}:$id:upcoming"
+    if [[ "$DRY_RUN" == true ]];then
+        [[ "$NOTIFY_DRY_RUN" == true ]] || return 0
+        preview=true;event=action;key=""
+    fi
+    presentation=$(jq -cn --arg app "$app" --argjson id "$id" --arg outcome "$outcome" --arg detail "$detail" --argjson days "$ARR_RETIREMENT_DAYS" --argjson preview "$preview" \
+        '{schema:1,workflow:"retirement",entity:{app:$app,id:$id},outcome:(if $preview then "preview" else $outcome end),
+          finding:(if $preview then "Preview only; no retirement applied." elif $outcome=="completed" then ($days|tostring)+"-day retirement hold completed." else "Retirement cancelled." end),
+          action:(if $preview then "Proposed retirement outcome: "+$outcome+". No API or file mutation performed." elif $outcome=="completed" then "Arr entry removed; import-list exclusion added." else $detail end),nextStep:"None.",
+          disposition:{nativeArrBin:"not_used",text:"No files moved or deleted by this retirement action; native Arr recycle bin not used."}}') || return 1
+    [[ "$preview" == true ]] || remove_queued_stateful_notifications "$key" || return 1
+    [[ "$preview" != true ]] || title="DRY RUN: $title"
+    append_notification_record "$event" INFO "$app" "$key" "" "$title — retirement $outcome" "$detail" "$presentation"
 }
 
 queue_action_notification() {
@@ -2614,6 +2630,7 @@ queue_folder_blocker_notification() {
 }
 
 queue_folder_resolution_notification() {
+    [[ "$DRY_RUN" != true ]] || return 0
     local app_name="$1"
     local item_id="$2"
     local title="$3"
@@ -2624,6 +2641,12 @@ queue_folder_resolution_notification() {
     [[ -n "$NOTIFICATION_BATCH" && -f "$NOTIFICATION_BATCH" ]] || return 0
 
     key="folder:${app_name,,}:${item_id}"
+    local next
+    if jq -e --arg key "$key" 'select(.key==$key and .event=="action" and .presentation.schema==1 and .presentation.workflow=="folder-cleanup" and .presentation.outcome=="completed")' "$NOTIFICATION_BATCH" >/dev/null;then
+        next=$(mktemp "$RUNTIME_DIR/.folder-outcome.XXXXXX") || return 1
+        jq -c --arg key "$key" 'if .key==$key and .event=="action" and .presentation.schema==1 and .presentation.workflow=="folder-cleanup" and .presentation.outcome=="completed" then .event="resolved" else . end' "$NOTIFICATION_BATCH" >"$next" && mv "$next" "$NOTIFICATION_BATCH" || return 1
+        return 0
+    fi
     queue_stateful_resolution_notification "$app_name" "$key" "$title" "Pending directory cleanup completed: $media_path"
 
 }
@@ -2632,7 +2655,13 @@ queue_cleanup_action_notification() {
     local app_name="$1"
     local title="$2"
     local media_path="$3"
-    local detail=""
+    local item_id="$4" detail="" presentation state=partial key="folder:${app_name,,}:$4" preview=false
+    [[ "$item_id" =~ ^[1-9][0-9]*$ ]] || return 1
+    [[ "$CLEANUP_COMPLETE" != true ]] || state=completed
+    if [[ "$DRY_RUN" == true ]];then
+        [[ "$NOTIFY_DRY_RUN" == true ]] || return 0
+        preview=true;state=preview;key="";title="DRY RUN: $title"
+    fi
 
     (( CLEANUP_QUARANTINED > 0 || CLEANUP_FOLDERS_REMOVED > 0 )) || return 0
 
@@ -2642,7 +2671,15 @@ queue_cleanup_action_notification() {
     fi
     detail+=$'\n'"Media path: ${media_path}"
     detail+=$'\n'"${CLEANUP_OPERATION_DETAILS}"
-    queue_action_notification "$app_name" "$title cleanup" "$detail"
+    presentation=$(jq -cn --arg app "$app_name" --argjson id "$item_id" --arg state "$state" \
+        --arg root "$QUARANTINE_ROOT" --argjson preview "$preview" --argjson moved "$CLEANUP_QUARANTINED" --argjson folders "$CLEANUP_FOLDERS_REMOVED" \
+        '{schema:1,workflow:"folder-cleanup",entity:{app:$app,id:$id},outcome:$state,
+          finding:(if $preview then "Preview only; no files changed." elif $state=="completed" then "Folder cleanup completed." else "Folder cleanup progressed; work remains." end),
+          action:((if $preview then "Would quarantine " else "Quarantined " end)+($moved|tostring)+" sidecar file(s); "+(if $preview then "would remove " else "removed " end)+($folders|tostring)+" empty folder(s) with rmdir."),
+          nextStep:(if $state=="completed" then "None." else "Remaining work retries on schedule; review any reported blockers." end),
+          disposition:{nativeArrBin:"not_used",manager:"media_cleanup",root:$root,movedFiles:$moved,removedEmptyFolders:$folders,
+            text:(if $preview then "Preview only; no files moved or deleted. Native Arr recycle bin not used." else ($moved|tostring)+" sidecar file(s) moved to script-managed quarantine: "+$root+". Native Arr recycle bin not used." end)}}') || return 1
+    append_notification_record action INFO "$app_name" "$key" "" "$title — cleanup $state" "$detail" "$presentation"
 }
 
 mark_notification_batch_delivered() {
@@ -5166,21 +5203,13 @@ sonarr_process_full_retirement() {
     if [[ -n "$started_at" ]]; then
         if (( current_file_count > 0 )); then
             sonarr_clear_retirement "$series_id" || return 1
-            queue_stateful_resolution_notification Sonarr \
-                "retirement:sonarr:${series_id}:upcoming" \
-                "$series_title retirement hold cancelled" \
-                "Episode media returned before automatic removal."
-            queue_action_notification Sonarr "$series_title retirement cancelled" \
+            queue_retirement_outcome Sonarr "$series_id" "$series_title" cancelled \
                 "Episode media returned; the previous retirement hold was cleared and a future complete deletion may start a new hold."
             return 10
         fi
         if [[ "$fully_deleted" != true ]]; then
             sonarr_cancel_retirement "$series_id" "A file returned or the complete-deletion evidence no longer qualifies." || return 1
-            queue_stateful_resolution_notification Sonarr \
-                "retirement:sonarr:${series_id}:upcoming" \
-                "$series_title retirement hold cancelled" \
-                "Complete-deletion evidence no longer qualifies."
-            queue_action_notification Sonarr "$series_title retirement cancelled" \
+            queue_retirement_outcome Sonarr "$series_id" "$series_title" cancelled \
                 "Complete-series deletion evidence no longer qualifies; automatic Arr removal was cancelled."
             return 10
         fi
@@ -5188,11 +5217,7 @@ sonarr_process_full_retirement() {
               "$monitored_episode_count" != 0 || "$monitored_season_count" != 0 ]]; then
             sonarr_cancel_retirement "$series_id" \
                 "Monitoring was restored or the retirement exemption tag was applied." || return 1
-            queue_stateful_resolution_notification Sonarr \
-                "retirement:sonarr:${series_id}:upcoming" \
-                "$series_title retirement hold cancelled" \
-                "Monitoring was restored or a retirement exemption was applied."
-            queue_action_notification Sonarr "$series_title retirement cancelled" \
+            queue_retirement_outcome Sonarr "$series_id" "$series_title" cancelled \
                 "Monitoring was restored or tag '$SONARR_RETIREMENT_EXEMPT_TAG' was applied; automatic Arr removal was cancelled."
             return 10
         fi
@@ -5228,11 +5253,7 @@ sonarr_process_full_retirement() {
         fi
         if api_delete "/api/v3/series/${series_id}?deleteFiles=false&addImportListExclusion=true"; then
             sonarr_mark_removed_from_arr "$series_id" || return 1
-            queue_stateful_resolution_notification Sonarr \
-                "retirement:sonarr:${series_id}:upcoming" \
-                "$series_title retirement hold completed" \
-                "The ${ARR_RETIREMENT_DAYS}-day hold completed and the series was removed from Sonarr."
-            queue_action_notification Sonarr "$series_title removed from Sonarr" \
+            queue_retirement_outcome Sonarr "$series_id" "$series_title" completed \
                 "The fully deleted series completed its ${ARR_RETIREMENT_DAYS}-day hold; files were not deleted and an import-list exclusion was added."
             log INFO "Removed retired series $series_title from Sonarr and added an import-list exclusion."
             ((ARR_REMOVALS += 1))
@@ -5754,7 +5775,7 @@ while IFS= read -r SERIES_ID; do
                 ((SIDECARS_NATIVE_MISSING += CLEANUP_NATIVE_MISSING))
                 ((SIDECARS_CHANGED += CLEANUP_CHANGED))
                 ((FOLDERS_REMOVED += CLEANUP_FOLDERS_REMOVED))
-                queue_cleanup_action_notification Sonarr "$SERIES_TITLE" "$SERIES_PATH"
+                queue_cleanup_action_notification Sonarr "$SERIES_TITLE" "$SERIES_PATH" "$SERIES_ID"
                 if [[ "$CLEANUP_COMPLETE" == true ]]; then
                     queue_folder_resolution_notification Sonarr "$SERIES_ID" \
                         "$SERIES_TITLE folder cleanup" "$SERIES_PATH"
@@ -6760,22 +6781,14 @@ radarr_process_retirements() {
         if [[ -n "$started_at" ]]; then
             if [[ "$has_file" == true ]]; then
                 radarr_clear_retirement "$movie_id" || return 1
-                queue_stateful_resolution_notification Radarr \
-                    "retirement:radarr:${movie_id}:upcoming" \
-                    "$title retirement hold cancelled" \
-                    "Movie media returned before automatic removal."
-                queue_action_notification Radarr "$title retirement cancelled" \
+                queue_retirement_outcome Radarr "$movie_id" "$title" cancelled \
                     "Movie media returned; the previous retirement hold was cleared and a future deletion may start a new hold."
                 continue
             fi
             if [[ "$monitored" == true || "$has_exempt" == true ]]; then
                 radarr_cancel_retirement "$movie_id" \
                     "A file or monitoring returned, or the retirement exemption tag was applied." || return 1
-                queue_stateful_resolution_notification Radarr \
-                    "retirement:radarr:${movie_id}:upcoming" \
-                    "$title retirement hold cancelled" \
-                    "Monitoring was restored or a retirement exemption was applied."
-                queue_action_notification Radarr "$title retirement cancelled" \
+                queue_retirement_outcome Radarr "$movie_id" "$title" cancelled \
                     "Automatic Arr removal was cancelled because media or monitoring returned, or tag '$RADARR_RETIREMENT_EXEMPT_TAG' was applied."
                 continue
             fi
@@ -6803,11 +6816,7 @@ radarr_process_retirements() {
             fi
             if api_delete "/api/v3/movie/${movie_id}?deleteFiles=false&addImportExclusion=true"; then
                 radarr_mark_removed_from_arr "$movie_id" || return 1
-                queue_stateful_resolution_notification Radarr \
-                    "retirement:radarr:${movie_id}:upcoming" \
-                    "$title retirement hold completed" \
-                    "The ${ARR_RETIREMENT_DAYS}-day hold completed and the movie was removed from Radarr."
-                queue_action_notification Radarr "$title removed from Radarr" \
+                queue_retirement_outcome Radarr "$movie_id" "$title" completed \
                     "The fully deleted movie completed its ${ARR_RETIREMENT_DAYS}-day hold; files were not deleted and an import exclusion was added."
                 log INFO "Removed retired movie $title from Radarr and added an import exclusion."
                 ((ARR_REMOVALS += 1))
@@ -7325,7 +7334,7 @@ if [[ "$QUARANTINE_KODI_SIDECARS" == true ]] && (( MOVIES_CONFIRMED > 0 )); then
             ((SIDECARS_NATIVE_MISSING += CLEANUP_NATIVE_MISSING))
             ((SIDECARS_CHANGED += CLEANUP_CHANGED))
             ((FOLDERS_REMOVED += CLEANUP_FOLDERS_REMOVED))
-            queue_cleanup_action_notification Radarr "$MOVIE_LABEL" "$MOVIE_PATH"
+            queue_cleanup_action_notification Radarr "$MOVIE_LABEL" "$MOVIE_PATH" "$MOVIE_ID"
             if [[ "$CLEANUP_COMPLETE" == true ]]; then
                 queue_folder_resolution_notification Radarr "$MOVIE_ID" \
                     "$MOVIE_LABEL folder cleanup" "$MOVIE_PATH"

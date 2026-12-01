@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.10.0"
+readonly SCRIPT_VERSION="2.10.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -166,7 +166,8 @@ pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"'
 #   import/recycling. A successful import alone does not prove integrity.
 # REPORTING: Group required replacement, actions, blockers and verified completion; report
 #   truthful coverage/progress and weekly unresolved findings while successful routine checks
-#   stay quiet.
+#   stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit;
+#   configured retention is not movement proof.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 
@@ -1122,6 +1123,7 @@ render_report() {
         [$notices[:$max][]|"\n["+.value.app+"] "+.value.path[0:140]+" — "+.value.status+
           "\nFinding: Replacement workflow update."+
           "\nAction taken: "+.value.reason[0:240]+
+          "\nFiles: This audit does not move library files. Native Arr recycle-bin movement is unverified."+
           "\nRecommended next step: "+(if (.value.status=="recovered" or .value.status=="resolved") then "No further action for this verified workflow outcome."
             elif .value.status=="blocked" or .value.status=="review" then "Review this blocker; original media remains protected."
             else "Await native download/import and full replacement verification; neither a search nor an import alone proves integrity." end)+
@@ -1148,7 +1150,7 @@ render_report() {
         "\n  Selected release: "+(.value.selected.title // "none; original retained")+"; download ID: "+(.value.downloadId // "none")+
         "\n  Replacement files: "+((.value.replacementFiles // []|map({path,fileId}))|tostring)+
         "\n  Attempts: "+((.value.attempts // []|length)|tostring)+"; retry no earlier than epoch: "+((.value.retryAt // 0)|tostring)+
-        "\n  Native recycling retention days: "+((.value.binRetentionDays // "unknown")|tostring)+"; verification deadline: "+(if (.value.verificationDeadlineAt // 0)>0 then (.value.verificationDeadlineAt|strftime("%Y-%m-%d %H:%M UTC")) else "no timed native cleanup verified" end)+
+        "\n  Configured native recycling retention days: "+((.value.binRetentionDays // "unknown")|tostring)+"; verification deadline: "+(if (.value.verificationDeadlineAt // 0)>0 then (.value.verificationDeadlineAt|strftime("%Y-%m-%d %H:%M UTC")) else "no timed native cleanup verified" end)+
         "\n  Last API diagnostic: "+((.value.lastError // {})|tostring)+"\n  Recent transitions: "+((.value.events[-5:] // []|map(.status+": "+.reason))|join("; "))]+
        ["", "Evidence reclassifications (media unchanged):"]+
        [$reclassified[:$max][]|"- "+.path+"\n  Finding ID: "+.id+"\n  Action: "+.resolution]+

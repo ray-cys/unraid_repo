@@ -117,7 +117,7 @@ grep -q 'Recovered interrupted sidecar quarantine' "$PENDING_NOTIFICATIONS_FILE"
 # Sidecar action reports include exact paths rather than only counters/log hints.
 CLEANUP_QUARANTINED=1 CLEANUP_FOLDERS_REMOVED=1
 CLEANUP_OPERATION_DETAILS="Quarantined poster.jpg: /media/Example/poster.jpg -> /bin/run/Example/poster.jpg; removed /media/Example with rmdir."
-queue_cleanup_action_notification Sonarr 'Example Show' /media/Example
+queue_cleanup_action_notification Sonarr 'Example Show' /media/Example 1
 grep -q 'Quarantined poster.jpg' "$PENDING_NOTIFICATIONS_FILE"
 # Notification failure and display caps preserve the outbox, including omitted actions.
 NOTIFY_BIN="$fixture/arr-notify"; printf '#!/bin/sh\nexit 1\n' >"$NOTIFY_BIN"; chmod +x "$NOTIFY_BIN"
