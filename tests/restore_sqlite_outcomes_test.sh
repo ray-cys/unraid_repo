@@ -1,0 +1,41 @@
+#!/bin/bash
+# Database execution errors must not be reported as corruption or verified.
+set -euo pipefail
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+root=$(mktemp -d);trap 'rm -rf "$root"' EXIT
+source "$repo/user_script/backup_restore_drill.sh"
+WORK_DIR="$root/work";FINAL_DIR="$root/final";LOG_DIR="$root/logs";LOG_FILE="$LOG_DIR/test.log";STATUS_DIR="$root/status"
+EXTRACTED_BASE="$WORK_DIR/appdata/pihole"
+mkdir -p "$EXTRACTED_BASE" "$LOG_DIR"
+printf 'SQLite format 3\000fixture' >"$EXTRACTED_BASE/pihole-FTL.db"
+sqlite3() { :; }
+timeout() {
+  [[ "$1" == --signal=TERM && "$2" == --kill-after=5 && "$3" -ge 120 ]]
+  case "$OUTCOME" in
+    ok) printf 'ok\n';;
+    timeout) return 124;;
+    io) printf 'Error: disk I/O error\n' >&2;return 10;;
+    corrupt) printf 'Error: database disk image is malformed\n' >&2;return 11;;
+    result) printf '*** in database main ***\nPage 4: invalid page number\n';;
+    extension) printf 'Error: no such collation sequence: icu_root\n' >&2;return 1;;
+    empty) :;;
+  esac
+}
+for OUTCOME in ok timeout io corrupt result extension empty;do
+ DATABASES_CHECKED=0;DATABASES_FAILED=0;DATABASES_PASSED=0;DATABASES_UNVERIFIED=0
+ SQLITE_COVERAGE_COMPLETE=true;SQLITE_ELAPSED_SECONDS=0;DRILL_WARNINGS=0
+ : >"$WORK_DIR/sqlite-checks.jsonl"
+ rc=0;check_sqlite_databases || rc=$?
+ case "$OUTCOME" in
+   ok) [[ $rc == 0 && $DATABASES_PASSED == 1 && $SQLITE_COVERAGE_COMPLETE == true ]];;
+   corrupt|result) [[ $rc != 0 && $DATABASES_FAILED == 1 ]];;
+   *) [[ $rc == 0 && $DATABASES_UNVERIFIED == 1 && $SQLITE_COVERAGE_COMPLETE == false ]];;
+ esac
+ write_receipt WARNING fixture
+ jq -e '.databases.checks|length==1' "$STATUS_DIR/backup_restore_drill.json" >/dev/null
+done
+# Receipt details also survive promotion of the workspace.
+mv "$WORK_DIR" "$FINAL_DIR"
+write_receipt WARNING fixture
+jq -e '.verificationComplete==false and .databases.unverified==1 and (.databases.checks[0].reason|contains("incomplete"))' "$STATUS_DIR/backup_restore_drill.json" >/dev/null
+printf 'SQLite outcome and receipt fixtures passed\n'

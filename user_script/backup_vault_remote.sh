@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.27.0"
+readonly SCRIPT_VERSION="1.28.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -1263,11 +1263,11 @@ vault_restore_drill_due() {
 
 vault_remote_restore_drill() {
     [[ "$RUN_REMOTE_RESTORE_DRILL" == true ]] || { RESTORE_DRILL_RESULT=disabled; return 0; }
-    local root="$REMOTE_VERSION_ROOT/restore_drill" last digest remote_script output rc=0
+    local root="$REMOTE_VERSION_ROOT/restore_drill" last digest remote_script output rc=0 receipt invocation
     [[ -f "$RESTORE_DRILL_SCRIPT" && ! -L "$RESTORE_DRILL_SCRIPT" ]] || {
         RESTORE_DRILL_SUMMARY="Restore drill script is missing on Hubble; no drill performed"; return 1;
     }
-    last=$(ssh_exec "if test -f $(shell_quote "$root/status/backup_restore_drill.json"); then jq -r 'if .status==\"OK\" or .status==\"WARNING\" then .epoch else 0 end' $(shell_quote "$root/status/backup_restore_drill.json"); else printf 0; fi") || return 1
+    last=$(ssh_exec "if test -f $(shell_quote "$root/status/backup_restore_drill.json"); then jq -r 'if (.status==\"OK\" or .status==\"WARNING\") and .verificationComplete==true then .epoch else 0 end' $(shell_quote "$root/status/backup_restore_drill.json"); else printf 0; fi") || return 1
     [[ "$last" =~ ^[0-9]+$ ]] || return 1
     RESTORE_DRILL_EPOCH=$last
     local due_rc=0
@@ -1279,16 +1279,32 @@ vault_remote_restore_drill() {
     digest=$(sha256sum "$RESTORE_DRILL_SCRIPT" | awk '{print $1}') || return 1
     rsync -a --protect-args "$RESTORE_DRILL_SCRIPT" "$REMOTE:$remote_script" || return 1
     output="$TMP_DIR/remote-drill.log"
+    receipt="$TMP_DIR/remote-drill.json"
+    invocation="${RUN_STAMP}-$$-$RANDOM"
     # No second email from ISS: its detailed receipt joins the vault notification.
     # A timeout is a drill failure, not permission to invalidate/delete a backup.
-    ssh_exec "test \"\$(sha256sum $(shell_quote "$remote_script") | awk '{print \$1}')\" = '$digest' && VAULT_MOUNT=/mnt/user DRILL_ROOT=$(shell_quote "$root") LOG_DIR=$(shell_quote "$root/logs") STATUS_DIR=$(shell_quote "$root/status") NOTIFY_BIN=/nonexistent timeout --signal=TERM --kill-after=15 7200 bash $(shell_quote "$remote_script") --generation-root $(shell_quote "$REMOTE_FINAL")" >"$output" 2>&1 || rc=$?
+    BACKUP_SSH_COMMAND_TIMEOUT=7230 ssh_exec "test \"\$(sha256sum $(shell_quote "$remote_script") | awk '{print \$1}')\" = '$digest' && DRILL_INVOCATION_ID=$(shell_quote "$invocation") VAULT_MOUNT=/mnt/user DRILL_ROOT=$(shell_quote "$root") LOG_DIR=$(shell_quote "$root/logs") STATUS_DIR=$(shell_quote "$root/status") NOTIFY_BIN=/nonexistent timeout --signal=TERM --kill-after=15 7200 bash $(shell_quote "$remote_script") --generation-root $(shell_quote "$REMOTE_FINAL")" >"$output" 2>&1 || rc=$?
     tail -n 20 "$output" >>"$LOG_FILE"
-    if (( rc != 0 )); then
-        RESTORE_DRILL_SUMMARY="ISS extraction/database drill failed (exit=$rc); verified backup retained. Evidence: $root/logs"; return 1
+    # Fetch even on nonzero exit: remote diagnostics must survive payload cleanup.
+    # Match this invocation and generation so an old successful receipt cannot pass.
+    if ! BACKUP_SSH_COMMAND_TIMEOUT=30 ssh_exec "cat $(shell_quote "$root/status/backup_restore_drill.json")" >"$receipt" ||
+       ! jq -e --arg invocation "$invocation" --arg generation "$REMOTE_FINAL" \
+         '.invocationId==$invocation and .sourceGeneration==$generation and (.epoch|type=="number") and (.summary|type=="string")' "$receipt" >/dev/null;then
+        RESTORE_DRILL_RESULT=FAILED
+        RESTORE_DRILL_SUMMARY="ISS drill receipt missing/stale (exit=$rc); verified backup retained. Evidence: $root/logs"
+        return 1
     fi
-    RESTORE_DRILL_EPOCH=$(ssh_exec "jq -r '.epoch' $(shell_quote "$root/status/backup_restore_drill.json")") || return 1
-    RESTORE_DRILL_SUMMARY=$(ssh_exec "jq -r '.summary' $(shell_quote "$root/status/backup_restore_drill.json")") || return 1
-    RESTORE_DRILL_RESULT=$(ssh_exec "jq -r '.status' $(shell_quote "$root/status/backup_restore_drill.json")") || return 1
+    mkdir -p -- "$LOG_DIR" || return 1
+    [[ ! -f "$LOG_DIR/restore-drill-latest.json" ]] || cp -p -- "$LOG_DIR/restore-drill-latest.json" "$LOG_DIR/restore-drill-previous.json" || return 1
+    cp -- "$receipt" "$LOG_DIR/.restore-drill-next.json" && mv -f -- "$LOG_DIR/.restore-drill-next.json" "$LOG_DIR/restore-drill-latest.json" || return 1
+    RESTORE_DRILL_EPOCH=$(jq -r '.epoch' "$receipt")
+    RESTORE_DRILL_SUMMARY=$(jq -r '.summary' "$receipt")
+    RESTORE_DRILL_RESULT=$(jq -r '.status' "$receipt")
+    if ((rc!=0));then RESTORE_DRILL_RESULT=FAILED;return 1;fi
+    if ! jq -e '.verificationComplete==true' "$receipt" >/dev/null;then
+        RESTORE_DRILL_RESULT=WARNING
+        RESTORE_DRILL_SUMMARY="Verification incomplete; verified backup retained. $RESTORE_DRILL_SUMMARY"
+    fi
     [[ "$RESTORE_DRILL_RESULT" == OK || "$RESTORE_DRILL_RESULT" == WARNING ]]
 }
 
@@ -2500,7 +2516,7 @@ main() {
 
     RETENTION_RESULT=OK
     if ! vault_remote_restore_drill; then
-        RESTORE_DRILL_RESULT=FAILED
+        [[ "$RESTORE_DRILL_RESULT" == WARNING ]] || RESTORE_DRILL_RESULT=FAILED
         [[ -n "$RESTORE_DRILL_SUMMARY" ]] || RESTORE_DRILL_SUMMARY="ISS restore drill unavailable; verified backup retained. Review remote drill prerequisites/logs."
     fi
 

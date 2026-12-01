@@ -142,12 +142,13 @@ REMOTE_VERSION_ROOT="$TEST_ROOT/remote"
 REMOTE_FINAL="$REMOTE_VERSION_ROOT/hubble-fixture"
 TMP_DIR="$TEST_ROOT/hook-tmp"; mkdir -p "$TMP_DIR" "$REMOTE_VERSION_ROOT"
 LOG_FILE="$TEST_ROOT/hook.log"
+LOG_DIR="$TEST_ROOT/hook-logs"
 RESTORE_DRILL_SCRIPT="$TEST_ROOT/fake-drill.sh"
 cat >"$RESTORE_DRILL_SCRIPT" <<'FAKE'
 #!/bin/bash
 set -eu
 mkdir -p "$STATUS_DIR"
-jq -n --argjson epoch "$(date +%s)" '{status:"OK",summary:"fixture archive and database restored",epoch:$epoch}' >"$STATUS_DIR/backup_restore_drill.json"
+jq -n --arg invocation "$DRILL_INVOCATION_ID" --arg generation "${@: -1}" --argjson epoch "$(date +%s)" '{status:"OK",verificationComplete:true,invocationId:$invocation,sourceGeneration:$generation,summary:"fixture archive and database restored",epoch:$epoch}' >"$STATUS_DIR/backup_restore_drill.json"
 printf 'called\n' >>"$DRILL_ROOT/calls"
 FAKE
 ssh_exec() { bash -c "$1"; }
@@ -157,7 +158,25 @@ vault_remote_restore_drill
 [[ "$RESTORE_DRILL_RESULT" == OK && "$RESTORE_DRILL_SUMMARY" == 'fixture archive and database restored' ]]
 vault_remote_restore_drill
 [[ $(wc -l <"$REMOTE_VERSION_ROOT/restore_drill/calls") == 1 ]]
-printf 'remote drill command, script digest and weekly interval fixtures passed\n'
+# Fresh failure diagnostics are collected even when the worker exits nonzero.
+rm "$REMOTE_VERSION_ROOT/restore_drill/status/backup_restore_drill.json"
+cat >>"$RESTORE_DRILL_SCRIPT" <<'FAILURE'
+jq '.status="FAILED" | .verificationComplete=false | .summary="SQLite integrity error: exact.db, exit=11"' "$STATUS_DIR/backup_restore_drill.json" >"$STATUS_DIR/next"
+mv "$STATUS_DIR/next" "$STATUS_DIR/backup_restore_drill.json"
+exit 1
+FAILURE
+if vault_remote_restore_drill;then exit 1;fi
+[[ "$RESTORE_DRILL_RESULT" == FAILED && "$RESTORE_DRILL_SUMMARY" == *exact.db* ]]
+jq -e '.status=="FAILED"' "$LOG_DIR/restore-drill-latest.json" >/dev/null
+[[ -f "$LOG_DIR/restore-drill-previous.json" ]]
+# A receipt from a different invocation is never accepted.
+cat >>"$RESTORE_DRILL_SCRIPT" <<'STALE'
+STALE
+ssh_exec_original=$(declare -f ssh_exec)
+ssh_exec() { if [[ "$1" == cat* ]];then printf '{"invocationId":"old","sourceGeneration":"old","epoch":1,"summary":"old success"}';else bash -c "$1";fi; }
+if vault_remote_restore_drill;then exit 1;fi
+[[ "$RESTORE_DRILL_SUMMARY" == *missing/stale* ]]
+printf 'remote drill digest, cadence, failure evidence and stale receipt fixtures passed\n' 
 REMOTE_DRILL
 
 bash <<'WEEKLY_CADENCE'

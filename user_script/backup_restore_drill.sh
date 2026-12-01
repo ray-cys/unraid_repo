@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.8.0"
+readonly SCRIPT_VERSION="1.9.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
@@ -305,6 +305,12 @@ MAX_APPDATA_ARCHIVES="${MAX_APPDATA_ARCHIVES:-3}"
 MAX_EXTRACT_BYTES="${MAX_EXTRACT_BYTES:-$((64 * 1024 * 1024 * 1024))}"
 CHECK_SQLITE_DATABASES="${CHECK_SQLITE_DATABASES:-true}"
 SQLITE_MAX_FILES="${SQLITE_MAX_FILES:-200}"
+# Read-only checks of extracted copies only. Allow larger databases more time,
+# bounded per database and across the entire drill. Timeout is not corruption.
+SQLITE_MIN_SECONDS="${SQLITE_MIN_SECONDS:-120}"
+SQLITE_SECONDS_PER_GIB="${SQLITE_SECONDS_PER_GIB:-480}"
+SQLITE_MAX_SECONDS="${SQLITE_MAX_SECONDS:-1200}"
+SQLITE_TOTAL_SECONDS="${SQLITE_TOTAL_SECONDS:-1800}"
 
 REQUIRE_FLASH_CHECKSUM="${REQUIRE_FLASH_CHECKSUM:-true}"
 MIN_FLASH_ARCHIVE_FILES="${MIN_FLASH_ARCHIVE_FILES:-10}"
@@ -345,6 +351,13 @@ ARCHIVES_CHECKED=0
 ARCHIVES_EXTRACTED=0
 DATABASES_CHECKED=0
 DATABASES_FAILED=0
+DATABASES_PASSED=0
+DATABASES_UNVERIFIED=0
+SQLITE_ELAPSED_SECONDS=0
+SQLITE_COVERAGE_COMPLETE=true
+SQLITE_LAST_REASON=""
+SQLITE_ATTENTION_SUMMARY=""
+SQLITE_DETAILS_FILE=""
 DRILL_WARNINGS=0
 ARCHIVES_SKIPPED=0
 GENERATION_ROOT=""
@@ -390,8 +403,10 @@ human_bytes() {
 }
 
 write_receipt() {
-    local status="$1" summary="$2" now tmp
+    local status="$1" summary="$2" now tmp details_file="$SQLITE_DETAILS_FILE"
     if ((${#SELECTIVE_CHECKED[@]}>0)) && [[ "$summary" != *"Selective Plex"* ]];then summary+=" Selective Plex database/preferences extraction: ${SELECTIVE_CHECKED[*]}; Media payload was not extracted.";fi
+    [[ -f "$details_file" ]] || details_file="$FINAL_DIR/sqlite-checks.jsonl"
+    [[ -f "$details_file" ]] || details_file=/dev/null
     now="$(date +%s)"
     mkdir -p -- "$STATUS_DIR" 2>/dev/null || return 0
     command -v jq >/dev/null 2>&1 || return 0
@@ -404,7 +419,14 @@ write_receipt() {
         --argjson epoch "$now" \
         --arg notification "${DRILL_NOTIFICATION:-not_attempted}" \
         --argjson duration "$((now - START_EPOCH))" \
-        '{name:$name,status:$status,summary:$summary,log:$log,epoch:$epoch,duration_seconds:$duration,notification:$notification}' \
+        --arg invocation "${DRILL_INVOCATION_ID:-}" --arg generation "$GENERATION_ROOT" \
+        --arg version "$SCRIPT_VERSION" --argjson complete "$SQLITE_COVERAGE_COMPLETE" \
+        --argjson passed "$DATABASES_PASSED" --argjson failed "$DATABASES_FAILED" \
+        --argjson unverified "$DATABASES_UNVERIFIED" --slurpfile checks "$details_file" \
+        '{name:$name,status:$status,summary:$summary,log:$log,epoch:$epoch,duration_seconds:$duration,notification:$notification,
+          invocationId:$invocation,sourceGeneration:$generation,scriptVersion:$version,
+          verificationComplete:($complete and $failed==0 and ($status=="OK" or $status=="WARNING")),
+          databases:{passed:$passed,failed:$failed,unverified:$unverified,checks:$checks}}' \
         >"$tmp"
     then
         mv -f -- "$tmp" "${STATUS_DIR}/backup_restore_drill.json"
@@ -424,15 +446,15 @@ cleanup() {
         RESULT_SUMMARY="Restore drill failed: ${RESULT_SUMMARY}; archives restored=$ARCHIVES_EXTRACTED, database failures=$DATABASES_FAILED. Production data was not modified."
         notify_unraid alert "Restore drill failed" "$RESULT_SUMMARY"$'\n'"Source: $APPDATA_BACKUP"$'\n'"Log: $LOG_FILE"
     fi
+    if (( RECEIPT_WRITTEN == 0 )); then
+        write_receipt "$RESULT_STATUS" "$RESULT_SUMMARY"
+    fi
     if (( WORK_PROMOTED == 0 )) && [[ -d "$WORK_DIR" ]]; then
         if [[ "$KEEP_FAILED_DRILL" == true ]]; then
             mv -- "$WORK_DIR" "${WORK_DIR%.partial}.failed" 2>/dev/null || true
         else
             rm -rf -- "$WORK_DIR"
         fi
-    fi
-    if (( RECEIPT_WRITTEN == 0 )); then
-        write_receipt "$RESULT_STATUS" "$RESULT_SUMMARY"
     fi
     trap - EXIT
     exit "$rc"
@@ -554,6 +576,7 @@ validate_environment() {
         "$MAX_EXTRACT_BYTES" \
         "$MAX_APPDATA_ARCHIVES" \
         "$SQLITE_MAX_FILES" \
+        "$SQLITE_MIN_SECONDS" "$SQLITE_SECONDS_PER_GIB" "$SQLITE_MAX_SECONDS" "$SQLITE_TOTAL_SECONDS" \
         "$EXTRA_FREE_MARGIN_BYTES" \
         "$MAX_SUCCESSFUL_DRILLS" \
         "$MAX_LOGS"
@@ -563,6 +586,11 @@ validate_environment() {
             return 1
         }
     done
+    if ! [[ "$SQLITE_MIN_SECONDS" =~ ^[1-9][0-9]{0,3}$ && "$SQLITE_SECONDS_PER_GIB" =~ ^[1-9][0-9]{0,3}$ && "$SQLITE_MAX_SECONDS" =~ ^[1-9][0-9]{0,3}$ && "$SQLITE_TOTAL_SECONDS" =~ ^[1-9][0-9]{0,3}$ ]] ||
+       (( SQLITE_MIN_SECONDS > SQLITE_MAX_SECONDS || SQLITE_MAX_SECONDS > 1800 || SQLITE_TOTAL_SECONDS > 3600 ));then
+        log ERROR 'SQLite time limits invalid; per-database maximum must be <=1800s and total <=3600s'
+        return 1
+    fi
     [[ "$EXTRACT_SPACE_MULTIPLIER" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
         log ERROR "EXTRACT_SPACE_MULTIPLIER must be a positive number"
         return 1
@@ -747,11 +775,12 @@ drill_appdata() {
         else bounded_extract "$archive" "$WORK_DIR/appdata/$name" || return 1;fi
         ARCHIVES_CHECKED=$((ARCHIVES_CHECKED+1)); ARCHIVES_EXTRACTED=$((ARCHIVES_EXTRACTED+1))
         EXTRACTED_BASE="$WORK_DIR/appdata/$name"
+        local before_unverified=$DATABASES_UNVERIFIED before_warnings=$DRILL_WARNINGS
         check_sqlite_databases || return 1
         CHECKED_NAMES+=("$name")
         local coverage="$LOG_DIR/restore-coverage.json" coverage_tmp="$WORK_DIR/restore-coverage.tmp"
         [[ -f "$coverage" ]] || printf '{"schema":1,"archives":{}}' >"$coverage"
-        jq --arg name "$name" --arg hash "$hash" --arg scope "$( [[ "${PLEX_SELECTIVE[$name]:-false}" == true ]] && printf databases_and_preferences || printf full_archive )" --argjson at "$(date +%s)" '.archives[$name]=((.archives[$name] // {})+{verifiedAt:$at,sha256:$hash,scope:$scope}|if $scope=="full_archive" then .lastFullRestoreAt=$at else .lastCriticalFilesRestoreAt=$at end)' "$coverage" >"$coverage_tmp" && mv "$coverage_tmp" "$coverage" || return 1
+        jq --arg name "$name" --arg hash "$hash" --arg scope "$( [[ "${PLEX_SELECTIVE[$name]:-false}" == true ]] && printf databases_and_preferences || printf full_archive )" --argjson dbComplete "$( [[ "$CHECK_SQLITE_DATABASES" == true && $DATABASES_UNVERIFIED == "$before_unverified" && $DRILL_WARNINGS == "$before_warnings" ]] && printf true || printf false )" --argjson at "$(date +%s)" '.archives[$name]=((.archives[$name] // {})+{verifiedAt:$at,sha256:$hash,scope:$scope,databaseVerificationComplete:$dbComplete}|if $scope=="full_archive" then .lastFullRestoreAt=$at else .lastCriticalFilesRestoreAt=$at end)' "$coverage" >"$coverage_tmp" && mv "$coverage_tmp" "$coverage" || return 1
         printf '%s  %s.tar.gz\n' "$hash" "$name" >>"$WORK_DIR/archive-sha256.txt"
         rm -rf -- "$WORK_DIR/appdata/$name" || return 1
         log INFO "Restored and checked $name; temporary payload removed"
@@ -920,44 +949,73 @@ drill_flash() {
     rm -rf -- "$WORK_DIR/flash" || return 1
 }
 
+sqlite_record_check() {
+    local path="$1" status="$2" reason="$3" bytes="$4" elapsed="$5" allowance="$6" rc="$7" evidence="$8"
+    SQLITE_LAST_REASON="$path: $reason (exit=$rc, ${elapsed}s/${allowance}s)"
+    SQLITE_DETAILS_FILE="$WORK_DIR/sqlite-checks.jsonl"
+    jq -nc --arg path "$path" --arg status "$status" --arg reason "$reason" --arg evidence "${evidence:0:1000}" \
+      --argjson bytes "$bytes" --argjson elapsed "$elapsed" --argjson allowance "$allowance" --argjson rc "$rc" \
+      '{path:$path,status:$status,reason:$reason,bytes:$bytes,elapsedSeconds:$elapsed,timeoutSeconds:$allowance,exitCode:$rc,evidence:$evidence}' \
+      >>"$SQLITE_DETAILS_FILE" || return 1
+    if [[ "$status" != PASSED && ${#SQLITE_ATTENTION_SUMMARY} -lt 2000 ]];then
+        SQLITE_ATTENTION_SUMMARY+=" $SQLITE_LAST_REASON."
+    fi
+    case "$status" in
+      PASSED) DATABASES_PASSED=$((DATABASES_PASSED+1)); log INFO "SQLite check passed: $SQLITE_LAST_REASON";;
+      FAILED) DATABASES_FAILED=$((DATABASES_FAILED+1)); log ERROR "SQLite check failed: $SQLITE_LAST_REASON; ${evidence:0:1000}";;
+      *) DATABASES_UNVERIFIED=$((DATABASES_UNVERIFIED+1)); SQLITE_COVERAGE_COMPLETE=false
+         DRILL_WARNINGS=$((DRILL_WARNINGS+1)); log WARN "SQLite check unverified: $SQLITE_LAST_REASON; ${evidence:0:1000}";;
+    esac
+}
+
 check_sqlite_databases() {
-    local database result checked=0
-    [[ "$CHECK_SQLITE_DATABASES" == true ]] || return 0
+    local database result diagnostic checked=0 bytes allowance remaining started elapsed rc status reason path
+    if [[ "$CHECK_SQLITE_DATABASES" != true ]];then SQLITE_COVERAGE_COMPLETE=false;return 0;fi
     if ! command -v sqlite3 >/dev/null 2>&1; then
+        SQLITE_COVERAGE_COMPLETE=false
         log WARN "sqlite3 is unavailable; database checks NOT verified"
         DRILL_WARNINGS=$((DRILL_WARNINGS+1)); return 0
     fi
-
     while IFS= read -r -d '' database; do
         if (( checked >= SQLITE_MAX_FILES )); then
+            SQLITE_COVERAGE_COMPLETE=false
             log WARN "SQLite check limit reached: $SQLITE_MAX_FILES; remaining databases NOT verified"
             DRILL_WARNINGS=$((DRILL_WARNINGS+1)); break
         fi
-        dd if="$database" bs=15 count=1 status=none 2>/dev/null |
-            grep -q '^SQLite format 3' || {
-                if [[ "$database" == */Plug-in\ Support/Databases/com.plexapp.plugins.library*.db ]];then
-                    DATABASES_FAILED=$((DATABASES_FAILED+1));log ERROR "Plex SQLite header invalid: $database"
-                fi
-                continue
-            }
-        checked=$((checked + 1))
-        DATABASES_CHECKED=$((DATABASES_CHECKED + 1))
-        result="$(timeout --signal=TERM --kill-after=5 120 sqlite3 -readonly "$database" 'PRAGMA quick_check;' 2>&1)" || true
-        if [[ "$result" == *"no such collation"* || "$result" == *"no such function"* ]]; then
-            DRILL_WARNINGS=$((DRILL_WARNINGS+1))
-            log WARN "Database check unverified: $database; SQLite build lacks required application extension: $result"
-        elif [[ "$result" != "ok" ]]; then
-            DATABASES_FAILED=$((DATABASES_FAILED + 1))
-            log ERROR "SQLite quick_check failed: $database: $result"
-        else
-            log INFO "SQLite quick_check passed: $database"
+        path=${database#"$WORK_DIR/appdata/"}
+        bytes=$(file_bytes "$database")
+        if ! dd if="$database" bs=15 count=1 status=none 2>/dev/null | grep -q '^SQLite format 3';then
+            if [[ "$database" == */Plug-in\ Support/Databases/com.plexapp.plugins.library*.db ]];then
+                sqlite_record_check "$path" FAILED 'Required Plex SQLite header invalid' "$bytes" 0 0 0 '' || return 1
+            fi
+            continue
         fi
-    done < <(
-        find "${EXTRACTED_BASE:-$WORK_DIR/appdata}" -type f \
-            \( -iname '*.db' -o -iname '*.sqlite' -o -iname '*.sqlite3' \) \
-            -print0 2>/dev/null
-    )
-
+        checked=$((checked+1)); DATABASES_CHECKED=$((DATABASES_CHECKED+1))
+        remaining=$((SQLITE_TOTAL_SECONDS-SQLITE_ELAPSED_SECONDS))
+        if ((remaining<=0));then
+            sqlite_record_check "$path" UNVERIFIED 'Total SQLite time budget exhausted; no integrity conclusion' "$bytes" 0 0 124 '' || return 1
+            continue
+        fi
+        allowance=$((SQLITE_MIN_SECONDS+(bytes*SQLITE_SECONDS_PER_GIB+1073741823)/1073741824))
+        ((allowance<=SQLITE_MAX_SECONDS)) || allowance=$SQLITE_MAX_SECONDS
+        ((allowance<=remaining)) || allowance=$remaining
+        log INFO "Checking extracted SQLite database: $path; bytes=$bytes; allowance=${allowance}s"
+        started=$(date +%s);rc=0
+        timeout --signal=TERM --kill-after=5 "$allowance" sqlite3 -batch -noheader -list -init /dev/null -readonly "$database" 'PRAGMA quick_check;' \
+          >"$WORK_DIR/sqlite.stdout" 2>"$WORK_DIR/sqlite.stderr" || rc=$?
+        elapsed=$(( $(date +%s)-started ));SQLITE_ELAPSED_SECONDS=$((SQLITE_ELAPSED_SECONDS+elapsed))
+        result=$(head -c 4096 "$WORK_DIR/sqlite.stdout");diagnostic=$(head -c 4096 "$WORK_DIR/sqlite.stderr")
+        status=UNVERIFIED;reason='SQLite execution incomplete; no integrity conclusion'
+        if ((rc==124 || rc==137 || rc==143));then reason='SQLite time limit/interruption; no integrity conclusion'
+        elif [[ "$result $diagnostic" == *'no such collation'* || "$result $diagnostic" == *'no such function'* ]];then reason='SQLite build lacks application extension'
+        elif ((rc==0)) && [[ "$result" == ok && ! -s "$WORK_DIR/sqlite.stderr" ]];then status=PASSED;reason='quick_check returned ok'
+        elif [[ "$result $diagnostic" == *'database disk image is malformed'* || "$result $diagnostic" == *'file is not a database'* ]] || { ((rc==0)) && [[ -n "$result" && "$result" != ok ]]; };then
+            status=FAILED;reason='SQLite reported integrity errors'
+        fi
+        sqlite_record_check "$path" "$status" "$reason" "$bytes" "$elapsed" "$allowance" "$rc" "$result $diagnostic" || return 1
+        if [[ "$status" == FAILED ]];then RESULT_SUMMARY="SQLite integrity error: $SQLITE_LAST_REASON";fi
+    done < <(find "${EXTRACTED_BASE:-$WORK_DIR/appdata}" -type f \
+        \( -iname '*.db' -o -iname '*.sqlite' -o -iname '*.sqlite3' \) -print0 2>/dev/null)
     (( DATABASES_FAILED == 0 ))
 }
 
@@ -1222,10 +1280,10 @@ main() {
     RESULT_STATUS="OK"
     local importance=normal
     if (( DRILL_WARNINGS > 0 )); then RESULT_STATUS="WARNING"; importance=warning; fi
-    RESULT_SUMMARY="Restored and removed temporary payload: ${CHECKED_NAMES[*]}. SQLite databases checked: ${DATABASES_CHECKED}. Boot ZIP restored: ${FLASH_ARCHIVE_FILES} files; checksum ${FLASH_CHECKSUM_STATUS}. Scope: rotating selection, not a full application/boot recovery test."
+    RESULT_SUMMARY="Restored and removed temporary payload: ${CHECKED_NAMES[*]}. SQLite databases: checked=${DATABASES_CHECKED}, passed=${DATABASES_PASSED}, failed=${DATABASES_FAILED}, unverified=${DATABASES_UNVERIFIED}. Boot ZIP restored: ${FLASH_ARCHIVE_FILES} files; checksum ${FLASH_CHECKSUM_STATUS}. Scope: rotating selection, not a full application/boot recovery test."
     RESULT_SUMMARY+=" Templates syntax-checked: $CONTROL_TEMPLATES_CHECKED; shell scripts syntax-checked: $CONTROL_SCRIPTS_CHECKED. Recovery: $RECOVERY_CHECK_RESULT."
     if (( ARCHIVES_SKIPPED > 0 )); then RESULT_SUMMARY+=" Outside extraction budget: ${SKIPPED_NAMES[*]}."; fi
-    if (( DRILL_WARNINGS > 0 )); then RESULT_SUMMARY+=" Warnings/unverified checks: $DRILL_WARNINGS; review drill log for affected checks."; fi
+    if (( DRILL_WARNINGS > 0 )); then RESULT_SUMMARY+=" Warnings/unverified checks: $DRILL_WARNINGS. SQLite attention:$SQLITE_ATTENTION_SUMMARY Detailed database outcomes retained in the receipt."; fi
     log INFO "$RESULT_SUMMARY"
     write_receipt "$RESULT_STATUS" "$RESULT_SUMMARY"
     if ((${#SELECTIVE_CHECKED[@]}>0));then RESULT_SUMMARY+=" Selective Plex database/preferences restore: ${SELECTIVE_CHECKED[*]}; Plex Media payload not extracted.";fi

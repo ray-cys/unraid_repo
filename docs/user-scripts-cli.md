@@ -174,6 +174,16 @@ run these commands independently: they do not wake ISS or obtain a new backup
 lease. Media sample evidence is separate from appdata/boot drill freshness.
 
 A drill verifies recoverability; it does not restore live application data.
+SQLite checks run read-only on extracted copies. Each receives 120 seconds plus
+480 seconds per GiB (rounded up to whole seconds), capped at 1,200 seconds; all SQLite checks share an
+1,800-second budget. The `SQLITE_MIN_SECONDS`, `SQLITE_SECONDS_PER_GIB`,
+`SQLITE_MAX_SECONDS` and `SQLITE_TOTAL_SECONDS` environment settings tune these
+bounded limits. Timeout, interruption and missing application extensions mean
+**unverified**, not corruption. Actual integrity errors fail the drill.
+The receipt records database paths, sizes, elapsed time, exit codes and outcomes;
+`verificationComplete` prevents incomplete checks satisfying the weekly cadence.
+The vault parent retains the latest two remote drill receipts and includes the
+specific failure or incomplete-check reason in its notification.
 
 ## 6. backup_vault_remote
 
