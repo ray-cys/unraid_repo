@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.12.2"
+readonly SCRIPT_VERSION="3.12.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
@@ -407,8 +407,8 @@ APPDATA_EXCLUDES=(
 # remain excluded. See https://support.plex.tv/articles/201539237-backing-up-plex-media-server-data/
 PLEX_HUBBLE_APPDATA_DIR="${PLEX_HUBBLE_APPDATA_DIR:-plex-media-server}"
 PLEX_NODE_APPDATA_DIR="${PLEX_NODE_APPDATA_DIR:-plex-media}"
-PLEX_HUBBLE_DATABASE_BACKUP_PATH="${PLEX_HUBBLE_DATABASE_BACKUP_PATH-/mnt/vault/backup/plex_db/hubble}"
-PLEX_NODE_DATABASE_BACKUP_PATH="${PLEX_NODE_DATABASE_BACKUP_PATH-/mnt/vault/backup/plex_db/node}"
+PLEX_HUBBLE_DATABASE_BACKUP_PATH="${PLEX_HUBBLE_DATABASE_BACKUP_PATH-/mnt/vault/backup/plex_database_backup/hubble}"
+PLEX_NODE_DATABASE_BACKUP_PATH="${PLEX_NODE_DATABASE_BACKUP_PATH-/mnt/vault/backup/plex_database_backup/node}"
 
 PLEX_INSTANCES=(
     "hubble|${PLEX_HUBBLE_APPDATA_DIR}|${PLEX_HUBBLE_DATABASE_BACKUP_PATH}"
@@ -1450,6 +1450,7 @@ collect_appdata_directories() {
     local inserted=false
     local -a ordered_directories=()
 
+    APPDATA_SOURCE_ERROR=""
     APPDATA_DIRS=()
     CURRENT_RAW_BYTES=()
     ELIGIBLE_APPDATA=()
@@ -1470,8 +1471,8 @@ collect_appdata_directories() {
         name="$(archive_name_for_directory "$directory")"
 
         if [[ "$name" == *$'\t'* || "$name" == *$'\n'* ]]; then
-            log "PREFLIGHT" "ERROR" \
-                "Appdata directory names containing tabs or newlines are unsupported: $directory"
+            APPDATA_SOURCE_ERROR="Appdata directory names containing tabs or newlines are unsupported: $directory"
+            log "PREFLIGHT" "ERROR" "$APPDATA_SOURCE_ERROR"
             return 1
         fi
 
@@ -1495,26 +1496,26 @@ collect_appdata_directories() {
         source_path="${source_path%/}"
 
         if [ ! -d "$source_path" ] || [ ! -r "$source_path" ]; then
-            log "PREFLIGHT" "ERROR" \
-                "Additional archive source is unavailable or unreadable: $source_path"
+            APPDATA_SOURCE_ERROR="Additional archive source is unavailable or unreadable: $source_path"
+            log "PREFLIGHT" "ERROR" "$APPDATA_SOURCE_ERROR"
             return 1
         fi
 
         if [ "${ELIGIBLE_APPDATA[$name]:-0}" = "1" ]; then
-            log "PREFLIGHT" "ERROR" \
-                "Additional archive name conflicts with an appdata directory: $name"
+            APPDATA_SOURCE_ERROR="Additional archive name conflicts with an appdata directory: $name"
+            log "PREFLIGHT" "ERROR" "$APPDATA_SOURCE_ERROR"
             return 1
         fi
 
         if [ "${NORMAL_APPDATA[$owner_name]:-0}" != "1" ]; then
-            log "PREFLIGHT" "ERROR" \
-                "Additional archive owner is not an eligible appdata directory: ${name} -> ${owner_name}"
+            APPDATA_SOURCE_ERROR="Additional archive owner is not an eligible appdata directory: ${name} -> ${owner_name}"
+            log "PREFLIGHT" "ERROR" "$APPDATA_SOURCE_ERROR"
             return 1
         fi
 
         if [ -n "${ARCHIVE_NAME_BY_PATH[$source_path]:-}" ]; then
-            log "PREFLIGHT" "ERROR" \
-                "Additional archive source path is configured more than once: $source_path"
+            APPDATA_SOURCE_ERROR="Additional archive source path is configured more than once: $source_path"
+            log "PREFLIGHT" "ERROR" "$APPDATA_SOURCE_ERROR"
             return 1
         fi
 
@@ -1534,8 +1535,8 @@ collect_appdata_directories() {
         done
 
         if [ "$inserted" != "true" ]; then
-            log "PREFLIGHT" "ERROR" \
-                "Unable to place additional archive beside its owner: ${name} -> ${owner_name}"
+            APPDATA_SOURCE_ERROR="Unable to place additional archive beside its owner: ${name} -> ${owner_name}"
+            log "PREFLIGHT" "ERROR" "$APPDATA_SOURCE_ERROR"
             return 1
         fi
 
@@ -1554,18 +1555,29 @@ collect_appdata_directories() {
         "Found ${APPDATA_TOTAL} backup source(s); ${APPDATA_ELIGIBLE} eligible for backup; size mode=${PREFLIGHT_SIZE_MODE}"
 
     if [ "$APPDATA_TOTAL" -eq 0 ]; then
-        log "PREFLIGHT" "ERROR" \
-            "No top-level directories found under $SRC_DIR"
+        APPDATA_SOURCE_ERROR="No top-level directories found under $SRC_DIR"
+        log "PREFLIGHT" "ERROR" "$APPDATA_SOURCE_ERROR"
         return 1
     fi
 
     if [ "$APPDATA_ELIGIBLE" -eq 0 ]; then
-        log "PREFLIGHT" "ERROR" \
-            "All appdata directories are excluded; nothing remains to back up"
+        APPDATA_SOURCE_ERROR="All appdata directories are excluded; nothing remains to back up"
+        log "PREFLIGHT" "ERROR" "$APPDATA_SOURCE_ERROR"
         return 1
     fi
 
     return 0
+}
+
+
+notify_source_validation_failure() {
+    notify_unraid alert "Backup FAILED - Source validation" \
+        "Finding: ${APPDATA_SOURCE_ERROR:-Backup source validation failed.}
+Appdata source: ${SRC_DIR}
+Sources discovered before failure: ${APPDATA_TOTAL}; eligible: ${APPDATA_ELIGIBLE}.
+Action taken: This source check stopped the backup before appdata archiving or container shutdown. The existing successful backup was retained.
+Recommended next step: Correct the named source path or read access, then rerun the backup.
+Reference: ${LOG_FILE}"
 }
 
 
@@ -3971,13 +3983,7 @@ ${LOG_FILE}"
     fi
 
     if ! collect_appdata_directories; then
-        notify_unraid \
-            "alert" \
-            "Backup FAILED" \
-            "No eligible appdata directories were found.
-Source:
-${SRC_DIR}"
-
+        notify_source_validation_failure
         return 1
     fi
 

@@ -77,3 +77,14 @@ A stopped or uninspectable container still fails recovery and prevents normal
 finalization. Compression, manifest, capacity and retention guards are unchanged.
 Interrupted runs explicitly report sources not attempted, alongside actual archive
 failures, so successful partial work cannot be mistaken for a complete backup.
+
+## Appdata external Plex database backups
+
+`backup_cache_appdata` includes `/mnt/vault/backup/plex_database_backup/hubble`
+and `/mnt/vault/backup/plex_database_backup/node` as independent archives beside
+their respective Plex appdata owners. These paths match the current Plex `/backup`
+bind mounts. An unavailable required external source fails preflight before
+container shutdown; it is not reported as an empty appdata directory. The alert
+includes the exact failing source and the number of sources already discovered.
+Existing successful backups remain protected. If the host directories are renamed
+again, update the corresponding `PLEX_*_DATABASE_BACKUP_PATH` setting as well.

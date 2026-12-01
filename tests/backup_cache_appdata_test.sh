@@ -201,8 +201,8 @@ count_generations() {
     [ "$PIGZ_LEVEL" -eq 3 ]
     [ "$REPORT_LARGEST_ARCHIVES" -eq 10 ]
     [ "$USE_LOW_PRIORITY_IO" = "false" ]
-    [ "$PLEX_HUBBLE_DATABASE_BACKUP_PATH" = "/mnt/vault/backup/plex_db/hubble" ]
-    [ "$PLEX_NODE_DATABASE_BACKUP_PATH" = "/mnt/vault/backup/plex_db/node" ]
+    [ "$PLEX_HUBBLE_DATABASE_BACKUP_PATH" = "/mnt/vault/backup/plex_database_backup/hubble" ]
+    [ "$PLEX_NODE_DATABASE_BACKUP_PATH" = "/mnt/vault/backup/plex_database_backup/node" ]
 ) || fail "performance-oriented compression defaults are incorrect"
 
 
