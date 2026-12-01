@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.21.0"
+readonly SCRIPT_VERSION="3.22.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -1900,7 +1900,7 @@ check_job() {
         elif [[ "$result" == completed-warnings ]]; then
             observe "$name:job-warnings" WARNING "Run completed with warnings; finished_epoch=$finished. $detail; log=${source#runlog:}" "$FAILURE_CONFIRM_SCANS" "$profile:$finished" || return 1
         elif [[ "$result" == success ]] && (( started <= finished )); then
-            log INFO "$name: native run completed without reported errors or warnings; finished_epoch=$finished; log=${source#runlog:}" || return 1
+            log_healthy "$name:job" "$name: native run completed without reported errors or warnings; finished_epoch=$finished; log=${source#runlog:}" || return 1
         fi
     fi
     if [[ "$result" == completed-unverified && "$REQUIRE_VERIFIED_JOB_SUCCESS" == true ]]; then
@@ -2981,7 +2981,7 @@ check_service() {
         elif [[ "$PROBE_RESULT" == authentication || ( "$PROBE_RESULT" == unconfigured && -n "$(probe_rule "$name" || true)" ) ]]; then
             RECOVERY_BLOCKED["$name"]=1
             observe "$name:probe-configuration" WARNING "$PROBE_MESSAGE; automatic recovery prohibited" || return 1
-        else log INFO "$name: $PROBE_MESSAGE" || return 1; fi
+        else log_healthy "$name:readiness" "$name: $PROBE_MESSAGE" || return 1; fi
     fi
     log_path="$(jq -r '.[0].LogPath // ""' <<<"$info")"
     if [[ "$CHECK_LOG_SIZE" == true && -n "$log_path" && -f "$log_path" ]]; then
@@ -3041,6 +3041,18 @@ evaluate_shared_failure() {
     mutate --argjson shared "$SHARED_FAILURE" '.sharedFailure=$shared' || return 1
     if [[ "$SHARED_FAILURE" == true ]]; then
         for name in "${RECOVERY_CANDIDATES[@]}"; do RECOVERY_BLOCKED["${name%%|*}"]=1; done
+    fi
+}
+
+log_healthy() {
+    local name="$1" detail="$2" fp previous last
+    if [[ ! -f "${STATE_WORK:-}" ]];then log INFO "$detail";return;fi
+    fp=$(printf '%s' "$detail"|sha256sum|cut -d ' ' -f1)
+    previous=$(jq -r --arg name "$name" '.healthyLogging[$name].fingerprint // ""' "$STATE_WORK")
+    last=$(jq -r --arg name "$name" '.healthyLogging[$name].at // 0' "$STATE_WORK")
+    if [[ "$previous" != "$fp" ]] || ((NOW-last>=21600));then
+      log INFO "$detail" || return 1
+      mutate --arg name "$name" --arg fp "$fp" --argjson now "$NOW" '.healthyLogging //= {} | .healthyLogging[$name]={fingerprint:$fp,at:$now}' || return 1
     fi
 }
 

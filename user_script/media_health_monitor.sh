@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.32.1"
+readonly SCRIPT_VERSION="3.33.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -11650,7 +11650,7 @@ process_sab_orphans() {
             if (( now-$(jq -r --arg id "${nzo_id,,}" '.actions[$id].startedAt' "${POLICY_STATE_FILE:-$STATE_DIR/policy-actions.json}") >= POLICY_CLEANUP_EXPECTED_HOURS*3600 )); then
                 record_normalized_issue "SABnzbd:policy-cleanup:${nzo_id,,}" SABnzbd "$name" \
                   SAB_STRANDED_POLICY_CLEANUP WARNING waiting \
-                  'Verified rejected payload still awaits quarantine beyond expected cleanup window' "$age" \
+                  "Verified rejected payload awaits guarded cleanup: $(jq -r --arg id "${nzo_id,,}" '.actions[$id].cleanup.reason // "Fresh exact retained-file verification is pending"' "${POLICY_STATE_FILE:-$STATE_DIR/policy-actions.json}")" "$age" \
                   "Download ID: $nzo_id. Arr policy disposition verified; no import is expected for this rejected release. Payload remains at $completed_path after ${age}h. Check media_cleanup sab for queue/path/Mover/receipt blockers. No repeated download rejection or search was submitted."
             else
                 debug_log "Verified policy rejection awaiting guarded scheduled quarantine: $nzo_id"
@@ -14670,7 +14670,7 @@ review_report_build() {
        newInformationalEvents:([$issues[]|select(.severity=="INFO" and .firstSeen>=$now-7*86400)]|length)}' "$STATE_FILE" >"$json" || return 1
     TZ=Asia/Singapore jq -r '
       def groups($items):$items[]|"\n["+.severity+"] "+.app+" / "+.title+"\nClassification: "+.classification+"; recorded attempts: "+(.attempts|length|tostring)+
-        "\n"+([.attempts[]|"- Ack ID: "+(.ackId // "unknown")+"; age="+(.ageHours|tostring)+"h; acknowledged="+(.acknowledged|tostring)+"; reminders sent="+(.reminderCount // 0|tostring)+"; last observed="+(.lastSeen|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+"\n  Issue: "+.key+"\n  Reason: "+.message+"\n  Last automatic check: "+.lastAutomaticCheck+"\n  Next action: "+.nextAction]|join("\n"));
+        "\nReasons: "+([.attempts[].message]|unique|join("; "))+"\n"+([.attempts[]|"- Ack ID: "+(.ackId // "unknown")+"; age="+(.ageHours|tostring)+"h; acknowledged="+(.acknowledged|tostring)+"; reminders sent="+(.reminderCount // 0|tostring)+"; last observed="+(.lastSeen|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+"\n  Issue: "+.key+"\n  Last automatic check: "+.lastAutomaticCheck+"\n  Next action: "+.nextAction]|join("\n"));
       "MEDIA HEALTH WEEKLY REVIEW\nGenerated: "+(.generatedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+
       "\nCurrent actionable backlog: errors="+(.activeErrors|tostring)+"; warnings="+(.activeWarnings|tostring)+
       "; related groups="+(.reviewGroups|tostring)+"\nIncludes acknowledged issues and issues whose reminder allowance has expired.\nRepeated titles are grouped for presentation only; individual IDs remain independent.\n" ,

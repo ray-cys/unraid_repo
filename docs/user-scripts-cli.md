@@ -542,3 +542,11 @@ media scan, backup/restore, ISS wake, restart, repair, update or app configurati
 change occurs. App readiness does not certify VPN egress or every feature.
 The job cannot run when an array never starts; independent monitoring is needed
 for that failure case. `--worker` is an internal fixed dispatcher, not a user CLI.
+
+## Common overdue-work view
+
+`us backup_health_audit --overdue` prints the latest derived JSON view without
+performing probes, mutations or notification delivery. The hourly audit replaces
+`overdue-work.json` and `overdue-work.txt` in its existing directory. See
+[backup and maintenance tracking](hubble-automation-backlog.md) for evidence
+semantics, retry budgets, cleanup limits and mirror deletion guards.

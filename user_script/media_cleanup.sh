@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.15.0"
+MC_VERSION="1.16.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -669,7 +669,9 @@ MC_MAX_RUNTIME_SECONDS=2700
 MC_ARR_CONSECUTIVE_FAILURES=3
 MC_ARR_MAX_READ_REQUESTS=4096       # Shared planning GET budget; action read-back is exempt.
 MC_ARR_MAX_MUTATIONS=50            # Attempted mutation requests per application.
-MC_ARR_MAX_RETIREMENTS=10          # DELETE requests per application.
+MC_ARR_MAX_RETIREMENTS=10          # Fallback for unknown application roles.
+MC_SONARR_MAX_RETIREMENTS=30
+MC_RADARR_MAX_RETIREMENTS=25
 MC_RADARR_MAX_TAG_MOVIES=100       # Bound a bulk editor payload; remainder retries.
 MC_GUARDS_ACTIVE=false
 MC_BRIDGE_ACTIVE=false
@@ -1030,7 +1032,7 @@ mc_main() {
     MC_DRY_RUN="$MC_EFFECTIVE_DRY"
     mc_state_ready || { mc_preflight_failure;return 1; }
     exec {fd}>"$MC_LOCK";flock -n "$fd" || { printf 'Media cleanup already active; no duplicate actions.\n';return 0; }
-    for self in MC_ARR_MAX_READ_REQUESTS MC_MAX_RUNTIME_SECONDS MC_ARR_CONSECUTIVE_FAILURES MC_ARR_MAX_MUTATIONS MC_ARR_MAX_RETIREMENTS MC_RADARR_MAX_TAG_MOVIES;do
+    for self in MC_ARR_MAX_READ_REQUESTS MC_MAX_RUNTIME_SECONDS MC_ARR_CONSECUTIVE_FAILURES MC_ARR_MAX_MUTATIONS MC_ARR_MAX_RETIREMENTS MC_SONARR_MAX_RETIREMENTS MC_RADARR_MAX_RETIREMENTS MC_RADARR_MAX_TAG_MOVIES;do
       [[ "${!self}" =~ ^[1-9][0-9]*$ ]] || { printf 'Invalid positive limit: %s\n' "$self" >&2;return 2; }
     done
     MC_STARTED=$(date +%s);MC_DEADLINE=$((MC_STARTED+MC_MAX_RUNTIME_SECONDS));MC_GUARDS_ACTIVE=true;MC_RUN_ID="$(date '+%Y%m%d_%H%M%S')_$$"
@@ -1378,11 +1380,12 @@ mc_arr_deferred() {
 }
 
 mc_arr_write_reserve() {
-    local method="$1" endpoint="$2" file count=0 retired=0
+    local method="$1" endpoint="$2" file count=0 retired=0 limit="$MC_ARR_MAX_RETIREMENTS"
+    case "${APP_CONTEXT:-}" in SONARR) limit=$MC_SONARR_MAX_RETIREMENTS;;RADARR) limit=$MC_RADARR_MAX_RETIREMENTS;;esac
     [[ "${MC_GUARDS_ACTIVE:-false}" == true && "$method" != GET ]] || return 0
     file="$MC_TMP/arr-${APP_CONTEXT}.writes"
     [[ ! -f "$file" ]] || IFS=' ' read -r count retired <"$file"
-    if ((count>=MC_ARR_MAX_MUTATIONS)) || { [[ "$method" == DELETE ]] && ((retired>=MC_ARR_MAX_RETIREMENTS)); };then
+    if ((count>=MC_ARR_MAX_MUTATIONS)) || { [[ "$method" == DELETE ]] && ((retired>=limit)); };then
         mc_defer_work "$APP_CONTEXT" "Arr write budget reached ($count requests, $retired retirements); unapplied candidates remain eligible next run"
         return 1
     fi
@@ -1663,8 +1666,12 @@ mc_arr_metrics() {
     [[ -d "${MC_TMP:-}" ]] || return 0
     local inventory_complete=false misses='{}'
     if [[ -f "${VERIFY_RUNTIME_DIR:-}/$APP_CONTEXT.sidecar-miss-reasons" ]];then misses=$(jq -Rn '[inputs]|group_by(.)|map({key:.[0],value:length})|from_entries' "$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-miss-reasons") || return 1;fi
-    [[ "${MC_COMPONENT_COMPLETED:-false}" != true || -f "$MC_TMP/deferred-$APP_CONTEXT" ]] || inventory_complete=true
-    (($((${API_FAILURES:-0}+${HISTORY_FAILURES:-0}+${SIDECAR_FAILURES:-0}))==0)) || inventory_complete=false
+    local actions_complete=false catalogue_complete=false
+    [[ "${MC_COMPONENT_COMPLETED:-false}" != true || -f "$MC_TMP/deferred-$APP_CONTEXT" ]] || actions_complete=true
+    # Final catalogue publication is independent of exhausted mutation budgets.
+    [[ "${MC_CATALOGUE_COMPLETE:-false}" != true ]] || catalogue_complete=true
+    inventory_complete=$catalogue_complete
+    (($((${API_FAILURES:-0}+${HISTORY_FAILURES:-0}+${SIDECAR_FAILURES:-0}))==0)) || actions_complete=false
     local discovery=0 history=0 reconciliation=0 state=0 publication=0 filesystem=0 reused=0 captured=0 requests=0
     local api=0 hashing=0 total=$(( $(date +%s)-${MC_COMPONENT_STARTED:-$(date +%s)} )) other
     if [[ -f "$MC_TMP/arr-$APP_CONTEXT.timings" ]]; then
@@ -1678,14 +1685,14 @@ mc_arr_metrics() {
     log INFO "PERFORMANCE | discovery=${discovery}ms history=${history}ms reconciliation=${reconciliation}ms state=${state}ms publication=${publication}ms filesystem=${filesystem}ms planning-reads=$requests sidecar-reused=$reused sidecar-captured=$captured | nested timings may overlap"
     other=$((total*1000-api-hashing)); ((other>=0)) || other=0
     log INFO "TIMING | total=${total}s api=${api}ms sidecar-capture=${hashing}ms planning-state-other=${other}ms"
-    jq -n --argjson cacheMissReasons "$misses" --argjson discovery "$discovery" --argjson history "$history" --argjson reconciliation "$reconciliation" --argjson state "$state" --argjson publication "$publication" --argjson filesystem "$filesystem" --argjson reused "$reused" --argjson captured "$captured" --argjson requests "$requests" --arg app "$APP_CONTEXT" --argjson inventoryComplete "$inventory_complete" --argjson api "$api" --argjson hashing "$hashing" --argjson other "$other" \
+    jq -n --argjson cacheMissReasons "$misses" --argjson discovery "$discovery" --argjson history "$history" --argjson reconciliation "$reconciliation" --argjson state "$state" --argjson publication "$publication" --argjson filesystem "$filesystem" --argjson reused "$reused" --argjson captured "$captured" --argjson requests "$requests" --arg app "$APP_CONTEXT" --argjson actionsComplete "$actions_complete" --argjson inventoryComplete "$inventory_complete" --argjson api "$api" --argjson hashing "$hashing" --argjson other "$other" \
       --argjson scanned "$((${SERIES_SCANNED:-0}+${MOVIES_SCANNED:-0}))" --argjson present "${FILES_PRESENT:-0}" \
       --argjson sidecars "${SIDECARS_CAPTURED:-0}" --argjson moved "${SIDECARS_QUARANTINED:-0}" --argjson folders "${FOLDERS_REMOVED:-0}" \
       --argjson retired "${ARR_REMOVALS:-0}" --argjson episodeActions "${EPISODE_ACTIONS:-0}" --argjson seasonActions "${SEASON_ACTIONS:-0}" \
       --argjson seriesActions "${SERIES_ACTIONS:-0}" --argjson tagActions "${TAG_ACTIONS:-0}" \
       --argjson confirmed "$((${EPISODES_CONFIRMED:-0}+${MOVIES_CONFIRMED:-0}))" --argjson pending "${FOLDER_CLEANUP_PENDING:-0}" --argjson mover "${MOVER_DEFERRALS:-0}" \
       --argjson errors "$((${API_FAILURES:-0}+${HISTORY_FAILURES:-0}+${SIDECAR_FAILURES:-0}))" \
-      '{application:$app,inventoryComplete:$inventoryComplete,confirmedCandidates:$confirmed,episodeActions:$episodeActions,seasonActions:$seasonActions,seriesActions:$seriesActions,tagActions:$tagActions,scanned:$scanned,filesPresent:$present,sidecarsCaptured:$sidecars,sidecarsQuarantined:$moved,foldersRemoved:$folders,
+      '{application:$app,inventoryComplete:$inventoryComplete,actionsComplete:$actionsComplete,confirmedCandidates:$confirmed,episodeActions:$episodeActions,seasonActions:$seasonActions,seriesActions:$seriesActions,tagActions:$tagActions,scanned:$scanned,filesPresent:$present,sidecarsCaptured:$sidecars,sidecarsQuarantined:$moved,foldersRemoved:$folders,
         retired:$retired,pendingFolderCleanup:$pending,moverDeferrals:$mover,errors:$errors,planningReads:$requests,sidecarInventoriesReused:$reused,sidecarInventoriesCaptured:$captured,cacheMissReasons:$cacheMissReasons,timingMs:{discovery:$discovery,history:$history,reconciliation:$reconciliation,state:$state,publication:$publication,filesystem:$filesystem,api:$api,sidecarCapture:$hashing,planningStateOther:$other}}' >"$MC_TMP/arr-$APP_CONTEXT.metrics.json" || return 1
     if (( ${MOVER_DEFERRALS:-0}>0 || ${FOLDER_CLEANUP_PENDING:-0}>0 )); then
       jq -n --arg reason "Mover deferrals=${MOVER_DEFERRALS:-0}; pending folders=${FOLDER_CLEANUP_PENDING:-0}; completed actions retained" \
@@ -5415,7 +5422,7 @@ sonarr_commit_state() {
 
 run_sonarr() (
 APP_CONTEXT="SONARR"
-MC_COMPONENT_STARTED=$(date +%s);MC_COMPONENT_COMPLETED=false
+MC_COMPONENT_STARTED=$(date +%s);MC_COMPONENT_COMPLETED=false;MC_CATALOGUE_COMPLETE=false
 ARR_NAME="Sonarr"
 ARR_URL="$SONARR_URL"
 ARR_API_KEY="$SONARR_API_KEY"
@@ -5555,6 +5562,7 @@ jq -e 'type == "array"' >/dev/null <<< "$SERIES" ||
 SERIES_LISTED="$(jq length <<< "$SERIES")"
 MC_SERIES_SOURCE="$VERIFY_RUNTIME_DIR/series-catalog.json";printf '%s' "$SERIES" >"$MC_SERIES_SOURCE"
 mc_timed_call discovery mc_index_snapshot "$MC_SERIES_SOURCE" "$VERIFY_RUNTIME_DIR/series-index.json" || die 'Incomplete Sonarr catalogue; no absence inferred.'
+MC_CATALOGUE_COMPLETE=true
 MC_ROTATING_IDS="$VERIFY_RUNTIME_DIR/sonarr-rotation.ids";mc_rotation_plan "$MC_SERIES_SOURCE" "$MC_ROTATING_IDS" || die 'Cannot plan rotating sidecar discovery.'
 MC_SERIES_IDS="$VERIFY_RUNTIME_DIR/series-scan.ids"
 jq -nr --slurpfile catalog "$MC_SERIES_SOURCE" --slurpfile state "$WORK_STATE" --arg pending "$(tag_id_by_label "$SONARR_RETIREMENT_PENDING_TAG")" --arg deleted "$(tag_id_by_label "$PLEX_DELETED_SERIES_TAG")" --arg season "$(tag_id_by_label "$PLEX_DELETED_SEASON_TAG")" '
@@ -6952,7 +6960,7 @@ radarr_movie_name() {
 
 run_radarr() (
 APP_CONTEXT="RADARR"
-MC_COMPONENT_STARTED=$(date +%s);MC_COMPONENT_COMPLETED=false
+MC_COMPONENT_STARTED=$(date +%s);MC_COMPONENT_COMPLETED=false;MC_CATALOGUE_COMPLETE=false
 ARR_NAME="Radarr"
 ARR_URL="$RADARR_URL"
 ARR_API_KEY="$RADARR_API_KEY"
@@ -7085,6 +7093,7 @@ jq -e 'type == "array"' "$CURRENT_SNAPSHOT_FILE" >/dev/null ||
 
 MOVIES_LISTED="$(jq length "$CURRENT_SNAPSHOT_FILE")"
 mc_timed_call discovery mc_index_snapshot "$CURRENT_SNAPSHOT_FILE" "$VERIFY_RUNTIME_DIR/movie-index.json" || die 'Incomplete Radarr catalogue; no absence inferred.'
+MC_CATALOGUE_COMPLETE=true
 MC_ROTATING_IDS="$VERIFY_RUNTIME_DIR/radarr-rotation.ids";mc_rotation_plan "$CURRENT_SNAPSHOT_FILE" "$MC_ROTATING_IDS" || die 'Cannot plan rotating sidecar discovery.'
 
 RADARR_ACTION_SNAPSHOT_FILE=$(mktemp "$VERIFY_RUNTIME_DIR/.radarr-action-snapshot.XXXXXX") || die 'Cannot prepare Radarr action snapshot.'
@@ -9228,7 +9237,7 @@ verify_policy_disposition() {
   mc_cleanup_tags_allow "$owner" "$parent" || return 12
   local imported='[]'
   if [[ "$mode" == redundant ]]; then
-    POLICY_PROOF_REASON='Retained native episode/movie file ID or path changed; original receipt cannot authorize disposal'
+    POLICY_PROOF_REASON="Retained native file no longer matches receipt: expected file ID=$(jq -r '.fileId' "$receipt"); current file ID=$(jq -r '.episodeFileId // .movieFileId // 0' "$target"); hasFile=$(jq -r '.hasFile // false' "$target"). Fresh exact-file reconciliation is required; payload retained"
     file_id=$(jq -r '.fileId' "$receipt"); [[ "$file_id" =~ ^[1-9][0-9]*$ ]] || return 12
     jq -e --argjson file "$file_id" '(.episodeFileId // .movieFileId)==$file and .hasFile==true' "$target" >/dev/null || return 12
     file="$TMP_DIR/policy-existing-file.json"

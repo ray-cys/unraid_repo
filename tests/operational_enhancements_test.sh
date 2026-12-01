@@ -69,7 +69,7 @@ set -euo pipefail
 source "$repo/user_script/backup_cache_appdata.sh"
 TEMP_DIR="$fixture/profile-temp";WORK_DIR="$fixture/profile-out";WORK_ROOT="$WORK_DIR";mkdir -p "$TEMP_DIR" "$WORK_DIR" "$fixture/input/one"
 head -c 1048576 /dev/urandom > "$fixture/input/one/payload"
-PRIORITY_PREFIX=();EFFECTIVE_PIGZ_THREADS=2;PIGZ_LEVEL=3;RETRIES=1
+PRIORITY_PREFIX=();GZIP_LEVEL=1;RETRIES=1
 log(){ printf '%s\n' "$*" >> "$fixture/profile.log"; }
 check_remaining_capacity(){ return 0; };available_bytes_for_path(){ printf '1000000000000'; }
 verify_archive(){ gzip -t "$1" && tar -tzf "$1" >/dev/null; }

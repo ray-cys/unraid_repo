@@ -6,3 +6,5 @@
 - [Current release/version inventory](versions.json)
 
 Archived reference scripts in this directory are not necessarily deployed on Hubble.
+
+- [Backup and maintenance work tracking](../docs/hubble-automation-backlog.md)

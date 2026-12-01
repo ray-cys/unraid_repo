@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.9.4"
+readonly SCRIPT_VERSION="1.10.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
@@ -361,6 +361,7 @@ SQLITE_RETRY_REQUIRED=false
 SQLITE_LAST_REASON=""
 SQLITE_ATTENTION_SUMMARY=""
 SQLITE_DETAILS_FILE=""
+SQLITE_NATIVE_PLEX_USED=false
 DRILL_WARNINGS=0
 ARCHIVES_SKIPPED=0
 GENERATION_ROOT=""
@@ -423,14 +424,14 @@ write_receipt() {
         --arg notification "${DRILL_NOTIFICATION:-not_attempted}" \
         --argjson duration "$((now - START_EPOCH))" \
         --arg invocation "${DRILL_INVOCATION_ID:-}" --arg generation "$GENERATION_ROOT" \
-        --arg version "$SCRIPT_VERSION" --argjson complete "$SQLITE_COVERAGE_COMPLETE" --argjson retry "$SQLITE_RETRY_REQUIRED" \
+        --arg version "$SCRIPT_VERSION" --argjson nativePlex "$SQLITE_NATIVE_PLEX_USED" --argjson complete "$SQLITE_COVERAGE_COMPLETE" --argjson retry "$SQLITE_RETRY_REQUIRED" \
         --argjson passed "$DATABASES_PASSED" --argjson failed "$DATABASES_FAILED" \
         --argjson unverified "$DATABASES_UNVERIFIED" --slurpfile checks "$details_file" \
         '{name:$name,status:$status,summary:$summary,log:$log,epoch:$epoch,duration_seconds:$duration,notification:$notification,
           invocationId:$invocation,sourceGeneration:$generation,scriptVersion:$version,
           verificationComplete:($complete and $failed==0 and ($status=="OK" or $status=="WARNING")),
           cadenceSatisfied:($failed==0 and ($retry|not) and ($status=="OK" or $status=="WARNING")),retryRecommended:$retry,
-          databases:{passed:$passed,failed:$failed,unverified:$unverified,checks:$checks}}' \
+          databases:{nativePlexVerifierUsed:$nativePlex,passed:$passed,failed:$failed,unverified:$unverified,checks:$checks}}' \
         >"$tmp"
     then
         mv -f -- "$tmp" "${STATUS_DIR}/backup_restore_drill.json"
@@ -979,8 +980,50 @@ sqlite_record_check() {
     esac
 }
 
+# Private disposable native Plex verifier; never reads production database files.
+plex_sqlite_run() {
+    local root="$1";shift
+    env LD_LIBRARY_PATH="$root/lib" LD_LOADER_PATH="$root/lib/ld-musl-x86_64.so.1" "$root/Plex SQLite" "$@"
+}
+plex_sqlite_bundle_valid() {
+    local root="$1" file count
+    [[ -d "$root" && ! -L "$root" && -f "$root/SHA256SUMS" && ! -L "$root/SHA256SUMS" ]] || return 1
+    for file in 'Plex SQLite' 'Plex Media Server' lib/ld-musl-x86_64.so.1 lib/libc.so lib/libsqlite3.so;do
+        [[ -f "$root/$file" && ! -L "$root/$file" ]] || return 1
+    done
+    count=$(wc -l <"$root/SHA256SUMS");((count>=5 && count<=256)) || return 1
+    [[ -z $(find "$root" -type l -print -quit) ]] || return 1
+    (cd "$root" && sha256sum -c --status SHA256SUMS) || return 1
+    timeout 8 env LD_LIBRARY_PATH="$root/lib" LD_LOADER_PATH="$root/lib/ld-musl-x86_64.so.1" "$root/Plex SQLite" :memory: 'select sqlite_version();' >/dev/null 2>&1
+}
+plex_sqlite_prepare_bundle() {
+    local root="$1" container base=/usr/lib/plexmediaserver file
+    command -v docker >/dev/null || return 1
+    mkdir -p "$root/lib" && chmod 700 "$root" "$root/lib" || return 1
+    while IFS= read -r container;do
+        [[ -n "$container" ]] || continue
+        timeout 5 docker exec "$container" test -x "$base/Plex SQLite" >/dev/null 2>&1 || continue
+        for file in 'Plex SQLite' 'Plex Media Server' lib;do
+            timeout 45 docker cp -L "$container:$base/$file" "$root/" >/dev/null 2>&1 || return 1
+        done
+        [[ -z $(find "$root" -type l -print -quit) ]] || return 1
+        find "$root" -type d -exec chmod 700 {} + || return 1
+        find "$root" -type f -exec chmod 700 {} + || return 1
+        (cd "$root" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS) || return 1
+        plex_sqlite_bundle_valid "$root" && return 0
+    done < <(timeout 8 docker ps -q --filter name=plex)
+    return 1
+}
+
 check_sqlite_databases() {
     local database result diagnostic checked=0 bytes allowance remaining started elapsed rc status reason path
+    local plex_bundle="${PLEX_SQLITE_BUNDLE:-$WORK_DIR/plex-sqlite-runtime}" plex_ready=false
+    local -a checker
+    if [[ -n "${PLEX_SQLITE_BUNDLE:-}" ]];then
+        plex_sqlite_bundle_valid "$plex_bundle" && plex_ready=true
+    elif command -v docker >/dev/null 2>&1;then
+        plex_sqlite_prepare_bundle "$plex_bundle" && plex_ready=true
+    fi
     if [[ "$CHECK_SQLITE_DATABASES" != true ]];then SQLITE_COVERAGE_COMPLETE=false;return 0;fi
     if ! command -v sqlite3 >/dev/null 2>&1; then
         SQLITE_COVERAGE_COMPLETE=false;SQLITE_RETRY_REQUIRED=true
@@ -1011,8 +1054,19 @@ check_sqlite_databases() {
         ((allowance<=SQLITE_MAX_SECONDS)) || allowance=$SQLITE_MAX_SECONDS
         ((allowance<=remaining)) || allowance=$remaining
         log INFO "Checking extracted SQLite database: $path; bytes=$bytes; allowance=${allowance}s"
+        checker=(sqlite3)
+        if [[ "$database" == */Plug-in\ Support/Databases/com.plexapp.plugins.library*.db ]];then
+          if [[ "$plex_ready" == true ]];then
+            SQLITE_NATIVE_PLEX_USED=true
+            checker=(env LD_LIBRARY_PATH="$plex_bundle/lib" LD_LOADER_PATH="$plex_bundle/lib/ld-musl-x86_64.so.1" "$plex_bundle/Plex SQLite")
+            log INFO "Plex database verifier: checksum-verified native Plex SQLite runtime; isolated restored copy"
+          else
+            sqlite_record_check "$path" UNVERIFIED 'Native Plex SQLite runtime unavailable/incompatible; no generic-engine verification claim' "$bytes" 0 0 0 '' || return 1
+            continue
+          fi
+        fi
         started=$(date +%s);rc=0
-        timeout --signal=TERM --kill-after=5 "$allowance" sqlite3 -batch -noheader -list -init /dev/null -readonly "$database" 'PRAGMA quick_check;' \
+        timeout --signal=TERM --kill-after=5 "$allowance" "${checker[@]}" -batch -noheader -list -init /dev/null -readonly "$database" 'PRAGMA quick_check;' \
           >"$WORK_DIR/sqlite.stdout" 2>"$WORK_DIR/sqlite.stderr" || rc=$?
         elapsed=$(( $(date +%s)-started ));SQLITE_ELAPSED_SECONDS=$((SQLITE_ELAPSED_SECONDS+elapsed))
         result=$(head -c 4096 "$WORK_DIR/sqlite.stdout");diagnostic=$(head -c 4096 "$WORK_DIR/sqlite.stderr")

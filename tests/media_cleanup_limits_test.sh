@@ -28,7 +28,7 @@ rm "$MC_TMP/deferred-SONARR";printf '2\n' >"$MC_TMP/arr-SONARR.failures"
 arr_api_request_core(){ printf '0 404\n' >"$MC_TMP/arr-$APP_CONTEXT.transport";return 1; }
 if api_request GET /fixture '';then exit 1;fi
 [[ $(cat "$MC_TMP/arr-SONARR.failures") == 0 ]]
-MC_ARR_MAX_MUTATIONS=2;MC_ARR_MAX_RETIREMENTS=1
+MC_ARR_MAX_MUTATIONS=2;MC_ARR_MAX_RETIREMENTS=1;MC_SONARR_MAX_RETIREMENTS=1
 mc_arr_write_reserve DELETE /movie/1
 if mc_arr_write_reserve DELETE /movie/2;then exit 1;fi
 [[ $(cat "$MC_TMP/arr-SONARR.writes") == '1 1' ]]

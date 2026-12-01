@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.13.0"
+readonly SCRIPT_VERSION="2.14.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_media_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -769,6 +769,10 @@ Log: $LOG_FILE" >/dev/null 2>&1; then NOTIFICATION_RESULT=sent; else NOTIFICATIO
 # A deletion ceiling is deliberately not a transaction: hitting it fails the
 # run, and some deletions may already have occurred. Review before raising it.
 MAX_DELETIONS=10000
+# Stop before any real transfer if a complete dry-run proposes mass deletion.
+MAX_PLANNED_DELETE_FILES=500
+MAX_PLANNED_DELETE_PERCENT=5
+MAX_PLANNED_DELETE_BYTES=$((100 * 1024 * 1024 * 1024))
 backup_destination() {
     local label="$1" source="$2" destination="$3" identity expected actual dest_q
     [[ "$destination" == /mnt/user/* && "$destination" != *'/../'* && "$destination" != *$'\n'* ]] || return 1
@@ -1092,6 +1096,11 @@ validate_configuration() {
     esac
 
     [[ "$MAX_DELETIONS" =~ ^[0-9]+$ ]] || return 1
+    local deletion_limit
+    for deletion_limit in "$MAX_PLANNED_DELETE_FILES" "$MAX_PLANNED_DELETE_PERCENT" "$MAX_PLANNED_DELETE_BYTES";do
+      [[ "$deletion_limit" =~ ^[0-9]+$ ]] || return 1
+    done
+    ((MAX_PLANNED_DELETE_PERCENT<=100)) || return 1
 
     if ! [[ "$MAX_RETRIES" =~ ^[0-9]+$ ]] ||
        [ "$MAX_RETRIES" -lt 1 ]
@@ -1678,6 +1687,7 @@ estimate_job_change() {
 
     rsync_args+=(
         "--dry-run"
+        "--out-format=%i|%l|%n"
     )
 
     command=(
@@ -1719,6 +1729,7 @@ ${excerpt}"
 
     estimated="${estimated:-0}"
 
+    if ! mirror_deletion_guard "$label" "$src" "$dest" "$extra_excludes" "$bwlimit" "$tmp_log";then rm -f -- "$tmp_log";return 1;fi
     ESTIMATED_BYTES["$label"]="$estimated"
 
     log "PREFLIGHT" "INFO" \
@@ -1729,6 +1740,47 @@ ${excerpt}"
     return 0
 }
 
+
+mirror_deletion_guard() {
+    local label="$1" src="$2" dest="$3" excludes="$4" bandwidth="$5"
+    local plan="${6:-$BACKUP_TMP/deletion-plan-${label//[^a-zA-Z0-9]/_}.txt}" rc=0 count total bytes
+    local -a args=()
+    build_rsync_args args "$excludes" "$bandwidth" preflight
+    # The dry-run ceiling is removed so planning is complete; the real rsync
+    # still retains --max-delete as an independent last line of defense.
+    local -a clean=();local item
+    for item in "${args[@]}";do [[ "$item" == --max-delete=* ]] || clean+=("$item");done
+    if [[ -z "${6:-}" ]];then LC_ALL=C rsync "${clean[@]}" --dry-run --out-format='%i|%l|%n' "${src%/}/" "$REMOTE:${dest%/}/" >"$plan" 2>&1 || rc=$?;fi
+    if ((rc!=0));then PREFLIGHT_FAILURE_DETAIL="Deletion plan unavailable for $label (exit=$rc); no real transfer authorized";return 1;fi
+    count=$(awk -F'|' '$1 ~ /^\*deleting/ {n++} END {print n+0}' "$plan")
+    bytes=$(awk -F'|' '$1 ~ /^\*deleting/ && $2 ~ /^[0-9]+$/ {n+=$2} END {printf "%.0f",n}' "$plan")
+    total=$(awk '/^Number of files:/ {gsub(/,/,"",$4);print $4;exit}' "$plan")
+    [[ "$count" =~ ^[0-9]+$ && "$bytes" =~ ^[0-9]+$ && "$total" =~ ^[0-9]+$ ]] || { PREFLIGHT_FAILURE_DETAIL="Deletion plan statistics invalid for $label; transfer withheld";return 1; }
+    # rsync does not reliably supply deleted sizes; obtain bounded metadata
+    # from the destination for each planned deletion, not a media payload read.
+    if ((count>MAX_PLANNED_DELETE_FILES));then
+      PREFLIGHT_FAILURE_DETAIL="Mass deletion held for $label: $count planned entries exceed $MAX_PLANNED_DELETE_FILES; no real transfer authorized";log PREFLIGHT ERROR "$PREFLIGHT_FAILURE_DETAIL";return 1
+    fi
+    if ((count>0));then
+      local paths="$BACKUP_TMP/deletion-paths" sizes="$BACKUP_TMP/deletion-sizes"
+      awk -F'|' '$1 ~ /^\*deleting/ {p=$0;sub(/^[^|]*\|[^|]*\|/,"",p);print p}' "$plan" >"$paths"
+      # Unknown/nonstandard filenames fail closed; never interpret them as shell.
+      { LC_ALL=C grep -q '[[:cntrl:]]' "$paths" || grep -Fq '\#' "$paths"; } && { PREFLIGHT_FAILURE_DETAIL='Deletion plan contains ambiguous path encoding; review required';return 1; }
+      backup_ssh bash -s -- "$dest" < <(printf 'root=$1
+';printf 'total=0
+';while IFS= read -r p;do printf 'p=%q
+' "$p";printf '[[ "$p" != /* && "$p" != ../* && "$p" != */../* ]] || exit 1
+';printf 'if [[ -f "$root/$p" && ! -L "$root/$p" ]];then n=$(stat -c %%s -- "$root/$p") || exit 1;total=$((total+n));elif [[ ! -d "$root/$p" && ! -L "$root/$p" ]];then exit 1;fi
+';done <"$paths";printf 'printf "%%s\n" "$total"
+') >"$sizes" || { PREFLIGHT_FAILURE_DETAIL='Remote deletion size inventory unavailable';return 1; }
+      read -r bytes <"$sizes";[[ "$bytes" =~ ^[0-9]+$ ]] || return 1
+    fi
+    if ((count>MAX_PLANNED_DELETE_FILES || bytes>MAX_PLANNED_DELETE_BYTES || (count>0 && count*100>MAX_PLANNED_DELETE_PERCENT*(total+count))));then
+      PREFLIGHT_FAILURE_DETAIL="Mass deletion held for $label: proposed=$count entries, $bytes bytes, source entries=$total; thresholds=$MAX_PLANNED_DELETE_FILES entries/$MAX_PLANNED_DELETE_PERCENT percent/$MAX_PLANNED_DELETE_BYTES bytes. Existing ISS data retained; review the exact source removals before changing policy."
+      log PREFLIGHT ERROR "$PREFLIGHT_FAILURE_DETAIL";return 1
+    fi
+    log PREFLIGHT INFO "Deletion plan accepted for $label: entries=$count; bytes=$bytes; source entries=$total"
+}
 
 preflight_space() {
     local descriptor=""
@@ -2014,6 +2066,9 @@ rsync_label() {
     RESULT_REASON["$label"]="Not run"
 
     while [ "$attempt" -le "$MAX_RETRIES" ]; do
+        if ! mirror_deletion_guard "$label" "$src" "$dest" "$extra_excludes" "$bwlimit";then
+          RESULT_CODE["$label"]=1;RESULT_REASON["$label"]="$PREFLIGHT_FAILURE_DETAIL";return 1
+        fi
         tmp_log="$(mktemp /tmp/backup_media_remote_rsync.XXXXXX)"
 
         build_rsync_args \

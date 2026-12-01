@@ -180,25 +180,12 @@ count_generations() {
 ###############################################################################
 
 (
-    unset PIGZ_THREADS PIGZ_AUTO_RESERVE PIGZ_AUTO_MIN PIGZ_AUTO_MAX \
-        PIGZ_LEVEL REPORT_LARGEST_ARCHIVES USE_LOW_PRIORITY_IO
-
-    # shellcheck disable=SC1090
+    unset GZIP_LEVEL REPORT_LARGEST_ARCHIVES USE_LOW_PRIORITY_IO MAX_BACKUPS
     source "$SCRIPT"
-
-
-    # Called indirectly by resolve_pigz_threads from the sourced script.
-    # shellcheck disable=SC2329
-    nproc() {
-        printf '8\n'
-    }
-
     LOG_FILE=""
-    resolve_pigz_threads
-
-    [ "$PIGZ_THREADS" = "auto" ]
-    [ "$EFFECTIVE_PIGZ_THREADS" -eq 6 ]
-    [ "$PIGZ_LEVEL" -eq 3 ]
+    report_compression_runtime
+    [ "$GZIP_LEVEL" -eq 1 ]
+    [ "$MAX_BACKUPS" -eq 1 ]
     [ "$REPORT_LARGEST_ARCHIVES" -eq 10 ]
     [ "$USE_LOW_PRIORITY_IO" = "false" ]
     [ "${#PLEX_BACKUP_SOURCE_OVERRIDES[@]}" -eq 0 ]
@@ -417,7 +404,7 @@ printf 'scheduled node plex database backup\n' \
 run_backup "$DIRECT_ROOT" destination "$DIRECT_ROOT/direct.out" ||
     fail "direct backup failed"
 
-assert_contains "$DIRECT_ROOT/direct.out" "Compression threads: auto="
+assert_contains "$DIRECT_ROOT/direct.out" "Compression: gzip, level=1, effective workers=1"
 assert_contains "$DIRECT_ROOT/direct.out" "Largest archives (top 10):"
 assert_contains "$DIRECT_ROOT/direct.out" "change new, compress "
 assert_contains "$DIRECT_ROOT/direct.out" "verify "
@@ -609,12 +596,12 @@ make_layout "$FAIL_ROOT"
 mkdir -p "$FAIL_ROOT/source/plex-media-server"
 printf 'plex data\n' >"$FAIL_ROOT/source/plex-media-server/data.txt"
 
-cat >"$FAIL_ROOT/bin/pigz" <<'EOF'
+cat >"$FAIL_ROOT/bin/gzip" <<'EOF'
 #!/bin/sh
 cat >/dev/null
 exit 137
 EOF
-chmod +x "$FAIL_ROOT/bin/pigz"
+chmod +x "$FAIL_ROOT/bin/gzip"
 
 if run_backup "$FAIL_ROOT" destination "$FAIL_ROOT/failure.out"; then
     fail "simulated SIGKILL unexpectedly succeeded"

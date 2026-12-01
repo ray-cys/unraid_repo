@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.13.1"
+readonly SCRIPT_VERSION="3.14.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
@@ -320,7 +320,7 @@ SKIP_APPDATA_DIRS=(
 # has been promoted. With MAX_BACKUPS=1, the previous generation remains
 # available for the entire backup operation.
 #
-MAX_BACKUPS="${MAX_BACKUPS:-2}"
+MAX_BACKUPS="${MAX_BACKUPS:-1}"
 
 # Number of failed/incomplete ".partial" backup directories to retain.
 #
@@ -354,22 +354,11 @@ RETRIES="${RETRIES:-3}"
 #
 RETRY_DELAY="${RETRY_DELAY:-5}"
 
-# pigz worker threads.
+# gzip uses one compression worker.
 #
-# auto = online CPU threads minus the reserve, clamped to the configured range
-# 0    = allow pigz itself to choose
-# N    = use exactly N worker threads
-#
-# If pigz is unavailable, gzip is used automatically.
-#
-PIGZ_THREADS="${PIGZ_THREADS:-auto}"
-PIGZ_AUTO_RESERVE="${PIGZ_AUTO_RESERVE:-2}"
-PIGZ_AUTO_MIN="${PIGZ_AUTO_MIN:-2}"
-PIGZ_AUTO_MAX="${PIGZ_AUTO_MAX:-12}"
+# gzip level 1 favors short downtime; the archive remains standard tar.gz.
+GZIP_LEVEL="${GZIP_LEVEL:-1}"
 
-# Compression level used by both pigz and the gzip fallback.
-# Level 3 favors backup speed while retaining useful compression.
-PIGZ_LEVEL="${PIGZ_LEVEL:-3}"
 
 # Number of largest archives included in the final performance report.
 REPORT_LARGEST_ARCHIVES="${REPORT_LARGEST_ARCHIVES:-10}"
@@ -635,7 +624,6 @@ declare -A APP_VERIFICATION_SECONDS=()
 declare -A APP_EXCLUSION_COUNTS=()
 
 CONTAINERS_NEED_RESTART=false
-EFFECTIVE_PIGZ_THREADS=0
 
 RAW_TOTAL_BYTES=0
 RAW_MEASURED_COUNT=0
@@ -1209,28 +1197,8 @@ validate_configuration() {
         return 1
     fi
 
-    if [ "$PIGZ_THREADS" != "auto" ] &&
-       ! [[ "$PIGZ_THREADS" =~ ^[0-9]+$ ]]
-    then
-        log "PREFLIGHT" "ERROR" \
-            "PIGZ_THREADS must be 'auto' or a non-negative integer"
-        return 1
-    fi
-
-    if ! [[ "$PIGZ_AUTO_RESERVE" =~ ^[0-9]+$ ]] ||
-       ! [[ "$PIGZ_AUTO_MIN" =~ ^[0-9]+$ ]] ||
-       ! [[ "$PIGZ_AUTO_MAX" =~ ^[0-9]+$ ]] ||
-       [ "$PIGZ_AUTO_MIN" -lt 1 ] ||
-       [ "$PIGZ_AUTO_MAX" -lt "$PIGZ_AUTO_MIN" ]
-    then
-        log "PREFLIGHT" "ERROR" \
-            "PIGZ auto-thread settings must be valid non-negative integers with min >= 1 and max >= min"
-        return 1
-    fi
-
-    if ! [[ "$PIGZ_LEVEL" =~ ^[1-9]$ ]]; then
-        log "PREFLIGHT" "ERROR" \
-            "PIGZ_LEVEL must be an integer from 1 through 9"
+    if ! [[ "$GZIP_LEVEL" =~ ^[1-9]$ ]]; then
+        log "PREFLIGHT" "ERROR" "GZIP_LEVEL must be an integer from 1 through 9"
         return 1
     fi
 
@@ -1336,36 +1304,8 @@ validate_configuration() {
 }
 
 
-resolve_pigz_threads() {
-    local cpu_count=""
-    local selected=0
-
-    if [ "$PIGZ_THREADS" != "auto" ]; then
-        EFFECTIVE_PIGZ_THREADS="$PIGZ_THREADS"
-        log "PREFLIGHT" "INFO" \
-            "Compression threads: configured=${EFFECTIVE_PIGZ_THREADS}, level=${PIGZ_LEVEL}"
-        return 0
-    fi
-
-    if command -v nproc >/dev/null 2>&1; then
-        cpu_count="$(nproc --all 2>/dev/null || true)"
-    fi
-
-    if ! [[ "$cpu_count" =~ ^[0-9]+$ ]] || [ "$cpu_count" -lt 1 ]; then
-        cpu_count="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
-    fi
-
-    [[ "$cpu_count" =~ ^[0-9]+$ ]] && [ "$cpu_count" -gt 0 ] || cpu_count=2
-
-    selected=$((cpu_count - PIGZ_AUTO_RESERVE))
-    [ "$selected" -ge "$PIGZ_AUTO_MIN" ] || selected="$PIGZ_AUTO_MIN"
-    [ "$selected" -le "$PIGZ_AUTO_MAX" ] || selected="$PIGZ_AUTO_MAX"
-    [ "$selected" -le "$cpu_count" ] || selected="$cpu_count"
-    [ "$selected" -ge 1 ] || selected=1
-
-    EFFECTIVE_PIGZ_THREADS="$selected"
-    log "PREFLIGHT" "INFO" \
-        "Compression threads: auto=${EFFECTIVE_PIGZ_THREADS}, online CPUs=${cpu_count}, reserve=${PIGZ_AUTO_RESERVE}, range=${PIGZ_AUTO_MIN}-${PIGZ_AUTO_MAX}, level=${PIGZ_LEVEL}"
+report_compression_runtime() {
+    log "PREFLIGHT" "INFO" "Compression: gzip, level=$GZIP_LEVEL, effective workers=1; streaming tar.gz; no pigz dependency"
 }
 
 
@@ -2712,7 +2652,7 @@ verify_archive() {
 
     # A successful compressed tar listing reads the complete gzip stream,
     # validates its checksum, and confirms that tar can parse the archive.
-    # A separate pigz/gzip test would repeat the same full decompression.
+    # A separate gzip test would repeat the same full decompression.
     if ! tar -tzf "$archive" >/dev/null 2>>"$error_file"; then
         return 1
     fi
@@ -2978,28 +2918,7 @@ compress_directory() {
     fi
     LAST_EXCLUSION_COUNT="${#exclusion_paths[@]}"
 
-    if command -v pigz >/dev/null 2>&1; then
-        if [ "$EFFECTIVE_PIGZ_THREADS" -gt 0 ]; then
-            compressor=(
-                pigz
-                -p "$EFFECTIVE_PIGZ_THREADS"
-                -"$PIGZ_LEVEL"
-                -c
-            )
-        else
-            compressor=(
-                pigz
-                -"$PIGZ_LEVEL"
-                -c
-            )
-        fi
-    else
-        compressor=(
-            gzip
-            -"$PIGZ_LEVEL"
-            -c
-        )
-    fi
+    compressor=(gzip -"$GZIP_LEVEL" -c)
 
     : >"$error_file"
 
@@ -3058,7 +2977,7 @@ compress_directory() {
         # trial archive, extra payload copy or relaxed verification is required.
         if read -r cpu_wall cpu_user cpu_system <"$compressor_profile" &&
            [[ "$cpu_wall $cpu_user $cpu_system" =~ ^[0-9]+[.][0-9]+\ [0-9]+[.][0-9]+\ [0-9]+[.][0-9]+$ ]];then
-            LAST_COMPRESSION_PROFILE=$(LC_ALL=C awk -v raw="$streamed_raw" -v packed="$temp_bytes" -v wall="$cpu_wall" -v user="$cpu_user" -v cpu_sys="$cpu_system" -v threads="$EFFECTIVE_PIGZ_THREADS" -v level="$PIGZ_LEVEL"               'BEGIN{if(wall>0)printf "input=%.1f MiB/s, output=%.1f MiB/s, compressor CPU=%.2f core(s), level=%d, configured workers=%d",raw/1048576/wall,packed/1048576/wall,(user+cpu_sys)/wall,level,threads;else printf "timing unavailable"}') || LAST_COMPRESSION_PROFILE="timing unavailable"
+            LAST_COMPRESSION_PROFILE=$(LC_ALL=C awk -v raw="$streamed_raw" -v packed="$temp_bytes" -v wall="$cpu_wall" -v user="$cpu_user" -v cpu_sys="$cpu_system" -v threads="1" -v level="$GZIP_LEVEL"               'BEGIN{if(wall>0)printf "input=%.1f MiB/s, output=%.1f MiB/s, compressor CPU=%.2f core(s), level=%d, effective workers=%d; engine=gzip",raw/1048576/wall,packed/1048576/wall,(user+cpu_sys)/wall,level,threads;else printf "timing unavailable"}') || LAST_COMPRESSION_PROFILE="timing unavailable"
             log "PROFILE" "INFO" "[$name] Attempt $attempt: $LAST_COMPRESSION_PROFILE; pipeline wall=${elapsed}s. CPU use is measured; source/destination wait is not attributed to a specific device."
         fi
         available_after="$(available_bytes_for_path "$WORK_ROOT")" || available_after=0
@@ -4095,7 +4014,7 @@ ${LOG_FILE}"
         return 1
     fi
 
-    resolve_pigz_threads
+    report_compression_runtime
     build_priority_prefix
 
     # Incomplete directories never compete with a new backup. Diagnostics are

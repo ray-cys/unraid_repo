@@ -1,0 +1,83 @@
+# Hubble backup and maintenance work tracking
+
+The hourly `backup_health_audit` publishes the latest `overdue-work.json` and
+`overdue-work.txt` in its existing log/state directory. These are overwritten,
+not appended. `bash /boot/config/plugins/user.scripts/scripts/backup_health_audit/script --overdue`
+prints the saved JSON without probes, notifications or actions.
+
+The view discovers current installed scripts and their native User Scripts
+schedule. Removed scripts drop out; disabled jobs are identified. Restore drills
+remain delegated to successful backup sessions. Each row separates last invocation,
+producer outcome and useful progress, with the retained blocker, deferral count
+where supplied, and next eligible schedule. Unknown evidence is not a successful
+completion. Specialized backup/health findings still decide overdue protection;
+the common view never grants an action or replaces individual safety guards.
+
+## Integrity scan opportunities
+
+The Wednesday/Sunday 07:00 scan may wait up to one hour for recognized temporary
+blockers: Plex transcoding, backup locks, Mover, active parity I/O or Bazarr
+maintenance. It checks every 30 seconds, inside the existing two-hour invocation
+budget. The remaining time is available for scanning. Missing mounts, invalid
+state or unverified runtime conditions stop rather than waiting blindly. Update
+handoffs still take priority. Receipts retain blocker, consecutive deferrals,
+wait/retry counts and genuine scan/decode evidence separately. Recovery remains
+disabled. No additional cron entry is installed.
+
+## Appdata archive and retention policy
+
+Appdata uses installed `gzip`, level 1 by default (`GZIP_LEVEL`, range 1–9), with
+one actual worker. Unsupported pigz thread configuration was removed. The streamed
+`.tar.gz` format and existing archive checks remain unchanged. Level 1 favors
+shorter compression/downtime; the actual gain and archive growth must be measured
+on the next real backup. Existing capacity/staging checks remain responsible for
+larger output. `zstd` is available on Hubble but is not enabled: changing format
+requires coordinated producer, restore and verification changes.
+
+`MAX_BACKUPS=1` retains one verified successful generation. Existing predecessors
+are removed only after a new generation has been verified and promoted; deploying
+this release does not itself delete a backup or start a new run.
+
+## Native Plex verification
+
+Plex database checks use a checksum-verified private copy of the already-installed
+Plex SQLite launcher, server dispatch executable and its runtime libraries. These
+run in SQLite mode on isolated restored copies only. No Plex service is started,
+no production database is opened and no Docker image/startup/configuration changes
+are made. The loader and all files are verified before execution; an unavailable
+or incompatible runtime leaves an explicit unverified result.
+
+During a due ISS drill the vault producer transfers this private runtime under its
+existing remote lease; ISS needs no installed package or reverse SSH connection.
+Only the current and one prior managed runtime are retained. Receipts record when
+the native verifier was used. Earlier tokenizer-limited attempts become eligible
+for another drill on a subsequent real vault backup. A successful quick_check is
+not an application startup or complete-server restore test.
+
+## Cleanup and mirror limits
+
+Cleanup independently allows up to 30 Sonarr and 25 Radarr retirement DELETEs per
+invocation, within the existing 50-mutation per-application ceiling and runtime
+limit. These count whole Arr records, not episodes. Exact identity, monitoring,
+30-day hold, tag preservation and native read-back checks remain required. Metrics
+separate complete catalogue discovery from completed actions; a budget deferral
+retains remaining work without reporting an API error.
+
+The media mirror inspects a complete dry-run deletion plan before real transfer,
+including every retry and total-size preflight mode. Default limits are 500 entries,
+5% of source-plus-deleted entries, and 100 GiB of regular-file deletion. Any limit
+exceeded, incomplete planning, ambiguous filename encoding or failed destination
+size inventory withholds the real job and reports the reason. The existing rsync
+10,000-deletion ceiling remains secondary protection. This is not a filesystem
+transaction: changes after planning remain possible. No automatic bypass exists;
+review intentional bulk removals before changing the configured thresholds.
+
+## Reporting
+
+The Docker watchdog emits unchanged successful readiness/job evidence only on
+change or a six-hour heartbeat; checks still run every five minutes. Failures and
+recovery retain their existing observation, notification and restart safeguards.
+Media health groups repeated historical reasons once per weekly title/classification
+while keeping individual download/ack IDs. Guarded cleanup warnings include the
+current exact-ID cleanup blocker. Historical unknown outcomes retain the existing
+20-day guarded archival policy; they are not relabelled successful imports.

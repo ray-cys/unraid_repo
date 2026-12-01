@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.28.1"
+readonly SCRIPT_VERSION="1.29.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -1261,6 +1261,41 @@ vault_restore_drill_due() {
     else ((now-last>=interval));fi
 }
 
+# Private disposable native Plex verifier; never reads production database files.
+plex_sqlite_run() {
+    local root="$1";shift
+    env LD_LIBRARY_PATH="$root/lib" LD_LOADER_PATH="$root/lib/ld-musl-x86_64.so.1" "$root/Plex SQLite" "$@"
+}
+plex_sqlite_bundle_valid() {
+    local root="$1" file count
+    [[ -d "$root" && ! -L "$root" && -f "$root/SHA256SUMS" && ! -L "$root/SHA256SUMS" ]] || return 1
+    for file in 'Plex SQLite' 'Plex Media Server' lib/ld-musl-x86_64.so.1 lib/libc.so lib/libsqlite3.so;do
+        [[ -f "$root/$file" && ! -L "$root/$file" ]] || return 1
+    done
+    count=$(wc -l <"$root/SHA256SUMS");((count>=5 && count<=256)) || return 1
+    [[ -z $(find "$root" -type l -print -quit) ]] || return 1
+    (cd "$root" && sha256sum -c --status SHA256SUMS) || return 1
+    timeout 8 env LD_LIBRARY_PATH="$root/lib" LD_LOADER_PATH="$root/lib/ld-musl-x86_64.so.1" "$root/Plex SQLite" :memory: 'select sqlite_version();' >/dev/null 2>&1
+}
+plex_sqlite_prepare_bundle() {
+    local root="$1" container base=/usr/lib/plexmediaserver file
+    command -v docker >/dev/null || return 1
+    mkdir -p "$root/lib" && chmod 700 "$root" "$root/lib" || return 1
+    while IFS= read -r container;do
+        [[ -n "$container" ]] || continue
+        timeout 5 docker exec "$container" test -x "$base/Plex SQLite" >/dev/null 2>&1 || continue
+        for file in 'Plex SQLite' 'Plex Media Server' lib;do
+            timeout 45 docker cp -L "$container:$base/$file" "$root/" >/dev/null 2>&1 || return 1
+        done
+        [[ -z $(find "$root" -type l -print -quit) ]] || return 1
+        find "$root" -type d -exec chmod 700 {} + || return 1
+        find "$root" -type f -exec chmod 700 {} + || return 1
+        (cd "$root" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS) || return 1
+        plex_sqlite_bundle_valid "$root" && return 0
+    done < <(timeout 8 docker ps -q --filter name=plex)
+    return 1
+}
+
 vault_remote_restore_drill() {
     [[ "$RUN_REMOTE_RESTORE_DRILL" == true ]] || { RESTORE_DRILL_RESULT=disabled; return 0; }
     local root="$REMOTE_VERSION_ROOT/restore_drill" last digest remote_script output rc=0 receipt invocation
@@ -1276,7 +1311,9 @@ vault_remote_restore_drill() {
         ([.databases.checks[]? | select(.status=="UNVERIFIED")]|length)==.databases.unverified and
         all(.databases.checks[]? | select(.status=="UNVERIFIED");
           (.evidence // "" | test("unknown tokenizer|no such collation|no such function")));
-      if (.status=="OK" or .status=="WARNING") and
+      if (.databases.nativePlexVerifierUsed // false)==false and
+         any(.databases.checks[]?; .status=="UNVERIFIED" and (.evidence // ""|test("unknown tokenizer|no such collation"))) then 0
+      elif (.status=="OK" or .status=="WARNING") and
          (.cadenceSatisfied==true or .verificationComplete==true or known_extension_limit)
       then .epoch else 0 end'
     last=$(ssh_exec "if test -f $(shell_quote "$root/status/backup_restore_drill.json"); then jq -r $(shell_quote "$cadence_filter") $(shell_quote "$root/status/backup_restore_drill.json"); else printf 0; fi") || return 1
@@ -1290,12 +1327,32 @@ vault_remote_restore_drill() {
     remote_script="$REMOTE_VERSION_ROOT/.hubble-restore-drill.sh"
     digest=$(sha256sum "$RESTORE_DRILL_SCRIPT" | awk '{print $1}') || return 1
     rsync -a --protect-args "$RESTORE_DRILL_SCRIPT" "$REMOTE:$remote_script" || return 1
+    local plex_bundle="$TMP_DIR/plex-sqlite-runtime" plex_remote='' bundle_hash
+    if plex_sqlite_prepare_bundle "$plex_bundle";then
+      bundle_hash=$(sha256sum "$plex_bundle/SHA256SUMS" | cut -d ' ' -f1)
+      plex_remote="$root/runtime/$bundle_hash"
+      ssh_exec "mkdir -p $(shell_quote "$plex_remote/lib") && chmod 700 $(shell_quote "$root/runtime") $(shell_quote "$plex_remote") $(shell_quote "$plex_remote/lib")" || return 1
+      rsync -a --protect-args --chmod=D700,F700 "$plex_bundle/" "$REMOTE:$plex_remote/" || return 1
+      # Retain only this verified runtime and the newest prior managed runtime.
+      backup_ssh bash -s -- "$root/runtime" "$bundle_hash" <<'PLEX_RUNTIME_RETENTION'
+set -euo pipefail
+root=$1 current=$2 keep=0
+while IFS=' ' read -r stamp name;do
+  [[ "$name" =~ ^[a-f0-9]{64}$ && "$name" != "$current" ]] || continue
+  dir="$root/$name"
+  [[ ! -L "$dir" && -f "$dir/SHA256SUMS" && ! -L "$dir/SHA256SUMS" ]] || continue
+  [[ $(sha256sum "$dir/SHA256SUMS"|cut -d ' ' -f1) == "$name" ]] || continue
+  keep=$((keep+1));((keep<=1)) || rm -rf -- "$dir"
+done < <(find "$root" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n'|sort -rn)
+PLEX_RUNTIME_RETENTION
+
+    else log WARN 'Native Plex verifier bundle unavailable; remote Plex checks remain explicitly unverified';fi
     output="$TMP_DIR/remote-drill.log"
     receipt="$TMP_DIR/remote-drill.json"
     invocation="${RUN_STAMP}-$$-$RANDOM"
     # No second email from ISS: its detailed receipt joins the vault notification.
     # A timeout is a drill failure, not permission to invalidate/delete a backup.
-    BACKUP_SSH_COMMAND_TIMEOUT=7230 ssh_exec "test \"\$(sha256sum $(shell_quote "$remote_script") | awk '{print \$1}')\" = '$digest' && DRILL_INVOCATION_ID=$(shell_quote "$invocation") VAULT_MOUNT=/mnt/user DRILL_ROOT=$(shell_quote "$root") LOG_DIR=$(shell_quote "$root/logs") STATUS_DIR=$(shell_quote "$root/status") NOTIFY_BIN=/nonexistent timeout --signal=TERM --kill-after=15 7200 bash $(shell_quote "$remote_script") --generation-root $(shell_quote "$REMOTE_FINAL")" >"$output" 2>&1 || rc=$?
+    BACKUP_SSH_COMMAND_TIMEOUT=7230 ssh_exec "test \"\$(sha256sum $(shell_quote "$remote_script") | awk '{print \$1}')\" = '$digest' && PLEX_SQLITE_BUNDLE=$(shell_quote "$plex_remote") DRILL_INVOCATION_ID=$(shell_quote "$invocation") VAULT_MOUNT=/mnt/user DRILL_ROOT=$(shell_quote "$root") LOG_DIR=$(shell_quote "$root/logs") STATUS_DIR=$(shell_quote "$root/status") NOTIFY_BIN=/nonexistent timeout --signal=TERM --kill-after=15 7200 bash $(shell_quote "$remote_script") --generation-root $(shell_quote "$REMOTE_FINAL")" >"$output" 2>&1 || rc=$?
     tail -n 20 "$output" >>"$LOG_FILE"
     # Fetch even on nonzero exit: remote diagnostics must survive payload cleanup.
     # Match this invocation and generation so an old successful receipt cannot pass.

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.10.1"
+readonly SCRIPT_VERSION="2.11.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -757,6 +757,11 @@ LOG_FILE="$STATE_DIR/media-integrity-audit.log"
 LOCK_FILE="${LOCK_FILE:-/run/media_integrity_audit.lock}"
 NOTIFY_BIN="${NOTIFY_BIN:-/usr/local/emhttp/webGui/scripts/notify}"
 MAX_RUNTIME_SECONDS=7200
+# Retry safe transient blockers inside this same invocation, never another cron.
+GUARD_RETRY_SECONDS=30
+GUARD_WAIT_SECONDS=3600
+GUARD_ATTEMPTS=0
+GUARD_WAITED_SECONDS=0
 QUICK_PASS_MAX_SECONDS=1800
 VIDEO_THREADS=2
 DECODER_MEMORY_MIB=2048
@@ -861,6 +866,25 @@ workload_guard() {
         processes=$(timeout 6 docker top "$container" -eo pid,comm 2>/dev/null) || { GUARD_REASON="Plex workload unverified: $container"; return 1; }
         if grep -Eq '[[:space:]]Plex Transcoder([[:space:]]|$)' <<<"$processes"; then GUARD_REASON="Plex transcoder active: $container"; return 1; fi
     done
+}
+
+wait_for_scan_slot() {
+    local deadline=$(( $(date +%s)+GUARD_WAIT_SECONDS )) remaining
+    [[ "$MODE" == scan ]] || { workload_guard;return $?; }
+    while ! workload_guard;do
+        GUARD_ATTEMPTS=$((GUARD_ATTEMPTS+1))
+        case "$GUARD_REASON" in
+          'Plex transcoder active:'*|'Backup/maintenance lock active:'*|'Unraid Mover is active'|'Active parity/check/rebuild I/O'|'Bazarr maintenance lease active/unverified') ;;
+          *) return 1;;
+        esac
+        remaining=$((invocation_started+MAX_RUNTIME_SECONDS-$(date +%s)))
+        if (( $(date +%s)>=deadline || remaining<120 ));then return 1;fi
+        log INFO "Scan deferred within invocation: $GUARD_REASON; retry=$GUARD_ATTEMPTS; remaining budget=${remaining}s"
+        sleep "$GUARD_RETRY_SECONDS"
+        GUARD_WAITED_SECONDS=$((GUARD_WAITED_SECONDS+GUARD_RETRY_SECONDS))
+        app_update_requested integrity && { GUARD_REASON='Coordinated application update requested during wait';return 1; }
+    done
+    return 0
 }
 
 cancel_worker() {
@@ -1177,6 +1201,11 @@ render_report() {
         else log WARNING 'Grouped integrity notification failed; delivery remains pending';fi
     elif [[ "$attention" == false ]];then rm -f "$STATE_DIR/pending-notification.json";fi
     [[ "${INTEGRITY_REPORT_EXPORT_LOST:-false}" != true ]] || return 75
+    local PREVIOUS_DEFERRED_SINCE=0 PREVIOUS_DEFERRALS=0
+    if [[ -f "$STATUS_DIR/media_integrity_audit.json" ]];then
+      PREVIOUS_DEFERRED_SINCE=$(jq -r '.deferredSince // 0' "$STATUS_DIR/media_integrity_audit.json")
+      PREVIOUS_DEFERRALS=$(jq -r '.consecutiveDeferrals // 0' "$STATUS_DIR/media_integrity_audit.json")
+    fi
     local completed=0 installed="$now" first="$now"
     if [[ -f "$STATUS_DIR/media_integrity_audit.json" ]];then
         completed=$(jq -r '.lastCompletedScanAt // 0' "$STATUS_DIR/media_integrity_audit.json");installed=$(jq -r '.installedAt // .epoch' "$STATUS_DIR/media_integrity_audit.json");first=$(jq -r '.firstScheduledAt // .epoch' "$STATUS_DIR/media_integrity_audit.json")
@@ -1206,6 +1235,16 @@ render_report() {
     [[ "$MODE" != tick ]] || destination="$STATUS_DIR/media_integrity_recovery.json"
     jq --argjson real "$real_scan" --argjson decoded "$decode_progress" --argjson inventory "$inventory_at" --argjson schedule "$current_schedule" --arg notification "$delivery" --arg version "$SCRIPT_VERSION" --argjson progress "$progress_completed" --argjson completed "$completed" --argjson installed "$installed" --argjson first "$first" '.+{evidenceSchema:2,lastRealScanAt:$real,lastDecodeProgressAt:$decoded,lastInventoryCompletedAt:$inventory,notification:$notification,scriptVersion:$version,schedule:$schedule,lastCompletedScanAt:$completed,lastProgressScanAt:$progress,installedAt:$installed,firstScheduledAt:$first}' "$temp" >"$destination.new" && mv "$destination.new" "$destination" || return 1
 
+    local pending_since=0 deferred_count=0
+    if [[ "$status" == DEFERRED ]];then
+      pending_since=$(jq -r '.deferredSince // 0' "$destination")
+      [[ "$pending_since" != 0 ]] || pending_since=$now
+      deferred_count=$(jq -r '.consecutiveDeferrals // 0' "$destination")
+      # Prior receipt was replaced above; preserve counters captured at report entry.
+      pending_since=${PREVIOUS_DEFERRED_SINCE:-$pending_since};((pending_since>0)) || pending_since=$now
+      deferred_count=$(( ${PREVIOUS_DEFERRALS:-0}+1 ))
+    fi
+    jq --arg blocker "$reason" --argjson since "$pending_since" --argjson count "$deferred_count" --argjson attempts "$GUARD_ATTEMPTS" --argjson waited "$GUARD_WAITED_SECONDS" '.+{blocker:$blocker,deferredSince:$since,consecutiveDeferrals:$count,guardAttempts:$attempts,guardWaitSeconds:$waited}' "$destination" >"$destination.next" && mv "$destination.next" "$destination" || return 1
     RUN_REPORT_WRITTEN=true;log INFO "$(jq -r .summary "$temp")";rm -f "$temp"
 }
 
@@ -2502,7 +2541,7 @@ main() {
         mapfile -t RECOVERY_DOWNLOAD_ROOTS < <(jq -r '.sources.sab.paths.download_dir.host,.sources.sab.paths.complete_dir.host' "$saved_paths")
     fi
     if [[ "$MODE" != tick ]] && ! integrity_discover_paths;then write_report DEFERRED 'Native media/download path discovery unavailable; no scan or recovery started';return 0;fi
-    if [[ "$MODE" != tick ]] && ! workload_guard; then
+    if [[ "$MODE" != tick ]] && ! wait_for_scan_slot; then
         status=DEFERRED
         case "$GUARD_REASON" in *unavailable*|*unverified*|*stopped*|*symlinked*) status=FAILED;; esac
         write_report "$status" "$GUARD_REASON";[[ "$status" != FAILED ]];return $?
