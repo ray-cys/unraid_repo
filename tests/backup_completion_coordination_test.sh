@@ -170,13 +170,10 @@ if vault_remote_restore_drill;then exit 1;fi
 jq -e '.status=="FAILED"' "$LOG_DIR/restore-drill-latest.json" >/dev/null
 [[ -f "$LOG_DIR/restore-drill-previous.json" ]]
 # A receipt from a different invocation is never accepted.
-cat >>"$RESTORE_DRILL_SCRIPT" <<'STALE'
-STALE
-ssh_exec_original=$(declare -f ssh_exec)
 ssh_exec() { if [[ "$1" == cat* ]];then printf '{"invocationId":"old","sourceGeneration":"old","epoch":1,"summary":"old success"}';else bash -c "$1";fi; }
 if vault_remote_restore_drill;then exit 1;fi
 [[ "$RESTORE_DRILL_SUMMARY" == *missing/stale* ]]
-printf 'remote drill digest, cadence, failure evidence and stale receipt fixtures passed\n' 
+printf 'remote drill digest, cadence, failure evidence and stale receipt fixtures passed\n'
 REMOTE_DRILL
 
 bash <<'WEEKLY_CADENCE'
