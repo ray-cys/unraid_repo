@@ -1,5 +1,8 @@
 # Private recovery inventory and restore checks
 
+For manual recovery steps, see [Restore Hubble from ISS](hubble-restore-guide.md).
+That guide is repository documentation only; it does not install a restore job.
+
 `backup_vault_remote.sh` v1.9 captures `operations_state/recovery` on a new valid appdata
 completion request, before ISS wakes. Hourly no-op checks still perform no capture
 or transfer. The existing state-export lock and atomic promotion protect the old
