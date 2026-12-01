@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.28.0"
+readonly SCRIPT_VERSION="1.28.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -1267,7 +1267,19 @@ vault_remote_restore_drill() {
     [[ -f "$RESTORE_DRILL_SCRIPT" && ! -L "$RESTORE_DRILL_SCRIPT" ]] || {
         RESTORE_DRILL_SUMMARY="Restore drill script is missing on Hubble; no drill performed"; return 1;
     }
-    last=$(ssh_exec "if test -f $(shell_quote "$root/status/backup_restore_drill.json"); then jq -r 'if (.status==\"OK\" or .status==\"WARNING\") and .verificationComplete==true then .epoch else 0 end' $(shell_quote "$root/status/backup_restore_drill.json"); else printf 0; fi") || return 1
+    # A completed weekly attempt with an unavailable application extension stays
+    # WARNING/unverified, but rereading a huge archive daily cannot fix that engine.
+    # Transient execution/time-budget failures remain eligible for the next backup.
+    local cadence_filter='
+      def known_extension_limit:
+        .cadenceSatisfied==null and (.databases.failed // 0)==0 and (.databases.unverified // 0)>0 and
+        ([.databases.checks[]? | select(.status=="UNVERIFIED")]|length)==.databases.unverified and
+        all(.databases.checks[]? | select(.status=="UNVERIFIED");
+          (.evidence // "" | test("unknown tokenizer|no such collation|no such function")));
+      if (.status=="OK" or .status=="WARNING") and
+         (.cadenceSatisfied==true or .verificationComplete==true or known_extension_limit)
+      then .epoch else 0 end'
+    last=$(ssh_exec "if test -f $(shell_quote "$root/status/backup_restore_drill.json"); then jq -r $(shell_quote "$cadence_filter") $(shell_quote "$root/status/backup_restore_drill.json"); else printf 0; fi") || return 1
     [[ "$last" =~ ^[0-9]+$ ]] || return 1
     RESTORE_DRILL_EPOCH=$last
     local due_rc=0

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.9.3"
+readonly SCRIPT_VERSION="1.9.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
@@ -357,6 +357,7 @@ DATABASES_PASSED=0
 DATABASES_UNVERIFIED=0
 SQLITE_ELAPSED_SECONDS=0
 SQLITE_COVERAGE_COMPLETE=true
+SQLITE_RETRY_REQUIRED=false
 SQLITE_LAST_REASON=""
 SQLITE_ATTENTION_SUMMARY=""
 SQLITE_DETAILS_FILE=""
@@ -422,12 +423,13 @@ write_receipt() {
         --arg notification "${DRILL_NOTIFICATION:-not_attempted}" \
         --argjson duration "$((now - START_EPOCH))" \
         --arg invocation "${DRILL_INVOCATION_ID:-}" --arg generation "$GENERATION_ROOT" \
-        --arg version "$SCRIPT_VERSION" --argjson complete "$SQLITE_COVERAGE_COMPLETE" \
+        --arg version "$SCRIPT_VERSION" --argjson complete "$SQLITE_COVERAGE_COMPLETE" --argjson retry "$SQLITE_RETRY_REQUIRED" \
         --argjson passed "$DATABASES_PASSED" --argjson failed "$DATABASES_FAILED" \
         --argjson unverified "$DATABASES_UNVERIFIED" --slurpfile checks "$details_file" \
         '{name:$name,status:$status,summary:$summary,log:$log,epoch:$epoch,duration_seconds:$duration,notification:$notification,
           invocationId:$invocation,sourceGeneration:$generation,scriptVersion:$version,
           verificationComplete:($complete and $failed==0 and ($status=="OK" or $status=="WARNING")),
+          cadenceSatisfied:($failed==0 and ($retry|not) and ($status=="OK" or $status=="WARNING")),retryRecommended:$retry,
           databases:{passed:$passed,failed:$failed,unverified:$unverified,checks:$checks}}' \
         >"$tmp"
     then
@@ -972,6 +974,7 @@ sqlite_record_check() {
       PASSED) DATABASES_PASSED=$((DATABASES_PASSED+1)); log INFO "SQLite check passed: $SQLITE_LAST_REASON";;
       FAILED) DATABASES_FAILED=$((DATABASES_FAILED+1)); log ERROR "SQLite check failed: $SQLITE_LAST_REASON; ${evidence:0:1000}";;
       *) DATABASES_UNVERIFIED=$((DATABASES_UNVERIFIED+1)); SQLITE_COVERAGE_COMPLETE=false
+         [[ "$reason" == 'SQLite build lacks application tokenizer/extension' ]] || SQLITE_RETRY_REQUIRED=true
          DRILL_WARNINGS=$((DRILL_WARNINGS+1)); log WARN "SQLite check unverified: $SQLITE_LAST_REASON; ${evidence:0:1000}";;
     esac
 }
@@ -980,13 +983,13 @@ check_sqlite_databases() {
     local database result diagnostic checked=0 bytes allowance remaining started elapsed rc status reason path
     if [[ "$CHECK_SQLITE_DATABASES" != true ]];then SQLITE_COVERAGE_COMPLETE=false;return 0;fi
     if ! command -v sqlite3 >/dev/null 2>&1; then
-        SQLITE_COVERAGE_COMPLETE=false
+        SQLITE_COVERAGE_COMPLETE=false;SQLITE_RETRY_REQUIRED=true
         log WARN "sqlite3 is unavailable; database checks NOT verified"
         DRILL_WARNINGS=$((DRILL_WARNINGS+1)); return 0
     fi
     while IFS= read -r -d '' database; do
         if (( checked >= SQLITE_MAX_FILES )); then
-            SQLITE_COVERAGE_COMPLETE=false
+            SQLITE_COVERAGE_COMPLETE=false;SQLITE_RETRY_REQUIRED=true
             log WARN "SQLite check limit reached: $SQLITE_MAX_FILES; remaining databases NOT verified"
             DRILL_WARNINGS=$((DRILL_WARNINGS+1)); break
         fi

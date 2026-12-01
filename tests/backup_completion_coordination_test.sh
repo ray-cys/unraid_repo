@@ -158,6 +158,12 @@ vault_remote_restore_drill
 [[ "$RESTORE_DRILL_RESULT" == OK && "$RESTORE_DRILL_SUMMARY" == 'fixture archive and database restored' ]]
 vault_remote_restore_drill
 [[ $(wc -l <"$REMOTE_VERSION_ROOT/restore_drill/calls") == 1 ]]
+# Existing receipts from an in-flight prior worker preserve a known extension
+# limitation without turning it into a verified pass or a daily archive reread.
+jq '.status="WARNING" | .verificationComplete=false | .databases={failed:0,unverified:1,checks:[{status:"UNVERIFIED",evidence:"unknown tokenizer: collating"}]}' "$REMOTE_VERSION_ROOT/restore_drill/status/backup_restore_drill.json" >"$TMP_DIR/known-extension.json"
+mv "$TMP_DIR/known-extension.json" "$REMOTE_VERSION_ROOT/restore_drill/status/backup_restore_drill.json"
+vault_remote_restore_drill
+[[ $(wc -l <"$REMOTE_VERSION_ROOT/restore_drill/calls") == 1 ]]
 # Fresh failure diagnostics are collected even when the worker exits nonzero.
 rm "$REMOTE_VERSION_ROOT/restore_drill/status/backup_restore_drill.json"
 cat >>"$RESTORE_DRILL_SCRIPT" <<'FAILURE'

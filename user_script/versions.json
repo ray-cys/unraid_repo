@@ -18,12 +18,12 @@
       "sha256": "294909756ad1664bf84020211572993b9863f486c3f814448138b90d79d7160e"
     },
     "backup_restore_drill": {
-      "version": "1.9.3",
-      "sha256": "452856ce8c1104fd24c6d6fca0b70caad39663c30fa7573bcfd6f4a9818ad317"
+      "version": "1.9.4",
+      "sha256": "efe48a07fbde259054f5012a6dfc988df262f1f186471ae29592b55f8f603147"
     },
     "backup_vault_remote": {
-      "version": "1.28.0",
-      "sha256": "dd5bf37ec19d8d1e333eb58535e9203824667a66d6d24d297a478f489b978090"
+      "version": "1.28.1",
+      "sha256": "3295e0107d96b56e73ed5d84d9f75faae33b878582f8ca8fa89d2bd7a62da7e3"
     },
     "dns_redundancy_watchdog": {
       "version": "1.4.2",

@@ -181,7 +181,11 @@ SQLite checks run read-only on extracted copies. Each receives 120 seconds plus
 bounded limits. Timeout, interruption and missing application extensions mean
 **unverified**, not corruption. Actual integrity errors fail the drill.
 The receipt records database paths, sizes, elapsed time, exit codes and outcomes;
-`verificationComplete` prevents incomplete checks satisfying the weekly cadence.
+`verificationComplete` records the actual database coverage. Transient incomplete
+checks remain eligible on the next backup. A completed attempt limited solely by
+an unavailable application extension stays WARNING/unverified but satisfies that
+week’s attempt cadence; it does not reread a huge Plex archive every day for the
+same unsupported tokenizer. `cadenceSatisfied` is separate from verified coverage.
 The vault parent retains the latest two remote drill receipts and includes the
 specific failure or incomplete-check reason in its notification. Plex recovery-member
 selection shares the full archive path-validation pass, avoiding a redundant

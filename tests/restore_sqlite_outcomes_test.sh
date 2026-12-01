@@ -24,7 +24,7 @@ timeout() {
 }
 for OUTCOME in ok timeout io corrupt result extension tokenizer empty;do
  DATABASES_CHECKED=0;DATABASES_FAILED=0;DATABASES_PASSED=0;DATABASES_UNVERIFIED=0
- SQLITE_COVERAGE_COMPLETE=true;SQLITE_ELAPSED_SECONDS=0;DRILL_WARNINGS=0
+ SQLITE_COVERAGE_COMPLETE=true;SQLITE_RETRY_REQUIRED=false;SQLITE_ELAPSED_SECONDS=0;DRILL_WARNINGS=0
  : >"$WORK_DIR/sqlite-checks.jsonl"
  rc=0;check_sqlite_databases || rc=$?
  case "$OUTCOME" in
@@ -34,6 +34,10 @@ for OUTCOME in ok timeout io corrupt result extension tokenizer empty;do
  esac
  write_receipt WARNING fixture
  jq -e '.databases.checks|length==1' "$STATUS_DIR/backup_restore_drill.json" >/dev/null
+ case "$OUTCOME" in
+   ok|extension|tokenizer) jq -e '.cadenceSatisfied==true' "$STATUS_DIR/backup_restore_drill.json" >/dev/null;;
+   *) jq -e '.cadenceSatisfied==false' "$STATUS_DIR/backup_restore_drill.json" >/dev/null;;
+ esac
 done
 # Receipt details also survive promotion of the workspace.
 mv "$WORK_DIR" "$FINAL_DIR"
