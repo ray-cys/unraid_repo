@@ -54,3 +54,15 @@ grep -q 'Preferences.xml$' "$root/members"
 grep -q 'library.db$' "$root/members"
 ! grep -q 'poster.jpg' "$root/members"
 printf 'Plex selection and path validation share one archive read\n'
+
+# Failed preflight must never delete a workspace this invocation did not create.
+WORK_DIR="$root/foreign.partial";mkdir "$WORK_DIR";printf keep >"$WORK_DIR/sentinel"
+WORK_CREATED=0;WORK_PROMOTED=0;NOTIFY_BIN=/nonexistent
+(trap cleanup EXIT;exit 1) || :
+[[ -f "$WORK_DIR/sentinel" ]]
+# Lock conflict also preserves the active receipt and log.
+DRILL_LOCK_CONFLICT=1
+before=$(sha256sum "$STATUS_DIR/backup_restore_drill.json")
+(trap cleanup EXIT;exit 1) || :
+[[ "$before" == "$(sha256sum "$STATUS_DIR/backup_restore_drill.json")" ]]
+printf 'Cleanup ownership and conflicting-run evidence protection passed\n'

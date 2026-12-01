@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.9.2"
+readonly SCRIPT_VERSION="1.9.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
@@ -342,6 +342,8 @@ RESULT_STATUS="FAILED"
 RESULT_SUMMARY="Restore drill exited before completion"
 RECEIPT_WRITTEN=0
 WORK_PROMOTED=0
+WORK_CREATED=0
+DRILL_LOCK_CONFLICT=0
 
 APPDATA_BACKUP=""
 FLASH_BACKUP=""
@@ -438,6 +440,8 @@ write_receipt() {
 
 cleanup() {
     local rc=$?
+    # A competing invocation owns its workspace, log and completion receipt.
+    if (( DRILL_LOCK_CONFLICT == 1 ));then trap - EXIT;exit "$rc";fi
     if [[ -n "$EXTRACT_PID" ]]; then
         kill -TERM -- "-$EXTRACT_PID" 2>/dev/null || true
         wait "$EXTRACT_PID" 2>/dev/null || true
@@ -449,7 +453,7 @@ cleanup() {
     if (( RECEIPT_WRITTEN == 0 )); then
         write_receipt "$RESULT_STATUS" "$RESULT_SUMMARY"
     fi
-    if (( WORK_PROMOTED == 0 )) && [[ -d "$WORK_DIR" ]]; then
+    if (( WORK_CREATED == 1 && WORK_PROMOTED == 0 )) && [[ -d "$WORK_DIR" ]]; then
         if [[ "$KEEP_FAILED_DRILL" == true ]]; then
             mv -- "$WORK_DIR" "${WORK_DIR%.partial}.failed" 2>/dev/null || true
         else
@@ -1228,15 +1232,14 @@ main() {
         printf 'Unsafe drill workspace: %s\n' "$DRILL_ROOT" >&2; return 1;
     }
     mkdir -p -- "$LOG_DIR" "$DRILL_ROOT" || return 1
-    : >"$LOG_FILE" || return 1
-    prune_logs
-
     exec 9>"$LOCK_FILE"
     if ! flock -n 9; then
-        RESULT_SUMMARY="Another restore drill is already active"
-        log ERROR "$RESULT_SUMMARY"
+        DRILL_LOCK_CONFLICT=1
+        printf 'Another restore drill is already active; its evidence is unchanged\n' >&2
         return 1
     fi
+    : >"$LOG_FILE" || return 1
+    prune_logs
 
     if [[ -n "$GENERATION_ROOT" ]];then
         APPDATA_BACKUP_ROOT="$GENERATION_ROOT/appdata";FLASH_BACKUP_ROOT="$GENERATION_ROOT/flash"
@@ -1265,7 +1268,8 @@ main() {
         log ERROR "Drill destination already exists"
         return 1
     }
-    mkdir -p -- "$WORK_DIR" || return 1
+    mkdir -- "$WORK_DIR" || return 1
+    WORK_CREATED=1
 
     drill_appdata || return 1
     RESULT_SUMMARY="Boot-device archive validation failed"
