@@ -1,11 +1,44 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.26.2"
+readonly SCRIPT_VERSION="1.27.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SHARED PATH DISCOVERY
+pd_backup_artifact_valid() {
+    local root="$1" artifact="$2" kind="$3" expected
+    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
+    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
+    if [[ "$root" == /mnt/* ]];then
+        local actual_mount
+        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
+        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
+    fi
+    if [[ "$kind" == appdata ]];then
+        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
+        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
+        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
+    elif [[ "$kind" == boot ]];then
+        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
+        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
+        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
+    else return 1;fi
+}
+
+pd_backup_root() {
+    local role="$1" override="${2:-}" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" record root artifact kind
+    if [[ -n "$override" ]];then printf '%s\n' "$override";return 0;fi
+    [[ -f "$file" && ! -L "$file" ]] || { printf 'Verified backup path registry unavailable: %s\n' "$file" >&2;return 1; }
+    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || return 1
+    root=$(jq -r .root <<<"$record");artifact=$(jq -r .artifact <<<"$record");kind=$(jq -r .kind <<<"$record")
+    case "$role:$kind" in backup_cache_appdata:appdata|backup_boot_disk:boot) ;;*) return 1;;esac
+    # Only compact producer evidence is verified, never the archive payload.
+    pd_backup_artifact_valid "$root" "$artifact" "$kind" || return 1
+    printf '%s\n' "$root"
+}
+# END SHARED PATH DISCOVERY
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Copy completed local backups and configured vault data into independently restorable
 #   generations on ISS.
@@ -13,7 +46,8 @@ fi
 #   verify a staged generation, promote it atomically, acknowledge completion, then apply
 #   retention and eligible remote restore checks. Adapt CPU/I/O priority on both hosts and admit
 #   at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct
-#   Write setting and restore its previous runtime mode.
+#   Write setting and restore its previous runtime mode. Resolve appdata/boot source roots from
+#   verified producer records before request validation.
 # COORDINATION: backup_cache_appdata produces requests; boot backups and configured
 #   GitHub/photos data join the generation. Shares the ISS lease with backup_media_remote;
 #   backup_restore_drill and backup_health_audit consume evidence.
@@ -27,6 +61,20 @@ fi
 #   quiet.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
+
+vault_discover_backup_jobs() {
+    local descriptor label source resolved
+    local -a jobs=()
+    for descriptor in "${BACKUP_JOBS[@]}";do
+        label=${descriptor%%|*};source=${descriptor#*|}
+        if [[ "$source" == @producer:* ]];then
+            resolved=$(pd_backup_root "${source#@producer:}") || { printf 'Backup source unverified for %s; no remote wake/transfer started.\n' "$label" >&2;return 1; }
+            jobs+=("$label|$resolved")
+        else jobs+=("$descriptor");fi
+    done
+    BACKUP_JOBS=("${jobs[@]}")
+}
+
 clearLog=true
 
 ###############################################################################
@@ -336,8 +384,8 @@ REMOTE_VERSION_ROOT="/mnt/user/backup/vault_versions"
 
 # label|local source
 BACKUP_JOBS=(
-    "appdata|/mnt/vault/backup/cache_backup"
-    "flash|/mnt/vault/backup/boot_disk_backup"
+    "appdata|@producer:backup_cache_appdata"
+    "flash|@producer:backup_boot_disk"
     "user_scripts|/boot/config/plugins/user.scripts"
     "github|/mnt/vault/cloud/github"
     "photos|/mnt/vault/cloud/photos"
@@ -492,7 +540,13 @@ backup_ssh() {
 backup_source_ready() {
     local source="$1" mount canonical
     [[ "$source" == /* && "$source" != / && "$source" != *$'\n'* && "$source" != *$'\t'* && -d "$source" && ! -L "$source" ]] || return 1
-    case "$source" in /mnt/user/*) mount=/mnt/user;; /mnt/vault/*) mount=/mnt/vault;; /boot/*) mount=/boot;; *) return 1;; esac
+    case "$source" in
+      /boot/*) mount=/boot;;
+      /mnt/*/*)
+        mount=$(findmnt -rn -T "$source" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* && ( "$source" == "$mount" || "$source" == "$mount/"* ) ]] || return 1;;
+      *) return 1;;
+    esac
     mountpoint -q "$mount" || return 1
     canonical=$(realpath -e -- "$source") || return 1
     [[ "$canonical" == "$source" ]] || return 1
@@ -526,7 +580,7 @@ backup_capabilities() {
     for value in "$RSYNC_IO_TIMEOUT" "$MAX_MAIN_LOG_BYTES" "$MAX_RAW_LOG_BYTES"; do [[ "$value" =~ ^[1-9][0-9]*$ ]] || return 1; done
     [[ "$PRESERVE_HARD_LINKS" == true || "$PRESERVE_HARD_LINKS" == false ]] || return 1
     [[ "$SSH_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( SSH_PORT <= 65535 )) || return 1
-    for cmd in ssh rsync jq timeout flock realpath sha256sum stat find sort awk sed tail head tee date mktemp xargs grep cat du mountpoint; do command -v "$cmd" >/dev/null || return 1; done
+    for cmd in ssh rsync jq timeout flock realpath sha256sum stat find findmnt sort awk sed tail head tee date mktemp xargs grep cat du mountpoint; do command -v "$cmd" >/dev/null || return 1; done
     # Version banners are diagnostic only. Native Unraid packages may differ
     # between Hubble and ISS; negotiate protocols normally and test real flags.
     if ! backup_rsync_probe Hubble "$PRESERVE_HARD_LINKS" >>"$LOG_FILE" 2>&1;then
@@ -1123,6 +1177,7 @@ vault_pending_request() {
     local digest completed now delivered="" root="" job label source
     VAULT_NOTIFICATION_REASON="request-schema"
     [[ -f "$ISS_REQUEST_FILE" ]] || return 10
+    vault_discover_backup_jobs || { VAULT_NOTIFICATION_REASON="producer-paths-unverified";return 1; }
     jq -e '.schema==1 and (.generation|type=="string") and
       (.manifestSha256|test("^[a-f0-9]{64}$")) and
       (.completedAt|type=="number" and .==floor and .>0)' "$ISS_REQUEST_FILE" >/dev/null || return 1
@@ -1397,6 +1452,7 @@ vault_export_operations_state() {
         "notification-outbox|$STATUS_DIR/notification-outbox"
         "backup_restore_drill|$scripts/backup_restore_drill"
         "backup_vault_remote|$scripts/backup_vault_remote"
+        "backup_cache_appdata|$scripts/backup_cache_appdata"
         "media_health_monitor|$scripts/media_health_monitor"
         "media_cleanup|$scripts/media_cleanup"
         "media_cleanup/arr|$scripts/media_cleanup/arr"
@@ -1462,7 +1518,7 @@ vault_export_operations_state() {
                     [[ "$name" == host_health_watchdog ]] || continue
                     jq -e '.schema==1 and (.conditions|type)=="object" and (.baselines.network|type)=="object"' "$file" >/dev/null || { log ERROR 'Host watchdog state invalid; control-plane export stopped';exec {fd}>&-;return 1; };;
                 policy.json) [[ "$name" == system_update_coordinator ]] || continue;;
-                pack-actions.json|pack-cleanup.json|policy-cleanup.json|source-removals.json|state.json|notification-state.json|import-receipts.json|automation-actions.json|policy-actions.json|sonarr-state.json|radarr-state.json|pending-actions.json|pending-operations.json|action-receipts.jsonl|pending-notifications.jsonl|operation-recovery.jsonl|quarantine-index.tsv|transfer-manifest.tsv) ;;
+                path-discovery.json|source-discovery.json|producer-paths.json|ram-log-bindings.json|pack-actions.json|pack-cleanup.json|policy-cleanup.json|source-removals.json|state.json|notification-state.json|import-receipts.json|automation-actions.json|policy-actions.json|sonarr-state.json|radarr-state.json|pending-actions.json|pending-operations.json|action-receipts.jsonl|pending-notifications.jsonl|operation-recovery.jsonl|quarantine-index.tsv|transfer-manifest.tsv) ;;
                 *) continue;;
             esac
             fi
@@ -2359,6 +2415,7 @@ main() {
 
 
     log INFO "Starting $SRC_NAS -> $DEST_NAS versioned backup (dry_run=$DRY_RUN)"
+    vault_discover_backup_jobs || return 1
     validate_configuration || return 1
     build_priority_prefix
     TMP_DIR="$(mktemp -d /tmp/backup_vault_remote.XXXXXX)" || return 1

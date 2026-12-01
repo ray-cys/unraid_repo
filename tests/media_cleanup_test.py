@@ -42,6 +42,27 @@ with tempfile.TemporaryDirectory(prefix='media-cleanup-fixtures.') as temporary:
         # redirect only its sink into the fixture's private log path.
         path.write_text(common+'\nMC_MODULE='+module+'\n'+body+'''
 mc_write_line() { [[ ! -d "${LOG_FILE%/*}" ]] || printf '%s\\n' "$1" >>"$LOG_FILE"; }
+# Legacy action fixtures supply their authoritative scope directly as function
+# arguments. Native discovery and multi-root boundaries have separate tests;
+# supply equivalent verified scope records here rather than production fallbacks.
+if declare -F media_path_under_root >/dev/null;then
+ eval "$(declare -f media_path_under_root | sed '1s/media_path_under_root/fixture_media_path_under_root/')"
+ media_path_under_root() {
+   local MC_SONARR_PATHS MC_RADARR_PATHS
+   MC_SONARR_PATHS=$(jq -cn --arg root "$2" '{schema:1,roots:[{host:$root,native:$root}]}')
+   MC_RADARR_PATHS=$MC_SONARR_PATHS
+   fixture_media_path_under_root "$@"
+ }
+fi
+if declare -F map_arr_media_path >/dev/null;then
+ eval "$(declare -f map_arr_media_path | sed '1s/map_arr_media_path/fixture_map_arr_media_path/')"
+ map_arr_media_path() {
+   local MC_SONARR_PATHS MC_RADARR_PATHS
+   MC_SONARR_PATHS=$(jq -cn --arg native "$2" --arg host "$3" '{schema:1,roots:[{host:$host,native:$native}]}')
+   MC_RADARR_PATHS=$MC_SONARR_PATHS
+   fixture_map_arr_media_path "$@"
+ }
+fi
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
 ''')
     # The optimized read-only planner view must match the original full-state

@@ -39,6 +39,12 @@ arguments with real values and quote notes, paths and titles containing spaces.
 
 Backup storage defaults are `/mnt/vault/backup/cache_backup` for appdata generations and `/mnt/vault/backup/boot_disk_backup` for boot-device archives. Producers, restore drill, health audit and update protection checks use these locations. Existing script IDs and log/state directories remain stable. ISS generations retain their established logical `appdata` and `flash` sections for restore compatibility.
 
+Path discovery follows native settings, Docker binds and verified producer
+records for the scripts listed in [native path discovery](path-discovery.md).
+Existing help/version/state-only commands do not initiate discovery or mutations.
+Local backup-root environment overrides remain explicit exceptions; ordinary
+backup consumers use `producer-paths.json`. No new CLI or schedule is required.
+
 ## 1. backup_boot_disk
 
 - `us backup_boot_disk`: create and validate the configured boot-device backup,

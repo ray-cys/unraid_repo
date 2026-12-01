@@ -36,6 +36,11 @@ workload_guard() {
  if [[ "${MEDIA_TEST_MAINTENANCE:-0}" == 1 ]] && (( guard_calls>1 )); then GUARD_REASON='Planned appdata/Bazarr maintenance';return 1;fi
  return 0
 }
+# Host orchestration fixture supplies already-verified native mapping metadata;
+# native XML/INI/mount parsing is covered independently by path_discovery_test.
+integrity_discover_paths() {
+    jq -n --arg root "$fixture/media" --arg native "$MEDIA_CONTAINER_ROOT" '{schema:1,sources:{worker:{schema:1,nativePath:$native,hostPath:$root},sab:{schema:1,paths:{download_dir:{host:($root+"/incomplete")},complete_dir:{host:($root+"/complete")}}}}}' >"$STATE_DIR/path-discovery.json"
+}
 # macOS fixtures have no /proc; Unraid uses the real source.
 cat() { if [[ "${1:-}" == /proc/sys/kernel/random/uuid && ! -e "$1" ]]; then printf '11111111-2222-3333-4444-555555555555\n';else command cat "$@";fi; }
 main

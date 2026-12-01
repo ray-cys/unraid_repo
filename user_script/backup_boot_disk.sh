@@ -1,15 +1,50 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.3.5"
+readonly SCRIPT_VERSION="3.3.6"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_boot_disk.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SHARED PATH DISCOVERY
+pd_backup_artifact_valid() {
+    local root="$1" artifact="$2" kind="$3" expected
+    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
+    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
+    if [[ "$root" == /mnt/* ]];then
+        local actual_mount
+        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
+        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
+    fi
+    if [[ "$kind" == appdata ]];then
+        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
+        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
+        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
+    elif [[ "$kind" == boot ]];then
+        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
+        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
+        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
+    else return 1;fi
+}
+
+pd_publish_backup() {
+    local role="$1" root="$2" artifact="$3" kind="$4" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" fd next
+    # Fixture/repository runs must never publish production discovery evidence.
+    if [[ -z "${PATH_DISCOVERY_REGISTRY:-}" ]];then case "$0" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;;*) return 0;;esac;fi
+    [[ ! -L "$file" ]] && pd_backup_artifact_valid "$root" "$artifact" "$kind" || return 1
+    mkdir -p "${file%/*}" || return 1
+    exec {fd}>"${file}.lock";flock -w 5 "$fd" || { exec {fd}>&-;return 1; }
+    next=$(mktemp "${file%/*}/.producer-paths.XXXXXX") || { exec {fd}>&-;return 1; }
+    if [[ -f "$file" ]];then jq -e '.schema==1 and (.producers|type)=="object"' "$file" >/dev/null && cp "$file" "$next" || { rm -f "$next";exec {fd}>&-;return 1; };else printf '{"schema":1,"producers":{}}' >"$next";fi
+    jq --arg role "$role" --arg root "$root" --arg artifact "$artifact" --arg kind "$kind" --argjson now "$(date +%s)" '.producers[$role]={root:$root,artifact:$artifact,kind:$kind,verified:true,observedAt:$now}' "$next" >"$next.new" && chmod 600 "$next.new" && mv "$next.new" "$file"
+    local rc=$?;rm -f "$next" "$next.new";exec {fd}>&-;return "$rc"
+}
+# END SHARED PATH DISCOVERY
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Create a restorable backup of the Unraid boot device and its configuration.
 # WORKFLOW: Select a supported native backup method or direct ZIP fallback, validate the archive
-#   and checksum, then publish it before applying retention.
+#   and checksum, then publish it before applying retention. Publish the verified boot-backup
+#   location for dependent audits, restore drills and ISS copies.
 # COORDINATION: backup_health_audit checks completion evidence; backup_vault_remote copies
 #   completed backups to ISS; backup_restore_drill checks selected restore contents.
 # LIMITS: This protects boot configuration, not Docker appdata or media. A validated archive is
@@ -1354,6 +1389,11 @@ main() {
         return 8
     fi
 
+    if ! pd_publish_backup backup_boot_disk "$BACKUP_DIR" "$BACKUP_FILE" boot; then
+        log "ERROR: Verified boot backup path could not be published; no old backup pruned"
+        notify warning "Backup - PATH RECORD WARNING" "Backup and checksum are valid. Publishing their verified location failed; dependent backup consumers retain prior evidence. File: $BACKUP_FILE"
+        return 8
+    fi
     prune_backups
 
     available=$(available_bytes)

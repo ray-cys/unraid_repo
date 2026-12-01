@@ -1,17 +1,51 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.15.2"
+readonly SCRIPT_VERSION="1.16.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SHARED PATH DISCOVERY
+pd_backup_artifact_valid() {
+    local root="$1" artifact="$2" kind="$3" expected
+    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
+    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
+    if [[ "$root" == /mnt/* ]];then
+        local actual_mount
+        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
+        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
+    fi
+    if [[ "$kind" == appdata ]];then
+        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
+        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
+        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
+    elif [[ "$kind" == boot ]];then
+        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
+        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
+        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
+    else return 1;fi
+}
+
+pd_backup_root() {
+    local role="$1" override="${2:-}" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" record root artifact kind
+    if [[ -n "$override" ]];then printf '%s\n' "$override";return 0;fi
+    [[ -f "$file" && ! -L "$file" ]] || { printf 'Verified backup path registry unavailable: %s\n' "$file" >&2;return 1; }
+    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || return 1
+    root=$(jq -r .root <<<"$record");artifact=$(jq -r .artifact <<<"$record");kind=$(jq -r .kind <<<"$record")
+    case "$role:$kind" in backup_cache_appdata:appdata|backup_boot_disk:boot) ;;*) return 1;;esac
+    # Only compact producer evidence is verified, never the archive payload.
+    pd_backup_artifact_valid "$root" "$artifact" "$kind" || return 1
+    printf '%s\n' "$root"
+}
+# END SHARED PATH DISCOVERY
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Check whether configured backup protection and recovery evidence are current and
 #   internally consistent.
 # WORKFLOW: Read execution receipts, manifests, backup/verification freshness, deployed-code
 #   evidence and the installed native schedule; distinguish execution from successful
-#   protection.
+#   protection. Resolve appdata/boot sources from verified producer records instead of repeating
+#   destination paths.
 # COORDINATION: Consumes the backup producers, restore drill, RAM-log checkpoints and deployment
 #   registry. Retries eligible failed producer notifications without repeating the backup
 #   itself.
@@ -328,8 +362,8 @@ US_CRON_VERIFY
 set -uo pipefail
 STATUS_DIR="${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}"
 STATE_DIR="${STATE_DIR:-/mnt/vault/cloud/logs/script/backup_health_audit}"
-APPDATA_ROOT="${APPDATA_ROOT:-/mnt/vault/backup/cache_backup}"
-FLASH_ROOT="${FLASH_ROOT:-/mnt/vault/backup/boot_disk_backup}"
+APPDATA_ROOT="${APPDATA_ROOT:-}"
+FLASH_ROOT="${FLASH_ROOT:-}"
 REMOTE_LOG_ROOT="${REMOTE_LOG_ROOT:-/mnt/vault/cloud/logs/script/backup_media_remote}"
 UNRAID_VERSION_FILE="${UNRAID_VERSION_FILE:-/etc/unraid-version}"
 DISK_HEALTH_RECEIPT="${DISK_HEALTH_RECEIPT:-/mnt/vault/cloud/logs/script/host_health_monitor/state/monitor_receipt.json}"
@@ -699,6 +733,10 @@ audit_ram_archive_payloads() {
 
 audit_backups() {
     local latest path created epoch=0 request delivered requested source manifest old_digest new_digest log copy_epoch=0
+    if ! APPDATA_ROOT=$(pd_backup_root backup_cache_appdata "$APPDATA_ROOT") || ! FLASH_ROOT=$(pd_backup_root backup_boot_disk "$FLASH_ROOT"); then
+        finding 'Backup source paths unverified: producer discovery record missing/invalid; no guessed backup root inspected'
+        return
+    fi
     latest=$(latest_path "$APPDATA_ROOT" d 'backup_[0-9]*_[0-9]*')
     path="$APPDATA_ROOT/$latest"
     if [[ -n "$latest" && -f "$path/backup_manifest.tsv" && -f "$path/backup_manifest.tsv.sha256" ]]; then

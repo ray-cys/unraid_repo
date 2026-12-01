@@ -3,6 +3,8 @@
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo/user_script/media_cleanup.sh"
+# Orchestration/delivery fixture: native path parsing is covered separately.
+mc_discover_paths(){ return 0; }
 fixture=$(mktemp -d /tmp/media-cleanup-delivery.XXXXXX)
 trap 'rm -rf -- "$fixture"' EXIT
 MC_ROOT="$fixture/state"; mkdir -p "$MC_ROOT"

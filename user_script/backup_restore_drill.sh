@@ -1,11 +1,44 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.7.1"
+readonly SCRIPT_VERSION="1.8.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SHARED PATH DISCOVERY
+pd_backup_artifact_valid() {
+    local root="$1" artifact="$2" kind="$3" expected
+    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
+    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
+    if [[ "$root" == /mnt/* ]];then
+        local actual_mount
+        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
+        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
+    fi
+    if [[ "$kind" == appdata ]];then
+        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
+        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
+        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
+    elif [[ "$kind" == boot ]];then
+        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
+        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
+        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
+    else return 1;fi
+}
+
+pd_backup_root() {
+    local role="$1" override="${2:-}" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" record root artifact kind
+    if [[ -n "$override" ]];then printf '%s\n' "$override";return 0;fi
+    [[ -f "$file" && ! -L "$file" ]] || { printf 'Verified backup path registry unavailable: %s\n' "$file" >&2;return 1; }
+    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || return 1
+    root=$(jq -r .root <<<"$record");artifact=$(jq -r .artifact <<<"$record");kind=$(jq -r .kind <<<"$record")
+    case "$role:$kind" in backup_cache_appdata:appdata|backup_boot_disk:boot) ;;*) return 1;;esac
+    # Only compact producer evidence is verified, never the archive payload.
+    pd_backup_artifact_valid "$root" "$artifact" "$kind" || return 1
+    printf '%s\n' "$root"
+}
+# END SHARED PATH DISCOVERY
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Exercise selected backup extraction and content checks in isolated temporary staging
 #   without replacing live applications.
@@ -13,7 +46,8 @@ fi
 #   resource limits, inspect expected database/configuration contents, record coverage and
 #   remove temporary payloads. When called by backup_media_remote, restore a bounded
 #   movies/series sample from ISS to isolated Hubble staging, compare SHA-256 with stable source
-#   files and remove test copies.
+#   files and remove test copies. Resolve local archive roots from verified producer records;
+#   explicit remote-generation roots remain independently usable on ISS.
 # COORDINATION: Uses appdata/boot recovery evidence locally or a completed ISS generation when
 #   called by backup_vault_remote; backup_health_audit tracks drill freshness. The media mode
 #   reuses the calling mirror backup lease and notification; it never wakes ISS or replaces
@@ -259,8 +293,8 @@ umask 077
 ###############################################################################
 
 VAULT_MOUNT="${VAULT_MOUNT:-/mnt/vault}"
-APPDATA_BACKUP_ROOT="${APPDATA_BACKUP_ROOT:-/mnt/vault/backup/cache_backup}"
-FLASH_BACKUP_ROOT="${FLASH_BACKUP_ROOT:-/mnt/vault/backup/boot_disk_backup}"
+APPDATA_BACKUP_ROOT="${APPDATA_BACKUP_ROOT:-}"
+FLASH_BACKUP_ROOT="${FLASH_BACKUP_ROOT:-}"
 DRILL_ROOT="${DRILL_ROOT:-/mnt/vault/restore_drill}"
 
 # Empty means extract every appdata archive in the newest successful backup.
@@ -560,7 +594,7 @@ validate_environment() {
     }
 
     if [[ -n "$GENERATION_ROOT" ]]; then
-        [[ "$GENERATION_ROOT" =~ ^/mnt/user/backup/vault_versions/hubble-[0-9]{8}_[0-9]{6}$ &&
+        [[ "$GENERATION_ROOT" == /mnt/*/* && "${GENERATION_ROOT##*/}" =~ ^hubble-[0-9]{8}_[0-9]{6}$ &&
            -f "$GENERATION_ROOT/completed.txt" && ! -L "$GENERATION_ROOT" &&
            $(realpath -e "$GENERATION_ROOT") == "$GENERATION_ROOT" ]] || {
             log ERROR "Expected a completed canonical ISS generation"; return 1;
@@ -1142,6 +1176,12 @@ main() {
         return 1
     fi
 
+    if [[ -n "$GENERATION_ROOT" ]];then
+        APPDATA_BACKUP_ROOT="$GENERATION_ROOT/appdata";FLASH_BACKUP_ROOT="$GENERATION_ROOT/flash"
+    elif ! APPDATA_BACKUP_ROOT=$(pd_backup_root backup_cache_appdata "$APPDATA_BACKUP_ROOT") || ! FLASH_BACKUP_ROOT=$(pd_backup_root backup_boot_disk "$FLASH_BACKUP_ROOT"); then
+        RESULT_SUMMARY="Backup producer paths unavailable or unverified; no guessed archives extracted"
+        log ERROR "$RESULT_SUMMARY";return 1
+    fi
     log INFO "Starting isolated backup restore drill"
     # Shared locks match producers; select only while retention is excluded.
     exec {APPDATA_LOCK_FD}>"${APPDATA_LOCK_FILE:-/tmp/backup_cache_appdata.lock}" || return 1

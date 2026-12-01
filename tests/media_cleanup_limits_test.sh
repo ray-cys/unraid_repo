@@ -49,6 +49,7 @@ STATE_EXPORT_LOCK="$fixture/supervisor-export.lock";MC_NOTIFY_BIN="$fixture/acce
 printf '#!/bin/bash\nexit 0\n' >"$MC_NOTIFY_BIN";chmod +x "$MC_NOTIFY_BIN"
 MC_MAX_RUNTIME_SECONDS=2
 mc_state_ready(){ return 0; }
+mc_discover_paths(){ return 0; }
 mc_arr(){ LOG_READY=true;sleep 3;mc_finish_module arr 0 all; }
 mc_sab(){ touch "$fixture/unexpected-sab"; }
 mc_quarantine(){ touch "$fixture/unexpected-quarantine"; }

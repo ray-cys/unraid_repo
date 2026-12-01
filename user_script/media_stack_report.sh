@@ -1,17 +1,160 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.10.2"
+readonly SCRIPT_VERSION="3.11.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SHARED PATH DISCOVERY
+pd_query() {
+    php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$@" <<'PATH_DISCOVERY_PHP'
+<?php
+function pdFail($m){throw new RuntimeException($m);}
+function pdPath($p){
+ if(!is_string($p)||$p===''||$p[0]!=='/'||preg_match('/[\x00-\x1f|;]/',$p))pdFail('Invalid absolute path');
+ $out=[];foreach(explode('/',$p) as $v){if($v===''||$v==='.')continue;if($v==='..')pdFail('Parent traversal prohibited');$out[]=$v;}
+ return '/'.implode('/',$out);
+}
+function pdBelow($p,$r){return $p===$r||$r==='/'||str_starts_with($p,$r.'/');}
+function pdExec($args){
+ $pipes=[];$p=proc_open(array_merge(['timeout','--kill-after=1','10'],$args),[0=>['pipe','r'],1=>['pipe','w'],2=>['file','/dev/null','a']],$pipes);
+ if(!is_resource($p))pdFail('Docker inventory command unavailable');fclose($pipes[0]);$s=stream_get_contents($pipes[1],8388609);fclose($pipes[1]);$rc=proc_close($p);
+ if($rc!==0||strlen($s)>8388608)pdFail('Docker inventory unavailable or oversized');return $s;
+}
+function pdInventory($all,$container){
+ if($all){$ids=trim(pdExec(['docker','ps','-aq']));$list=$ids===''?[]:preg_split('/\s+/',$ids);}
+ else $list=[$container];
+ if(!$list)return [];
+ // Filter before returning; credentials from Config.Env never leave this process.
+ $raw=pdExec(array_merge(['docker','inspect'],$list));$objects=json_decode($raw,true,512,JSON_THROW_ON_ERROR);
+ if(!is_array($objects)||count($objects)!==count($list))pdFail('Incomplete Docker inventory');
+ if($all){$after=trim(pdExec(['docker','ps','-aq']));$next=$after===''?[]:preg_split('/\s+/',$after);sort($list);sort($next);if($list!==$next)pdFail('Docker inventory changed during discovery');}
+ foreach($objects as $c)if(!is_array($c['Mounts']??null)||!is_string($c['Name']??null))pdFail('Invalid Docker mount inventory');
+ return $objects;
+}
+function pdMounted($host){
+ // Match Linux mount metadata directly: no stat/realpath of library media.
+ if(!str_starts_with($host,'/mnt/'))return;
+ $lines=@file('/proc/self/mountinfo',FILE_IGNORE_NEW_LINES);if($lines===false)pdFail('Host mount inventory unavailable');$best='';
+ foreach($lines as $line){$fields=explode(' ',$line);if(count($fields)<6)continue;
+  $mount=strtr($fields[4],['\\040'=>' ','\\134'=>'\\']);
+  if(pdBelow($host,$mount)&&strlen($mount)>strlen($best))$best=$mount;
+ }
+ if(!str_starts_with($best,'/mnt/'))pdFail('Required host source mount unavailable: '.$host);
+}
+function pdMap($c,$native){
+ $native=pdPath($native);$best=null;$length=-1;
+ foreach($c['Mounts'] as $m){$d=pdPath($m['Destination']);if(!pdBelow($native,$d))continue;
+  if(strlen($d)===$length)pdFail('Ambiguous Docker mount at '.$d);
+  if(strlen($d)>$length){$best=$m;$length=strlen($d);}}
+ if($best===null||($best['Type']??'')!=='bind')pdFail('No verified host bind mapping for '.$native);
+ $host=pdPath(rtrim($best['Source'],'/').'/'.ltrim(substr($native,$length),'/'));pdMounted($host);return $host;
+}
+function pdIni($file){
+ if(!is_file($file)||!is_readable($file)||is_link($file)||filesize($file)>8388608)pdFail('Native configuration missing/unreadable: '.$file);
+ $lines=file($file,FILE_IGNORE_NEW_LINES);if($lines===false)pdFail('Native configuration cannot be read');$section='';$sub='';$data=[];
+ foreach($lines as $line){$s=trim($line);if($s===''||$s[0]==='#'||$s[0]===';')continue;
+  if(preg_match('/^\[\[([^\]]+)\]\]$/D',$s,$m)){$sub=$m[1];continue;}
+  if(preg_match('/^\[([^\]]+)\]$/D',$s,$m)){$section=$m[1];$sub='';continue;}
+  if(!str_contains($s,'='))continue;[$k,$v]=explode('=',$s,2);$k=trim($k);$v=trim($v);
+  if(strlen($v)>=2&&(($v[0]==='"'&&str_ends_with($v,'"'))||($v[0]==="'"&&str_ends_with($v,"'"))))$v=substr($v,1,-1);
+  if($sub==='')$data[$section][$k]=$v;else $data[$section][$sub][$k]=$v;
+ }
+ return $data;
+}
+function pdConfig($c,$names){foreach($names as $name){$p=pdMap($c,$name);if(is_file($p))return [$p,pdIni($p)];}pdFail('Native configuration file not found for '.ltrim($c['Name'],'/'));}
+function pdCommon($paths){if(!$paths)pdFail('No native library roots');$base=$paths[0];foreach($paths as $p)while(!pdBelow($p,$base)){$base=dirname($base);if($base==='/')pdFail('Library roots have no safe common root');}return $base;}
+try{
+ $mode=$argv[1]??'';$name=$argv[2]??'';$arg=$argv[3]??'';
+ if($mode==='ram'){
+  $root=pdPath($name);$bindings=[];
+  foreach(pdInventory(true,'') as $c)foreach($c['Mounts'] as $m){if(($m['Type']??'')!=='bind')continue;$s=pdPath($m['Source']);if($s===$root||!pdBelow($s,$root))continue;
+   $relative=substr($s,strlen($root)+1);$app=explode('/',$relative)[0];if(!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/D',$app))pdFail('Invalid RAM-log application directory');
+   $bindings[]=['container'=>ltrim($c['Name'],'/'),'hostPath'=>$s,'directory'=>$app,'containerPath'=>pdPath($m['Destination'])];}
+  usort($bindings,fn($a,$b)=>strcmp($a['hostPath'].'|'.$a['container'],$b['hostPath'].'|'.$b['container']));
+  $result=['schema'=>1,'complete'=>true,'observedAt'=>time(),'root'=>$root,'bindings'=>$bindings];
+ }else{
+  $c=pdInventory(false,$name)[0];$maps=[];foreach($c['Mounts'] as $m)$maps[]=['type'=>$m['Type'],'host'=>($m['Type']==='bind'?pdPath($m['Source']):null),'native'=>pdPath($m['Destination'])];
+  $result=['schema'=>1,'observedAt'=>time(),'container'=>ltrim($c['Name'],'/'),'mappings'=>$maps];
+  if($mode==='map'){$result['hostPath']=pdMap($c,$arg);$result['nativePath']=pdPath($arg);}
+  elseif($mode==='reverse'){
+   $host=pdPath($arg);pdMounted($host);$candidates=[];$longest=-1;
+   foreach($maps as $m){if($m['type']!=='bind'||!pdBelow($host,$m['host']))continue;$n=strlen($m['host']);if($n>$longest){$candidates=[];$longest=$n;}if($n===$longest)$candidates[]=pdPath(rtrim($m['native'],'/').'/'.ltrim(substr($host,$n),'/'));}
+   $candidates=array_values(array_unique($candidates));if(count($candidates)!==1)pdFail('Host path has no unique native container mapping');$result['nativePath']=$candidates[0];
+  }
+  elseif($mode==='sab'){
+   [$file,$ini]=pdConfig($c,['/config/sabnzbd.ini','/config/sabnzbd/sabnzbd.ini']);$misc=$ini['misc']??[];$paths=[];
+   foreach(['download_dir','complete_dir','backup_dir','nzb_backup_dir'] as $key){$v=trim($misc[$key]??'');if($v===''||$v[0]!=='/')pdFail('SAB native '.$key.' is not an explicit absolute path; no relative-path guessing');$paths[$key]=['native'=>pdPath($v),'host'=>pdMap($c,$v)];}
+   $categories=[];foreach($ini['categories']??[] as $cat=>$data){if(!is_array($data))continue;$v=trim($data['dir']??'');$base=$paths['complete_dir']['native'];
+    // SAB's trailing * changes its per-job layout. Keep that suffix out of
+    // directory translation; cleanup still proves exact native job ownership.
+    $star=str_ends_with($v,'*');if($star)$v=rtrim(substr($v,0,-1),'/');
+    $native=$v===''?$base:($v[0]==='/'?$v:$base.'/'.$v);$native=pdPath($native);
+    $categories[$cat]=['native'=>$native,'host'=>pdMap($c,$native),'appendJobName'=>!$star];}
+   $result+=['configFile'=>$file,'paths'=>$paths,'categories'=>$categories];
+  }elseif($mode==='qbittorrent'){
+   [$file,$ini]=pdConfig($c,['/config/config/qBittorrent.conf','/config/qBittorrent/qBittorrent.conf','/config/qBittorrent/config/qBittorrent.conf']);$paths=[];
+   $keys=['save'=>[['BitTorrent','Session\\DefaultSavePath'],['Preferences','Downloads\\SavePath']], 'incomplete'=>[['BitTorrent','Session\\TempPath'],['Preferences','Downloads\\TempPath']], 'webui'=>[['WebUI','RootFolder'],['Preferences','WebUI\\RootFolder']]];
+   foreach($keys as $label=>$choices){$v='';foreach($choices as [$section,$key]){foreach([$key,str_replace('\\','\\\\',$key)] as $candidate){if(!empty($ini[$section][$candidate])){$v=$ini[$section][$candidate];break 2;}}}
+    if($v!==''){
+     $v=pdPath($v);
+     try{$host=pdMap($c,$v);}catch(RuntimeException $e){
+      if($label!=='webui')throw $e;
+      try{$resolved=pdPath(trim(pdExec(['docker','exec',$name,'readlink','-f',$v])));$host=pdMap($c,$resolved);$v=$resolved;}
+      catch(Throwable $ignored){$result['webuiUnsupported']='Configured frontend has no verified persistent host mapping';continue;}
+     }
+     $paths[$label]=['native'=>$v,'host'=>$host];
+    }}
+   if(!isset($paths['save'],$paths['incomplete']))pdFail('qBittorrent native completed/incomplete paths unavailable');
+   $categoryFile=dirname($file).'/categories.json';$categoryParents=[];
+   if(is_file($categoryFile)){
+    if(is_link($categoryFile)||filesize($categoryFile)>2097152)pdFail('Invalid qBittorrent category inventory');
+    $categories=json_decode(file_get_contents($categoryFile),true,512,JSON_THROW_ON_ERROR);
+    foreach($categories as $category){$save=$category['save_path']??'';if($save!=='')$categoryParents[]=dirname(pdPath($save));}
+   }
+   $complete=$categoryParents?pdCommon($categoryParents):$paths['save']['native'];
+   if(!pdBelow($paths['save']['native'],$complete))pdFail('qBittorrent categories/default save path do not establish one completed tree');
+   $paths['complete_root']=['native'=>$complete,'host'=>pdMap($c,$complete)];
+   $mount=null;$len=-1;foreach($maps as $m)if($m['type']==='bind'&&pdBelow($complete,$m['native'])&&pdBelow($paths['incomplete']['native'],$m['native'])&&strlen($m['native'])>$len){$mount=$m;$len=strlen($m['native']);}
+   if($mount===null||$complete===$mount['native'])pdFail('No safe shared data mount/completed tree');
+   $paths['data_root']=['native'=>$mount['native'],'host'=>$mount['host']];
+   $result+=['configFile'=>$file,'configRoot'=>pdMap($c,'/config'),'paths'=>$paths];
+  }elseif($mode==='arr'){
+   $folders=json_decode($arg,true,512,JSON_THROW_ON_ERROR);if(!is_array($folders)||!array_is_list($folders)||count($folders)===0)pdFail('No complete native Arr library roots');$roots=[];
+   foreach($folders as $row){$native=pdPath($row['path']??'');$host=pdMap($c,$native);if(in_array($host,['/','/mnt','/mnt/user','/mnt/cache','/mnt/vault','/boot'],true))pdFail('Native library root is too broad');$roots[]=['native'=>$native,'host'=>$host];}
+   usort($roots,fn($a,$b)=>strcmp($a['native'],$b['native']));$result+=['roots'=>$roots,'commonHostRoot'=>pdCommon(array_column($roots,'host')),'commonNativeRoot'=>pdCommon(array_column($roots,'native'))];
+  }else pdFail('Unknown discovery operation');
+ }
+ echo json_encode($result,JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR)."\n";
+}catch(Throwable $e){$message=$e instanceof RuntimeException?$e->getMessage():'Native path discovery input invalid';echo json_encode(['schema'=>1,'error'=>$message],JSON_UNESCAPED_SLASHES)."\n";exit(1);}
+PATH_DISCOVERY_PHP
+}
+
+pd_record() {
+    local file="$1" kind="$2" json="$3" next old='' current
+    [[ -d "${file%/*}" && ! -L "$file" ]] || return 1
+    jq -e '.schema==1 and (.error|not)' <<<"$json" >/dev/null || return 1
+    if [[ -f "$file" ]];then jq -e '.schema==1 and (.sources|type)=="object"' "$file" >/dev/null || return 1;old=$(jq -cS --arg kind "$kind" '.sources[$kind] // {}|del(.observedAt)' "$file");fi
+    current=$(jq -cS 'del(.observedAt)' <<<"$json") || return 1
+    [[ "$old" != "$current" ]] || return 0
+    next=$(mktemp "${file%/*}/.path-discovery.XXXXXX") || return 1
+    if [[ -f "$file" ]];then cp "$file" "$next";else printf '{"schema":1,"sources":{}}' >"$next";fi
+    if ! jq --arg kind "$kind" --argjson record "$json" '.sources[$kind]=$record' "$next" >"$next.new" || ! chmod 600 "$next.new" || ! mv "$next.new" "$file";then rm -f "$next" "$next.new";return 1;fi
+    rm -f "$next"
+    if [[ "$old" != "$current" ]];then pd_notice "Verified path mappings changed: $kind; current native settings/Docker mounts recorded";fi
+}
+
+pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INFO discovery "$*";else printf 'INFO: %s\n' "$*";fi; }
+# END SHARED PATH DISCOVERY
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Review media application findings, health, integrity, cleanup, Plex database
 #   maintenance, backup/restore protection and media-container updates in one weekly report.
 # WORKFLOW: Read bounded native findings, watchdog catalogues, health state and maintenance,
 #   backup, restore and update receipts. Group similar reasons with counts, examples and next
 #   steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid.
+#   Discover the MetaFusion export through its installed bind mount; unknown paths remain
+#   unverified.
 # COORDINATION: Producers retain urgent alerts and corrective actions. The report consumes local
 #   completion/verification evidence without waking ISS, scanning media or running updates;
 #   backup/update coordination protects only active reporting and its renderer.
@@ -23,6 +166,20 @@ fi
 #   unchanged evidence remains quiet.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
+
+stack_discover_findings() {
+    local paths
+    METAFUSION_PATH_DISCOVERY_ERROR=""
+    [[ -z "$METAFUSION_FINDINGS_FILE" ]] || return 0
+    if paths=$(pd_query map "$METAFUSION_CONTAINER" "$METAFUSION_FINDINGS_NATIVE_PATH");then
+        METAFUSION_FINDINGS_FILE=$(jq -er .hostPath <<<"$paths") || return 1
+        [[ "${1:-false}" == true ]] || pd_record "$STATE_DIR/path-discovery.json" metafusion "$paths" || return 1
+    else
+        METAFUSION_PATH_DISCOVERY_ERROR=$(jq -r '.error // "MetaFusion path unverified"' <<<"$paths")
+        METAFUSION_FINDINGS_FILE=""
+    fi
+}
+
 # shellcheck disable=SC2034
 clearLog=true
 arrayStarted=true
@@ -190,7 +347,9 @@ WEEKLY_REPORT_WEEKDAY="${WEEKLY_REPORT_WEEKDAY:-7}" # Monday=1, Sunday=7.
 WEEKLY_REPORT_HOUR="${WEEKLY_REPORT_HOUR:-11}"
 WEEKLY_REPORT_MINUTE="${WEEKLY_REPORT_MINUTE:-55}"
 WEEKLY_REPORT_MAX_ITEMS=20
-METAFUSION_FINDINGS_FILE="${METAFUSION_FINDINGS_FILE:-/mnt/cache/appdata/metafusion/reports/findings-latest.json}"
+METAFUSION_FINDINGS_FILE="${METAFUSION_FINDINGS_FILE:-}"
+METAFUSION_CONTAINER="${METAFUSION_CONTAINER:-metafusion}"
+METAFUSION_FINDINGS_NATIVE_PATH="${METAFUSION_FINDINGS_NATIVE_PATH:-/config/reports/findings-latest.json}"
 METAFUSION_FINDINGS_MAX_BYTES=$((32*1024*1024))
 # Read published JSON only; no Arr/SAB APIs or physical media inspection.
 MEDIA_HEALTH_STATE_FILE="${MEDIA_HEALTH_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/state.json}"
@@ -296,6 +455,7 @@ weekly_media_report() {
     local preview="${1:-false}" epoch input result saved mf watchdog report_state="$STATE_DIR/weekly-report-state.json" rc=0
     epoch=$(date +%s)
     mkdir -p "$STATE_DIR" || return 1
+    stack_discover_findings "$preview" || return 1
     [[ ! -L "$report_state" && ! -L "$STATE_DIR/weekly-report.txt" && ! -L "$WATCHDOG_STATE_FILE" ]] || return 1
     input=$(mktemp "$STATE_DIR/.weekly-input.XXXXXX") || return 1
     result=$(mktemp "$STATE_DIR/.weekly-result.XXXXXX") || { rm -f "$input"; return 1; }
@@ -307,7 +467,9 @@ weekly_media_report() {
     mf=$(mktemp "$STATE_DIR/.metafusion-input.XXXXXX") || return 1
     watchdog=$(mktemp "$STATE_DIR/.watchdog-input.XXXXXX") || { rm -f "$mf"; return 1; }
     chmod 600 "$mf" "$watchdog"
-    if [[ -L "$METAFUSION_FINDINGS_FILE" ]]; then
+    if [[ -n "${METAFUSION_PATH_DISCOVERY_ERROR:-}" ]];then
+        jq -n --arg reason "$METAFUSION_PATH_DISCOVERY_ERROR" '{status:("path discovery unavailable: "+$reason)}' >"$mf"
+    elif [[ -L "$METAFUSION_FINDINGS_FILE" ]]; then
         printf '{"status":"symlink rejected"}' >"$mf"
     elif [[ ! -f "$METAFUSION_FINDINGS_FILE" ]]; then
         printf '{"status":"missing; awaiting first producer export"}' >"$mf"

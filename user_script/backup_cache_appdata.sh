@@ -1,18 +1,53 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.13.0"
+readonly SCRIPT_VERSION="3.13.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SHARED PATH DISCOVERY
+pd_backup_artifact_valid() {
+    local root="$1" artifact="$2" kind="$3" expected
+    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
+    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
+    if [[ "$root" == /mnt/* ]];then
+        local actual_mount
+        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
+        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
+    fi
+    if [[ "$kind" == appdata ]];then
+        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
+        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
+        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
+    elif [[ "$kind" == boot ]];then
+        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
+        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
+        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
+    else return 1;fi
+}
+
+pd_publish_backup() {
+    local role="$1" root="$2" artifact="$3" kind="$4" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" fd next
+    # Fixture/repository runs must never publish production discovery evidence.
+    if [[ -z "${PATH_DISCOVERY_REGISTRY:-}" ]];then case "$0" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;;*) return 0;;esac;fi
+    [[ ! -L "$file" ]] && pd_backup_artifact_valid "$root" "$artifact" "$kind" || return 1
+    mkdir -p "${file%/*}" || return 1
+    exec {fd}>"${file}.lock";flock -w 5 "$fd" || { exec {fd}>&-;return 1; }
+    next=$(mktemp "${file%/*}/.producer-paths.XXXXXX") || { exec {fd}>&-;return 1; }
+    if [[ -f "$file" ]];then jq -e '.schema==1 and (.producers|type)=="object"' "$file" >/dev/null && cp "$file" "$next" || { rm -f "$next";exec {fd}>&-;return 1; };else printf '{"schema":1,"producers":{}}' >"$next";fi
+    jq --arg role "$role" --arg root "$root" --arg artifact "$artifact" --arg kind "$kind" --argjson now "$(date +%s)" '.producers[$role]={root:$root,artifact:$artifact,kind:$kind,verified:true,observedAt:$now}' "$next" >"$next.new" && chmod 600 "$next.new" && mv "$next.new" "$file"
+    local rc=$?;rm -f "$next" "$next.new";exec {fd}>&-;return "$rc"
+}
+# END SHARED PATH DISCOVERY
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Create verified Docker appdata archives, including configured directories without a
 #   container owner, and optionally mirror additional shares.
 # WORKFLOW: Discover Plex backup sources from server settings and installed Docker mounts,
 #   estimate space, stop required container owners, archive and validate each directory, then
 #   restore its containers. Publish the completed generation before deleting the previous
-#   successful generation.
+#   successful generation. Publish the verified generation location for dependent backup
+#   consumers.
 # COORDINATION: A whole-run backup lease defers dependent monitoring and updates. Successful
 #   completion requests an ISS copy through backup_vault_remote; backup_health_audit and
 #   backup_restore_drill inspect its evidence.
@@ -2284,6 +2319,7 @@ publish_iss_request() {
     [[ "$generation" == "$DEST_DIR"/backup_* && -d "$generation" ]] || return 1
     manifest_checksum_valid "$generation" || return 1
     command -v jq >/dev/null || return 1
+    pd_publish_backup backup_cache_appdata "$DEST_DIR" "$APPDATA_BACKUP_PATH" appdata || return 1
     digest=$(sha256sum "$generation/backup_manifest.tsv" | awk '{print $1}') || return 1
     mkdir -p -- "${ISS_REQUEST_FILE%/*}" || return 1
     tmp=$(mktemp "${ISS_REQUEST_FILE}.XXXXXX") || return 1

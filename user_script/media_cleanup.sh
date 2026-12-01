@@ -1,18 +1,184 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.13.3"
+MC_VERSION="1.14.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
     exit 0
 fi
+# BEGIN SHARED PATH DISCOVERY
+pd_query() {
+    php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$@" <<'PATH_DISCOVERY_PHP'
+<?php
+function pdFail($m){throw new RuntimeException($m);}
+function pdPath($p){
+ if(!is_string($p)||$p===''||$p[0]!=='/'||preg_match('/[\x00-\x1f|;]/',$p))pdFail('Invalid absolute path');
+ $out=[];foreach(explode('/',$p) as $v){if($v===''||$v==='.')continue;if($v==='..')pdFail('Parent traversal prohibited');$out[]=$v;}
+ return '/'.implode('/',$out);
+}
+function pdBelow($p,$r){return $p===$r||$r==='/'||str_starts_with($p,$r.'/');}
+function pdExec($args){
+ $pipes=[];$p=proc_open(array_merge(['timeout','--kill-after=1','10'],$args),[0=>['pipe','r'],1=>['pipe','w'],2=>['file','/dev/null','a']],$pipes);
+ if(!is_resource($p))pdFail('Docker inventory command unavailable');fclose($pipes[0]);$s=stream_get_contents($pipes[1],8388609);fclose($pipes[1]);$rc=proc_close($p);
+ if($rc!==0||strlen($s)>8388608)pdFail('Docker inventory unavailable or oversized');return $s;
+}
+function pdInventory($all,$container){
+ if($all){$ids=trim(pdExec(['docker','ps','-aq']));$list=$ids===''?[]:preg_split('/\s+/',$ids);}
+ else $list=[$container];
+ if(!$list)return [];
+ // Filter before returning; credentials from Config.Env never leave this process.
+ $raw=pdExec(array_merge(['docker','inspect'],$list));$objects=json_decode($raw,true,512,JSON_THROW_ON_ERROR);
+ if(!is_array($objects)||count($objects)!==count($list))pdFail('Incomplete Docker inventory');
+ if($all){$after=trim(pdExec(['docker','ps','-aq']));$next=$after===''?[]:preg_split('/\s+/',$after);sort($list);sort($next);if($list!==$next)pdFail('Docker inventory changed during discovery');}
+ foreach($objects as $c)if(!is_array($c['Mounts']??null)||!is_string($c['Name']??null))pdFail('Invalid Docker mount inventory');
+ return $objects;
+}
+function pdMounted($host){
+ // Match Linux mount metadata directly: no stat/realpath of library media.
+ if(!str_starts_with($host,'/mnt/'))return;
+ $lines=@file('/proc/self/mountinfo',FILE_IGNORE_NEW_LINES);if($lines===false)pdFail('Host mount inventory unavailable');$best='';
+ foreach($lines as $line){$fields=explode(' ',$line);if(count($fields)<6)continue;
+  $mount=strtr($fields[4],['\\040'=>' ','\\134'=>'\\']);
+  if(pdBelow($host,$mount)&&strlen($mount)>strlen($best))$best=$mount;
+ }
+ if(!str_starts_with($best,'/mnt/'))pdFail('Required host source mount unavailable: '.$host);
+}
+function pdMap($c,$native){
+ $native=pdPath($native);$best=null;$length=-1;
+ foreach($c['Mounts'] as $m){$d=pdPath($m['Destination']);if(!pdBelow($native,$d))continue;
+  if(strlen($d)===$length)pdFail('Ambiguous Docker mount at '.$d);
+  if(strlen($d)>$length){$best=$m;$length=strlen($d);}}
+ if($best===null||($best['Type']??'')!=='bind')pdFail('No verified host bind mapping for '.$native);
+ $host=pdPath(rtrim($best['Source'],'/').'/'.ltrim(substr($native,$length),'/'));pdMounted($host);return $host;
+}
+function pdIni($file){
+ if(!is_file($file)||!is_readable($file)||is_link($file)||filesize($file)>8388608)pdFail('Native configuration missing/unreadable: '.$file);
+ $lines=file($file,FILE_IGNORE_NEW_LINES);if($lines===false)pdFail('Native configuration cannot be read');$section='';$sub='';$data=[];
+ foreach($lines as $line){$s=trim($line);if($s===''||$s[0]==='#'||$s[0]===';')continue;
+  if(preg_match('/^\[\[([^\]]+)\]\]$/D',$s,$m)){$sub=$m[1];continue;}
+  if(preg_match('/^\[([^\]]+)\]$/D',$s,$m)){$section=$m[1];$sub='';continue;}
+  if(!str_contains($s,'='))continue;[$k,$v]=explode('=',$s,2);$k=trim($k);$v=trim($v);
+  if(strlen($v)>=2&&(($v[0]==='"'&&str_ends_with($v,'"'))||($v[0]==="'"&&str_ends_with($v,"'"))))$v=substr($v,1,-1);
+  if($sub==='')$data[$section][$k]=$v;else $data[$section][$sub][$k]=$v;
+ }
+ return $data;
+}
+function pdConfig($c,$names){foreach($names as $name){$p=pdMap($c,$name);if(is_file($p))return [$p,pdIni($p)];}pdFail('Native configuration file not found for '.ltrim($c['Name'],'/'));}
+function pdCommon($paths){if(!$paths)pdFail('No native library roots');$base=$paths[0];foreach($paths as $p)while(!pdBelow($p,$base)){$base=dirname($base);if($base==='/')pdFail('Library roots have no safe common root');}return $base;}
+try{
+ $mode=$argv[1]??'';$name=$argv[2]??'';$arg=$argv[3]??'';
+ if($mode==='ram'){
+  $root=pdPath($name);$bindings=[];
+  foreach(pdInventory(true,'') as $c)foreach($c['Mounts'] as $m){if(($m['Type']??'')!=='bind')continue;$s=pdPath($m['Source']);if($s===$root||!pdBelow($s,$root))continue;
+   $relative=substr($s,strlen($root)+1);$app=explode('/',$relative)[0];if(!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/D',$app))pdFail('Invalid RAM-log application directory');
+   $bindings[]=['container'=>ltrim($c['Name'],'/'),'hostPath'=>$s,'directory'=>$app,'containerPath'=>pdPath($m['Destination'])];}
+  usort($bindings,fn($a,$b)=>strcmp($a['hostPath'].'|'.$a['container'],$b['hostPath'].'|'.$b['container']));
+  $result=['schema'=>1,'complete'=>true,'observedAt'=>time(),'root'=>$root,'bindings'=>$bindings];
+ }else{
+  $c=pdInventory(false,$name)[0];$maps=[];foreach($c['Mounts'] as $m)$maps[]=['type'=>$m['Type'],'host'=>($m['Type']==='bind'?pdPath($m['Source']):null),'native'=>pdPath($m['Destination'])];
+  $result=['schema'=>1,'observedAt'=>time(),'container'=>ltrim($c['Name'],'/'),'mappings'=>$maps];
+  if($mode==='map'){$result['hostPath']=pdMap($c,$arg);$result['nativePath']=pdPath($arg);}
+  elseif($mode==='reverse'){
+   $host=pdPath($arg);pdMounted($host);$candidates=[];$longest=-1;
+   foreach($maps as $m){if($m['type']!=='bind'||!pdBelow($host,$m['host']))continue;$n=strlen($m['host']);if($n>$longest){$candidates=[];$longest=$n;}if($n===$longest)$candidates[]=pdPath(rtrim($m['native'],'/').'/'.ltrim(substr($host,$n),'/'));}
+   $candidates=array_values(array_unique($candidates));if(count($candidates)!==1)pdFail('Host path has no unique native container mapping');$result['nativePath']=$candidates[0];
+  }
+  elseif($mode==='sab'){
+   [$file,$ini]=pdConfig($c,['/config/sabnzbd.ini','/config/sabnzbd/sabnzbd.ini']);$misc=$ini['misc']??[];$paths=[];
+   foreach(['download_dir','complete_dir','backup_dir','nzb_backup_dir'] as $key){$v=trim($misc[$key]??'');if($v===''||$v[0]!=='/')pdFail('SAB native '.$key.' is not an explicit absolute path; no relative-path guessing');$paths[$key]=['native'=>pdPath($v),'host'=>pdMap($c,$v)];}
+   $categories=[];foreach($ini['categories']??[] as $cat=>$data){if(!is_array($data))continue;$v=trim($data['dir']??'');$base=$paths['complete_dir']['native'];
+    // SAB's trailing * changes its per-job layout. Keep that suffix out of
+    // directory translation; cleanup still proves exact native job ownership.
+    $star=str_ends_with($v,'*');if($star)$v=rtrim(substr($v,0,-1),'/');
+    $native=$v===''?$base:($v[0]==='/'?$v:$base.'/'.$v);$native=pdPath($native);
+    $categories[$cat]=['native'=>$native,'host'=>pdMap($c,$native),'appendJobName'=>!$star];}
+   $result+=['configFile'=>$file,'paths'=>$paths,'categories'=>$categories];
+  }elseif($mode==='qbittorrent'){
+   [$file,$ini]=pdConfig($c,['/config/config/qBittorrent.conf','/config/qBittorrent/qBittorrent.conf','/config/qBittorrent/config/qBittorrent.conf']);$paths=[];
+   $keys=['save'=>[['BitTorrent','Session\\DefaultSavePath'],['Preferences','Downloads\\SavePath']], 'incomplete'=>[['BitTorrent','Session\\TempPath'],['Preferences','Downloads\\TempPath']], 'webui'=>[['WebUI','RootFolder'],['Preferences','WebUI\\RootFolder']]];
+   foreach($keys as $label=>$choices){$v='';foreach($choices as [$section,$key]){foreach([$key,str_replace('\\','\\\\',$key)] as $candidate){if(!empty($ini[$section][$candidate])){$v=$ini[$section][$candidate];break 2;}}}
+    if($v!==''){
+     $v=pdPath($v);
+     try{$host=pdMap($c,$v);}catch(RuntimeException $e){
+      if($label!=='webui')throw $e;
+      try{$resolved=pdPath(trim(pdExec(['docker','exec',$name,'readlink','-f',$v])));$host=pdMap($c,$resolved);$v=$resolved;}
+      catch(Throwable $ignored){$result['webuiUnsupported']='Configured frontend has no verified persistent host mapping';continue;}
+     }
+     $paths[$label]=['native'=>$v,'host'=>$host];
+    }}
+   if(!isset($paths['save'],$paths['incomplete']))pdFail('qBittorrent native completed/incomplete paths unavailable');
+   $categoryFile=dirname($file).'/categories.json';$categoryParents=[];
+   if(is_file($categoryFile)){
+    if(is_link($categoryFile)||filesize($categoryFile)>2097152)pdFail('Invalid qBittorrent category inventory');
+    $categories=json_decode(file_get_contents($categoryFile),true,512,JSON_THROW_ON_ERROR);
+    foreach($categories as $category){$save=$category['save_path']??'';if($save!=='')$categoryParents[]=dirname(pdPath($save));}
+   }
+   $complete=$categoryParents?pdCommon($categoryParents):$paths['save']['native'];
+   if(!pdBelow($paths['save']['native'],$complete))pdFail('qBittorrent categories/default save path do not establish one completed tree');
+   $paths['complete_root']=['native'=>$complete,'host'=>pdMap($c,$complete)];
+   $mount=null;$len=-1;foreach($maps as $m)if($m['type']==='bind'&&pdBelow($complete,$m['native'])&&pdBelow($paths['incomplete']['native'],$m['native'])&&strlen($m['native'])>$len){$mount=$m;$len=strlen($m['native']);}
+   if($mount===null||$complete===$mount['native'])pdFail('No safe shared data mount/completed tree');
+   $paths['data_root']=['native'=>$mount['native'],'host'=>$mount['host']];
+   $result+=['configFile'=>$file,'configRoot'=>pdMap($c,'/config'),'paths'=>$paths];
+  }elseif($mode==='arr'){
+   $folders=json_decode($arg,true,512,JSON_THROW_ON_ERROR);if(!is_array($folders)||!array_is_list($folders)||count($folders)===0)pdFail('No complete native Arr library roots');$roots=[];
+   foreach($folders as $row){$native=pdPath($row['path']??'');$host=pdMap($c,$native);if(in_array($host,['/','/mnt','/mnt/user','/mnt/cache','/mnt/vault','/boot'],true))pdFail('Native library root is too broad');$roots[]=['native'=>$native,'host'=>$host];}
+   usort($roots,fn($a,$b)=>strcmp($a['native'],$b['native']));$result+=['roots'=>$roots,'commonHostRoot'=>pdCommon(array_column($roots,'host')),'commonNativeRoot'=>pdCommon(array_column($roots,'native'))];
+  }else pdFail('Unknown discovery operation');
+ }
+ echo json_encode($result,JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR)."\n";
+}catch(Throwable $e){$message=$e instanceof RuntimeException?$e->getMessage():'Native path discovery input invalid';echo json_encode(['schema'=>1,'error'=>$message],JSON_UNESCAPED_SLASHES)."\n";exit(1);}
+PATH_DISCOVERY_PHP
+}
+
+pd_record() {
+    local file="$1" kind="$2" json="$3" next old='' current
+    [[ -d "${file%/*}" && ! -L "$file" ]] || return 1
+    jq -e '.schema==1 and (.error|not)' <<<"$json" >/dev/null || return 1
+    if [[ -f "$file" ]];then jq -e '.schema==1 and (.sources|type)=="object"' "$file" >/dev/null || return 1;old=$(jq -cS --arg kind "$kind" '.sources[$kind] // {}|del(.observedAt)' "$file");fi
+    current=$(jq -cS 'del(.observedAt)' <<<"$json") || return 1
+    [[ "$old" != "$current" ]] || return 0
+    next=$(mktemp "${file%/*}/.path-discovery.XXXXXX") || return 1
+    if [[ -f "$file" ]];then cp "$file" "$next";else printf '{"schema":1,"sources":{}}' >"$next";fi
+    if ! jq --arg kind "$kind" --argjson record "$json" '.sources[$kind]=$record' "$next" >"$next.new" || ! chmod 600 "$next.new" || ! mv "$next.new" "$file";then rm -f "$next" "$next.new";return 1;fi
+    rm -f "$next"
+    if [[ "$old" != "$current" ]];then pd_notice "Verified path mappings changed: $kind; current native settings/Docker mounts recorded";fi
+}
+
+pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INFO discovery "$*";else printf 'INFO: %s\n' "$*";fi; }
+
+pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"' <<<"${1:-}" 2>/dev/null) || detail='Path discovery unavailable';if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line WARNING discovery "Path discovery deferred: $detail; no guessed mapping will be used" >&2;else printf 'Path discovery deferred: %s; no guessed mapping will be used.\n' "$detail" >&2;fi; }
+
+pd_arr() {
+    local app="$1" container="$2" base="$3" key="$4" work record folders result url
+    work=$(mktemp -d /tmp/arr-paths.XXXXXX) || return 1
+    record="$work/contract.json";folders="$work/roots.json"
+    if ! arr_contract_cached "$app" "$base" "$key" "$work" "$record" ||
+       ! url=$(arr_contract_url "$app" "$(jq -r .root "$record")" /api/v3/rootfolder) ||
+       ! arr_contract_get "$url" "$key" "$folders" ||
+       ! jq -e 'type=="array" and length>0 and all(.[];(.path|type)=="string" and (.id|type)=="number")' "$folders" >/dev/null;then
+        rm -rf "$work";printf '{"schema":1,"error":"Complete native Arr library-root inventory unavailable"}\n';return 1
+    fi
+    result=$(pd_query arr "$container" "$(cat "$folders")");local rc=$?
+    rm -rf "$work";printf '%s\n' "$result";return "$rc"
+}
+
+pd_translate() {
+    # Recorded root/mount translation is read-only and does not stat media disks.
+    local json="$1" native="$2"
+    [[ "$native" == /* && "$native" != *'/../'* && "$native" != */.. && "$native" != *$'\n'* ]] || return 1
+    jq -er --arg path "${native%/}" '
+      [.roots[]|select(.native as $r|$path==$r or ($path|startswith($r+"/")))]|sort_by(.native|length)|last as $m|select($m!=null)|$m.host+($path|ltrimstr($m.native))' <<<"$json"
+}
+# END SHARED PATH DISCOVERY
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Coordinate daily Arr deletion/unmonitoring, retirement, proven SAB residue cleanup
 #   and quarantine retention in one workflow.
 # WORKFLOW: Run Arr, SAB and quarantine phases sequentially. Verify exact identities and native
 #   writes; quarantine eligible sidecars/payloads, remove empty folders with rmdir and retain
 #   incomplete action journals. Select tested Arr API adapters and preserve fresh unrelated
-#   tags; only configured lifecycle tags are managed.
+#   tags; only configured lifecycle tags are managed. Discover native Arr library scopes and SAB
+#   folders through current settings and Docker mounts; unknown mappings defer affected cleanup.
 # COORDINATION: Consumes media_health_monitor pack plans and media_integrity_audit recovery
 #   holds; shared leases/action budgets prevent conflicting media changes. Replaces three
 #   separately scheduled cleanup jobs.
@@ -23,6 +189,36 @@ fi
 #   retained entries keep their original observation times.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
+
+mc_discover_paths() {
+    local module="$1" paths app container base key
+    if [[ "$module" == quarantine ]];then
+        [[ -f "$MC_ROOT/path-discovery.json" && ! -L "$MC_ROOT/path-discovery.json" ]] || return 1
+        MC_SONARR_PATHS=$(jq -ec '.sources.sonarr|select(.schema==1 and (.roots|length)>0)' "$MC_ROOT/path-discovery.json") || return 1
+        MC_RADARR_PATHS=$(jq -ec '.sources.radarr|select(.schema==1 and (.roots|length)>0)' "$MC_ROOT/path-discovery.json") || return 1
+        return 0
+    fi
+    case "${MC_ARGS[0]:-}" in --list-pending|--resolve-pending|--inspect|--pending-operations) return 0;;esac
+    for app in Sonarr Radarr;do
+        case "$app" in Sonarr) container=${SONARR_CONTAINER:-sonarr};base=$MC_SONARR_URL;key=$MC_SONARR_API_KEY;;Radarr) container=${RADARR_CONTAINER:-radarr};base=$MC_RADARR_URL;key=$MC_RADARR_API_KEY;;esac
+        if [[ "$app" == Sonarr && -n "${MC_SONARR_PATHS:-}" ]] || [[ "$app" == Radarr && -n "${MC_RADARR_PATHS:-}" ]];then continue;fi
+        paths=$(pd_arr "$app" "$container" "$base" "$key") || { pd_error "$paths";return 1; }
+        case "$app" in Sonarr) MC_SONARR_PATHS=$paths;;Radarr) MC_RADARR_PATHS=$paths;;esac
+        pd_record "$MC_ROOT/path-discovery.json" "${app,,}" "$paths" || return 1
+    done
+    if [[ "$module" == sab && -z "${MC_SAB_PATHS:-}" ]];then
+        MC_SAB_PATHS=$(pd_query sab "${SAB_CONTAINER:-sabnzbd}") || { pd_error "$MC_SAB_PATHS";return 1; }
+        pd_record "$MC_ROOT/path-discovery.json" sab "$MC_SAB_PATHS" || return 1
+    fi
+}
+mc_native_roots_safe() {
+    local quarantine="$1"
+    jq -en --arg quarantine "$quarantine" --argjson s "$MC_SONARR_PATHS" --argjson r "$MC_RADARR_PATHS" '
+      def overlap($a;$b):$a==$b or ($a|startswith($b+"/")) or ($b|startswith($a+"/"));
+      all($s.roots[];.host as $a|all($r.roots[];overlap($a;.host)|not)) and
+      all(($s.roots[],$r.roots[]);overlap($quarantine;.host)|not)' >/dev/null
+}
+
 # BEGIN EMBEDDED ARR API CONTRACT
 # shellcheck shell=bash
 # Embedded at release time: no runtime dependency or shared mutable state.
@@ -759,6 +955,10 @@ mc_run_module() {
     # is complete before result inspection. No Docker processes are signalled.
     if ! mc_work_allowed "$module";then
       jq -n --arg reason "$(cat "$MC_TMP/deferred-$module")" --arg module "$module" '{module:$module,status:"DEFERRED",reason:$reason,exit:75,metrics:{notStarted:true}}' >"$MC_TMP/$module.result.json" || return 1
+    fi
+    if [[ ! -f "$MC_TMP/deferred-$module" ]] && ! mc_discover_paths "$module";then
+        printf '%s\n' 'Native application path discovery incomplete; no guessed mapping or cleanup applied' >"$MC_TMP/deferred-$module" || return 1
+        jq -n --arg module "$module" '{module:$module,status:"DEFERRED",reason:"Native application path discovery incomplete; no guessed mapping or cleanup applied",exit:75,metrics:{notStarted:true}}' >"$MC_TMP/$module.result.json" || return 1
     fi
     set -m
     (
@@ -2022,15 +2222,12 @@ QUARANTINE_ROOT="/mnt/user/media/bin"
 QUARANTINE_OWNER="nobody"
 QUARANTINE_DIRECTORY_MODE="0755"
 QUARANTINE_FILE_MODE="0644"
-MOVIES_ROOT="/mnt/user/media/movies"
-SERIES_ROOT="/mnt/user/media/series"
+MOVIES_ROOT=""
+SERIES_ROOT=""
 
-# Root paths exactly as Sonarr/Radarr return them through their APIs. Keep them
-# equal to the host roots above when the containers use identical paths. For a
-# typical remap, use values such as /tv and /movies here; only the suffix below
-# each root is transferred to the matching host root.
-SONARR_API_SERIES_ROOT="/data/series"
-RADARR_API_MOVIES_ROOT="/data/movies"
+# Native roots and host scopes follow complete Arr catalogues and Docker mounts.
+SONARR_API_SERIES_ROOT=""
+RADARR_API_MOVIES_ROOT=""
 
 REQUIRE_SIDECAR_HASH_MATCH=true
 REMOVE_EMPTY_MEDIA_FOLDERS=true
@@ -2860,18 +3057,9 @@ normalize_quarantine_permissions() {
 }
 
 map_arr_media_path() {
-    local api_path="$1"
-    local api_root="$2"
-    local host_root="$3"
-    local relative
-
-    api_path="${api_path%/}"
-    api_root="${api_root%/}"
-    host_root="${host_root%/}"
-    [[ "$api_path" == "$api_root"/* ]] || return 1
-    relative="${api_path#"$api_root"/}"
-    valid_relative_path "$relative" || return 1
-    printf '%s/%s' "$host_root" "$relative"
+    local paths="$MC_SONARR_PATHS"
+    [[ "$APP_CONTEXT" != RADARR ]] || paths="$MC_RADARR_PATHS"
+    pd_translate "$paths" "$1"
 }
 
 # Print a canonical media directory only when it is a child of the configured
@@ -2884,6 +3072,9 @@ media_path_under_root() {
 
     media_root="${media_root%/}"
     media_path="${media_path%/}"
+    local paths="$MC_SONARR_PATHS"
+    [[ "$APP_CONTEXT" != RADARR ]] || paths="$MC_RADARR_PATHS"
+    jq -e --arg path "$media_path" 'any(.roots[];.host as $root|$path|startswith($root+"/"))' <<<"$paths" >/dev/null || return 1
     root_real="$(realpath -- "$media_root" 2>/dev/null)" || return 1
     [[ "$media_path" == "$media_root"/* ]] || return 1
     relative="${media_path#"$media_root"/}"
@@ -5921,19 +6112,12 @@ validate_common_configuration() {
         [[ "$QUARANTINE_FILE_MODE" =~ ^0?[0-7]{3}$ ]] ||
             die "QUARANTINE_FILE_MODE must be a three- or four-digit octal mode."
         [[ "$QUARANTINE_ROOT" == /mnt/user/* && "$QUARANTINE_ROOT" != "/mnt/user/" &&
-           "$MOVIES_ROOT" == /mnt/user/* && "$MOVIES_ROOT" != "/mnt/user/" &&
-           "$SERIES_ROOT" == /mnt/user/* && "$SERIES_ROOT" != "/mnt/user/" &&
+           "$MOVIES_ROOT" == /mnt/*/* && "$MOVIES_ROOT" != "/mnt/" &&
+           "$SERIES_ROOT" == /mnt/*/* && "$SERIES_ROOT" != "/mnt/" &&
            "$QUARANTINE_ROOT" != *$'\n'* && "$MOVIES_ROOT" != *$'\n'* &&
            "$SERIES_ROOT" != *$'\n'* ]] ||
             die "Kodi sidecar roots must be safe children of /mnt/user."
-        [[ "$QUARANTINE_ROOT" != "$MOVIES_ROOT" &&
-           "$QUARANTINE_ROOT" != "$SERIES_ROOT" &&
-           "$MOVIES_ROOT" != "$SERIES_ROOT" &&
-           "$QUARANTINE_ROOT" != "$MOVIES_ROOT"/* &&
-           "$QUARANTINE_ROOT" != "$SERIES_ROOT"/* &&
-           "$MOVIES_ROOT" != "$QUARANTINE_ROOT"/* &&
-           "$SERIES_ROOT" != "$QUARANTINE_ROOT"/* ]] ||
-            die "Quarantine, movies, and series roots must not overlap."
+        mc_native_roots_safe "$QUARANTINE_ROOT" || die "Quarantine and native Sonarr/Radarr library roots must not overlap."
         [[ ! -L "$QUARANTINE_ROOT" && ! -L "$MOVIES_ROOT" && ! -L "$SERIES_ROOT" ]] ||
             die "Quarantine, movies, and series roots must not be symlinks."
         [[ "$SONARR_API_SERIES_ROOT" == /* && "$SONARR_API_SERIES_ROOT" != "/" &&
@@ -6002,6 +6186,10 @@ main() {
         notify_preflight_failure '/mnt/user is not mounted; runtime state cannot be opened safely.'
         return 1
     }
+    MOVIES_ROOT=$(jq -er .commonHostRoot <<<"$MC_RADARR_PATHS") || return 75
+    SERIES_ROOT=$(jq -er .commonHostRoot <<<"$MC_SONARR_PATHS") || return 75
+    SONARR_API_SERIES_ROOT=$(jq -er .commonNativeRoot <<<"$MC_SONARR_PATHS") || return 75
+    RADARR_API_MOVIES_ROOT=$(jq -er .commonNativeRoot <<<"$MC_RADARR_PATHS") || return 75
     validate_common_configuration || { notify_preflight_failure 'Arr delete-sync configuration or required commands failed validation; execution was stopped before application changes.'; return 1; }
     mkdir -p -- "$RUNTIME_DIR" || return 1
     [[ ! -L "$RUNTIME_DIR" ]] || {
@@ -7264,8 +7452,8 @@ PURGE_QUARANTINE="${PURGE_QUARANTINE:-true}"
 # SABnzbd backup retention
 # ---------------------------------------------------------------------------
 
-SAB_BACKUP_DIR="${SAB_BACKUP_DIR:-/mnt/vault/backup/arr_backup/sabnzbd}"
-NZB_BACKUP_DIR="${NZB_BACKUP_DIR:-${SAB_BACKUP_DIR}/nzb}"
+SAB_BACKUP_DIR=""
+NZB_BACKUP_DIR=""
 
 NZB_RETENTION_DAYS="${NZB_RETENTION_DAYS:-60}"
 APP_BACKUP_RETENTION_DAYS="${APP_BACKUP_RETENTION_DAYS:-7}"
@@ -7317,13 +7505,13 @@ SONARR_ENABLED="${SONARR_ENABLED:-true}"
 SONARR_URL="$MC_SONARR_URL"
 SONARR_API_KEY="$MC_SONARR_API_KEY"
 
-# Semicolon-separated container-prefix|host-prefix mappings. The script first
-# tries importedPath exactly as Arr reports it, then tries each mapping.
-SONARR_IMPORT_PATH_MAPS="${SONARR_IMPORT_PATH_MAPS:-/data/series|/mnt/user/media/series;/media/series|/mnt/user/media/series;/data/media/series|/mnt/user/media/series;/tv|/mnt/user/media/series}"
+# Native rootfolder catalogues and Docker bind mounts generate these mappings.
+# No alternate prefix list is maintained; uncertain mappings defer cleanup.
+SONARR_IMPORT_PATH_MAPS=""
 
 # Semicolon-separated host roots. Every verified Sonarr importedPath must
 # resolve below one of these roots.
-SONARR_LIBRARY_ROOTS="${SONARR_LIBRARY_ROOTS:-/mnt/user/media/series}"
+SONARR_LIBRARY_ROOTS=""
 
 # ---------------------------------------------------------------------------
 # Radarr
@@ -7333,8 +7521,8 @@ RADARR_ENABLED="${RADARR_ENABLED:-true}"
 RADARR_URL="$MC_RADARR_URL"
 RADARR_API_KEY="$MC_RADARR_API_KEY"
 
-RADARR_IMPORT_PATH_MAPS="${RADARR_IMPORT_PATH_MAPS:-/data/movies|/mnt/user/media/movies;/media/movies|/mnt/user/media/movies;/data/media/movies|/mnt/user/media/movies;/movies|/mnt/user/media/movies}"
-RADARR_LIBRARY_ROOTS="${RADARR_LIBRARY_ROOTS:-/mnt/user/media/movies}"
+RADARR_IMPORT_PATH_MAPS=""
+RADARR_LIBRARY_ROOTS=""
 
 # ---------------------------------------------------------------------------
 # SABnzbd
@@ -7350,20 +7538,18 @@ SAB_API_KEY="$MC_SAB_API_KEY"
 IMPORT_RECEIPT_FILE="${IMPORT_RECEIPT_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/import-receipts.json}"
 POLICY_DISPOSITION_FILE="${POLICY_DISPOSITION_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/policy-actions.json}"
 
-SAB_COMPLETE_ROOT="${SAB_COMPLETE_ROOT:-/mnt/user/media/net/complete}"
+SAB_COMPLETE_ROOT=""
 
 SAB_MOVIE_CATEGORY="${SAB_MOVIE_CATEGORY:-movie}"
-SAB_MOVIE_DIR="${SAB_MOVIE_DIR:-${SAB_COMPLETE_ROOT}/movies}"
+SAB_MOVIE_DIR=""
 
 SAB_TV_CATEGORY="${SAB_TV_CATEGORY:-tv}"
-SAB_TV_DIR="${SAB_TV_DIR:-${SAB_COMPLETE_ROOT}/series}"
+SAB_TV_DIR=""
 
-# SAB may return its container-side path. Configure the completed root exactly
-# as SAB sees it. Leave empty to disable prefix mapping; basename fallback under
-# the category root remains available for ordinary completed cleanup. Orphan
-# ownership never uses that fallback: set the exact container root to allow
-# nonempty working-folder proof (this installation uses /data/net/complete).
-SAB_CONTAINER_COMPLETE_ROOT="${SAB_CONTAINER_COMPLETE_ROOT:-/data/net/complete}"
+# SAB container/host roots come from current settings and the installed bind
+# mounts. Orphan ownership still requires exact native-folder proof; discovery
+# does not authorize basename-only orphan cleanup.
+SAB_CONTAINER_COMPLETE_ROOT=""
 
 # ---------------------------------------------------------------------------
 # Quarantine, logs, notifications, and APIs
@@ -10310,6 +10496,16 @@ main() {
     if (( coordination_rc==75 )); then printf 'MAINTENANCE: run deferred for appdata/startup/state export; no mutations performed.\n'; return 0; fi
     (( coordination_rc==0 )) || return 1
 
+  SAB_BACKUP_DIR="$(jq -er .paths.backup_dir.host <<<"$MC_SAB_PATHS")"
+  NZB_BACKUP_DIR="$(jq -er .paths.nzb_backup_dir.host <<<"$MC_SAB_PATHS")"
+  SONARR_IMPORT_PATH_MAPS="$(jq -r '.roots|map(.native+"|"+.host)|join(";")' <<<"$MC_SONARR_PATHS")"
+  SONARR_LIBRARY_ROOTS="$(jq -r '.roots|map(.host)|join(";")' <<<"$MC_SONARR_PATHS")"
+  RADARR_IMPORT_PATH_MAPS="$(jq -r '.roots|map(.native+"|"+.host)|join(";")' <<<"$MC_RADARR_PATHS")"
+  RADARR_LIBRARY_ROOTS="$(jq -r '.roots|map(.host)|join(";")' <<<"$MC_RADARR_PATHS")"
+  SAB_COMPLETE_ROOT="$(jq -er .paths.complete_dir.host <<<"$MC_SAB_PATHS")"
+  SAB_MOVIE_DIR="$(jq -er --arg cat "$SAB_MOVIE_CATEGORY" '.categories[$cat].host' <<<"$MC_SAB_PATHS")"
+  SAB_TV_DIR="$(jq -er --arg cat "$SAB_TV_CATEGORY" '.categories[$cat].host' <<<"$MC_SAB_PATHS")"
+  SAB_CONTAINER_COMPLETE_ROOT="$(jq -er .paths.complete_dir.native <<<"$MC_SAB_PATHS")"
   initialize || return 1
   if [[ -n "$CLI_OPERATION" ]];then
     BACKUP_CLEANUP_STATUS=NOT_RUN_RECOVERY_ONLY;STRANDED_CLEANUP_STATUS=NOT_RUN_RECOVERY_ONLY;QUARANTINE_PURGE_STATUS=NOT_RUN_RECOVERY_ONLY
@@ -10473,6 +10669,7 @@ mc_finish_module sab "$?" "$@"
 
 # MODULE: QUARANTINE -- isolated policy, state and traps.
 mc_quarantine() (
+
 set -uo pipefail
 umask 077
 
@@ -10484,8 +10681,8 @@ readonly REQUIRED_PURGE_CONFIRMATION="DELETE_EXPIRED_QUARANTINE"
 ###############################################################################
 
 QUARANTINE_ROOT="/mnt/user/media/bin"
-MOVIES_ROOT="/mnt/user/media/movies"
-SERIES_ROOT="/mnt/user/media/series"
+MOVIES_ROOT=""
+SERIES_ROOT=""
 
 RETENTION_DAYS=15
 WARNING_TOTAL_BYTES=$((500 * 1024 * 1024 * 1024))
@@ -11084,8 +11281,8 @@ paths_overlap() {
 
 validate_roots() {
     [[ "$QUARANTINE_ROOT" == /mnt/user/* &&
-       "$MOVIES_ROOT" == /mnt/user/* &&
-       "$SERIES_ROOT" == /mnt/user/* &&
+       "$MOVIES_ROOT" == /mnt/*/* &&
+       "$SERIES_ROOT" == /mnt/*/* &&
        "$QUARANTINE_ROOT" != "/mnt/user/" &&
        "$MOVIES_ROOT" != "/mnt/user/" &&
        "$SERIES_ROOT" != "/mnt/user/" &&
@@ -11114,15 +11311,13 @@ validate_roots() {
     MOVIES_REAL="$(realpath -e -- "$MOVIES_ROOT")" || return 1
     SERIES_REAL="$(realpath -e -- "$SERIES_ROOT")" || return 1
     [[ "$QUARANTINE_REAL" == /mnt/user/* &&
-       "$MOVIES_REAL" == /mnt/user/* &&
-       "$SERIES_REAL" == /mnt/user/* ]] || {
+       "$MOVIES_REAL" == /mnt/*/* &&
+       "$SERIES_REAL" == /mnt/*/* ]] || {
         log ERROR "Canonical quarantine or media root escaped /mnt/user"
         return 1
     }
-    if paths_overlap "$QUARANTINE_REAL" "$MOVIES_REAL" ||
-       paths_overlap "$QUARANTINE_REAL" "$SERIES_REAL" ||
-       paths_overlap "$MOVIES_REAL" "$SERIES_REAL"; then
-        log ERROR "Quarantine and media roots must not overlap"
+    if ! mc_native_roots_safe "$QUARANTINE_REAL";then
+        log ERROR "Quarantine and verified native media roots must not overlap"
         return 1
     fi
 }
@@ -11643,6 +11838,8 @@ main() {
     mkdir -p -- "$LOG_DIR" || return 1
     rotate_log || return 1
     touch "$LOG_FILE" || return 1
+    MOVIES_ROOT=$(jq -er .commonHostRoot <<<"$MC_RADARR_PATHS") || return 75
+    SERIES_ROOT=$(jq -er .commonHostRoot <<<"$MC_SONARR_PATHS") || return 75
     validate_configuration || return 1
     [[ "$MAX_PURGE_FILES_PER_EXECUTION" =~ ^[1-9][0-9]*$ ]] || { log ERROR 'Invalid per-execution purge file limit'; return 1; }
     [[ "$MIN_RUN_IDLE_HOURS" =~ ^[0-9]+$ ]] || { log ERROR "MIN_RUN_IDLE_HOURS must be nonnegative"; return 1; }

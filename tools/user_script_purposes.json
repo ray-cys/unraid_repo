@@ -1,21 +1,21 @@
 {
   "backup_boot_disk": [
     "Create a restorable backup of the Unraid boot device and its configuration.",
-    "Select a supported native backup method or direct ZIP fallback, validate the archive and checksum, then publish it before applying retention.",
+    "Select a supported native backup method or direct ZIP fallback, validate the archive and checksum, then publish it before applying retention. Publish the verified boot-backup location for dependent audits, restore drills and ISS copies.",
     "backup_health_audit checks completion evidence; backup_vault_remote copies completed backups to ISS; backup_restore_drill checks selected restore contents.",
     "This protects boot configuration, not Docker appdata or media. A validated archive is not proof that replacement hardware will boot.",
     "Report backup outcomes and failures with bounded diagnostics; retain failed notification delivery for retry."
   ],
   "backup_cache_appdata": [
     "Create verified Docker appdata archives, including configured directories without a container owner, and optionally mirror additional shares.",
-    "Discover Plex backup sources from server settings and installed Docker mounts, estimate space, stop required container owners, archive and validate each directory, then restore its containers. Publish the completed generation before deleting the previous successful generation.",
+    "Discover Plex backup sources from server settings and installed Docker mounts, estimate space, stop required container owners, archive and validate each directory, then restore its containers. Publish the completed generation before deleting the previous successful generation. Publish the verified generation location for dependent backup consumers.",
     "A whole-run backup lease defers dependent monitoring and updates. Successful completion requests an ISS copy through backup_vault_remote; backup_health_audit and backup_restore_drill inspect its evidence.",
     "Only the configured appdata root, discovered Plex backup sources and explicit extras are backed up; exclusions are intentional. Missing or ambiguous expected sources stop preflight. Prior successful protection is retained if a replacement cannot be completed. Container recovery takes priority over continuing archives.",
     "Report archive results, non-container directories, space, container recovery and finalization; unsuccessful runs do not publish ISS completion requests."
   ],
   "backup_health_audit": [
     "Check whether configured backup protection and recovery evidence are current and internally consistent.",
-    "Read execution receipts, manifests, backup/verification freshness, deployed-code evidence and the installed native schedule; distinguish execution from successful protection.",
+    "Read execution receipts, manifests, backup/verification freshness, deployed-code evidence and the installed native schedule; distinguish execution from successful protection. Resolve appdata/boot sources from verified producer records instead of repeating destination paths.",
     "Consumes the backup producers, restore drill, RAM-log checkpoints and deployment registry. Retries eligible failed producer notifications without repeating the backup itself.",
     "Metadata checks do not rehash every archive, wake ISS, restore applications or prove bootability. Unknown or missing evidence remains explicit.",
     "Report changed findings, recovery and bounded reminders; unchanged healthy audits remain quiet."
@@ -29,14 +29,14 @@
   ],
   "backup_vault_remote": [
     "Copy completed local backups and configured vault data into independently restorable generations on ISS.",
-    "Consume a valid appdata completion request, wake and validate ISS, transfer and verify a staged generation, promote it atomically, acknowledge completion, then apply retention and eligible remote restore checks. Adapt CPU/I/O priority on both hosts and admit at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct Write setting and restore its previous runtime mode.",
+    "Consume a valid appdata completion request, wake and validate ISS, transfer and verify a staged generation, promote it atomically, acknowledge completion, then apply retention and eligible remote restore checks. Adapt CPU/I/O priority on both hosts and admit at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct Write setting and restore its previous runtime mode. Resolve appdata/boot source roots from verified producer records before request validation.",
     "backup_cache_appdata produces requests; boot backups and configured GitHub/photos data join the generation. Shares the ISS lease with backup_media_remote; backup_restore_drill and backup_health_audit consume evidence.",
     "An idle scheduled check does not start a transfer or wake ISS. Invalid, stale or changed requests are withheld. Dry run is disabled for production; hashing and transfer profiling remain separate. Reconstruct Write is skipped when ISS has no parity; unknown resource evidence restricts concurrency. Priority is not a hard bandwidth or CPU limit.",
     "Report generation, verification, retention, restore-check and shutdown results, including unresolved failures; idle checks stay quiet. Send one startup notice per real request/transfer with a 24-hour same-request retry cooldown; idle checks and dry runs stay quiet."
   ],
   "backup_restore_drill": [
     "Exercise selected backup extraction and content checks in isolated temporary staging without replacing live applications.",
-    "Select eligible completed archives using coverage history, verify and extract within resource limits, inspect expected database/configuration contents, record coverage and remove temporary payloads. When called by backup_media_remote, restore a bounded movies/series sample from ISS to isolated Hubble staging, compare SHA-256 with stable source files and remove test copies.",
+    "Select eligible completed archives using coverage history, verify and extract within resource limits, inspect expected database/configuration contents, record coverage and remove temporary payloads. When called by backup_media_remote, restore a bounded movies/series sample from ISS to isolated Hubble staging, compare SHA-256 with stable source files and remove test copies. Resolve local archive roots from verified producer records; explicit remote-generation roots remain independently usable on ISS.",
     "Uses appdata/boot recovery evidence locally or a completed ISS generation when called by backup_vault_remote; backup_health_audit tracks drill freshness. The media mode reuses the calling mirror backup lease and notification; it never wakes ISS or replaces archive-drill freshness evidence.",
     "A sample passing does not certify every archive, a running restored application or a bootable server. Live appdata and container state are not replaced.",
     "Report selected restore-check outcomes and failures with durable completion evidence."
@@ -71,28 +71,28 @@
   ],
   "media_cleanup": [
     "Coordinate daily Arr deletion/unmonitoring, retirement, proven SAB residue cleanup and quarantine retention in one workflow.",
-    "Run Arr, SAB and quarantine phases sequentially. Verify exact identities and native writes; quarantine eligible sidecars/payloads, remove empty folders with rmdir and retain incomplete action journals. Select tested Arr API adapters and preserve fresh unrelated tags; only configured lifecycle tags are managed.",
+    "Run Arr, SAB and quarantine phases sequentially. Verify exact identities and native writes; quarantine eligible sidecars/payloads, remove empty folders with rmdir and retain incomplete action journals. Select tested Arr API adapters and preserve fresh unrelated tags; only configured lifecycle tags are managed. Discover native Arr library scopes and SAB folders through current settings and Docker mounts; unknown mappings defer affected cleanup.",
     "Consumes media_health_monitor pack plans and media_integrity_audit recovery holds; shared leases/action budgets prevent conflicting media changes. Replaces three separately scheduled cleanup jobs.",
     "Whole-item retirement uses the configured 30-day hold and native record removal with deleteFiles=false; partial season deletion does not retire a surviving series. Unknown ownership, active work and Mover defer unsafe cleanup.",
     "Deliver one daily grouped account of actions, blockers, failures and recovery; retained entries keep their original observation times."
   ],
   "media_health_monitor": [
     "Monitor Sonarr, Radarr and SABnzbd health, downloads and imports, and reconcile issues using exact current evidence.",
-    "Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing media meets minimum accepted policy, retaining independent upgrade goals; group related review entries without merging identities. Discover supported API contracts and retain exact native pack identities while visible.",
+    "Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing media meets minimum accepted policy, retaining independent upgrade goals; group related review entries without merging identities. Discover supported API contracts and retain exact native pack identities while visible. Discover SAB category paths and Arr namespace mappings; unavailable mappings hold path-dependent automation without suppressing API health collection.",
     "Coordinates with media_cleanup and media_integrity_audit using application leases, action budgets and recovery holds. Appdata maintenance defers dependent checks; expected four-hour SAB batching is not a stalled-download error.",
     "No title-only import proof or blanket dismissal. Mutations use configured four-hour action windows; uncertain ownership or required pack media prevents rejection. Historical warnings remain distinct from active faults.",
     "Group new/changed/reminder/restored and automated-action results. Weekly backlog review retains two reports; acknowledgement/dismissal commands are documented separately."
   ],
   "media_integrity_audit": [
     "Check configured media for genuine corruption with bounded, resumable verification and optional Arr-native replacement.",
-    "Use Bazarr-provided FFprobe/FFmpeg/Python for quick inventory and planned decode ranges; retain per-file/version coverage and confirming-run evidence. Classify unsupported/resource/protocol outcomes separately from corruption.",
+    "Use Bazarr-provided FFprobe/FFmpeg/Python for quick inventory and planned decode ranges; retain per-file/version coverage and confirming-run evidence. Classify unsupported/resource/protocol outcomes separately from corruption. Discover worker/download host mappings while preserving the configured library scope; API-only ticks reuse verified records.",
     "Coordinates backup, Mover/array load, Bazarr availability and Plex transcodes; shares recovery follow-up and holds with media_health_monitor and media_cleanup. Native recovery discovers supported Arr APIs; ordinary user tags are preserved and explicit protection tags veto recovery.",
     "Automatic recovery is disabled by default. If enabled, exact Arr identities and repeated evidence gate replacement; the original stays in place and Arr owns import/recycling. A successful import alone does not prove integrity.",
     "Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and weekly unresolved findings while successful routine checks stay quiet."
   ],
   "media_stack_report": [
     "Review media application findings, health, integrity, cleanup, Plex database maintenance, backup/restore protection and media-container updates in one weekly report.",
-    "Read bounded native findings, watchdog catalogues, health state and maintenance, backup, restore and update receipts. Group similar reasons with counts, examples and next steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid.",
+    "Read bounded native findings, watchdog catalogues, health state and maintenance, backup, restore and update receipts. Group similar reasons with counts, examples and next steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid. Discover the MetaFusion export through its installed bind mount; unknown paths remain unverified.",
     "Producers retain urgent alerts and corrective actions. The report consumes local completion/verification evidence without waking ISS, scanning media or running updates; backup/update coordination protects only active reporting and its renderer.",
     "Stale and unsupported evidence stays unverified. Backup execution, verified copy and sampled restore are separate results. Only completed coordinator-verified installations count as updated; candidate age does not prove a continuous lock.",
     "Send one bounded weekly grouped review; reserve space for each owner and rotate overflow details. Report actual actions, unresolved outcomes and coverage limits; healthy unchanged evidence remains quiet."
@@ -106,14 +106,14 @@
   ],
   "media_torrent_management": [
     "Prepare completed configured qBittorrent payloads and move them into their final Plex locations, with a separate bounded VueTorrent refresh.",
-    "Check active torrent ownership, remove configured unwanted source files, normalize confidently identified JAV codes before rsync, then move completed payloads. Incoming same-name files replace destination names; uncertain codes retain their names.",
+    "Check active torrent ownership, remove configured unwanted source files, normalize confidently identified JAV codes before rsync, then move completed payloads. Incoming same-name files replace destination names; uncertain codes retain their names. Discover download/category and active alternate-WebUI locations from native settings and Docker mounts.",
     "Works with the qBittorrent completion/category workflow and Plex agent naming. Mover guards protect movement; source preparation happens before files reach the array.",
     "Incomplete downloads and unconfigured categories are not bulk-cleaned. No title scraping, duplicate-name suffixes or original-name archive is added. VueTorrent staging is validated separately.",
     "Console-only action, timing and backlog reporting; no email notifications."
   ],
   "ram_logs_watchdog": [
     "Keep dedicated RAM-log storage ready and preserve bounded recent logs on persistent storage for diagnosis.",
-    "Check RAM-log readiness and capacity, checkpoint logs to vault, verify retained archives periodically, and use the clean-stop hook for a final archive. After power loss, preserve the last completed checkpoint.",
+    "Check RAM-log readiness and capacity, checkpoint logs to vault, verify retained archives periodically, and use the clean-stop hook for a final archive. After power loss, preserve the last completed checkpoint. Discover installed RAM-log consumers from bind mounts; pre-Docker preparation can use the last complete inventory.",
     "Boot preparation supports applications using RAM-log mounts; backup_health_audit and host_health_watchdog independently check checkpoint/execution freshness.",
     "Keep only the configured latest two archives. Sudden power loss cannot capture logs written after the last checkpoint; old logs are never restored into live RAM logs.",
     "Report readiness, checkpoint/archive failures and recovery rather than every healthy checkpoint."

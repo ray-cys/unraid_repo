@@ -63,7 +63,7 @@ mkdir -p "$tmp/upstream/public/assets"
 printf 'console.log(1);' >"$tmp/upstream/public/assets/main.js"
 printf '<!doctype html><html><script src="./assets/main.js"></script><body>first</body></html>' >"$tmp/upstream/public/index.html"
 git -C "$tmp/upstream" add .;git -C "$tmp/upstream" commit -qm initial
-VUETORRENT_REPO="file://$tmp/upstream";VUETORRENT_DIR="$tmp/webui"
+VUETORRENT_REPO="file://$tmp/upstream";VUETORRENT_DIR="$tmp/webui";VUETORRENT_TARGET="$tmp/webui/VueTorrent"
 git clone -q --branch latest-release "$VUETORRENT_REPO" "$tmp/webui/VueTorrent"
 printf sentinel >"$tmp/webui/VueTorrent/local-sentinel"
 update_vuetorrent || exit 1

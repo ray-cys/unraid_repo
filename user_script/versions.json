@@ -2,28 +2,28 @@
   "schema": 1,
   "scripts": {
     "backup_boot_disk": {
-      "version": "3.3.5",
-      "sha256": "0e7d5f8f3162a904c05da3fb6085297dc0a511586f6cab24c194efcf06ee45a5"
+      "version": "3.3.6",
+      "sha256": "71e37b6e15bb539d23e37c925e593a96c365c066862909d5eb61189f000dee80"
     },
     "backup_cache_appdata": {
-      "version": "3.13.0",
-      "sha256": "c2e6d64609ef77a5d14debd366b18575009f0050d2b413649dc8042ddcd658f4"
+      "version": "3.13.1",
+      "sha256": "d6718292d3237af8fa02d63f4f22331b6a1f133fb0c7060746675ec8d2e14c13"
     },
     "backup_health_audit": {
-      "version": "1.15.2",
-      "sha256": "232dd7b0d7fd201291006e452e372c22039e49fe7290b19af01f0e8d9e2adfea"
+      "version": "1.16.0",
+      "sha256": "760bc46529928fc5fc5d6ccde5ca5d86ca3789bb6f1275f968a5a22b6c0b7055"
     },
     "backup_media_remote": {
       "version": "2.13.0",
       "sha256": "294909756ad1664bf84020211572993b9863f486c3f814448138b90d79d7160e"
     },
     "backup_restore_drill": {
-      "version": "1.7.1",
-      "sha256": "4bd9a8e81ad766c0c80c6f0d2709ab39e2f7ec6aa447dfda0b5431a36ac91928"
+      "version": "1.8.0",
+      "sha256": "35ac85a138896c9af217fc2cc92ebde6d7cec7b8fc069bdd245eb5ea3b643ef6"
     },
     "backup_vault_remote": {
-      "version": "1.26.2",
-      "sha256": "90aed815f68dd6e6288684a7a827e8b6d7d361f9501b1561cf9ed39c3f7031ed"
+      "version": "1.27.0",
+      "sha256": "0ebb9b558f7854a95a8cc1be01873b09fce73d85c5d05573c6e7cbf00f80ffd9"
     },
     "dns_redundancy_watchdog": {
       "version": "1.4.2",
@@ -42,32 +42,32 @@
       "sha256": "c6641b360be36a333c47f0819f1b38378cae210b7eeb99eb60af6d37b542c65e"
     },
     "media_cleanup": {
-      "version": "1.13.3",
-      "sha256": "642a4129f3cdb46148b16dbae44c63b41e0c36214b164802033a149661317529"
+      "version": "1.14.0",
+      "sha256": "090ea3eed00454bdc87ec0726672cb652b63f9135e40f5e3df1c502b862dbece"
     },
     "media_health_monitor": {
-      "version": "3.31.2",
-      "sha256": "f3fc0362e8753333a81e366a40903be7b5050d1abd1fcd1a4fae8bb82baebe94"
+      "version": "3.32.0",
+      "sha256": "d483799e16c450358e900720c18e62e032d719bef7db13ca036efef2049af6c8"
     },
     "media_integrity_audit": {
-      "version": "2.9.1",
-      "sha256": "993921f9cb59fb639eb2b722be86959e89cc39fa1209c81b14b1426880d0fe7f"
+      "version": "2.10.0",
+      "sha256": "0ecd4f1d530197533bb05e7646c5e579efd567665a33d8c4a8e34a391ae7ccea"
     },
     "media_plex_dbrepair": {
       "version": "3.6.5",
       "sha256": "c0a79bc6f84b365a721a233d8681bf92d5230dd6755f62e1badf2a71142c14d4"
     },
     "media_stack_report": {
-      "version": "3.10.2",
-      "sha256": "cc474addaf05a110d9909d0515ebbeaa70d98d023a6173a81aa388e4e8b1f2bd"
+      "version": "3.11.0",
+      "sha256": "696613c8d0d71ffbbe53c901a116fa38cb79f9bb46d136c2ce1f3532a5b4441d"
     },
     "media_torrent_management": {
-      "version": "3.7.2",
-      "sha256": "b5114a89f0584a540c5a0c8d4b25e472dd75e08b692798bd762be74b8d7f41c9"
+      "version": "3.8.0",
+      "sha256": "8dc2da5c639199b368ff9a4b695fd4d2947caeeef90338c03c5c28870c00f8f6"
     },
     "ram_logs_watchdog": {
-      "version": "3.3.3",
-      "sha256": "5069e118205b5cac1830a49858980de73699ede2c044b0829112aa9df7ecb74d"
+      "version": "3.4.0",
+      "sha256": "e749cdbc8f3b5829f6a5503e7d3799ab75adc89653a12777f7005227f47a4a62"
     },
     "system_update_coordinator": {
       "version": "1.10.6",

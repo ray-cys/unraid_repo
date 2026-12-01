@@ -41,7 +41,7 @@ Source: [backup_boot_disk.sh](../user_script/backup_boot_disk.sh).
 
 **Purpose.** Create a restorable backup of the Unraid boot device and its configuration.
 
-**Workflow.** Select a supported native backup method or direct ZIP fallback, validate the archive and checksum, then publish it before applying retention.
+**Workflow.** Select a supported native backup method or direct ZIP fallback, validate the archive and checksum, then publish it before applying retention. Publish the verified boot-backup location for dependent audits, restore drills and ISS copies.
 
 **Coordination.** backup_health_audit checks completion evidence; backup_vault_remote copies completed backups to ISS; backup_restore_drill checks selected restore contents.
 
@@ -56,7 +56,7 @@ Source: [backup_cache_appdata.sh](../user_script/backup_cache_appdata.sh).
 
 **Purpose.** Create verified Docker appdata archives, including configured directories without a container owner, and optionally mirror additional shares.
 
-**Workflow.** Discover Plex backup sources from server settings and installed Docker mounts, estimate space, stop required container owners, archive and validate each directory, then restore its containers. Publish the completed generation before deleting the previous successful generation.
+**Workflow.** Discover Plex backup sources from server settings and installed Docker mounts, estimate space, stop required container owners, archive and validate each directory, then restore its containers. Publish the completed generation before deleting the previous successful generation. Publish the verified generation location for dependent backup consumers.
 
 **Coordination.** A whole-run backup lease defers dependent monitoring and updates. Successful completion requests an ISS copy through backup_vault_remote; backup_health_audit and backup_restore_drill inspect its evidence.
 
@@ -71,7 +71,7 @@ Source: [backup_health_audit.sh](../user_script/backup_health_audit.sh).
 
 **Purpose.** Check whether configured backup protection and recovery evidence are current and internally consistent.
 
-**Workflow.** Read execution receipts, manifests, backup/verification freshness, deployed-code evidence and the installed native schedule; distinguish execution from successful protection.
+**Workflow.** Read execution receipts, manifests, backup/verification freshness, deployed-code evidence and the installed native schedule; distinguish execution from successful protection. Resolve appdata/boot sources from verified producer records instead of repeating destination paths.
 
 **Coordination.** Consumes the backup producers, restore drill, RAM-log checkpoints and deployment registry. Retries eligible failed producer notifications without repeating the backup itself.
 
@@ -101,7 +101,7 @@ Source: [backup_vault_remote.sh](../user_script/backup_vault_remote.sh).
 
 **Purpose.** Copy completed local backups and configured vault data into independently restorable generations on ISS.
 
-**Workflow.** Consume a valid appdata completion request, wake and validate ISS, transfer and verify a staged generation, promote it atomically, acknowledge completion, then apply retention and eligible remote restore checks. Adapt CPU/I/O priority on both hosts and admit at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct Write setting and restore its previous runtime mode.
+**Workflow.** Consume a valid appdata completion request, wake and validate ISS, transfer and verify a staged generation, promote it atomically, acknowledge completion, then apply retention and eligible remote restore checks. Adapt CPU/I/O priority on both hosts and admit at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct Write setting and restore its previous runtime mode. Resolve appdata/boot source roots from verified producer records before request validation.
 
 **Coordination.** backup_cache_appdata produces requests; boot backups and configured GitHub/photos data join the generation. Shares the ISS lease with backup_media_remote; backup_restore_drill and backup_health_audit consume evidence.
 
@@ -116,7 +116,7 @@ Source: [backup_restore_drill.sh](../user_script/backup_restore_drill.sh).
 
 **Purpose.** Exercise selected backup extraction and content checks in isolated temporary staging without replacing live applications.
 
-**Workflow.** Select eligible completed archives using coverage history, verify and extract within resource limits, inspect expected database/configuration contents, record coverage and remove temporary payloads. When called by backup_media_remote, restore a bounded movies/series sample from ISS to isolated Hubble staging, compare SHA-256 with stable source files and remove test copies.
+**Workflow.** Select eligible completed archives using coverage history, verify and extract within resource limits, inspect expected database/configuration contents, record coverage and remove temporary payloads. When called by backup_media_remote, restore a bounded movies/series sample from ISS to isolated Hubble staging, compare SHA-256 with stable source files and remove test copies. Resolve local archive roots from verified producer records; explicit remote-generation roots remain independently usable on ISS.
 
 **Coordination.** Uses appdata/boot recovery evidence locally or a completed ISS generation when called by backup_vault_remote; backup_health_audit tracks drill freshness. The media mode reuses the calling mirror backup lease and notification; it never wakes ISS or replaces archive-drill freshness evidence.
 
@@ -191,7 +191,7 @@ Source: [media_cleanup.sh](../user_script/media_cleanup.sh).
 
 **Purpose.** Coordinate daily Arr deletion/unmonitoring, retirement, proven SAB residue cleanup and quarantine retention in one workflow.
 
-**Workflow.** Run Arr, SAB and quarantine phases sequentially. Verify exact identities and native writes; quarantine eligible sidecars/payloads, remove empty folders with rmdir and retain incomplete action journals. Select tested Arr API adapters and preserve fresh unrelated tags; only configured lifecycle tags are managed.
+**Workflow.** Run Arr, SAB and quarantine phases sequentially. Verify exact identities and native writes; quarantine eligible sidecars/payloads, remove empty folders with rmdir and retain incomplete action journals. Select tested Arr API adapters and preserve fresh unrelated tags; only configured lifecycle tags are managed. Discover native Arr library scopes and SAB folders through current settings and Docker mounts; unknown mappings defer affected cleanup.
 
 **Coordination.** Consumes media_health_monitor pack plans and media_integrity_audit recovery holds; shared leases/action budgets prevent conflicting media changes. Replaces three separately scheduled cleanup jobs.
 
@@ -206,7 +206,7 @@ Source: [media_health_monitor.sh](../user_script/media_health_monitor.sh).
 
 **Purpose.** Monitor Sonarr, Radarr and SABnzbd health, downloads and imports, and reconcile issues using exact current evidence.
 
-**Workflow.** Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing media meets minimum accepted policy, retaining independent upgrade goals; group related review entries without merging identities. Discover supported API contracts and retain exact native pack identities while visible.
+**Workflow.** Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing media meets minimum accepted policy, retaining independent upgrade goals; group related review entries without merging identities. Discover supported API contracts and retain exact native pack identities while visible. Discover SAB category paths and Arr namespace mappings; unavailable mappings hold path-dependent automation without suppressing API health collection.
 
 **Coordination.** Coordinates with media_cleanup and media_integrity_audit using application leases, action budgets and recovery holds. Appdata maintenance defers dependent checks; expected four-hour SAB batching is not a stalled-download error.
 
@@ -221,7 +221,7 @@ Source: [media_integrity_audit.sh](../user_script/media_integrity_audit.sh).
 
 **Purpose.** Check configured media for genuine corruption with bounded, resumable verification and optional Arr-native replacement.
 
-**Workflow.** Use Bazarr-provided FFprobe/FFmpeg/Python for quick inventory and planned decode ranges; retain per-file/version coverage and confirming-run evidence. Classify unsupported/resource/protocol outcomes separately from corruption.
+**Workflow.** Use Bazarr-provided FFprobe/FFmpeg/Python for quick inventory and planned decode ranges; retain per-file/version coverage and confirming-run evidence. Classify unsupported/resource/protocol outcomes separately from corruption. Discover worker/download host mappings while preserving the configured library scope; API-only ticks reuse verified records.
 
 **Coordination.** Coordinates backup, Mover/array load, Bazarr availability and Plex transcodes; shares recovery follow-up and holds with media_health_monitor and media_cleanup. Native recovery discovers supported Arr APIs; ordinary user tags are preserved and explicit protection tags veto recovery.
 
@@ -236,7 +236,7 @@ Source: [media_stack_report.sh](../user_script/media_stack_report.sh).
 
 **Purpose.** Review media application findings, health, integrity, cleanup, Plex database maintenance, backup/restore protection and media-container updates in one weekly report.
 
-**Workflow.** Read bounded native findings, watchdog catalogues, health state and maintenance, backup, restore and update receipts. Group similar reasons with counts, examples and next steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid.
+**Workflow.** Read bounded native findings, watchdog catalogues, health state and maintenance, backup, restore and update receipts. Group similar reasons with counts, examples and next steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid. Discover the MetaFusion export through its installed bind mount; unknown paths remain unverified.
 
 **Coordination.** Producers retain urgent alerts and corrective actions. The report consumes local completion/verification evidence without waking ISS, scanning media or running updates; backup/update coordination protects only active reporting and its renderer.
 
@@ -266,7 +266,7 @@ Source: [media_torrent_management.sh](../user_script/media_torrent_management.sh
 
 **Purpose.** Prepare completed configured qBittorrent payloads and move them into their final Plex locations, with a separate bounded VueTorrent refresh.
 
-**Workflow.** Check active torrent ownership, remove configured unwanted source files, normalize confidently identified JAV codes before rsync, then move completed payloads. Incoming same-name files replace destination names; uncertain codes retain their names.
+**Workflow.** Check active torrent ownership, remove configured unwanted source files, normalize confidently identified JAV codes before rsync, then move completed payloads. Incoming same-name files replace destination names; uncertain codes retain their names. Discover download/category and active alternate-WebUI locations from native settings and Docker mounts.
 
 **Coordination.** Works with the qBittorrent completion/category workflow and Plex agent naming. Mover guards protect movement; source preparation happens before files reach the array.
 
@@ -281,7 +281,7 @@ Source: [ram_logs_watchdog.sh](../user_script/ram_logs_watchdog.sh).
 
 **Purpose.** Keep dedicated RAM-log storage ready and preserve bounded recent logs on persistent storage for diagnosis.
 
-**Workflow.** Check RAM-log readiness and capacity, checkpoint logs to vault, verify retained archives periodically, and use the clean-stop hook for a final archive. After power loss, preserve the last completed checkpoint.
+**Workflow.** Check RAM-log readiness and capacity, checkpoint logs to vault, verify retained archives periodically, and use the clean-stop hook for a final archive. After power loss, preserve the last completed checkpoint. Discover installed RAM-log consumers from bind mounts; pre-Docker preparation can use the last complete inventory.
 
 **Coordination.** Boot preparation supports applications using RAM-log mounts; backup_health_audit and host_health_watchdog independently check checkpoint/execution freshness.
 
