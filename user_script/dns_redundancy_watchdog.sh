@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.5.0"
+readonly SCRIPT_VERSION="1.5.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'dns_redundancy_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -1328,7 +1328,8 @@ record_dns_latency() {
 }
 
 startup_dns_probe() (
-    local work
+    local work required
+    for required in dig jq timeout;do command -v "$required" >/dev/null || return 2;done
     work=$(mktemp -d /tmp/dns-startup.XXXXXX) || return 1
     trap 'rm -rf -- "$work"' EXIT
     for role in primary fallback;do
@@ -1341,6 +1342,9 @@ startup_dns_probe() (
       ) &
     done
     wait
+    for required in primary fallback;do
+      jq -e '(.udp|type)=="boolean" and (.tcp|type)=="boolean" and (.local|type)=="boolean" and (.ready|type)=="boolean"' "$work/$required.json" >/dev/null || return 2
+    done
     jq -nc --arg boot "$(cat /proc/sys/kernel/random/boot_id)" --argjson at "$(date +%s)" --slurpfile p "$work/primary.json" --slurpfile f "$work/fallback.json" \
       '{schema:1,bootId:$boot,observedAt:$at,primary:$p[0],fallback:$f[0]}'
 )

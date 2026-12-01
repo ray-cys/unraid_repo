@@ -3,7 +3,7 @@
 #backgroundOnly=true
 #clearLog=true
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.0.1"
+readonly SCRIPT_VERSION="1.0.2"
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]];then
     printf 'host_startup_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
@@ -408,8 +408,11 @@ sa_ram() {
     local root path failures='' count=0
     if [[ -f "$WORK/docker-disabled" ]];then sa_row ram-logs INFO 'Docker disabled by native configuration; no Docker RAM-log binding readiness required';return;fi
     root=$(jq -r 'select(.schema==1 and .complete==true)|.root' "$RAM_BINDINGS" 2>/dev/null) || root=''
-    if [[ "$root" != /mnt/* || "$root" == *'/../'* || $(findmnt -rn -M "$root" -o FSTYPE 2>/dev/null) != tmpfs ]];then
-      sa_row ram-logs FAILED 'RAM-log mount/binding inventory unavailable or expected tmpfs missing';return
+    if [[ "$root" != /mnt/* || "$root" == *'/../'* ]];then
+      sa_row ram-logs UNVERIFIED 'RAM-log binding inventory unavailable; expected root cannot be confirmed';return
+    fi
+    if [[ $(findmnt -rn -M "$root" -o FSTYPE 2>/dev/null) != tmpfs ]];then
+      sa_row ram-logs FAILED "Expected RAM-log tmpfs missing: $root";return
     fi
     while IFS= read -r path;do
       [[ -n "$path" ]] || continue;count=$((count+1));[[ -d "$path" && -w "$path" ]] || failures+=" $path"
@@ -456,6 +459,10 @@ sa_inventory() {
       touch "$WORK/docker-disabled";printf '[]' >"$WORK/inventory.json";printf '[]' >"$WORK/expected.json"
       sa_row docker-daemon INFO 'Docker disabled by native Unraid configuration; no containers required' >"$WORK/inventory-error.jsonl"
       return
+    fi
+    if ! command -v docker >/dev/null;then
+      sa_row docker-daemon UNVERIFIED 'Docker command unavailable; daemon health not asserted' >"$WORK/inventory-error.jsonl"
+      printf '[]' >"$WORK/inventory.json";printf '[]' >"$WORK/expected.json";return
     fi
     sa_limit docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { sa_row docker-daemon FAILED 'Docker daemon unavailable' >"$WORK/inventory-error.jsonl";printf '[]' >"$WORK/inventory.json";printf '[]' >"$WORK/expected.json";return; }
     sa_row docker-daemon READY 'Docker daemon responded; expected installed applications discovered separately' >"$WORK/inventory-error.jsonl"

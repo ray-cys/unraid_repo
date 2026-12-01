@@ -39,5 +39,9 @@ PRIMARY_DNS_IP=192.0.2.1;FALLBACK_DNS_IP=192.0.2.2
 dns_query(){ QUERY_OK=false;[[ "$1" != 192.0.2.1 ]] || QUERY_OK=true;QUERY_REASON=fixture;QUERY_TIME_MS=1;QUERY_ANSWERS=192.0.2.10; }
 startup_dns_probe >"$STARTUP_ADAPTER_FIXTURE/dns.json"
 jq -e '.primary.ready==true and .fallback.ready==false and (.bootId|length)>0' "$STARTUP_ADAPTER_FIXTURE/dns.json" >/dev/null
-printf 'Primary/fallback DNS independently reported without recovery or notification\n'
+# Missing DNS tooling cannot produce a false resolver-down result.
+command(){ if [[ "$*" == '-v dig' ]];then return 1;else builtin command "$@";fi; }
+if startup_dns_probe >"$STARTUP_ADAPTER_FIXTURE/no-tool.json";then exit 1;fi
+[[ ! -s "$STARTUP_ADAPTER_FIXTURE/no-tool.json" ]]
+printf 'Primary/fallback DNS independently reported; missing tooling remains unverified\n'
 DNS

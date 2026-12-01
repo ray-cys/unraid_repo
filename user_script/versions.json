@@ -26,8 +26,8 @@
       "sha256": "3295e0107d96b56e73ed5d84d9f75faae33b878582f8ca8fa89d2bd7a62da7e3"
     },
     "dns_redundancy_watchdog": {
-      "version": "1.5.0",
-      "sha256": "0e628ea892f014355a46ecce934988213ac3dcac0f30c9e2d0521d66dc3e40a7"
+      "version": "1.5.1",
+      "sha256": "d7163c2986e701ee2e149d90b96d3107c477d4bc5b814fcfe6f8a86334863818"
     },
     "docker_service_watchdog": {
       "version": "3.21.0",
@@ -42,8 +42,8 @@
       "sha256": "3cc8b62b21a4ae2e418a23beb712e02757dabc7bb53283cf7437a75b7e13416c"
     },
     "host_startup_audit": {
-      "version": "1.0.1",
-      "sha256": "f87b46e71e72ef6c3b47305e80117d58a4412a1acf2c730e73f78f623c62e6f5"
+      "version": "1.0.2",
+      "sha256": "faa703956e5f05b7d2dcaaa9434c84ce902af84f1cee812760beea942176f2ab"
     },
     "media_cleanup": {
       "version": "1.15.0",

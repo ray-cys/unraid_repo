@@ -49,6 +49,10 @@ jq -e '.bootId=="fixture-3"' "$STATE_DIR/report-latest.json" >/dev/null
 [[ $(find "$STATE_DIR" -maxdepth 1 -name 'report-*.json'|wc -l) == 2 ]]
 FIXTURE_MOUNTED=false;STATE_DIR="$fixture/absent-pool/state";sa_store "$RAM_DIR/report-latest.json"
 [[ ! -e "$STATE_DIR" ]];FIXTURE_MOUNTED=true
+# Missing collector inventory is uncertainty, not a proven broken RAM mount.
+RAM_BINDINGS="$fixture/no-bindings.json"
+sa_ram >"$fixture/ram-unknown.json"
+jq -e '.status=="UNVERIFIED"' "$fixture/ram-unknown.json" >/dev/null
 # A stuck worker is stopped and becomes unverified rather than blocking the run.
 cat >"$fixture/slow.sh" <<'SLOW'
 #!/bin/bash
