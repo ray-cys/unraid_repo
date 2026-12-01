@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.11.0"
+readonly SCRIPT_VERSION="1.12.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -14,7 +14,8 @@ fi
 #   host status. Honour FCP-marked ordinary ignores dynamically while critical events and
 #   independent probes remain active.
 # COORDINATION: Shares lifecycle evidence with host_health_monitor, checks external Raspberry Pi
-#   observer freshness and consumes central execution/checkpoint evidence.
+#   observer freshness and consumes central execution/checkpoint evidence. Supplies read-only
+#   startup observations and retries pending host_startup_audit notification delivery.
 # LIMITS: Distinguish unavailable collectors from confirmed faults. Critical conditions notify
 #   promptly; ordinary warnings and recovery require the configured observations. No automatic
 #   remount, filesystem repair or forced reboot.
@@ -1391,7 +1392,7 @@ hh_external_observer() {
     hh_observe monitor:external-observer "$severity" 'External Hubble observer' "$detail" 3
 }
 hh_collect() {
-    local path info severity type uptime available total percent emergency metrics usage show uuid member rotational all_ssd
+    local path info severity type uptime available total percent emergency metrics usage show uuid member rotational all_ssd scope="${1:-scheduled}"
     HH_OBSERVATIONS='[]';uptime=${HH_UPTIME:-$(cut -d. -f1 "$HH_PROC_ROOT/uptime")}
     local array_state
     array_state=$(hh_array_state)
@@ -1424,7 +1425,7 @@ hh_collect() {
             ;;
         esac
     done < <(hh_expected_mounts | sort -u)
-    hc_daily_probe || return 1
+    if [[ "$scope" != startup ]];then hc_daily_probe || return 1;fi
     hc_disk_temperatures
     hh_usage /
     read -r total available < <(awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{print t+0,a+0}' "$HH_PROC_ROOT/meminfo")
@@ -1432,7 +1433,8 @@ hh_collect() {
         percent=$((100*available/total));severity=ok;((percent<10)) && severity=warning;((percent<3)) && severity=critical
         hh_observe memory "$severity" 'Available memory' "MemAvailable=${percent}% (${available}KiB of ${total}KiB); reclaimable cache is included." 2
     else hh_observe memory unknown 'Available memory' 'MemAvailable could not be read.';fi
-    hh_cpu;hh_network;hh_external_observer
+    hh_cpu;hh_network
+    if [[ "$scope" != startup ]];then hh_external_observer;fi
     emergency="$HH_RAM_ROOT/host-health-monitor-emergency.json"
     if [[ -f "$emergency" && ! -L "$emergency" ]] && jq -e --arg boot "$HH_BOOT" '.bootId==$boot and (.healthy|type)=="boolean"' "$emergency" >/dev/null 2>&1;then
         severity=$(jq -r 'if .healthy then "ok" else "critical" end' "$emergency")
@@ -1795,9 +1797,18 @@ hc_print_status() {
 main() {
     local final_exit=0
     case "${1:-}" in
+      --startup-observations)
+        [[ $# == 1 ]] || return 2
+        HH_NOW=$(date +%s);HH_BOOT=$(cat /proc/sys/kernel/random/boot_id);HH_STATE='{"conditions":{}}'
+        HC_DAILY_SNAPSHOT=$(hc_daily_snapshot "$HH_NOW") || HC_DAILY_SNAPSHOT='{}'
+        hh_collect startup || return 1
+        jq -nc --arg boot "$HH_BOOT" --argjson now "$HH_NOW" --argjson observations "$HH_OBSERVATIONS" \
+          '{schema:1,status:"COMPLETE",bootId:$boot,observedAt:$now,source:"direct-read-only",observations:$observations}'
+        return;;
       --version) printf 'host_health_watchdog.sh %s\n' "$SCRIPT_VERSION"; return 0 ;;
       --help|-h) printf '%s\n' 'Usage: /bin/bash SCRIPT [--version|--help|--health-status|--external-status|--open-xfs|--ack-xfs SOURCE]' \
         'No arguments: collect host probes, print each observation and scan summary, process new syslog and log capacity, then deliver existing lifecycle notifications when due.' \
+        '--startup-observations: bounded caller-owned read-only host collection; no daily maintenance, external SSH, syslog scan, state publication or notification.' \
         '--health-status reads the current coordinated health receipt; no scan, state change or notification.' \
         '--external-status reads native/RAM freshness for the external observer; no scan, state update or notification.' \
         '--open-xfs lists retained XFS incidents. --ack-xfs SOURCE removes one reviewed incident marker; it does not repair a filesystem.' \
@@ -1829,6 +1840,10 @@ main() {
     esac
 
 
+    if [[ -f /boot/config/plugins/user.scripts/scripts/host_startup_audit/script ]];then
+      timeout --kill-after=2 35 bash /boot/config/plugins/user.scripts/scripts/host_startup_audit/script --retry-notification >/dev/null 2>&1 ||
+        log HOST WARNING 'Startup audit notification retry remains pending; startup checks were not repeated'
+    fi
     if ! hh_prepare;then
         log HOST ERROR 'Fast host checks or their RAM receipt failed; scan freshness will not advance'
         return 1

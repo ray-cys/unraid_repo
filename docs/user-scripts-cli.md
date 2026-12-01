@@ -1,6 +1,6 @@
 # Hubble User Scripts: CLI reference
 
-This is the single CLI reference for all 18 deployed User Scripts. Commands below
+This is the single CLI reference for all 19 deployed User Scripts. Commands below
 match the script parsers, not options offered by the underlying Docker apps.
 Current release numbers and code hashes are in [versions.json](../user_script/versions.json).
 Update this reference whenever a public command changes.
@@ -492,3 +492,53 @@ native `** Ignored` marker. Critical events bypass this suppression and existing
 host probes remain independent; no additional CLI acknowledgement is required.
 
 Media email presentation and the two retained cleanup delivery receipts are documented in [Media notifications](media-notifications.md). Existing commands, schedules and side effects remain unchanged; Media Torrent Management remains console-only.
+
+
+## 19. host_startup_audit
+
+Native User Scripts schedule: **At First Array Start Only** (`boot`); category:
+**Unraid**. No additional cron entry or Docker startup modification is required.
+
+- `us host_startup_audit`: perform the once-per-boot readiness audit. Settle for
+  30 seconds, poll every 15 seconds, confirm two stable observations, and decide
+  within five minutes. Send one grouped email; failed delivery stays pending.
+- `us host_startup_audit --check`: one immediate read-only diagnostic as JSON;
+  no email, persistent report/execution writes or boot-completion marker. Exit
+  0 = READY, 1 = ATTENTION, 2 = INCOMPLETE.
+- `us host_startup_audit --status`: print the last retained report.
+- `us host_startup_audit --retry-notification`: retry a pending current-boot
+  notification without repeating any probes. The existing host watchdog invokes
+  this every five minutes; accepted messages are not resent.
+- `us host_startup_audit --help` / `--version`: usage / release.
+
+Checks cover native array/assigned devices and mounts, discovered Docker config
+paths, audit working storage, host memory/capacity/native temperatures/LAN,
+expected installed containers and application probes, primary/fallback DNS,
+RAM-log bindings, clock synchronization and actual User Scripts cron timing.
+Expected containers follow native autostart and watchdog policies; removed and
+explicitly disabled/on-demand containers do not become new startup requirements.
+Container health remains checked; historical scheduled-job outcomes are excluded.
+Verified appdata maintenance and pending update verification remain deferred.
+
+The read-only adapters are `docker_service_watchdog --startup-policy` and
+`--startup-readiness CONTAINER`, `host_health_watchdog --startup-observations`,
+and `dns_redundancy_watchdog --startup-probe`. They never invoke normal recovery,
+incident mutation, syslog scanning, remote SSH checks or routine notifications.
+They use current live settings rather than maintaining a second API/host list.
+
+The decision deadline includes settling and collection. Individual workers are
+bounded (12 seconds by default), with at most four concurrent workers. READY
+requires no failed/pending/deferred/unverified core conditions. Unsupported
+capabilities remain explicit INCOMPLETE; waiting is not required for a terminal
+unsupported result after two stable observations. An unavailable refresh cannot
+clear a fault observed earlier in the same audit. Sleeping-device temperatures
+are informational and do not wake disks. Daily/weekly tasks are not forced.
+
+Reports: `host_startup_audit/report-latest.json` and `report-previous.json` under
+the shared script log root; log rotation retains two bounded older logs. RAM
+keeps current-boot delivery evidence if vault is unavailable or backup state
+export is active; the host watchdog later promotes it safely. No SMART test,
+media scan, backup/restore, ISS wake, restart, repair, update or app configuration
+change occurs. App readiness does not certify VPN egress or every feature.
+The job cannot run when an array never starts; independent monitoring is needed
+for that failure case. `--worker` is an internal fixed dispatcher, not a user CLI.

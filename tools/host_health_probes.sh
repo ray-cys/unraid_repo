@@ -137,7 +137,7 @@ hh_external_observer() {
     hh_observe monitor:external-observer "$severity" 'External Hubble observer' "$detail" 3
 }
 hh_collect() {
-    local path info severity type uptime available total percent emergency metrics usage show uuid member rotational all_ssd
+    local path info severity type uptime available total percent emergency metrics usage show uuid member rotational all_ssd scope="${1:-scheduled}"
     HH_OBSERVATIONS='[]';uptime=${HH_UPTIME:-$(cut -d. -f1 "$HH_PROC_ROOT/uptime")}
     local array_state
     array_state=$(hh_array_state)
@@ -170,7 +170,7 @@ hh_collect() {
             ;;
         esac
     done < <(hh_expected_mounts | sort -u)
-    hc_daily_probe || return 1
+    if [[ "$scope" != startup ]];then hc_daily_probe || return 1;fi
     hc_disk_temperatures
     hh_usage /
     read -r total available < <(awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{print t+0,a+0}' "$HH_PROC_ROOT/meminfo")
@@ -178,7 +178,8 @@ hh_collect() {
         percent=$((100*available/total));severity=ok;((percent<10)) && severity=warning;((percent<3)) && severity=critical
         hh_observe memory "$severity" 'Available memory' "MemAvailable=${percent}% (${available}KiB of ${total}KiB); reclaimable cache is included." 2
     else hh_observe memory unknown 'Available memory' 'MemAvailable could not be read.';fi
-    hh_cpu;hh_network;hh_external_observer
+    hh_cpu;hh_network
+    if [[ "$scope" != startup ]];then hh_external_observer;fi
     emergency="$HH_RAM_ROOT/host-health-monitor-emergency.json"
     if [[ -f "$emergency" && ! -L "$emergency" ]] && jq -e --arg boot "$HH_BOOT" '.bootId==$boot and (.healthy|type)=="boolean"' "$emergency" >/dev/null 2>&1;then
         severity=$(jq -r 'if .healthy then "ok" else "critical" end' "$emergency")

@@ -34,6 +34,7 @@ share finding lifecycles. Docker recovery and native updates honour producer lea
 - [media_torrent_management](#media-torrent-management)
 - [ram_logs_watchdog](#ram-logs-watchdog)
 - [system_update_coordinator](#system-update-coordinator)
+- [host_startup_audit](#host-startup-audit)
 
 ## backup-boot-disk
 
@@ -133,7 +134,7 @@ Source: [dns_redundancy_watchdog.sh](../user_script/dns_redundancy_watchdog.sh).
 
 **Workflow.** Probe configured DNS answers over UDP/TCP, separate resolver failures from transport/host-access issues, then apply only the configured bounded recovery policy.
 
-**Coordination.** Docker DNS monitoring is delegated here by docker_service_watchdog. Resolver and host/network evidence distinguish an application outage from a broader Hubble problem.
+**Coordination.** Docker DNS monitoring is delegated here by docker_service_watchdog. Resolver and host/network evidence distinguish an application outage from a broader Hubble problem. Supplies a read-only primary/fallback resolver adapter to host_startup_audit.
 
 **Limits.** A running container is not proof of working DNS. Unknown host-to-custom-IP access or probe configuration must not become a blind restart decision.
 
@@ -148,7 +149,7 @@ Source: [docker_service_watchdog.sh](../user_script/docker_service_watchdog.sh).
 
 **Workflow.** Discover installed containers, apply their policy, combine Docker health with backend probes or scheduled-job evidence, and verify any permitted restart.
 
-**Coordination.** Honours appdata backup and updater maintenance. DNS belongs to dns_redundancy_watchdog; content/job findings are shared with media_stack_report. Dynamic inventory retires removed applications. Arr update-readiness checks discover supported API contracts and report the selected capability to the update coordinator.
+**Coordination.** Honours appdata backup and updater maintenance. DNS belongs to dns_redundancy_watchdog; content/job findings are shared with media_stack_report. Dynamic inventory retires removed applications. Arr update-readiness checks discover supported API contracts and report the selected capability to the update coordinator. Supplies read-only startup policy and readiness for host_startup_audit, without job-history or update-idle gates.
 
 **Limits.** Content errors and unverified job outcomes are not availability restart reasons. Global appdata maintenance suppresses dependent probes and notifications until its recovery grace ends.
 
@@ -178,7 +179,7 @@ Source: [host_health_watchdog.sh](../user_script/host_health_watchdog.sh).
 
 **Workflow.** Process bounded resumable syslog input and probe mounts, memory, capacity/inodes, native temperatures, LAN and monitoring freshness; persist confirmed findings and shared host status. Honour FCP-marked ordinary ignores dynamically while critical events and independent probes remain active.
 
-**Coordination.** Shares lifecycle evidence with host_health_monitor, checks external Raspberry Pi observer freshness and consumes central execution/checkpoint evidence.
+**Coordination.** Shares lifecycle evidence with host_health_monitor, checks external Raspberry Pi observer freshness and consumes central execution/checkpoint evidence. Supplies read-only startup observations and retries pending host_startup_audit notification delivery.
 
 **Limits.** Distinguish unavailable collectors from confirmed faults. Critical conditions notify promptly; ordinary warnings and recovery require the configured observations. No automatic remount, filesystem repair or forced reboot.
 
@@ -304,13 +305,28 @@ Source: [system_update_coordinator.sh](../user_script/system_update_coordinator.
 
 **Reporting.** Group installed, failed and genuinely pending/deferred updates; omit up-to-date items. Critical/uncertain installation outcomes bypass ordinary batching.
 
+
+## host-startup-audit
+
+Source: [host_startup_audit.sh](../user_script/host_startup_audit.sh).
+
+**Purpose.** Report Hubble readiness once after the first array start of each boot.
+
+**Workflow.** Settle for 30 seconds, collect small host, storage, Docker, DNS, RAM-log and native scheduler checks concurrently, then poll every 15 seconds until two stable observations or the five-minute decision deadline. Discover expected installed containers from native autostart and watchdog policies. Use fresh current-boot evidence or bounded read-only adapters; record unsupported and deferred checks explicitly.
+
+**Coordination.** Consumes host, Docker and DNS watchdog read-only adapters without invoking their normal recovery paths. Respects verified appdata maintenance and pending updates. The frequent host watchdog retries pending current-boot notification delivery and promotes RAM reports when durable storage becomes available; state publication honours backup export locks.
+
+**Limits.** No SMART tests, media scan, backup or restore drill, ISS wake, repair, restart, update or application configuration change. Historical job findings and VPN egress remain owned by existing monitors. It cannot run before a failed array start. Sleeping-device temperatures remain explicitly deferred rather than waking disks.
+
+**Reporting.** Send one grouped readiness report per boot after stable checks or deadline, retaining the latest two reports and bounded logs. A failed delivery stays pending; accepted reports do not repeat. --check performs one immediate diagnostic without mail, durable writes or a boot marker.
+
 ## Retained compatibility and archived references
 
 Readers for existing state, backup manifests, generation ownership and supported
 native interfaces remain when they have active callers. Removing them solely
 because their format is older would risk losing recovery evidence. Superseded
 standalone scripts remain in GitHub as reference material; they are outside the
-18-script installed release inventory and must not be scheduled alongside their
+19-script installed release inventory and must not be scheduled alongside their
 replacement workflows.
 
 Standalone files embed only shared helpers reachable by their callers. Full

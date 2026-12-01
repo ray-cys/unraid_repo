@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.20.4"
+readonly SCRIPT_VERSION="3.21.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -14,7 +14,9 @@ fi
 # COORDINATION: Honours appdata backup and updater maintenance. DNS belongs to
 #   dns_redundancy_watchdog; content/job findings are shared with media_stack_report. Dynamic
 #   inventory retires removed applications. Arr update-readiness checks discover supported API
-#   contracts and report the selected capability to the update coordinator.
+#   contracts and report the selected capability to the update coordinator. Supplies read-only
+#   startup policy and readiness for host_startup_audit, without job-history or update-idle
+#   gates.
 # LIMITS: Content errors and unverified job outcomes are not availability restart reasons.
 #   Global appdata maintenance suppresses dependent probes and notifications until its recovery
 #   grace ends.
@@ -2311,7 +2313,7 @@ readiness_json() {
         [[ "$result" != ready ]] || ready=true
         if [[ "$ready" == false ]];then
           case "$name" in
-            kometa|imagemaid|recyclarr) evidence=$(scheduler_readiness "$name" "$purpose" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-scheduler","detail":"Scheduler process/native completion evidence could not be verified; update deferred"}';;
+            kometa|imagemaid|recyclarr) evidence=$(scheduler_readiness "$name" "$( [[ "$purpose" == startup ]] && printf health || printf '%s' "$purpose" )" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-scheduler","detail":"Scheduler process/native completion evidence could not be verified; update deferred"}';;
             sabnzbd) evidence=$(sab_readiness "$purpose" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-sab-api","detail":"Authenticated SAB queue/history could not be verified; update deferred"}';;
 
           esac
@@ -2339,13 +2341,54 @@ readiness_json() {
             [[ -n "$evidence" ]] || evidence='{"ready":true,"classification":"ready","source":"dns-fallback","detail":"Pi-hole health and independent Raspberry Pi fallback DNS verified over UDP and TCP"}';;
         esac
       fi
-      if [[ "$name" == qbittorrent && "$ready" == true ]];then evidence=$(vpn_readiness_json "$name") || evidence='';fi
+      if [[ "$name" == qbittorrent && "$ready" == true && "$purpose" != startup ]];then evidence=$(vpn_readiness_json "$name") || evidence='';fi
       if [[ -n "$evidence" ]] && jq -e '(.ready|type)=="boolean" and (.detail|type)=="string"' <<<"$evidence" >/dev/null 2>&1;then
         ready=$(jq -r .ready <<<"$evidence");source=$(jq -r .source <<<"$evidence");detail=$(jq -r .detail <<<"$evidence");result=$(jq -r .classification <<<"$evidence")
       fi
     else detail='Container stopped, paused or OOM-killed';result=unavailable;fi
     jq -n --arg name "$name" --arg source "$source" --arg detail "$detail" --arg result "$result" --argjson ready "$ready" '{schema:1,name:$name,ready:$ready,source:$source,classification:$result,detail:$detail}'
 }
+# Startup consumers get read-only policy and health, never update-idle gates.
+startup_policy_json() {
+    local spec name url expected restart
+    for spec in "${SERVICE_SPECS[@]}";do
+        IFS='|' read -r name url expected restart <<<"$spec"
+        jq -nc --arg name "$name" --arg expected "$expected" '{name:$name,expected:$expected}'
+    done | jq -sc --arg disabled "${DISABLED_SERVICES[*]}" --arg external "${EXTERNAL_SERVICES[*]}" --arg aliases "${CONTAINER_ALIASES[*]}" \
+      '{schema:1,profiles:.,disabled:($disabled|split(" ")|map(select(length>0))),external:($external|split(" ")|map(select(length>0))),aliases:($aliases|split(" ")|map(select(length>0)|split("|")))}'
+}
+startup_readiness_json() (
+    local name="$1" lease pid boot expires process_start actual now info
+    valid_service_name "$name" || return 2
+    now=$(date +%s);boot=$(cat /proc/sys/kernel/random/boot_id)
+    # Validate leases without touching watchdog incident/recovery state.
+    for lease in "$DOCKER_MAINTENANCE_DIR/$name."*.json;do
+      [[ -f "$lease" && ! -L "$lease" ]] || continue
+      read -r expires pid process_start < <(jq -r --arg boot "$boot" --argjson now "$now" 'select(.boot==$boot and (.expires|type)=="number" and .expires>$now and (.pid|type)=="number")|[.expires,.pid,(.processStart//"-")]|@tsv' "$lease" 2>/dev/null) || continue
+      [[ "$pid" =~ ^[0-9]+$ ]] || continue
+      if ((pid>0));then
+        kill -0 "$pid" 2>/dev/null || continue
+        actual=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}')
+        [[ "$actual" == "$process_start" ]] || continue
+      fi
+      jq -nc --arg name "$name" '{schema:1,name:$name,ready:false,classification:"maintenance",source:"verified-maintenance",detail:"Verified current-boot maintenance active; readiness deferred"}';return
+    done
+    local journal="${UPDATE_COORDINATOR_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state.json}"
+    if [[ -f "$journal" && ! -L "$journal" ]] && jq -e --arg name "$name" 'any(.jobs[]?;.kind=="docker" and .name==$name and (.status|IN("INTENT","VERIFYING")))' "$journal" >/dev/null 2>&1;then
+      jq -nc --arg name "$name" '{schema:1,name:$name,ready:false,classification:"maintenance",source:"update-verification",detail:"Update verification pending; startup readiness deferred, no successful update assumed"}';return
+    fi
+    if [[ "$name" == metafusion ]];then
+      info=$(docker_cmd inspect "$name" 2>/dev/null) || return 1
+      if jq -e '.[0].State.Running==true and .[0].State.OOMKilled==false and .[0].State.Paused==false and ((.[0].State.Health.Status//"none")|IN("none","healthy"))' <<<"$info" >/dev/null &&
+         docker_cmd top "$name" -eo args | grep -q '[d]ocker_entrypoint.py' &&
+         docker_cmd exec "$name" cat /tmp/metafusion-status.json | jq -e '.state|IN("idle","running")' >/dev/null 2>&1;then
+        jq -nc --arg name "$name" '{schema:1,name:$name,ready:true,classification:"ready",source:"native-status",detail:"Resident MetaFusion container and native status available; historical job outcomes excluded"}';return
+      fi
+    fi
+    # DNS/VPN egress is owned separately. Startup verifies qBittorrent itself.
+    readiness_json "$name" startup
+)
+
 valid_service_name(){ [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; }
 
 resolve_inventory() {
@@ -3202,7 +3245,7 @@ write_receipt() {
 }
 
 main() {
-    case "${1:-}" in --update-schedule|--readiness|--update-readiness|--diagnose|--diagnose-vpn|--version|--help|-h|--maintenance) ;;
+    case "${1:-}" in --startup-policy|--startup-readiness|--update-schedule|--readiness|--update-readiness|--diagnose|--diagnose-vpn|--version|--help|-h|--maintenance) ;;
         *) exec {STATE_EXPORT_FD}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 1
            if ! flock -s -n "$STATE_EXPORT_FD"; then printf 'State export active; watchdog invocation deferred.\n'; return 0; fi;;
     esac
@@ -3216,8 +3259,11 @@ main() {
                 'Healthy/unchanged runs stay silent. Failures and recovery require consecutive scans.' \
                 'Internal schedulers need native status, timestamped whole-run evidence, or producer receipts.' \
                 'Run docker_watchdog_liveness.sh independently every five minutes to monitor this script.' \
+                '--startup-policy / --startup-readiness CONTAINER: read-only startup policy/probes; no incident updates, actions or job-history gates.' \
                 '--update-schedule prints native scheduling inputs for the updater; never changes app schedules.' \
                 '--diagnose-vpn prints read-only binding, exit-node, DNS and egress evidence; no state or notifications.'; return 0 ;;
+        --startup-policy) [[ $# == 1 ]] || return 2;startup_policy_json;return $?;;
+        --startup-readiness) [[ $# == 2 ]] || return 2;startup_readiness_json "$2";return $?;;
         --update-schedule) [[ $# == 2 ]] || return 2;container_update_schedule "$2";return $?;;
         --readiness|--update-readiness) [[ $# == 2 ]] || return 2;local purpose=health;[[ "$1" != --update-readiness ]] || purpose=update;readiness_json "$2" "$purpose";return $?;;
         --version) printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"; return 0 ;;

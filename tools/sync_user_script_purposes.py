@@ -56,7 +56,7 @@ guide += ['## Retained compatibility and archived references', '',
           'native interfaces remain when they have active callers. Removing them solely',
           'because their format is older would risk losing recovery evidence. Superseded',
           'standalone scripts remain in GitHub as reference material; they are outside the',
-          '18-script installed release inventory and must not be scheduled alongside their',
+          f'{len(purposes)}-script installed release inventory and must not be scheduled alongside their',
           'replacement workflows.', '',
           'Standalone files embed only shared helpers reachable by their callers. Full',
           'shared module sources remain under tools/ for generation and fixture coverage.', '']

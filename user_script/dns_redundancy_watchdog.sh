@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.4.2"
+readonly SCRIPT_VERSION="1.5.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'dns_redundancy_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -13,6 +13,7 @@ fi
 #   transport/host-access issues, then apply only the configured bounded recovery policy.
 # COORDINATION: Docker DNS monitoring is delegated here by docker_service_watchdog. Resolver and
 #   host/network evidence distinguish an application outage from a broader Hubble problem.
+#   Supplies a read-only primary/fallback resolver adapter to host_startup_audit.
 # LIMITS: A running container is not proof of working DNS. Unknown host-to-custom-IP access or
 #   probe configuration must not become a blind restart decision.
 # REPORTING: Group resolver failures, recovery actions and restoration using consecutive
@@ -1326,7 +1327,28 @@ record_dns_latency() {
       . as $s|.trends=(["primaryUDP","primaryTCP","fallbackUDP","fallbackTCP"]|map(. as $k|($s.samples|map(.[$k]|select(.>=0))|sort) as $v|{key:$k,value:{samples:($v|length),p95ms:(if ($v|length)>0 then $v[((($v|length)-1)*0.95|floor)] else null end)}})|from_entries)' "$path" >"$temp" && mv "$temp" "$path"
 }
 
+startup_dns_probe() (
+    local work
+    work=$(mktemp -d /tmp/dns-startup.XXXXXX) || return 1
+    trap 'rm -rf -- "$work"' EXIT
+    for role in primary fallback;do
+      (
+        if [[ "$role" == primary ]];then server="$PRIMARY_DNS_IP";expected="$PRIMARY_LOCAL_EXPECTED"
+        else server="$FALLBACK_DNS_IP";expected="$FALLBACK_LOCAL_EXPECTED";fi
+        check_dns_endpoint STARTUP "$server" "$expected"
+        jq -nc --arg server "$server" --argjson udp "$STARTUP_UDP_OK" --argjson tcp "$STARTUP_TCP_OK" --argjson local "$STARTUP_LOCAL_OK" \
+          '{server:$server,udp:$udp,tcp:$tcp,local:$local,ready:($udp and $tcp and $local)}' >"$work/$role.json"
+      ) &
+    done
+    wait
+    jq -nc --arg boot "$(cat /proc/sys/kernel/random/boot_id)" --argjson at "$(date +%s)" --slurpfile p "$work/primary.json" --slurpfile f "$work/fallback.json" \
+      '{schema:1,bootId:$boot,observedAt:$at,primary:$p[0],fallback:$f[0]}'
+)
+
 main() {
+    if [[ "${1:-}" == --startup-probe ]];then [[ $# == 1 ]] || return 2;startup_dns_probe;return;fi
+    if [[ "${1:-}" == --help ]];then printf '%s\n' 'Usage: bash script [--version|--startup-probe]. Startup probe performs read-only primary/fallback UDP, TCP and local-name checks; no state, notification or recovery actions.';return;fi
+    [[ $# == 0 ]] || return 2
     local uptime_seconds=0
 
     if ! validate_configuration; then
