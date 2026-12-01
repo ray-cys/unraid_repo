@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.9.0"
+readonly SCRIPT_VERSION="1.9.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
@@ -675,7 +675,7 @@ select_appdata_archives() {
     jq -sr --slurpfile coverage "$coverage" --argjson now "$(date +%s)" '
       sort_by(. as $r|($coverage[0].archives[$r.name] // {}) as $old |
         (if (["sonarr","radarr","pihole","plex-media","plex-media-server"]|index($r.name))!=null then 21 else 90 end) as $days |
-        [if ($old.verifiedAt // 0)==0 then 0 else 1 end, -(($now-($old.verifiedAt // 0))/($days*86400)), if $old.sha256!=$r.hash then 0 else 1 end,.name])|.[].index' "$rows" >"$ordering" || return 1
+        [if ($old.verifiedAt // 0)==0 or $old.databaseVerificationComplete==false then 0 else 1 end, -(($now-($old.verifiedAt // 0))/($days*86400)), if $old.sha256!=$r.hash then 0 else 1 end,.name])|.[].index' "$rows" >"$ordering" || return 1
     local -a priority=();mapfile -t priority <"$ordering";rm -f "$rows" "$ordering"
     start=0
     for ((j=0; j<count; j++)); do
@@ -780,7 +780,7 @@ drill_appdata() {
         CHECKED_NAMES+=("$name")
         local coverage="$LOG_DIR/restore-coverage.json" coverage_tmp="$WORK_DIR/restore-coverage.tmp"
         [[ -f "$coverage" ]] || printf '{"schema":1,"archives":{}}' >"$coverage"
-        jq --arg name "$name" --arg hash "$hash" --arg scope "$( [[ "${PLEX_SELECTIVE[$name]:-false}" == true ]] && printf databases_and_preferences || printf full_archive )" --argjson dbComplete "$( [[ "$CHECK_SQLITE_DATABASES" == true && $DATABASES_UNVERIFIED == "$before_unverified" && $DRILL_WARNINGS == "$before_warnings" ]] && printf true || printf false )" --argjson at "$(date +%s)" '.archives[$name]=((.archives[$name] // {})+{verifiedAt:$at,sha256:$hash,scope:$scope,databaseVerificationComplete:$dbComplete}|if $scope=="full_archive" then .lastFullRestoreAt=$at else .lastCriticalFilesRestoreAt=$at end)' "$coverage" >"$coverage_tmp" && mv "$coverage_tmp" "$coverage" || return 1
+        jq --arg name "$name" --arg hash "$hash" --arg scope "$( [[ "${PLEX_SELECTIVE[$name]:-false}" == true ]] && printf databases_and_preferences || printf full_archive )" --argjson dbComplete "$( [[ "$CHECK_SQLITE_DATABASES" == true && $DATABASES_UNVERIFIED == "$before_unverified" && $DRILL_WARNINGS == "$before_warnings" ]] && printf true || printf false )" --argjson at "$(date +%s)" '.archives[$name]=((.archives[$name] // {})+{extractedAt:$at,sha256:$hash,scope:$scope,databaseVerificationComplete:$dbComplete}|if $dbComplete then .verifiedAt=$at | if $scope=="full_archive" then .lastFullRestoreAt=$at else .lastCriticalFilesRestoreAt=$at end else . end)' "$coverage" >"$coverage_tmp" && mv "$coverage_tmp" "$coverage" || return 1
         printf '%s  %s.tar.gz\n' "$hash" "$name" >>"$WORK_DIR/archive-sha256.txt"
         rm -rf -- "$WORK_DIR/appdata/$name" || return 1
         log INFO "Restored and checked $name; temporary payload removed"
