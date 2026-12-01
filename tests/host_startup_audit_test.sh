@@ -83,3 +83,11 @@ bash <<'FLOW'
  [[ $(wc -l <"$fixture/rounds") == 2 ]]
 FLOW
 printf 'Two stable observations, early finish, per-boot deduplication and execution receipts passed\n'
+
+# The real native parser stops at the first executable line: metadata must be
+# leading comment directives, before the side-effect-free release lookup.
+if [[ -r /usr/local/emhttp/plugins/user.scripts/helpers.php ]];then
+ php -r 'require "/usr/local/emhttp/plugins/user.scripts/helpers.php";echo json_encode(getScriptVariables($argv[1]));' "$repo/user_script/host_startup_audit.sh" >"$fixture/native-flags.json"
+ jq -e '.arrayStarted==true and .backgroundOnly==true and .clearLog==true' "$fixture/native-flags.json" >/dev/null
+ printf 'Native User Scripts startup/background/log flags recognised before release lookup\n'
+fi

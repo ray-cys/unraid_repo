@@ -42,8 +42,8 @@
       "sha256": "3cc8b62b21a4ae2e418a23beb712e02757dabc7bb53283cf7437a75b7e13416c"
     },
     "host_startup_audit": {
-      "version": "1.0.0",
-      "sha256": "99e3f90636601b06aeec4e0c9ad4edbd922bd9533031a4a5f0ebb94b741c647b"
+      "version": "1.0.1",
+      "sha256": "f87b46e71e72ef6c3b47305e80117d58a4412a1acf2c730e73f78f623c62e6f5"
     },
     "media_cleanup": {
       "version": "1.15.0",

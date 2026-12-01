@@ -1,6 +1,9 @@
 #!/bin/bash
+#arrayStarted=true
+#backgroundOnly=true
+#clearLog=true
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.0.0"
+readonly SCRIPT_VERSION="1.0.1"
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]];then
     printf 'host_startup_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
@@ -37,9 +40,6 @@ fi
 # REPORTING: One grouped readiness report per boot; latest two reports retained.
 # --check is an immediate diagnostic: no email, durable writes or boot marker.
 # --status reads the last report; --retry-notification only retries pending mail.
-arrayStarted=true
-backgroundOnly=true
-clearLog=true
 # BEGIN EMBEDDED OPERATIONS CONTRACT
 OPS_SCRIPT_ID="host_startup_audit"
 # shellcheck shell=bash
