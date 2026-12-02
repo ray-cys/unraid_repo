@@ -101,7 +101,7 @@ LINES
  mark_notified() { printf '%s\n' "$1" >>"$tmp/delivered"; }
  runtime() { printf 0s; }
  send_notification_page "$tmp/page.jsonl" 1 1 2
- grep -q 'Related records: 2' "$tmp/email.txt"
+ [[ $(grep -c '^\- \[Sonarr\] Same title' "$tmp/email.txt") == 2 ]]
  grep -q ack-first "$tmp/email.txt"; grep -q ack-second "$tmp/email.txt"
  [[ $(wc -l <"$tmp/delivered") == 2 ]]
 )

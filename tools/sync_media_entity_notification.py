@@ -5,7 +5,7 @@ for name in ('media_health_monitor','media_cleanup','media_integrity_audit'):
  code=(r/'tools/media_entity_notification.sh').read_text()
  if name=='media_cleanup':code=code[code.index('# Cleanup retains'):]
  else:code=code.split('# Cleanup retains',1)[0]
- if name=='media_health_monitor':code+='\n'+(r/'tools/media_health_entity_notification.sh').read_text()
+ if name=='media_health_monitor':code=(r/'tools/media_health_entity_notification.sh').read_text()
  block=a+code.rstrip()+'\n'+b
  if a in s:s=s[:s.index(a)]+block+s[s.index(b)+len(b):]
  else:

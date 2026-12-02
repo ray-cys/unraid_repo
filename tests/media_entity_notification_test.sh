@@ -11,7 +11,7 @@ monitor_entity_groups "$f/page" >"$f/groups"
 [[ $(wc -l <"$f/groups") -eq 1 ]]
 text=$(monitor_entity_text "$(cat "$f/groups")")
 [[ $(printf '%s' "$text"|grep -c '^- \[Sonarr\] Trinity') == 1 ]]
-[[ "$text" == *'1 pending; 1 completed/cleared'* && "$text" == *'existing media scores 1785'* && "$text" == *'episode-title/TBA hold cleared'* && "$text" == *'closed-ref'* && "$text" == *'pending-ref'* ]]
+[[ "$text" == *'Awaiting guarded policy evaluation'* && "$text" == *'existing media scores 1785'* && "$text" == *'Episode-title/TBA hold cleared'* && "$text" != *'closed-ref'* && "$text" != *'pending-ref'* ]]
 [[ "$text" != *$'\n  RESOLVED'* && "$text" != *'Outcome recorded from the evidence above'* ]]
 # Same title but different native series is never merged.
 jq -c '.issueKey="Sonarr:other"' < <(head -n1 "$f/page") >>"$f/page"

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.35.0"
+readonly SCRIPT_VERSION="3.36.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -470,7 +470,13 @@ clearLog=true
 #
 # NOTIFICATION BEHAVIOR
 # ---------------------
-# Notifications are GROUPED.
+# Notifications are GROUPED. Outstanding errors/manual-review items appear
+# first. Summary counts and severity reflect the latest transition per issue,
+# while every original delivery record is retained and acknowledged separately.
+# Media grouping uses exact Arr IDs/download IDs; titles alone never merge items.
+# Routine outcomes omit repeated references, timestamps and generic next steps.
+# A cleared warning is not described as a verified import. Full evidence stays
+# in the monitor state/logs; failed delivery retains the pending records.
 #
 # If one run discovers:
 #
@@ -753,53 +759,46 @@ usr_ops_log_line() {
 # BEGIN MEDIA NOTIFICATION PRESENTATION
 # Presentation only. Delivery, severity, journals and automation remain producer-owned.
 # BEGIN MEDIA ENTITY NOTIFICATION
-# Presentation contract only; never changes action/state identity or delivery ACKs.
-media_entity_jq() {
-cat <<'MEDIAENTITY'
-def media_entity_text:
-  def clean: tostring|gsub("[\\r\\n]+";" ");
-  def distinct: map(select(.!=null and .!=""))|unique;
-  . as $records |
-  ($records|map(select(.status=="review"))|length) as $review |
-  ($records|map(select(.status=="pending"))|length) as $pending |
-  ($records|map(select(.status=="completed"))|length) as $completed |
-  "- ["+($records[0].app // "Media")+"] "+($records[0].label // "Unidentified item")+
-  "\n  Status: "+([($review|select(.>0)|tostring+" require review"),($pending|select(.>0)|tostring+" pending"),($completed|select(.>0)|tostring+" completed/cleared")]|join("; "))+
-  "\n  Findings:"+
-  ($records|group_by([.status,.scope,.reason])|sort_by([if .[0].status=="review" then 0 elif .[0].status=="pending" then 1 else 2 end,.[0].scope,.[0].reason])|map(
-    "\n  - "+(if .[0].status=="completed" then "Completed" elif .[0].status=="review" then "Review" else "Pending" end)+": "+
-    (if (.[0].scope // "")!="" then .[0].scope+" — " else "" end)+(.[0].reason|clean)+
-    (if length>1 then " ("+(length|tostring)+" related records)" else "" end))|join(""))+
-  "\n  Action taken: "+([$records[].action|select(.!=null and .!="" and (test("No corrective action is recorded|Outcome recorded from the evidence above|No additional corrective action is asserted")|not))]|distinct|if length==0 then "Monitoring only; no corrective change recorded for these findings." else join(" ") end)+
-  ([$records[].files]|distinct|if length>0 then "\n  Files: "+join(" ") else "" end)+
-  "\n  Next step: "+([$records[]|select(.status!="completed")|.next]|distinct|if length==0 then "No further action for the reported outcomes." else join(" ") end)+
-  "\n  References: "+([$records[].reference]|distinct|join(", "))+
-  ([$records[].observedAt|select(.!=null and .!="")]|distinct|if length>0 then "\n  Observed/queued: "+join("; ") else "" end);
-MEDIAENTITY
+# Presentation only: exact identity groups, latest issue outcome and independent
+# delivery records. A cleared warning is never promoted to a verified import.
+monitor_notice_jq() {
+    cat <<'MONITOR_NOTICE_JQ'
+def mh_final:
+  to_entries | map(.value+{_order:.key}) |
+  group_by(.issueKey // .signature // ("record:"+ (._order|tostring))) |
+  map(sort_by([(.queuedAt // 0),._order])|last);
+def mh_status:
+  if (.event // "new")|IN("resolved","completed","reconciled","dismissed","batch-dismissed") then "outcome"
+  elif .event=="weekly" then "report"
+  elif .severity=="ERROR" then "review"
+  elif (.severity=="WARNING" and ((.automation.reason // ""|test("Eligible|Verified candidate|window|budget|grace|stable observations";"i"))|not)) then "review"
+  elif .classification=="CF_REJECT" and (.detail // ""|test("AfterRename:.*Existing:.*BeforeRename:")) then "review"
+  else "pending" end;
+def mh_priority:
+  mh_final | if any(.[];mh_status=="review" and .severity=="ERROR") then 0
+  elif any(.[];mh_status=="review") then 1 elif any(.[];mh_status=="pending") then 2 else 3 end;
+MONITOR_NOTICE_JQ
 }
-
-
-# Derive grouping only from exact native target IDs or an exact display label.
-# Title fallback is presentation-only and never implies matching download IDs.
 monitor_entity_groups() {
     local input="$1"
-    jq -sc --slurpfile state "$STATE_FILE" '
+    jq -sc --slurpfile state "$STATE_FILE" "$(monitor_notice_jq)"'
       map(. as $r |
         ([try (.detail|capture("Download ID: (?<id>[A-Za-z0-9-]+)").id|ascii_downcase) catch ""]|first // "") as $detailId |
         (if $detailId!="" then $detailId elif (.issueKey // ""|test("^(Sonarr|Radarr):[a-z0-9-]+$";"i")) then (.issueKey|split(":")[1]|ascii_downcase)
-         elif (.issueKey // ""|test("^(FLOW:DOWNLOAD:|PACK:(ACTION|REVIEW):|POLICY:ACTION:)")) then (.issueKey|split(":")|last|ascii_downcase) else "" end) as $id |
+         elif (.issueKey // ""|test("^(FLOW:(DOWNLOAD|RECONCILIATION):|PACK:(ACTION|REVIEW):|POLICY:(ACTION|WAITING):)")) then (.issueKey|split(":")|last|ascii_downcase) else "" end) as $id |
         ($state[0].downloadLedger[$id] // {}) as $ledger |
         ([$ledger.targets[]?.seriesId|select(type=="number" and .>0)]|unique) as $series |
         ([$ledger.targets[]?|.movieId // (if .type=="movie" then .id else null end)|select(type=="number" and .>0)]|unique) as $movies |
         (if ($series|length)==1 then "Sonarr" elif ($movies|length)==1 then "Radarr" else (.source // "Monitor") end) as $app |
         (if $app=="Sonarr" then (.title // ""|sub(" - [Ss][0-9]+[Ee][0-9]+.*$";"")) else (.title // "Unidentified item") end) as $label |
         ([try (.title|capture("(?<scope>[Ss][0-9]+[Ee][0-9]+(?:[Ee-][0-9]+)*)").scope) catch ""]|first // "") as $scope |
-        .+{media:(.media // {app:$app,label:$label,scope:$scope,downloadId:$id,
+        .+{media:{app:$app,label:$label,scope:$scope,downloadId:$id,
           key:(if .event=="weekly" then "weekly:"+(.issueKey // .signature // "")
             elif ($series|length)==1 then "sonarr:series:"+($series[0]|tostring)
             elif ($movies|length)==1 then "radarr:movie:"+($movies[0]|tostring)
-            else "label:"+$app+":"+$label end)})}) |
-      sort_by(.media.key)|group_by(.media.key)|.[]|. as $group|
+            elif $id!="" then "download:"+$app+":"+$id
+            else "issue:"+(.issueKey // .signature // ($r|tojson)) end)}}) |
+      group_by(.media.key)|sort_by([mh_priority,.[0].media.key])|.[]|. as $group|
       ([$group[]|select(.source==.media.app and (.media.app!="Sonarr" or (.title // ""|test(" - [Ss][0-9]+[Ee]"))))|.media.label]|first // $group[0].media.label) as $label|map(.media.label=$label)
     ' "$input"
 }
@@ -809,20 +808,42 @@ monitor_entity_text() {
       notification_record_text "$(jq -c '.[0]' <<<"$group")";return $?
     fi
     : >"$rendered"
-    # Coalesce repeated transitions for one issue in THIS presentation only.
-    # All original records remain on the delivered page and receive their ACK.
+    # Render the latest transition only; all originals still receive independent
+    # ACKs after this page is accepted. Older blocked stages cannot inflate counts.
     while IFS= read -r row;do
       text=$(notification_record_text "$row") || return 1
-      jq -nc --argjson r "$row" --arg text "$text" '
+      jq -nc --argjson r "$row" --arg text "$text" "$(monitor_notice_jq)"'
         def line($prefix): [$text|split("\n")[]|select(startswith($prefix))|ltrimstr($prefix)]|first // "";
-        ($r.event // "new") as $event |
-        {issue:($r.issueKey // $r.signature),key:$r.media.key,app:$r.media.app,label:$r.media.label,scope:$r.media.scope,
-         status:(if ($event|IN("resolved","completed","reconciled","dismissed","batch-dismissed")) then "completed" elif ($r.severity // "INFO")!="INFO" and (($r.automation.reason // ""|test("Eligible|Verified candidate|window|budget|grace|stable observations";"i"))|not) then "review" else "pending" end),
-         reason:(if $event=="resolved" and line("  Finding: ")=="Condition is no longer present" then (if $r.classification=="TBA_METADATA" then "Earlier episode-title/TBA hold cleared; import is not inferred." else ($r.classification // "Previous warning"|gsub("_";" "))+" cleared; this alone does not prove import." end) else line("  Finding: ") end),
-         action:((line("  Action taken: ")|if test("No corrective action is recorded|Outcome recorded from the evidence above") then "" else . end)+(if line("  Automatic handling: ")!="" then " Awaiting guarded automation: "+line("  Automatic handling: ") else "" end)),
-         next:line("  Recommended next step: "),reference:($r.ackId // $r.issueKey // ""),observedAt:line("  Observed/queued: ")}' >>"$rendered" || return 1
-    done < <(jq -c 'sort_by(.queuedAt // 0)|.[]' <<<"$group")
-    jq -sr "$(media_entity_jq) group_by(.issue)|map(last+{action:([.[].action|select(test(\"No corrective action is recorded|Outcome recorded from the evidence above\")|not)]|unique|join(\" \"))})|media_entity_text" "$rendered"
+        ($r.event // "new") as $event | ($r|mh_status) as $status |
+        {status:$status,app:$r.media.app,label:$r.media.label,scope:$r.media.scope,reference:($r.ackId // ""),
+         outcome:(if $r.classification=="DOWNLOAD_FLOW_RECONCILED_FILE" and $event=="reconciled" then "Library file record verified in Arr"
+           elif $r.classification=="DOWNLOAD_FLOW_RECONCILED_TARGET_SATISFIED" and $event=="reconciled" then "Library target satisfied"
+           elif ($event|IN("dismissed","batch-dismissed")) then "Reporting dismissed; recovery unverified"
+           elif $event=="resolved" and ($r.classification // ""|test("API_UNAVAILABLE|API_UNREACHABLE|SERVICE_")) then "Service condition cleared"
+           elif $event=="resolved" and ($r.detail // ""|contains("Guarded quarantine and source removal verified")) then "Download quarantine verified"
+           elif $event=="resolved" then "Warning cleared; import unverified"
+           elif $event=="completed" then "Workflow completed"
+           elif $event=="reconciled" then "Monitoring issue reconciled"
+           elif ($r.classification // ""|test("^(ARR_DOWNLOAD_FAILED_HISTORY|SAB_DOWNLOAD_FAILED_.*|SAB_ERROR|SAB_WARNING)$")) then "Recorded application event"
+           elif $status=="review" then "Needs attention"
+           elif ($r.automation.reason // "")!="" then "Awaiting automatic handling"
+           elif ($r.classification // ""|startswith("CF_REJECT")) then "Awaiting guarded policy evaluation"
+           elif $event=="progress" then "Automatic handling in progress"
+           else "Monitoring continues" end),
+         finding:(if $event=="resolved" and line("  Finding: ")=="Condition is no longer present" then
+             (if $r.classification=="TBA_METADATA" then "Episode-title/TBA hold cleared; import is not inferred." else "Previously reported condition is no longer present; no import or file disposal is inferred." end)
+           else line("  Finding: ") end),
+         action:(line("  Action taken: ")|if test("No corrective action is recorded|Outcome recorded from the evidence above|No additional corrective action is asserted") then "" else sub("^Action taken: |^Action: ";"") end),
+         evidence:line("  Evidence: "),automatic:line("  Automatic handling: "),next:line("  Recommended next step: ")}' >>"$rendered" || return 1
+    done < <(jq -c "$(monitor_notice_jq) mh_final | sort_by([if mh_status==\"review\" then 0 elif mh_status==\"pending\" then 1 else 2 end,.media.scope])|.[]" <<<"$group")
+    jq -sr '
+      "- ["+.[0].app+"] "+.[0].label+
+      (map("\n  "+(if .scope!="" then .scope+" — " else "" end)+.outcome+
+        "\n  Finding: "+.finding+
+        (if .evidence!="" then "\n  Evidence: "+.evidence else "" end)+
+        (if .action!="" then "\n  Action: "+.action else "" end)+
+        (if .status=="review" then "\n  Recommended next step: "+.next+(if .reference!="" then "\n  Reference: "+.reference else "" end)
+         elif .status=="pending" then "\n  Pending: "+(if .automatic!="" then .automatic elif .next|startswith("Review the stated finding;") then "The next scan reevaluates this finding; no corrective change is verified yet." else .next end) else "" end))|join("\n"))' "$rendered"
 }
 # END MEDIA ENTITY NOTIFICATION
 
@@ -7989,31 +8010,6 @@ queue_group_notification() {
     log "Queued issue for grouped notification"
 }
 
-batch_highest_severity() {
-
-    local batch_file="${1:-$NOTIFICATION_BATCH}"
-
-    if jq -e \
-        'select(.severity == "ERROR" and .event != "resolved")' \
-        "$batch_file" \
-        >/dev/null 2>&1
-    then
-        echo "ERROR"
-        return
-    fi
-
-    if jq -e \
-        'select(.severity == "WARNING" and .event != "resolved")' \
-        "$batch_file" \
-        >/dev/null 2>&1
-    then
-        echo "WARNING"
-        return
-    fi
-
-    echo "INFO"
-}
-
 notification_record_text() {
     local record="$1"
     # Presentation only: the durable outbox/state retain the complete evidence.
@@ -8045,7 +8041,7 @@ notification_record_text() {
           elif .=="Workflow: manual_hold" then "Cleanup is held by a restore request."
           elif .=="" then ($detail|split("\n")[0]|short(380)) else . end)
        else ([$detail|split("\n")[]|select(length>0)|select(test("^(Release:|Queue:|Download ID:|Queue scope:|Pack evidence:|Import retries:|SAB status:) ")|not)]|.[0:2]|join(" ")|short(560)) end) as $finding |
-      ([ $detail|split("\n")[]|select(test("^(Action:|Recovery evidence:|Queue removal and download-client disposition verified[.;]|Payload quarantined:|Redundant release ignored|Exact release blocklisted|A fresh policy-compliant file|Checkpoint:|Cleanup:)")) ]|map(short(330))|.[0:3]|join(" ")) as $actions |
+      ([ $detail|split("\n")[]|select(test("^(Action:|Action taken:|Recovery evidence:|Queue removal and (download-client disposition|native disposition) verified[.;]|Payload quarantined:|Redundant release ignored|Exact release blocklisted|A fresh policy-compliant file|Checkpoint:|Cleanup:)")) ]|map(short(330))|.[0:3]|join(" ")) as $actions |
       (if ($event|IN("resolved","completed","reconciled")) then "No further action for this reported outcome."
        elif ($event|IN("dismissed","batch-dismissed")) then "Dismissal changes reporting only; it does not prove recovery."
        elif $renamed!=null then "Review Radarr/Sonarr naming and Custom Format matching; automatic rejection is withheld."
@@ -8056,7 +8052,7 @@ notification_record_text() {
        elif $class=="ARR_POLICY_AUTOMATION" and ($detail|contains("distinct below-minimum downloads")) then "Review recent Recyclarr/profile changes. Only replacement searches are held; redundant releases continue within their normal budgets."
        elif $class=="SAB_STRANDED_POLICY_CLEANUP" then "Guarded cleanup retries on schedule; inspect the specific cleanup blocker if it persists. No library deletion is required."
        elif $class=="ARR_PACK_AUTOMATION" then "Native pack import is rechecked automatically. Any unresolved mapping protects the payload; review the named proof stage if it persists."
-       elif $class|test("API_UNREACHABLE|SAB.*UNREACHABLE") then "Check application availability and connectivity; monitoring will retry."
+       elif $class|test("API_(UNREACHABLE|UNAVAILABLE)|SAB.*UNREACHABLE") then "Check application availability and connectivity; monitoring will retry."
        elif $class|test("PERMISSION|ACCESS|SPACE|DISK|PATH") then "Correct the reported storage, path or access condition; another download may not fix it."
        elif $class|test("DOWNLOAD_FLOW_REVIEW_REQUIRED") then "Review the historical download outcome; import or cancellation has not been proven."
        elif $event=="progress" then "Await verified completion; review any cleanup or processing blocker shown above."
@@ -8088,86 +8084,31 @@ notification_text_bytes() {
 }
 
 send_notification_page() {
-
-    local page_file="$1"
-    local page_number="$2"
-    local page_total="$3"
-    local batch_total="$4"
-
-    local page_items
-    local highest
-    local importance
-    local description
-    local info_new
-    local warning_new
-    local error_new
-    local resolved
-    local reconciled
-    local dismissed
-    local reminders
-    local flapping progress completed
-    local body=""
-    local record
-    local entry
-
-    page_items=$(wc -l <"$page_file" | tr -d ' ')
-    highest=$(batch_highest_severity "$page_file")
-
-    info_new=$(jq -s \
-        '[.[] | select(.severity == "INFO" and .event != "resolved")] | length' \
-        "$page_file")
-    warning_new=$(jq -s \
-        '[.[] | select(.severity == "WARNING" and .event != "resolved")] | length' \
-        "$page_file")
-    error_new=$(jq -s \
-        '[.[] | select(.severity == "ERROR" and .event != "resolved")] | length' \
-        "$page_file")
-    resolved=$(jq -s \
-        '[.[] | select(.event == "resolved")] | length' \
-        "$page_file")
-    reconciled=$(jq -s \
-        '[.[] | select(.event == "reconciled")] | length' \
-        "$page_file")
-    dismissed=$(jq -s \
-        '[.[] | select(.event == "dismissed" or .event == "batch-dismissed")] | length' \
-        "$page_file")
-    reminders=$(jq -s \
-        '[.[] | select(.event == "reminder")] | length' \
-        "$page_file")
-    flapping=$(jq -s \
-        '[.[] | select(.event == "flapping")] | length' \
-        "$page_file")
-
-    case "$highest" in
-
-        ERROR)
-            importance="alert"
-            ;;
-
-        WARNING)
-            importance="warning"
-            ;;
-
-        *)
-            importance="normal"
-            ;;
-    esac
-
-    IFS=$'\t' read -r progress completed < <(jq -sr '[([.[]|select(.event=="progress")]|length),([.[]|select(.event=="completed")]|length)]|@tsv' "$page_file")
-    description="Media Health Monitor - ${batch_total} Update(s)"
-
-    if (( page_total > 1 )); then
-        description+=" - Batch ${page_number}/${page_total}"
-    fi
-
+    local page_file="$1" page_number="$2" page_total="$3"
+    local page_items importance description warning_new error_new reminders
+    local pending outcomes body="" record entry
+    # Summary/severity use the same latest-outcome reducer as the displayed body.
+    # Raw page records remain unchanged for durable per-record acknowledgement.
+    IFS=$'\t' read -r page_items warning_new error_new pending outcomes reminders < <(
+      jq -sr "$(monitor_notice_jq)"'
+        mh_final | [length,
+          ([.[]|select(mh_status=="review" and .severity!="ERROR")]|length),
+          ([.[]|select(mh_status=="review" and .severity=="ERROR")]|length),
+          ([.[]|select(mh_status=="pending")]|length),
+          ([.[]|select(mh_status=="outcome")]|length),
+          ([.[]|select(.event=="reminder" and mh_status!="outcome")]|length)]|@tsv' "$page_file")
+    importance=normal
+    (( warning_new==0 )) || importance=warning
+    (( error_new==0 )) || importance=alert
+    description="Media Health: ${page_items} update(s)"
+    (( warning_new+error_new==0 )) || description="Media Health: $((warning_new+error_new)) need attention"
+    if (( page_total>1 ));then description+=" — Part ${page_number}/${page_total}";fi
     body="Updates in this email: ${page_items}"$'\n'
-    (( warning_new + error_new == 0 )) || body+="Review required: $((warning_new + error_new))"$'\n'
-    (( resolved + reconciled + completed == 0 )) || body+="Resolved/completed: $((resolved + reconciled + completed))"$'\n'
-    (( progress == 0 )) || body+="Actions in progress: ${progress}"$'\n'
-    (( reminders == 0 )) || body+="Reminders: ${reminders}"$'\n'
-    if (( page_total > 1 )); then
-        body+="Batch: ${page_number}/${page_total}"$'\n'
-    fi
+    (( warning_new+error_new==0 )) || body+="Needs attention: $((warning_new+error_new))"$'\n'
+    (( pending==0 )) || body+="Pending checks/actions: ${pending}"$'\n'
+    (( outcomes==0 )) || body+="Outcomes reported: ${outcomes}"$'\n'
+    (( reminders==0 )) || body+="Reminders: ${reminders}"$'\n'
+    if (( page_total>1 ));then body+="Part: ${page_number}/${page_total}"$'\n';fi
 
     body+=$'\n'
 
@@ -8262,13 +8203,13 @@ send_grouped_notification() {
         # constituent records stay queued/ACKed independently, with no truncation.
         chunk='[]'
         while IFS= read -r row;do
-            candidate=$(jq -c --argjson row "$row" '.+[$row]' <<<"$chunk") || return 1
+            candidate=$(jq -c --argjson rows "$row" '.+$rows' <<<"$chunk") || return 1
             text=$(monitor_entity_text "$candidate") || return 1
             if [[ "$chunk" != '[]' ]] && (( $(notification_text_bytes "$text")>limit ));then
                 printf '%s\n' "$chunk" >>"$sorted_file"
-                chunk=$(jq -c '[.]' <<<"$row") || return 1
+                chunk="$row"
             else chunk="$candidate";fi
-        done < <(jq -c '.[]' <<<"$group")
+        done < <(jq -c "$(monitor_notice_jq) group_by(.issueKey // .signature)|sort_by(mh_priority)|.[]" <<<"$group")
         [[ "$chunk" == '[]' ]] || printf '%s\n' "$chunk" >>"$sorted_file"
     done <"$raw_groups"
 
