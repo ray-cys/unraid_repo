@@ -263,3 +263,21 @@ and staggered with a six-hour per-item interval; a newer Docker-tab result can
 therefore precede the next normal coordinator check. `--check-only --refresh`
 requests a bounded full refresh without installation or resetting the observation
 age of unchanged candidate digests.
+
+## Version reporting
+
+Each Docker installation captures version evidence against its exact container
+and immutable image before installation, then after successful readiness checks.
+Read-only local APIs are attempted for Sonarr, Radarr, Plex and qBittorrent;
+image version/revision labels provide the generic fallback for other apps.
+Image-label versions are marked `(image)` and revisions appear as build changes.
+Missing or unrecognized version data is reported as unavailable with digest
+references. It never blocks a digest/configuration/readiness-verified update.
+No candidate container is started to discover a future version, and no app
+configuration is changed. New-version text appears only after final verification.
+Plugin version transitions use their existing verified plugin definitions.
+
+Version evidence is stored as `versionBefore` and `versionAfter` in the existing
+update job journal and included in the daily summary and grouped success notices.
+Earlier jobs without version evidence retain explicit unknown-version reporting;
+versions are not inferred retrospectively from a newer running container.

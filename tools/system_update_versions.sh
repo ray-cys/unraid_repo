@@ -1,0 +1,60 @@
+# Read-only, best-effort version metadata. Installation proof remains the digest,
+# retained settings and readiness checks. No candidate container is started.
+update_version_exec(){ bounded 5 docker exec "$@"; }
+update_native_version() {
+    local name="$1" raw config port base key scheme url
+    case "$name" in
+      sonarr|radarr)
+        raw=$(update_version_exec "$name" cat /config/config.xml 2>/dev/null) || return 1
+        ((${#raw}<=65536)) || return 1
+        config=$(printf '%s' "$raw" | php -r '$x=@simplexml_load_string(stream_get_contents(STDIN),"SimpleXMLElement",LIBXML_NONET);if(!$x)exit(1);$ssl=strtolower((string)$x->EnableSsl)==="true";echo json_encode(["port"=>(string)($ssl?$x->SslPort:$x->Port),"base"=>(string)$x->UrlBase,"key"=>(string)$x->ApiKey,"scheme"=>$ssl?"https":"http"]);' 2>/dev/null) || return 1
+        port=$(jq -r .port <<<"$config");base=$(jq -r .base <<<"$config");key=$(jq -r .key <<<"$config");scheme=$(jq -r .scheme <<<"$config")
+        [[ "$port" =~ ^[0-9]{1,5}$ && "$base" =~ ^/[A-Za-z0-9/_-]*$|^$ && "$key" =~ ^[A-Fa-f0-9]{32}$ ]] && ((10#$port>0&&10#$port<=65535)) || return 1
+        url="$scheme://127.0.0.1:$port${base%/}/api/v3/system/status"
+        raw=$(printf 'url="%s"\nheader="X-Api-Key: %s"\n' "$url" "$key" | update_version_exec -i "$name" curl --noproxy '*' --silent --fail --connect-timeout 1 --max-time 3 --max-filesize 65536 --config - 2>/dev/null) || return 1
+        jq -er '.version|select(type=="string")' <<<"$raw" 2>/dev/null;;
+      plex-media|plex-media-server)
+        raw=$(update_version_exec "$name" curl --noproxy '*' --silent --fail --connect-timeout 1 --max-time 3 --max-filesize 65536 http://127.0.0.1:32400/identity 2>/dev/null) || return 1
+        printf '%s' "$raw" | php -r '$x=@simplexml_load_string(stream_get_contents(STDIN),"SimpleXMLElement",LIBXML_NONET);if(!$x||$x->getName()!=="MediaContainer"||!isset($x["version"]))exit(1);echo (string)$x["version"];' 2>/dev/null;;
+      qbittorrent)
+        raw=$(update_version_exec "$name" cat /config/qBittorrent/qBittorrent.conf 2>/dev/null) || return 1
+        ((${#raw}<=65536)) || return 1
+        port=$(printf '%s\n' "$raw"|awk -F= '$1=="WebUI\\Port" {gsub(/\r/,"",$2);print $2;exit}')
+        [[ "$port" =~ ^[0-9]{1,5}$ ]] && ((10#$port>0&&10#$port<=65535)) || return 1
+        update_version_exec "$name" curl --noproxy '*' --silent --fail --connect-timeout 1 --max-time 3 --max-filesize 65536 "http://127.0.0.1:$port/api/v2/app/version" 2>/dev/null;;
+      *) return 1;;
+    esac
+}
+update_capture_version() {
+    local name="$1" container="$2" image="$3" inspected labels='{}' native=''
+    # Bind labels to the immutable image captured by the installation journal.
+    if inspected=$(docker_cmd image inspect "$image" 2>/dev/null) && jq -e --arg image "$image" 'length==1 and .[0].Id==$image' <<<"$inspected" >/dev/null 2>&1;then
+        labels=$(jq -c '.[0].Config.Labels // {}' <<<"$inspected") || labels='{}'
+    fi
+    # Do not query a superseding container for an earlier update's version.
+    if inspected=$(docker_cmd inspect "$name" 2>/dev/null) && jq -e --arg container "$container" --arg image "$image" 'length==1 and .[0].Id==$container and .[0].Image==$image and .[0].State.Running==true' <<<"$inspected" >/dev/null 2>&1;then
+        native=$(update_native_version "$name" 2>/dev/null) || native=''
+    fi
+    [[ "$native" =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$ ]] || native=''
+    jq -nc --argjson labels "$labels" --arg native "$native" --arg container "$container" --arg image "$image" --argjson at "$(date +%s)" '
+      def version: if type=="string" and test("^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$") then . else null end;
+      ($labels["org.opencontainers.image.version"]|version) as $label |
+      ($labels["org.opencontainers.image.revision"] // "" | if type=="string" and test("^[a-fA-F0-9]{7,64}$") then . else null end) as $revision |
+      {schema:1,containerId:$container,imageId:$image,capturedAt:$at,
+       version:(if $native!="" then $native else $label end),
+       versionSource:(if $native!="" then "native-api" elif $label!=null then "image-label" else "unavailable" end),
+       imageVersion:$label,revision:$revision}'
+}
+update_version_format_jq(){ cat <<'VERSION_FORMAT_JQ'
+def version_short: if type=="string" and startswith("sha256:") then .[0:19] else . end;
+def version_value($e;$digest):
+  if ($e.version // null)!=null then $e.version+(if $e.versionSource=="image-label" then " (image)" else "" end)
+  else "version unavailable ["+(($digest // "unknown")|version_short)+"]" end;
+def version_transition($j):
+  if $j.kind=="plugin" then "Version: "+($j.previous // "unknown")+" -> "+($j.candidate // "unknown")
+  else "Version: "+version_value($j.versionBefore;$j.previous)+" -> "+version_value($j.versionAfter;$j.candidate)+
+    (if ($j.versionBefore.revision // $j.versionAfter.revision // null)!=null then
+       "\nBuild: "+(($j.versionBefore.revision // "unavailable")|.[0:12])+" -> "+(($j.versionAfter.revision // "unavailable")|.[0:12])
+     else "" end) end;
+VERSION_FORMAT_JQ
+}

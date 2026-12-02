@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.10.6"
+readonly SCRIPT_VERSION="1.11.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -20,7 +20,8 @@ fi
 #   can. Uncertain outcomes are reconciled, not blindly replayed; image rollback cannot reverse
 #   database migrations.
 # REPORTING: Group installed, failed and genuinely pending/deferred updates; omit up-to-date
-#   items. Critical/uncertain installation outcomes bypass ordinary batching.
+#   items. Successful updates include observed before/after versions and build revisions;
+#   unavailable versions are explicit. Critical/uncertain outcomes bypass ordinary batching.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 # CRON VERIFICATION: before new installations, normalized live launcher timing
@@ -1086,11 +1087,80 @@ update_definition_preserved() {
       (.definition|type)=="object" and ($old[0].definition|type)=="object" and
       (.definition|canonical)==($old[0].definition|canonical)' "$2" >/dev/null
 }
+# BEGIN UPDATE VERSION REPORTING
+# Read-only, best-effort version metadata. Installation proof remains the digest,
+# retained settings and readiness checks. No candidate container is started.
+update_version_exec(){ bounded 5 docker exec "$@"; }
+update_native_version() {
+    local name="$1" raw config port base key scheme url
+    case "$name" in
+      sonarr|radarr)
+        raw=$(update_version_exec "$name" cat /config/config.xml 2>/dev/null) || return 1
+        ((${#raw}<=65536)) || return 1
+        config=$(printf '%s' "$raw" | php -r '$x=@simplexml_load_string(stream_get_contents(STDIN),"SimpleXMLElement",LIBXML_NONET);if(!$x)exit(1);$ssl=strtolower((string)$x->EnableSsl)==="true";echo json_encode(["port"=>(string)($ssl?$x->SslPort:$x->Port),"base"=>(string)$x->UrlBase,"key"=>(string)$x->ApiKey,"scheme"=>$ssl?"https":"http"]);' 2>/dev/null) || return 1
+        port=$(jq -r .port <<<"$config");base=$(jq -r .base <<<"$config");key=$(jq -r .key <<<"$config");scheme=$(jq -r .scheme <<<"$config")
+        [[ "$port" =~ ^[0-9]{1,5}$ && "$base" =~ ^/[A-Za-z0-9/_-]*$|^$ && "$key" =~ ^[A-Fa-f0-9]{32}$ ]] && ((10#$port>0&&10#$port<=65535)) || return 1
+        url="$scheme://127.0.0.1:$port${base%/}/api/v3/system/status"
+        raw=$(printf 'url="%s"\nheader="X-Api-Key: %s"\n' "$url" "$key" | update_version_exec -i "$name" curl --noproxy '*' --silent --fail --connect-timeout 1 --max-time 3 --max-filesize 65536 --config - 2>/dev/null) || return 1
+        jq -er '.version|select(type=="string")' <<<"$raw" 2>/dev/null;;
+      plex-media|plex-media-server)
+        raw=$(update_version_exec "$name" curl --noproxy '*' --silent --fail --connect-timeout 1 --max-time 3 --max-filesize 65536 http://127.0.0.1:32400/identity 2>/dev/null) || return 1
+        printf '%s' "$raw" | php -r '$x=@simplexml_load_string(stream_get_contents(STDIN),"SimpleXMLElement",LIBXML_NONET);if(!$x||$x->getName()!=="MediaContainer"||!isset($x["version"]))exit(1);echo (string)$x["version"];' 2>/dev/null;;
+      qbittorrent)
+        raw=$(update_version_exec "$name" cat /config/qBittorrent/qBittorrent.conf 2>/dev/null) || return 1
+        ((${#raw}<=65536)) || return 1
+        port=$(printf '%s\n' "$raw"|awk -F= '$1=="WebUI\\Port" {gsub(/\r/,"",$2);print $2;exit}')
+        [[ "$port" =~ ^[0-9]{1,5}$ ]] && ((10#$port>0&&10#$port<=65535)) || return 1
+        update_version_exec "$name" curl --noproxy '*' --silent --fail --connect-timeout 1 --max-time 3 --max-filesize 65536 "http://127.0.0.1:$port/api/v2/app/version" 2>/dev/null;;
+      *) return 1;;
+    esac
+}
+update_capture_version() {
+    local name="$1" container="$2" image="$3" inspected labels='{}' native=''
+    # Bind labels to the immutable image captured by the installation journal.
+    if inspected=$(docker_cmd image inspect "$image" 2>/dev/null) && jq -e --arg image "$image" 'length==1 and .[0].Id==$image' <<<"$inspected" >/dev/null 2>&1;then
+        labels=$(jq -c '.[0].Config.Labels // {}' <<<"$inspected") || labels='{}'
+    fi
+    # Do not query a superseding container for an earlier update's version.
+    if inspected=$(docker_cmd inspect "$name" 2>/dev/null) && jq -e --arg container "$container" --arg image "$image" 'length==1 and .[0].Id==$container and .[0].Image==$image and .[0].State.Running==true' <<<"$inspected" >/dev/null 2>&1;then
+        native=$(update_native_version "$name" 2>/dev/null) || native=''
+    fi
+    [[ "$native" =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$ ]] || native=''
+    jq -nc --argjson labels "$labels" --arg native "$native" --arg container "$container" --arg image "$image" --argjson at "$(date +%s)" '
+      def version: if type=="string" and test("^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$") then . else null end;
+      ($labels["org.opencontainers.image.version"]|version) as $label |
+      ($labels["org.opencontainers.image.revision"] // "" | if type=="string" and test("^[a-fA-F0-9]{7,64}$") then . else null end) as $revision |
+      {schema:1,containerId:$container,imageId:$image,capturedAt:$at,
+       version:(if $native!="" then $native else $label end),
+       versionSource:(if $native!="" then "native-api" elif $label!=null then "image-label" else "unavailable" end),
+       imageVersion:$label,revision:$revision}'
+}
+update_version_format_jq(){ cat <<'VERSION_FORMAT_JQ'
+def version_short: if type=="string" and startswith("sha256:") then .[0:19] else . end;
+def version_value($e;$digest):
+  if ($e.version // null)!=null then $e.version+(if $e.versionSource=="image-label" then " (image)" else "" end)
+  else "version unavailable ["+(($digest // "unknown")|version_short)+"]" end;
+def version_transition($j):
+  if $j.kind=="plugin" then "Version: "+($j.previous // "unknown")+" -> "+($j.candidate // "unknown")
+  else "Version: "+version_value($j.versionBefore;$j.previous)+" -> "+version_value($j.versionAfter;$j.candidate)+
+    (if ($j.versionBefore.revision // $j.versionAfter.revision // null)!=null then
+       "\nBuild: "+(($j.versionBefore.revision // "unavailable")|.[0:12])+" -> "+(($j.versionAfter.revision // "unavailable")|.[0:12])
+     else "" end) end;
+VERSION_FORMAT_JQ
+}
+# END UPDATE VERSION REPORTING
 verification_failed() { VERIFY_REASON="$1";VERIFY_DETAIL="$2";return 1; }
 record_job_verification() {
+    local version=null name container image
+    if [[ "${VERIFY_REASON:-}" == verified ]] && [[ $(jq -r --arg id "$1" '.jobs[$id].kind' "$STATE_FILE") == docker ]];then
+        name=$(jq -r --arg id "$1" '.jobs[$id].name' "$STATE_FILE")
+        container=$(jq -r '.id // ""' "$TMP_DIR/definition-after.json");image=$(jq -r '.imageId // ""' "$TMP_DIR/definition-after.json")
+        version=$(update_capture_version "$name" "$container" "$image") || version=null
+    fi
     job_update "$1" '.jobs[$id].lastVerification={at:$now,gate:$gate,detail:$detail} |
+      if $version!=null then .jobs[$id].versionAfter=$version else . end |
       if $gate=="verified" then del(.jobs[$id].reason) else .jobs[$id].reason=$detail end' \
-      --argjson now "$(date +%s)" --arg gate "${VERIFY_REASON:-unverified}" --arg detail "${VERIFY_DETAIL:-Read-back evidence incomplete}"
+      --argjson version "$version" --argjson now "$(date +%s)" --arg gate "${VERIFY_REASON:-unverified}" --arg detail "${VERIFY_DETAIL:-Read-back evidence incomplete}"
 }
 job_verified() {
     local id="$1" kind name expected identity current before
@@ -1240,7 +1310,7 @@ quota_available() {
 }
 
 install_one() {
-    local key kind name identity candidate approved now count job_id old_id='' old_image='' recovery_path native_rc=0 post_guard_failed=false fresh
+    local key kind name identity candidate approved now count job_id old_id='' old_image='' recovery_path native_rc=0 post_guard_failed=false fresh version_before=null
     [[ $(jq -r .enabled "$POLICY_FILE") == true ]] && window_open && within_budget 630 || return 0
     # Uncertain/running installers remain global; completed Docker installers
     # hold only the affected dependency group while reconciliation continues.
@@ -1290,9 +1360,11 @@ install_one() {
       decision "$key" "Recovery preparation started"
       PHASE=install;job_id="$(date +%Y%m%d_%H%M%S)_${kind}_${name}_$$"
       recovery_path="$ROLLBACK_ROOT/$job_id"
-      mutate --arg id "$job_id" --arg item "$key" --arg kind "$kind" --arg name "$name" --arg identity "$identity" --arg candidate "$candidate" \
+      version_before=null
+      if [[ "$kind" == docker ]];then version_before=$(update_capture_version "$name" "$old_id" "$old_image") || version_before=null;fi
+      mutate --argjson versionBefore "$version_before" --arg id "$job_id" --arg item "$key" --arg kind "$kind" --arg name "$name" --arg identity "$identity" --arg candidate "$candidate" \
         --arg previous "$(jq -r '.local // .installed.version // "unknown"' "$TMP_DIR/fresh.json")" --arg oldId "$old_id" --arg oldImage "$old_image" --arg path "$recovery_path" --argjson now "$now" \
-        '.jobs[$id]={previous:$previous,item:$item,kind:$kind,name:$name,identity:$identity,candidate:$candidate,status:"PREPARING",startedAt:$now,oldId:$oldId,oldImage:$oldImage,recoveryPath:$path,verifiedScans:0}' || return 1
+        '.jobs[$id]={versionBefore:$versionBefore,previous:$previous,item:$item,kind:$kind,name:$name,identity:$identity,candidate:$candidate,status:"PREPARING",startedAt:$now,oldId:$oldId,oldImage:$oldImage,recoveryPath:$path,verifiedScans:0}' || return 1
       if ! prepare_recovery_set "$kind" "$name" "$job_id" "$old_image";then
         defer_prepared "$job_id" "Recovery evidence preparation failed; native installer not called: ${RECOVERY_REASON:-archive preparation unavailable}" || return 1
         event warning 'Update deferred before installation' "$name: recovery evidence could not be prepared; native installer was not called and the current application was retained. Reason: ${RECOVERY_REASON:-Recovery preparation did not complete}." "prepare:$key:$candidate" || return 1
@@ -1553,7 +1625,7 @@ log_update_queue_changes() {
 render_update_report() {
     local now day start
     now=$(date +%s);day=$(TZ=Asia/Singapore date +%F);start=$(TZ=Asia/Singapore date -d "$day 00:00:00" +%s)
-    TZ=Asia/Singapore jq -nr --slurpfile state "$STATE_FILE" --slurpfile policy "$POLICY_FILE" --argjson now "$now" --argjson start "$start" --arg day "$day" '
+    TZ=Asia/Singapore jq -nr --slurpfile state "$STATE_FILE" --slurpfile policy "$POLICY_FILE" --argjson now "$now" --argjson start "$start" --arg day "$day" "$(update_version_format_jq)"'
       $state[0] as $s | $policy[0] as $p |
       def short: if startswith("sha256:") then .[0:19] else . end;
       def approval($i): (if $i.kind=="docker" then $p.docker[$i.name] else $p.plugins[$i.name] end) as $a | $a.allow==true and $a.identity==$i.identity;
@@ -1588,7 +1660,7 @@ render_update_report() {
       "", "UPDATED AND VERIFIED:",
       ([$s.jobs[]|select(.status=="COMPLETED" and (.verifiedAt // 0)>=$start)] as $done |
         if ($done|length)==0 then "- None verified today."
-        else $done[]|"- "+.kind+"/"+.name+": "+((.previous // "unknown")|short)+" -> "+(.candidate|short)+"; native result and follow-up verification passed. Recovery: "+(.recoveryPath // "not recorded") end),
+        else $done[]|"- "+.kind+"/"+.name+": "+version_transition(.)+"; native result and follow-up verification passed. Recovery: "+(.recoveryPath // "not recorded") end),
       "", "INSTALLED / OUTCOME PENDING:",
       ([$s.jobs[]|select(.status|IN("INTENT","VERIFYING","ATTENTION"))] as $pending |
         if ($pending|length)==0 then "- None."
@@ -1625,13 +1697,14 @@ daily_update_report() {
 
 annotate_notification_context() {
     local selected="$1" next="$TMP_DIR/notify-context.json"
-    jq --slurpfile state "$STATE_FILE" 'map(. as $e |
+    jq --slurpfile state "$STATE_FILE" "$(update_version_format_jq)"'map(. as $e |
       ($state[0].jobs[($e.jobId // "")] // ([$state[0].jobs[]?|. as $j|select(($e.detail|startswith($j.name+": ")) and $j.startedAt<=$e.at)]|sort_by(.startedAt)|last)) as $job |
       if $job!=null and $job.status=="COMPLETED" and (.subject|test("startup verification pending|follow-up verification pending|requires attention|requires review";"i")) then
         .subject="Historical update condition; now verified"|.importance="normal"|
         .detail=("Current outcome: "+$job.name+" update verified at "+($job.verifiedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+".\nEarlier event (retained history): "+$e.subject+"\n"+$e.detail)
       elif .eventKey!=null and (.eventKey|startswith("retired-update:")) then .detail+="\nThis records an earlier inventory removal; it is not an update failure or a new removal at delivery time."
-      else . end)' "$selected" >"$next" && mv "$next" "$selected"
+      else . end |
+      if $job!=null and $job.status=="COMPLETED" then .detail+="\n"+version_transition($job) else . end)' "$selected" >"$next" && mv "$next" "$selected"
 }
 
 flush_notifications() {
