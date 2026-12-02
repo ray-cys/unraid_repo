@@ -394,11 +394,11 @@ Prefix options with `us media_stack_report`. The existing Kometa Python runtime
 renders the report read-only, with ImageMaid as fallback. Fallback omits Kometa
 configuration attribution. `KOMETA_CONTAINER`, `REPORT_FALLBACK_CONTAINER` and
 `STACK_REPORT_RENDERER_LOCK_DIR` configure existing workers and their update leases.
-The cron remains `55 3,7,11,15,19,23 * * *`; email remains weekly, with retry. Exact Plex readbacks, newly published historical
-checks, native incident recoveries, extraction coverage and managed-file evidence
-remain distinct. First-time confirmations alone stay quiet. Pending delivery
-retains exact events; tracking advances after acceptance or a quiet due report.
-Only two full reports and bounded delivery identities are kept. See
+The cron remains `55 3,7,11,15,19,23 * * *`; email remains weekly, with retry.
+MetaFusion input is compact schema 2 only: open totals, grouped reasons,
+provider field gaps, current-run changes and extraction coverage. Current-run
+changes are not weekly recovery totals. Pending delivery retains the exact
+report until accepted. Only two full reports are kept. See
 [report semantics](media-stack-report.md).
 
 Similar issues are grouped with counts, examples and recorded next actions. Cleanup seven-day totals cover distinct production receipts observed by the report. Source overrides: `MEDIA_HEALTH_STATE_FILE`, `MEDIA_INTEGRITY_RECEIPT_FILE`, `MEDIA_CLEANUP_RECEIPT_FILE`. Reporting reads published JSON only; urgent producer alerts and detailed reviews keep their existing policies.

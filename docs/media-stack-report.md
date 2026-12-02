@@ -60,65 +60,27 @@ reporting, while the shared export lock protects persistent evidence.
 
 ## MetaFusion evidence
 
-The reader consumes the existing bind-mounted
-`/mnt/cache/appdata/metafusion/reports/findings-latest.json`, schema version 2 (`kind: summary`). Totals come from `open_count`, with the
-breakdown from `open_by_reason`; `run`, `run.changes`, `issue_groups` and
-`provider_field_gaps` remain available. Summary arrays are intentionally absent.
-The installed schema-1 producer remains supported during its Docker rollout.
-A native detailed JSON export can also be supplied through the existing
-`METAFUSION_FINDINGS_FILE` override: its `data.open`, `data.recently_resolved`
-and `data.run_history` collections preserve exact item/recovery reporting.
-The script does not invoke exports or manufacture resolved events from absent
-summary arrays. Existing delivery ledgers survive summary-only runs. Missing, malformed,
-future-dated, over-32-MiB, stale (eight hours) or incomplete exports are reported
-as unverified. One producer's failed coverage does not prevent the other
-producers' findings from being presented.
+The reader consumes only `findings-latest.json`, compact schema version 2
+(`kind: summary`), discovered through MetaFusion's container mounts. An explicit
+`METAFUSION_FINDINGS_FILE` may select another compact summary file.
 
-When detailed evidence is supplied, open findings retain their exact server, library, Plex/TMDb identity, operation,
-reason, evidence and first/last checks. They remain open until native evidence
-resolves them; skipped processing, unchanged output and absence from a later
-sample are not recovery proof. Known provider gaps, policy holds, processing
-failures and output-ownership conflicts stay distinct. Suggested checks respect
-native ownership; this audit never overwrites generated output.
+- `open_count` supplies the current total.
+- `open_by_reason` supplies grouped counts, including unknown future reasons.
+- `issue_groups` supplies native group counts and example finding references.
+- `provider_field_gaps` distinguishes unavailable provider fields.
+- `run` supplies the latest run's status, changes, actions, coverage and build.
 
-### Plex readback and delayed publication
+Latest-run changes are labelled as one run's observations. They are not weekly
+activity totals or independently verified recoveries. Detailed finding exports,
+per-item lifecycle parsing, retained run-history merging and recovery-delivery
+ledgers are not consumed. The report does not reconstruct them from logs or
+change MetaFusion's published files.
 
-Optional `run.plex_readback` and retained `run_history` observations identify
-individual metadata fields and artwork paths. The report distinguishes:
-
-- `confirmed`: Plex matched this exact output at the recorded check time.
-- `different`: Plex exposed a different value or artwork selection.
-- `unverifiable`: the check could not establish an outcome; it is not a proven mismatch.
-- Unknown/conflicting outcomes: retained as unverified evidence for review.
-
-The full report includes exact identity, output root/path, write/check times,
-publication time, native sequence and next eligible native retry where supplied.
-Email includes counts and specific open-output details within the shared budget.
-A confirmed summary does not resolve a pending season poster. First-time
-confirmations are observations, not recovered incidents. Only exact native
-`recently_resolved` findings supply incident recovery counts.
-
-A durable outbox may publish a check after an interruption, even when its check
-time predates the previous weekly report. Sequenced events use exact identities
-and delivery fingerprints instead of being discarded by check age. Historical
-checks retain their original time and are explicitly not current Plex verification.
-Matching newly published confirmations can report their exact historical recovery.
-Sequence numbers alone are not identities: restored databases, different output
-roots and different Plex objects cannot collapse into one event.
-
-Delivery tracking advances only when the existing report is accepted or a quiet,
-healthy due report completes. Preview and ordinary checks before the deadline do
-not consume observations. An undelivered report retains its exact events and
-proposed tracking state for retry, even when newer evidence arrives. Readback
-tracking retains up to 4096 identities and recovery tracking up to 8192, with a
-45-day horizon; bound eviction is disclosed. Source histories remain limited by
-native retention. Reports cannot reconstruct observations never exported.
-
-Empty or absent readback data does not prove every output reached Plex or that
-no first check is pending. Native Plex mode uses its direct-write verification;
-automatic Kometa readback is not applicable there. Malformed readback data causes
-a coverage warning without discarding other valid findings. No readback outcome
-forces a Kometa run, edits YAML or reapplies artwork.
+Missing, unsupported, malformed, future-dated, over-32-MiB, stale (eight hours)
+or incomplete exports are reported as unverified. Counts are validated and
+unknown reasons remain visible. An unavailable MetaFusion export does not hide
+other producers' findings. A healthy zero-open summary does not produce an
+all-clear email solely because its latest run reports resolved findings.
 
 ### Extraction coverage and managed posters
 
@@ -130,20 +92,11 @@ verification. In Kometa mode metadata coverage concerns generated output; Plex
 application is established separately by native readback.
 
 Managed-file checks rotate through a native sample, not the entire filesystem.
-`managed_file/...` findings distinguish the owning native check from provider
-artwork gaps. MetaFusion repairs eligible missing managed movie/series/season
-poster paths using its durable queue: up to eight queued destinations per
-library per run, with a 24-hour wait when an attempted output remains missing.
-The current findings export does not expose every queue deadline or distinguish
-all missing/empty cases, so the audit does not invent a queued repair or due time.
-Empty, unreadable, unexpected, excluded or changed destinations require the
-native policy/review indicated by evidence.
-
-A native `verified` managed-file recovery means a nonempty regular file was
-observed. It does not prove MetaFusion performed the repair—the file could have
-been restored manually—and it does not prove Plex selected that image. Unknown
-future coverage states remain visible; malformed library coverage preserves the
-valid libraries and produces a coverage warning.
+The report presents the exported coverage counts; it does not infer an exact
+queued repair, deadline or completed repair from them. MetaFusion owns missing
+output verification and repair policy. Unknown future coverage states remain
+visible; malformed library coverage preserves valid libraries and produces a
+coverage warning.
 
 ## Kometa, Recyclarr and ImageMaid
 
@@ -182,15 +135,15 @@ fields are redacted before presentation.
 
 Only `weekly-report.txt` and `weekly-report.previous.txt` are retained. They
 rotate on a new weekly report, not ordinary checks or retries. Persistent
-`weekly-report-state.json` contains the deadline, handoff freshness and bounded
-delivery fingerprints. `weekly-pending-notification.json` exists only while an
+`weekly-report-state.json` contains the deadline, handoff freshness and current
+producer summaries. `weekly-pending-notification.json` exists only while an
 exact report awaits accepted delivery. The log, audit lock, execution receipt and
 latest status receipt use the existing shared operational format. No
 reconciliation ledger or per-run configuration status is produced.
 
-The adapters are maintained in `tools/metafusion_readback_review.py` and
-`tools/metafusion_extraction_review.py`, embedded with
-`tools/sync_metafusion_readback_review.py`. Scheduled-job reducer/presentation
+The compact adapter is maintained in `tools/metafusion_summary_review.py` and
+coverage presentation in `tools/metafusion_extraction_review.py`, embedded with
+`tools/sync_metafusion_reporting.py`. Scheduled-job reducer/presentation
 helpers remain embedded through their existing generators. There is no new
 runtime helper installation or Unraid Python/package requirement; the existing
 Kometa or ImageMaid Python runtime executes the read-only report.
