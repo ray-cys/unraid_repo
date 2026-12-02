@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.34.0"
+readonly SCRIPT_VERSION="3.34.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -7537,6 +7537,13 @@ source_can_resolve() {
                     [ "$SAB_QUEUE_OK" = true ]
                     ;;
 
+                PACK:REVIEW:*)
+                    [ "$SONARR_QUEUE_OK" = true ] &&
+                    [[ -f "${PACK_STATE_FILE:-}" && ! -L "$PACK_STATE_FILE" ]] &&
+                    pack_document_valid "$PACK_STATE_FILE" &&
+                    jq -e --arg id "${issue_key#PACK:REVIEW:}" '.jobs[$id].status=="resolved"' "$PACK_STATE_FILE" >/dev/null
+                    ;;
+
                 Sonarr:service-api)
                     monitor_service_deferred Sonarr && return 1
                     [ "$SONARR_API_OK" = true ]
@@ -7594,6 +7601,11 @@ source_can_resolve() {
                 SABnzbd:service-api)
                     monitor_service_deferred SABnzbd && return 1
                     [ "$SAB_API_OK" = true ]
+                    ;;
+
+                SABnzbd:policy-cleanup:*)
+                    [[ "${POLICY_CLEANUP_RECEIPT_OK:-false}" == true ]] &&
+                    jq -e --arg id "${issue_key#SABnzbd:policy-cleanup:}" '.actions[$id].status=="done" and .actions[$id].cleanup.status=="quarantined"' "$POLICY_STATE_FILE" >/dev/null
                     ;;
 
                 SABnzbd:warning:*)
@@ -7796,8 +7808,12 @@ resolve_missing_issues() {
             elif [ "$SEND_RESOLUTION_NOTIFICATIONS" = true ] &&
                  [ -n "$notified_signature" ]; then
 
-                local resolution_signature
-
+                local resolution_signature resolution_detail='Condition is no longer present'
+                if [[ "$issue_key" == SABnzbd:policy-cleanup:* ]];then
+                    resolution_detail=$(jq -r --arg id "${issue_key#SABnzbd:policy-cleanup:}" '.actions[$id].cleanup|"Guarded quarantine and source removal verified. Action: "+.sourcePath+" -> "+.quarantinePath+". Script-managed quarantine retention applies; library media unchanged."' "$POLICY_STATE_FILE")
+                elif [[ "$issue_key" == PACK:REVIEW:* ]];then
+                    resolution_detail=$(jq -r --arg id "${issue_key#PACK:REVIEW:}" '.jobs[$id].reason' "$PACK_STATE_FILE")
+                fi
                 resolution_signature=$(issue_signature \
                     "$source" \
                     "$issue_key" \
@@ -7814,7 +7830,7 @@ resolve_missing_issues() {
                     "$classification" \
                     "INFO" \
                     "$lifetime_hours" \
-                    "Condition is no longer present" \
+                    "$resolution_detail" \
                     "resolved"
             fi
 
@@ -18051,6 +18067,7 @@ policy_check_replacement() {
 # Read companion receipts; cleanup never writes this monitor's journal.
 # A missing source, a completed search or an HTTP 2xx alone cannot resolve work.
 policy_reconcile_cleanup() {
+    POLICY_CLEANUP_RECEIPT_OK=false
     local file="${MEDIA_POLICY_CLEANUP_RECEIPT:-/mnt/vault/cloud/logs/script/media_cleanup/sab/policy-cleanup.json}" sources="${MEDIA_CLEANUP_SOURCE_RECEIPTS:-/mnt/vault/cloud/logs/script/media_cleanup/sab/source-removals.json}" empty="$TMP_DIR/policy-cleanup-empty.json" next="$TMP_DIR/policy-cleanup-merged.json"
     printf '{"schema":1,"actions":{},"records":{}}' >"$empty"
     if [[ -e "$file" ]];then [[ ! -L "$file" ]] && jq -e '.schema==1 and (.actions|type)=="object"' "$file" >/dev/null || return 1;else file="$empty";fi
@@ -18078,7 +18095,7 @@ policy_reconcile_cleanup() {
     while IFS= read -r cleaned_id;do
         printf 'SABnzbd:policy-cleanup:%s\n' "$cleaned_id" >>"${TMP_DIR}/sab-filesystem-checked-keys"
     done < <(jq -r '.actions[]|select(.cleanup.status=="quarantined")|.downloadId|ascii_downcase' "$POLICY_STATE_FILE")
-
+    POLICY_CLEANUP_RECEIPT_OK=true
 }
 policy_notification_signature() {
     jq -r '
