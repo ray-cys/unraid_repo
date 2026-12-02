@@ -447,6 +447,11 @@ snapshots. A sudden power loss can lose changes after the last completed checkpo
 
 ## 18. system_update_coordinator
 
+Normal notifications group current outcomes once per application at 23:15 Singapore.
+Urgent failures/recoveries bypass batching; source events remain queued until the
+whole displayed group is accepted. Detailed references and source events are
+retained in one overwritten `latest-update-details.txt`.
+
 Normal `us system_update_coordinator` checks policy, reconciles outcomes and can
 install approved updates inside configured windows. Commands change coordinator
 policy only unless installation/reconciliation is explicitly described.
@@ -456,7 +461,7 @@ policy only unless installation/reconciliation is explicitly described.
 | `--help` (`-h`) / `--version` | Usage / release; no registry check or installation. |
 | `--status` | Saved policy, items, jobs and pending-notification count. |
 | `--candidates` | Saved available/held candidates and next-attempt evidence. |
-| `--report-preview` | Saved holds and scheduling report; no installation/email. |
+| `--report-preview` | Grouped current app outcomes and next steps; no installation/email. |
 | `--check-only [--refresh]` | Refresh due/all bounded candidate evidence; no new installation. Existing jobs are still reconciled. |
 | `--reconcile-only` | Verify existing outcomes and deliver eligible notifications; no new installer, registry refresh or recovery pruning. |
 | `--pause` / `--resume` | Disable/enable new installations; checks/reconciliation continue. |

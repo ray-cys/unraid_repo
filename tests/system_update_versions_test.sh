@@ -35,13 +35,6 @@ jq -n '{kind:"docker",previous:"sha256:11111111111111111111",candidate:"sha256:2
 [[ $(jq -r "$(update_version_format_jq)"'version_transition(.)' "$f/job") == *'version unavailable [sha256:111111111111]'* ]]
 jq -n '{kind:"plugin",previous:"2026.11.01",candidate:"2026.12.01"}' >"$f/job"
 [[ $(jq -r "$(update_version_format_jq)"'version_transition(.)' "$f/job") == 'Version: 2026.11.01 -> 2026.12.01' ]]
-# Notification context adds transitions only after final verification.
-jq -n --argjson before "$before" --argjson after "$label" '{jobs:{one:{kind:"docker",name:"radarr",status:"COMPLETED",startedAt:1,verifiedAt:5,previous:"old",candidate:"new",versionBefore:$before,versionAfter:$after}}}' >"$STATE_FILE"
-printf '[{"subject":"Update verified","importance":"normal","detail":"radarr: application ready","at":6}]' >"$f/notices"
-annotate_notification_context "$f/notices"
-jq -e '.[0].detail|contains("Version: 7.2.0 -> 7.2.0-ls10 (image)")' "$f/notices" >/dev/null
-jq '.jobs.one.status="VERIFYING"' "$STATE_FILE" >"$f/next";mv "$f/next" "$STATE_FILE"
-printf '[{"subject":"Startup pending","importance":"normal","detail":"radarr: waiting","at":6}]' >"$f/notices"
-annotate_notification_context "$f/notices"
-jq -e '.[0].detail=="radarr: waiting"' "$f/notices" >/dev/null
-printf 'Native/image versions, exact image/container binding, safe unknown fallback, plugin transitions and verified-only notification context passed\n'
+# Rendering transitions shares the existing version formatter; delivery grouping
+# is covered by the notification/outcome reducer fixtures.
+printf 'Native/image versions, exact image/container binding, safe unknown fallback and plugin transitions passed\n'

@@ -9,7 +9,7 @@ LOG_FILE="$STATE_DIR/log";STATE_FILE="$STATE_DIR/state.json";POLICY_FILE="$STATE
 now=$(date +%s)
 jq -n --argjson now "$now" '{schema:1,items:{"docker:current":{kind:"docker",name:"current",identity:"repo:latest",checkStatus:"VERIFIED",available:false,checkedAt:$now},"docker:held":{kind:"docker",name:"held",identity:"repo:latest",checkStatus:"VERIFIED",available:true,candidate:"new",candidateSeenAt:$now,checkedAt:$now},"docker:unknown":{kind:"docker",name:"unknown",identity:"repo:latest",checkStatus:"UNVERIFIED",available:false,checkedAt:$now},"plugin:unRAIDServer.plg":{kind:"plugin",name:"unRAIDServer.plg",checkStatus:"VERIFIED",available:true,checkedAt:$now}},jobs:{done:{item:"docker:finished",kind:"docker",name:"finished",status:"COMPLETED",previous:"old",candidate:"new",verifiedAt:$now,recoveryPath:"/owned/recovery"}},outbox:[],delivered:{}}' >"$STATE_FILE"
 jq -n '{schema:1,enabled:true,window:{start:"13:15",end:"15:30"},reportTime:"00:00",limits:{dailyTotal:3,dailyPlugins:1,candidateHoldHours:24},docker:{held:{identity:"repo:latest",allow:true,candidateHoldHours:12}},plugins:{}}' >"$POLICY_FILE"
-render_update_report >"$fixture/report"
+render_update_details >"$fixture/report"
 grep -q 'version unavailable.*old.*version unavailable.*new' "$fixture/report"
 if grep -q 'docker/current:' "$fixture/report";then exit 1;fi
 grep -q 'Candidate stability hold: 0/12h' "$fixture/report"

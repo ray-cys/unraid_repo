@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.11.0"
+readonly SCRIPT_VERSION="1.12.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -21,7 +21,9 @@ fi
 #   database migrations.
 # REPORTING: Group installed, failed and genuinely pending/deferred updates; omit up-to-date
 #   items. Successful updates include observed before/after versions and build revisions;
-#   unavailable versions are explicit. Critical/uncertain outcomes bypass ordinary batching.
+#   unavailable versions are explicit. One outcome group per application replaces intermediate
+#   event repetition. Critical/uncertain outcomes bypass ordinary batching; delivery keeps each
+#   underlying event ID until accepted. Detailed references stay in one overwritten report.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 # CRON VERIFICATION: before new installations, normalized live launcher timing
@@ -466,7 +468,7 @@ policy_valid(){ jq -e '
  (.limits.dailyDocker==null or .limits.dailyTotal==(.limits.dailyDocker+(.limits.dailyPlugins // 2))) and
  ((.limits.dailyPlugins // 2)|floor)==(.limits.dailyPlugins // 2) and (.limits.dailyPlugins // 2)>=0 and (.limits.dailyPlugins // 2)<=4 and (.limits.dailyPlugins // 2)<=(.limits.dailyTotal // 8) and
  ((.limits.candidateHoldHours // 24)|floor)==(.limits.candidateHoldHours // 24) and (.limits.candidateHoldHours // 24)>=1 and (.limits.candidateHoldHours // 24)<=168 and
- ((.reportTime // "15:45")|type)=="string" and ((.reportTime // "15:45")|test("^([01][0-9]|2[0-3]):[0-5][0-9]$")) and
+ ((.reportTime // "23:15")|type)=="string" and ((.reportTime // "23:15")|test("^([01][0-9]|2[0-3]):[0-5][0-9]$")) and
  ((.limits.imageMaxBytes // 4294967296)|type)=="number" and ((.limits.imageMaxBytes // 4294967296)|floor)==(.limits.imageMaxBytes // 4294967296) and
  (.limits.imageMaxBytes // 4294967296)>=1073741824 and (.limits.imageMaxBytes // 4294967296)<=8589934592
  ' "$1" >/dev/null 2>&1; }
@@ -1622,16 +1624,16 @@ log_update_queue_changes() {
        reason:(if $j!=null then ($j.reason // "Installed update outcome awaits native image/settings/readiness verification") else ([($i.holds.reasons // [])[]|.reason]|if length>0 then join("; ") else "Queued for the next eligible maintenance slot" end) end)}' "$STATE_FILE")
 }
 
-render_update_report() {
+render_update_details() {
     local now day start
     now=$(date +%s);day=$(TZ=Asia/Singapore date +%F);start=$(TZ=Asia/Singapore date -d "$day 00:00:00" +%s)
     TZ=Asia/Singapore jq -nr --slurpfile state "$STATE_FILE" --slurpfile policy "$POLICY_FILE" --argjson now "$now" --argjson start "$start" --arg day "$day" "$(update_version_format_jq)"'
       $state[0] as $s | $policy[0] as $p |
-      def short: if startswith("sha256:") then .[0:19] else . end;
+      def short: if type!="string" then "unknown" elif startswith("sha256:") then .[0:19] else . end;
       def approval($i): (if $i.kind=="docker" then $p.docker[$i.name] else $p.plugins[$i.name] end) as $a | $a.allow==true and $a.identity==$i.identity;
       def hold($i): (if $i.kind=="docker" then $p.docker[$i.name] else $p.plugins[$i.name] end).candidateHoldHours // $p.limits.candidateHoldHours // 24;
       def latest($key): [$s.jobs[]|select(.item==$key)]|sort_by(.dispatchedAt // .startedAt // 0)|last;
-      def reason_legacy($key;$i): latest($key) as $j |
+      def recorded_reason($key;$i): latest($key) as $j |
         if $i.name=="unRAIDServer.plg" then "OS update is manual; no OS installation or reboot"
         elif ($i.missingScans // 0)>0 then "Presence unconfirmed; waiting for a second complete inventory"
         elif $j!=null and ($j.status|IN("INTENT","VERIFYING","ATTENTION")) then "Update outcome: "+$j.status+"; "+($j.reason // "scheduled verification/reconciliation pending")
@@ -1654,14 +1656,14 @@ render_update_report() {
         if $i.holds!=null and $i.holds.candidate==$i.candidate then
           (if ($i.missedUpdateWindows // 0)>=2 then "[WARNING] "+($i.missedUpdateWindows|tostring)+" eligible windows missed; priority increased. " else "" end)+(if ($i.holds.reasons|length)>0 then ($i.holds.reasons|map(.reason)|join("; ")) else "No observed hold; awaiting serialized installation slot and final checks" end)+
           ". Next reassessment: "+($i.holds.nextAttemptAt|strflocaltime("%Y-%m-%d %H:%M SGT"))+"; assessment: "+($i.holds.at|strflocaltime("%Y-%m-%d %H:%M SGT"))
-        else reason_legacy($key;$i) end;
+        else recorded_reason($key;$i) end;
       "Daily system update report - "+$day+" (Singapore)",
       "Policy: "+(if $p.enabled then "automatic" else "paused" end)+"; windows "+(($p.windows // [$p.window])|map(.start+"-"+.end)|join(", "))+"; daily limits "+(($p.limits.dailyDocker // $p.limits.dailyTotal // 6)|tostring)+" Docker / "+(($p.limits.dailyPlugins // 2)|tostring)+" plugin(s).",
       "", "UPDATED AND VERIFIED:",
       ([$s.jobs[]|select(.status=="COMPLETED" and (.verifiedAt // 0)>=$start)] as $done |
         if ($done|length)==0 then "- None verified today."
         else $done[]|"- "+.kind+"/"+.name+": "+version_transition(.)+"; native result and follow-up verification passed. Recovery: "+(.recoveryPath // "not recorded") end),
-      "", "INSTALLED / OUTCOME PENDING:",
+      "", "UPDATE JOBS REQUIRING VERIFICATION OR REVIEW:",
       ([$s.jobs[]|select(.status|IN("INTENT","VERIFYING","ATTENTION"))] as $pending |
         if ($pending|length)==0 then "- None."
         else $pending[]|"- "+.kind+"/"+.name+": "+.status+"; candidate "+(.candidate|short)+". "+(.reason // "Digest/version, retained configuration and readiness require confirmation")+". Recovery: "+(.recoveryPath // "not recorded") end),
@@ -1674,62 +1676,196 @@ render_update_report() {
       "", "Removed items retire after two complete inventories. No OS installation, reboot or automatic database rollback is performed."'
 }
 
-daily_update_report() {
-    local day clock report
-    day=$(TZ=Asia/Singapore date +%F);clock=$(TZ=Asia/Singapore date +%H:%M)
-    [[ "$clock" > "$(jq -r '.reportTime // "15:45"' "$POLICY_FILE")" || "$clock" == "$(jq -r '.reportTime // "15:45"' "$POLICY_FILE")" ]] || return 0
-    [[ $(jq -r '.lastDailyReportDay // ""' "$STATE_FILE") != "$day" ]] || return 0
-    local start content_rc=0
-    start=$(TZ=Asia/Singapore date -d "$day 00:00:00" +%s)
-    jq -e --argjson start "$start" '
-      any(.items[];.available==true or .checkStatus!="VERIFIED" or (.missingScans // 0)>0) or
-      any(.jobs[];(.status|IN("INTENT","VERIFYING","ATTENTION")) or (.status=="COMPLETED" and (.verifiedAt // 0)>=$start)) or
-      (.outbox|length)>0' "$STATE_FILE" >/dev/null || content_rc=$?
-    ((content_rc<=1)) || return 1
-    if ((content_rc==1));then
-      mutate --arg day "$day" '.lastDailyReportDay=$day' || return 1
-      log INFO 'No available updates, update outcomes or unverified checks to report; routine notification suppressed'
-      return 0
+update_report_model() {
+    local mode="$1" events="${2:-}" input rc=0
+    input=$(mktemp "${TMP_DIR:-/tmp}/update-report-input.XXXXXX") || return 1
+    [[ -n "$events" ]] || { events=$(mktemp "${TMP_DIR:-/tmp}/update-report-events.XXXXXX") || { rm -f "$input";return 1; };printf '[]' >"$events";local owned_events="$events"; }
+    if ! jq -n --slurpfile state "$STATE_FILE" --slurpfile policy "$POLICY_FILE" --slurpfile events "$events" --argjson now "$(date +%s)" "$(update_version_format_jq)"'
+      {state:($state[0]|.jobs|=with_entries(.value += {versionText:version_transition(.value)})),policy:$policy[0],events:$events[0],now:$now}' >"$input";then
+        rm -f "$input" "${owned_events:-}";return 1
     fi
-    report=$(render_update_report) || return 1
-    event normal 'Daily update summary' "$report" "daily-update-report:$day" && mutate --arg day "$day" '.lastDailyReportDay=$day | .normalDeliveryIds=[.outbox[]|select(.importance=="normal")|.id]'
+    php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$input" "$mode" <<'UPDATE_REPORT_PHP'
+<?php
+// Presentation only. Original event IDs remain the delivery acknowledgements.
+declare(strict_types=1);
+date_default_timezone_set('Asia/Singapore');
+function text($v,int $limit=800):string {
+ $s=is_scalar($v)?(string)$v:'';$s=preg_replace('/[\x00-\x08\x0b-\x1f\x7f]/','',$s);
+ $s=preg_replace('/(https?:\/\/[^\s?#]+)[?#][^\s]+/i','$1?[REDACTED]',$s);
+ $s=preg_replace('/(api[_-]?key|token|password|secret|authorization)\s*[=:]\s*[^\s,;]+/i','$1=[REDACTED]',$s);
+ if(strlen($s)<=$limit)return $s;$short=substr($s,0,$limit);while($short!==''&&!preg_match('//u',$short))$short=substr($short,0,-1);return $short.' [details retained]';
+}
+function when($at):string {return is_numeric($at)&&(int)$at>0?date('d M H:i',(int)$at).' SGT':'not scheduled';}
+try {
+ $input=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);
+ $state=$input['state'];$policy=$input['policy'];$now=(int)$input['now'];$start=strtotime(date('Y-m-d 00:00:00',$now));
+ $events=$input['events']??[];$mode=$argv[2];$items=$state['items']??[];$jobs=$state['jobs']??[];$retired=$state['retired']??[];
+ $byItem=[];foreach($jobs as $id=>$job){$job['id']=$id;$key=$job['item']??(($job['kind']??'docker').':'.($job['name']??''));$byItem[$key][]=$job;}
+ foreach($byItem as &$list)usort($list,fn($a,$b)=>($b['startedAt']??0)<=>($a['startedAt']??0));unset($list);
+ $linked=[];$extra=[];
+ foreach($events as $event){
+  $key=$event['entityKey']??null;$job=$jobs[$event['jobId']??'']??null;
+  if($key===null&&$job!==null)$key=$job['item']??($job['kind'].':'.$job['name']);
+  if($key===null)foreach(array_unique(array_merge(array_keys($items),array_keys($byItem),array_keys($retired))) as $candidate){
+   [$kind,$name]=array_pad(explode(':',$candidate,2),2,'');$detail=$event['detail']??'';
+   if($name!==''&&(str_starts_with($detail,$name.':')||str_starts_with($detail,$kind.'/'.$name.':')||($event['eventKey']??'')==='retired-update:'.$candidate)){$key=$candidate;break;}
+  }
+  if($key!==null)$linked[$key][]=$event;else $extra[]=$event;
+ }
+ $keys=array_keys($linked);
+ if($mode==='daily'||$mode==='preview'){
+  foreach($items as $key=>$i)if(($i['available']??false)||($i['checkStatus']??'')!=='VERIFIED'||($i['missingScans']??0)>0)$keys[]=$key;
+  foreach($byItem as $key=>$list)foreach($list as $job)if(in_array($job['status'],['INTENT','VERIFYING','ATTENTION'],true)||($job['status']==='COMPLETED'&&($job['verifiedAt']??0)>=$start)){$keys[]=$key;break;}
+ }
+ $groups=[];
+ foreach(array_unique($keys) as $key){
+  [$kind,$name]=array_pad(explode(':',$key,2),2,'');$i=$items[$key]??null;$list=$byItem[$key]??[];$source=$linked[$key]??[];
+  $active=array_values(array_filter($list,fn($j)=>in_array($j['status'],['ATTENTION','INTENT','VERIFYING'],true)));
+  usort($active,fn($a,$b)=>(($a['status']==='ATTENTION'?0:1)<=>($b['status']==='ATTENTION'?0:1))?:($b['startedAt']??0)<=>($a['startedAt']??0));
+  $done=null;foreach($list as $j)if($j['status']==='COMPLETED'){$done=$j;break;}
+  $category='other';$lines=[];$next=null;$importance='normal';$linkedJob=false;
+  foreach($source as $e)if(isset($e['jobId'])&&isset($jobs[$e['jobId']]))$linkedJob=true;
+  if($active){
+   $j=$active[0];
+   if($j['status']==='ATTENTION'){$category='attention';$lines[]='Update outcome needs review: '.text($j['reason']??$j['lastVerification']['detail']??'Installation or verification could not be confirmed.');$lines[]='Next step: Review the failed check; automatic replay remains blocked.';$importance='warning';}
+   else{$category='verifying';$lines[]=$j['status']==='INTENT'?'Installation outcome has not yet been confirmed.':(($j['verifiedScans']??0)>0?'Update applied; waiting for the second successful verification check.':'Startup/image/configuration verification is still in progress.');$lines[]='Next step: Automatic verification will continue; no action currently required.';}
+   if(count($active)>1)$lines[]='Additional unresolved update jobs: '.(count($active)-1).'; details retained in the journal.';
+  }elseif($i!==null&&(($i['available']??false)||($i['checkStatus']??'')!=='VERIFIED'||($i['missingScans']??0)>0)){
+   // A new candidate can coexist with an earlier verified update of this app.
+   $category='waiting';$reasons=[];
+   if(($i['missingScans']??0)>0)$reasons[]='Waiting for complete inventory confirmation.';
+   elseif(($i['checkStatus']??'')!=='VERIFIED'){
+    $reasons[]=$i['checkStatus']==='PINNED_OR_UNMANAGED'?'Image is pinned/unmanaged; automatic updates are unavailable.':'Update check unavailable; scheduled retries continue.';
+    if(($i['checkFailures']??0)>=3){$category='attention';$importance='warning';}
+   }elseif($name==='unRAIDServer.plg'){$reasons[]='Unraid OS update is available; installation requires your decision.';$category='attention';$importance='warning';}
+   else{
+    $approval=($kind==='docker'?($policy['docker'][$name]??[]):($policy['plugins'][$name]??[]));
+    if(($approval['allow']??false)!==true||($approval['identity']??null)!==($i['identity']??null)){$reasons[]='Update approval is required for this installed identity.';$category='attention';$importance='warning';}
+    elseif(($policy['enabled']??false)!==true)$reasons[]='Automatic installation is paused.';
+    if(($i['holds']['candidate']??null)===($i['candidate']??null)){
+     $holds=$i['holds']['reasons']??[];
+     // Keep the actionable hold; the shared next-check time explains the window.
+     $specific=array_values(array_filter($holds,fn($r)=>($r['code']??'')!=='window'));
+     foreach($specific?:$holds as $hold){
+      $reason=preg_replace('/; evidence checked.*$/','',text($hold['reason']??'',600));
+      if(($hold['code']??'')==='window')$reason='Outside the installation window.';
+      elseif(($hold['code']??'')==='candidate-age')$reason='Candidate stability hold; earliest eligibility: '.when(($i['candidateSeenAt']??$now)+3600*($approval['candidateHoldHours']??$policy['limits']['candidateHoldHours']??24)).'.';
+      elseif(preg_match('/^(\d+) transcoding session/',$reason,$m))$reason='Active transcoding ('.$m[1].' session'.($m[1]==='1'?'':'s').').';
+      if($reason!=='')$reasons[]=$reason;
+     }
+     $next=$i['holds']['nextAttemptAt']??null;
+    }
+    if(!$reasons){
+     $hours=$approval['candidateHoldHours']??$policy['limits']['candidateHoldHours']??24;$seen=$i['candidateSeenAt']??$now;
+     if($now-$seen<$hours*3600)$reasons[]='Candidate stability hold: '.max(0,(int)floor(($now-$seen)/3600)).'/'.$hours.'h.';
+     elseif(isset($i['decision']['reason']))$reasons[]=text($i['decision']['reason'],600);
+     else $reasons[]='Queued for the next eligible installation slot.';
+    }
+   }
+   foreach(array_unique($reasons) as $reason)$lines[]=$reason;
+   if($done&&($done['verifiedAt']??0)>=$start)$lines[]='Earlier update verified at '.when($done['verifiedAt']).'; another candidate remains waiting.';
+   $lines[]=$category==='attention'?'Next step: Review the stated check or OS update; scheduled checks continue.':'Next step: Automatic retry; no action currently required.';
+  }elseif($done&&(($done['verifiedAt']??0)>=$start||$linkedJob)){
+   $category='updated';$lines[]='Update verified at '.when($done['verifiedAt']).'.';
+   if(($done['versionBefore']['version']??null)===null&&($done['versionAfter']['version']??null)===null&&$kind==='docker')$lines[]='Versions were not captured for this update.';
+   elseif(isset($done['versionText']))foreach(explode("\n",$done['versionText']) as $line)$lines[]=$line;
+   if(array_filter($source,fn($e)=>($e['importance']??'normal')!=='normal'||str_starts_with($e['eventKey']??'','recovered:')))$lines[]='The earlier verification warning is resolved.';
+  }elseif(isset($retired[$key])||array_filter($source,fn($e)=>str_starts_with($e['eventKey']??'','retired-update:'))){$category='inventory';$lines[]='Removed from update tracking after confirmed removal.';}
+  else{
+   // Unknown administrative events retain all paginated detail, not a guessed outcome.
+   foreach($source as $e)$extra[]=$e;continue;
+  }
+  // A verified job cannot resolve an unrelated configuration/check warning.
+  $unboundAlerts=array_values(array_filter($source,fn($e)=>($e['importance']??'normal')!=='normal'&&!isset($jobs[$e['jobId']??''])));
+  if($unboundAlerts&&$category!=='inventory'){
+   $category='attention';$importance='warning';$notices=[];
+   foreach($unboundAlerts as $e)$notices[text($e['subject']??'Recorded warning',150).' — '.text($e['detail']??'',600)]=true;
+   foreach(array_slice(array_keys($notices),0,4) as $notice)$lines[]='Recorded warning: '.$notice;
+   if(count($notices)>4)$lines[]=(count($notices)-4).' additional warning(s) retained in the technical report.';
+   $lines[]='Next step: Review these recorded warnings; a completed update does not resolve an unrelated finding.';
+  }
+  if($category==='attention'&&array_filter($source,fn($e)=>($e['importance']??'')==='alert'))$importance='alert';
+  $groups[]=['key'=>$key,'name'=>$name,'kind'=>$kind,'category'=>$category,'lines'=>$lines,'next'=>$next,'importance'=>$importance,'ids'=>array_column($source,'id')];
+ }
+ foreach($extra as $e)$groups[]=['key'=>'event:'.$e['id'],'name'=>text($e['subject']??'Coordinator notice',250),'kind'=>'notice','category'=>($e['importance']??'normal')==='normal'?'other':'attention','lines'=>explode("\n",text($e['detail']??'',1000000)),'next'=>null,'importance'=>$e['importance']??'normal','ids'=>[$e['id']]];
+ $rank=['attention'=>0,'verifying'=>1,'updated'=>2,'waiting'=>3,'inventory'=>4,'other'=>5];
+ usort($groups,fn($a,$b)=>($rank[$a['category']]<=>$rank[$b['category']])?:strcmp($a['key'],$b['key']));
+ if($mode==='daily'){echo json_encode($groups,JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES);exit;}
+ $selected=[];$used=2000;
+ foreach($groups as $g){$bytes=strlen($g['name'].implode("\n",$g['lines']))+150;if($mode!=='delivery'||$used+$bytes<=18000){$selected[]=$g;$used+=$bytes;}}
+ $counts=array_fill_keys(array_keys($rank),0);$ids=[];$importance='normal';$times=[];
+ foreach($selected as $g){$counts[$g['category']]++;$ids=array_merge($ids,$g['ids']);if($g['importance']==='alert')$importance='alert';elseif($g['importance']==='warning'&&$importance!=='alert')$importance='warning';if(is_numeric($g['next'])&&$g['next']>$now)$times[]=(int)$g['next'];}
+ $parts=[];
+ foreach(['attention'=>'need attention','verifying'=>'being verified','updated'=>'verified','waiting'=>'waiting'] as $key=>$label)if($counts[$key])$parts[]=$counts[$key].' '.($key==='attention'&&$counts[$key]===1?'needs attention':$label);
+ $summary=$parts?'Updates: '.implode(', ',$parts):($counts['inventory']?'Update tracking: '.$counts['inventory'].' removed from tracking':($counts['other']?'Coordinator: '.$counts['other'].' notice'.($counts['other']===1?'':'s'):'System updates: no reportable changes'));
+ $lines=['SYSTEM UPDATE REPORT — '.date('d M Y H:i',$now).' SGT',$summary];
+ $titles=['attention'=>'NEEDS ATTENTION','verifying'=>'VERIFICATION IN PROGRESS','updated'=>'UPDATED SUCCESSFULLY','waiting'=>'WAITING FOR AUTOMATIC RETRY','inventory'=>'INVENTORY CHANGES','other'=>'OTHER NOTICES'];
+ foreach($titles as $category=>$title){if(!$counts[$category])continue;$lines[]='';$lines[]=$title;foreach($selected as $g)if($g['category']===$category){$lines[]='- '.$g['name'].($g['kind']==='plugin'?' (plugin)':'');foreach($g['lines'] as $line)$lines[]='  '.$line;}}
+ if($times){$lines[]='';$lines[]='Next scheduled reassessment: '.when(min($times)).'. Eligibility will be checked again.';}
+ $lines[]='';$lines[]=$counts['attention']?'Required action: Review the needs-attention entries above. Other work continues automatically.':'Required action: None currently. Waiting updates and verification continue automatically.';
+ $remaining=count($groups)-count($selected);if($remaining)$lines[]=$remaining.' additional application/report item(s) remain queued for the next delivery.';
+ echo json_encode(['groups'=>$selected,'ids'=>array_values(array_unique($ids)),'body'=>implode("\n",$lines),'summary'=>$summary,'importance'=>$importance,'remainingGroups'=>$remaining],JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES);
+}catch(Throwable $e){fwrite(STDERR,"Update report could not be rendered; original events retained.\n");exit(1);}
+UPDATE_REPORT_PHP
+    rc=$?;rm -f "$input" "${owned_events:-}";return "$rc"
+}
+render_update_report(){ update_report_model preview | jq -er .body; }
+save_update_details() {
+    local temp
+    [[ ! -L "$STATE_DIR/latest-update-details.txt" ]] || return 1
+    temp=$(mktemp "$TMP_DIR/update-details.XXXXXX") || return 1
+    if ! { render_update_details && printf '\nQUEUED SOURCE EVENTS (delivery history)\n' &&
+        jq -r '.outbox[]|"\n"+.subject+"\nObserved: "+(.at|tostring)+"\n"+.detail' "$STATE_FILE"; } >"$temp";then rm -f "$temp";return 1;fi
+    publish "$temp" "$STATE_DIR/latest-update-details.txt" || { rm -f "$temp";return 1; }
 }
 
-annotate_notification_context() {
-    local selected="$1" next="$TMP_DIR/notify-context.json"
-    jq --slurpfile state "$STATE_FILE" "$(update_version_format_jq)"'map(. as $e |
-      ($state[0].jobs[($e.jobId // "")] // ([$state[0].jobs[]?|. as $j|select(($e.detail|startswith($j.name+": ")) and $j.startedAt<=$e.at)]|sort_by(.startedAt)|last)) as $job |
-      if $job!=null and $job.status=="COMPLETED" and (.subject|test("startup verification pending|follow-up verification pending|requires attention|requires review";"i")) then
-        .subject="Historical update condition; now verified"|.importance="normal"|
-        .detail=("Current outcome: "+$job.name+" update verified at "+($job.verifiedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+".\nEarlier event (retained history): "+$e.subject+"\n"+$e.detail)
-      elif .eventKey!=null and (.eventKey|startswith("retired-update:")) then .detail+="\nThis records an earlier inventory removal; it is not an update failure or a new removal at delivery time."
-      else . end |
-      if $job!=null and $job.status=="COMPLETED" then .detail+="\n"+version_transition($job) else . end)' "$selected" >"$next" && mv "$next" "$selected"
+daily_update_report() {
+    local day clock groups group key detail
+    day=$(TZ=Asia/Singapore date +%F);clock=$(TZ=Asia/Singapore date +%H:%M)
+    [[ "$clock" > "$(jq -r '.reportTime // "23:15"' "$POLICY_FILE")" || "$clock" == "$(jq -r '.reportTime // "23:15"' "$POLICY_FILE")" ]] || return 0
+    [[ $(jq -r '.lastDailyReportDay // ""' "$STATE_FILE") != "$day" ]] || return 0
+    groups=$(update_report_model daily) || return 1
+    save_update_details || return 1
+    while IFS= read -r group;do
+        key=$(jq -r .key <<<"$group")
+        detail=$(jq -r '.name+": "+(.lines|join("\n"))' <<<"$group")
+        event normal 'Daily application update status' "$detail" "daily-item:$day:$key" || return 1
+        # Attach presentation identity only; original event IDs remain durable.
+        mutate --arg event "daily-item:$day:$key" --arg key "$key" '.outbox|=map(if .eventKey==$event then .entityKey=$key else . end)' || return 1
+    done < <(jq -c '.[]' <<<"$groups")
+    mutate --arg day "$day" '.lastDailyReportDay=$day | .normalDeliveryIds=[.outbox[]|select(.importance=="normal")|.id]' || return 1
+    if [[ $(jq '.outbox|length' "$STATE_FILE") == 0 ]];then log INFO 'No updates, pending outcomes or available/unverified candidates; routine notification suppressed';fi
 }
 
 flush_notifications() {
-    local body count importance rc=0 urgent=false total
+    local body count importance summary rc=0 urgent=false total eligible model selected
     jq -e 'any(.outbox[];.importance!="normal" or .deliverImmediately==true)' "$STATE_FILE" >/dev/null && urgent=true
     jq -e '.outbox|length>0' "$STATE_FILE" >/dev/null || return 0
-    # Whole bounded events only. Any remainder is retained for a later run.
+    eligible="$TMP_DIR/notify-eligible.json";model="$TMP_DIR/notify-model.json";selected="$TMP_DIR/notify-selected.json"
     jq --argjson urgent "$urgent" '
       (.normalDeliveryIds // []) as $batch |
-      reduce ((.outbox|sort_by(if .importance=="alert" then 0 elif .importance=="warning" then 1 else 2 end))[]|. as $event|select((if $urgent then .importance!="normal" or .deliverImmediately==true else ($batch|index($event.id))!=null end))) as $e ({bytes:0,items:[]};
-        (($e.subject+"\nObserved: "+($e.at|tostring)+"\n"+$e.detail+"\n")|utf8bytelength) as $n |
-        if .bytes+$n+800<19000 then .bytes+=($n+800)|.items+=[$e] else . end)|.items' "$STATE_FILE" >"$TMP_DIR/notify-selected.json" || return 1
-    count=$(jq length "$TMP_DIR/notify-selected.json");((count>0)) || { log INFO "Routine update events retained for the daily report cutoff; urgent attention bypasses batching";return 0; }
+      [.outbox[]|. as $e|select(if $urgent then .importance!="normal" or .deliverImmediately==true else ($batch|index($e.id))!=null end)]' "$STATE_FILE" >"$eligible" || return 1
+    if [[ $(jq length "$eligible") == 0 ]];then log INFO 'Routine update events retained for the daily cutoff; urgent attention bypasses batching';return 0;fi
+    # Close the exact workflow as one outcome: a later verification for an
+    # already-eligible job joins its earlier notices. Unrelated late events wait.
+    jq --slurpfile selected "$eligible" '[.outbox[]|. as $e|select(any($selected[0][];.id==$e.id) or
+      ($e.jobId!=null and any($selected[0][];.jobId!=null and .jobId==$e.jobId)))]' "$STATE_FILE" >"$TMP_DIR/notify-related.json" &&
+      mv "$TMP_DIR/notify-related.json" "$eligible" || return 1
+    update_report_model delivery "$eligible" >"$model" || return 1
+    count=$(jq '.ids|length' "$model");((count>0)) || { log ERROR 'No whole report group fits delivery budget; original events retained';return 1; }
+    jq --slurpfile report "$model" '[.[]|. as $e|select(($report[0].ids|index($e.id))!=null)]' "$eligible" >"$selected" || return 1
     total=$(jq '.outbox|length' "$STATE_FILE")
-    annotate_notification_context "$TMP_DIR/notify-selected.json" || return 1
-    body=$(jq -r '.[]|"["+.importance+"] "+.subject+"\nObserved: "+(.at|strflocaltime("%Y-%m-%d %H:%M:%S"))+"\n"+.detail+"\n"' "$TMP_DIR/notify-selected.json") || return 1
-    body+=$'\n'"Delivery: $count of $total queued event(s); any remainder is retained for the next scheduled delivery."
-    importance=$(jq -r 'if any(.[];.importance=="alert") then "alert" elif any(.[];.importance=="warning") then "warning" else "normal" end' "$TMP_DIR/notify-selected.json")
-    usr_ops_notify timeout 30 "$NOTIFY_BIN" -i "$importance" -s 'System Update Coordinator' -d "Update report: $count event(s), $((total-count)) retained" -m "$body" || rc=$?
-    if ((rc==0));then mutate --slurpfile sent "$TMP_DIR/notify-selected.json" --argjson now "$(date +%s)" '
+    body=$(jq -er .body "$model") || return 1
+    summary=$(jq -er .summary "$model") || return 1
+    importance=$(jq -er .importance "$model") || return 1
+    save_update_details || return 1
+    usr_ops_notify timeout 30 "$NOTIFY_BIN" -i "$importance" -s 'System Update Coordinator' -d "$summary" -m "$body" || rc=$?
+    if ((rc==0));then mutate --slurpfile sent "$selected" --argjson now "$(date +%s)" '
       reduce $sent[0][] as $e (.;.delivered[$e.id]=$now) |
       .outbox=([.outbox[]|. as $e|select(all($sent[0][];.id!=$e.id))]) |
       .normalDeliveryIds=([(.normalDeliveryIds // [])[] | . as $id | select(all($sent[0][];.id!=$id))]) |
       .delivered |= with_entries(select(.value>=$now-30*86400))' || return 1;fi
-    if ((rc==0));then log INFO "Notification accepted; acknowledged $count event(s); $((total-count)) retained";else log ERROR "Notification delivery failed; $total queued event(s) retained for retry";fi
+    if ((rc==0));then log INFO "Grouped notification accepted; acknowledged $count source event(s); $((total-count)) retained";else log ERROR "Notification delivery failed; all $total source event(s) retained for retry";fi
     return "$rc"
 }
 
@@ -1766,7 +1902,7 @@ usage() {
  cat <<'HELP'
 Usage: /bin/bash /boot/config/plugins/user.scripts/scripts/system_update_coordinator/script [COMMAND]
 No command: automatic policy evaluation, bounded checks, approved installation in
-13:15-15:30 Singapore, reconciliation and grouped reporting. Schedule: */15 * * * *.
+the configured Singapore windows, reconciliation and grouped reporting. Schedule: */15 * * * *.
 --status                       Saved policy and update status; no registry/install.
 --check-only [--refresh]       Refresh due/all bounded evidence; no installation.
 --reconcile-only               Recheck existing update jobs and deliver eligible outcomes;
@@ -1775,13 +1911,13 @@ No command: automatic policy evaluation, bounded checks, approved installation i
 --allow docker NAME             Approve exact installed image repository/channel.
 --allow plugin NAME.plg         Approve exact installed plugin source (OS excluded).
 --allow-installed              Approve current installed identities; OS stays manual.
---report-preview               Print saved holds, schedule cutoffs and next attempt; no install/email.
+--report-preview               Preview grouped current app outcomes; no installation/email.
 --deny docker|plugin NAME       Disable approval; retain reporting.
 --pause / --resume              Pause/resume all new installations; checks continue.
 --window HH:MM HH:MM            Set primary same-day Singapore window.
 --add-window HH:MM HH:MM        Add a non-overlapping window (maximum four).
 --remove-window HH:MM HH:MM     Remove a window; at least one must remain.
---report-time HH:MM             Set the daily grouped report time (default 15:45).
+--report-time HH:MM             Set the daily grouped report time (default 23:15).
 --hold docker|plugin NAME H     Override one installed identity hold (1-168 hours).
 --archive-limit GIB             Bound previous-image size/archive (1-8 GiB; default 4).
 --limits DOCKER PLUGINS HOLD_H  Set independent daily caps (1-12 Docker, 0-4 plugins) and

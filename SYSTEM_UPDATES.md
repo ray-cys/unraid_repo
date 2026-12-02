@@ -35,16 +35,21 @@ gates still apply, so the ceiling is not a requirement to install eight items. R
 four due checks per run and bounded failure backoff. Inventory is published in
 bulk to reduce repeated state-file writes.
 
-Normal installation/verification receipts are grouped into **one 15:45 daily
-summary**. Failures and attention reports bypass the cutoff. Routine events recorded after
-the daily summary wait for the next summary; failed pages of an already sealed
-report remain eligible for prompt retries, including across midnight. The report lists
-verified updates with previous/new version or digest, pending outcomes, available
-updates that were deferred, and unverified checks that require attention.
-Successfully checked, up-to-date apps/plugins are omitted. If there are no update
-actions, available updates, unknown checks or queued events, the routine report
-is suppressed entirely. Unknown/failed checks are never hidden as up to date. Pending normal receipts before the cutoff
-are expected, not notification failures in the backup audit.
+Normal outcomes are grouped into **one 23:15 Singapore daily report**. Each
+Docker app/plugin appears once using its current outcome: updated, verification
+in progress, waiting, needs attention, or removed from tracking. Intermediate
+startup/verification events are absorbed into the same application group. The
+two Plex containers keep separate identities. Unrelated normal events recorded after the
+cutoff wait for the next summary; later notices for the same already-eligible
+job join its consolidated current outcome; urgent failures and explicit recoveries bypass
+batching. Up-to-date apps with no new action are omitted; healthy empty reports
+remain silent.
+
+Successful groups show captured before/after versions once. Earlier updates with
+no captured versions say so, without filling email with image hashes. Pending
+verification never claims an update succeeded, and a successful update cannot
+resolve an unrelated warning for the same application. Waiting groups show the
+useful hold and the next observed reassessment time; eligibility is rechecked.
 
 ## Installation and reconciliation
 
@@ -201,8 +206,10 @@ severity, script, run, phase and action/evidence. The local log is capped at 2 M
 plus two rotations; rotations expire after 30 days. Routine checks do not email
 between daily summaries. Actual actions and current/deferred statuses are included
 in the daily report, with urgent attention sent immediately. Large reports use
-bounded UTF-8 pages without dropping records; accepted pages are acknowledged
-individually and any remainder is retained. Delivery failure cannot silently clear
+bounded UTF-8 groups without dropping source events. Each group carries every
+underlying event ID; all are acknowledged only after successful delivery. An
+unselected group remains queued, and unrelated routine events do not join an
+urgent email. Delivery failure cannot silently clear
 queued actions. A retry can produce a duplicate if external delivery succeeded but
 its local acknowledgement could not be saved; no exactly-once claim is made.
 
@@ -232,8 +239,8 @@ specific operational reason instead of one generic outcome warning.
 An earlier `ATTENTION` clears only after the approved installed digest, recreated
 container, retained settings and readiness pass the existing two observations.
 Recovery is reported explicitly; no reinstall or database rollback is performed.
-Startup/attention events delivered after verification are labelled historical,
-with the current verified time. Urgent delivery includes only attention/recovery
+Startup/attention events delivered after exact-job verification are consolidated
+into the current verified outcome, including any confirmed recovery. Urgent delivery includes only attention/recovery
 items; unrelated routine retirement/startup records retain normal daily delivery.
 
 For a deliberate outcome-only recheck, run:
@@ -274,10 +281,18 @@ Image-label versions are marked `(image)` and revisions appear as build changes.
 Missing or unrecognized version data is reported as unavailable with digest
 references. It never blocks a digest/configuration/readiness-verified update.
 No candidate container is started to discover a future version, and no app
-configuration is changed. New-version text appears only after final verification.
+configuration is changed. New-version text appears only after final verification. Detailed digests and
+recovery paths remain in the saved technical report.
 Plugin version transitions use their existing verified plugin definitions.
 
 Version evidence is stored as `versionBefore` and `versionAfter` in the existing
 update job journal and included in the daily summary and grouped success notices.
 Earlier jobs without version evidence retain explicit unknown-version reporting;
 versions are not inferred retrospectively from a newer running container.
+
+`latest-update-details.txt` is one overwritten technical snapshot containing the
+full current report and queued source-event details before delivery. Email does
+not repeat these paths, hashes or intermediate event blocks. `--report-preview`
+prints the current grouped presentation without delivery or registry checks.
+The presentation reducer is maintained in `tools/system_update_report.php` and
+embedded using `tools/sync_update_report.py`; deployed scripts stay standalone.
