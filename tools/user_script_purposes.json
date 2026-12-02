@@ -18,7 +18,7 @@
     "Read execution receipts, manifests, backup/verification freshness, deployed-code evidence and the installed native schedule; distinguish execution from successful protection. Resolve appdata/boot sources from verified producer records instead of repeating destination paths.",
     "Consumes the backup producers, restore drill, RAM-log checkpoints and deployment registry. Retries eligible failed producer notifications without repeating the backup itself.",
     "Metadata checks do not rehash every archive, wake ISS, restore applications or prove bootability. Unknown or missing evidence remains explicit.",
-    "Report changed findings, recovery and bounded reminders; unchanged healthy audits remain quiet."
+    "Report new or changed warnings and 24-hour reminders. All zero-finding runs, including recovery, remain silent; current evidence stays in the saved report."
   ],
   "backup_media_remote": [
     "Maintain a remote mirror of configured media shares on ISS for recovery after loss of Hubble.",

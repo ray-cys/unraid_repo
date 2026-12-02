@@ -78,7 +78,7 @@ Source: [backup_health_audit.sh](../user_script/backup_health_audit.sh).
 
 **Limits.** Metadata checks do not rehash every archive, wake ISS, restore applications or prove bootability. Unknown or missing evidence remains explicit.
 
-**Reporting.** Report changed findings, recovery and bounded reminders; unchanged healthy audits remain quiet.
+**Reporting.** Report new or changed warnings and 24-hour reminders. All zero-finding runs, including recovery, remain silent; current evidence stays in the saved report.
 
 
 ## backup-media-remote

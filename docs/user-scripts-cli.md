@@ -92,6 +92,13 @@ sufficient capacity. It is not an inspection command.
   no backup, remote wake, media scan or repair. Eligible queued notifications may send.
 - `us backup_health_audit --help` / `--version`: usage / release.
 
+Audit emails contain an attention-first summary, concise backup evidence, verification
+limits and the next step. All zero-finding runs, including return to OK, are silent.
+New/changed warnings notify immediately; unchanged warnings remind at most once
+per 24 hours. `latest-report.txt` in the existing audit state directory is overwritten
+on each run and retains native technical references. The status receipt records
+`notification` and `backupEvidence`; log rotation uses the shared bounded logger.
+
 ## 4. backup_media_remote
 
 - `us backup_media_remote`: run the configured media copy to ISS, verification,

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.18.0"
+readonly SCRIPT_VERSION="1.19.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -51,8 +51,8 @@ pd_backup_root() {
 #   itself.
 # LIMITS: Metadata checks do not rehash every archive, wake ISS, restore applications or prove
 #   bootability. Unknown or missing evidence remains explicit.
-# REPORTING: Report changed findings, recovery and bounded reminders; unchanged healthy audits
-#   remain quiet.
+# REPORTING: Report new or changed warnings and 24-hour reminders. All zero-finding runs,
+#   including recovery, remain silent; current evidence stays in the saved report.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 # Execution audit: consistent receipt snapshots and bounded completion read-back
@@ -62,8 +62,8 @@ clearLog=true
 arrayStarted=true
 # Backup freshness, delivery and runtime-compatibility audit.
 # Schedule: 20 * * * *. Reads local receipts/manifests only: no WOL, remote
-# connection, media hashing, container actions or cleanup. One lifecycle email
-# for changed findings, recovery, or a 24-hour reminder. Failed delivery retries.
+# connection, media hashing, container actions or cleanup. Warning emails cover
+# new/changed findings and 24-hour reminders. Zero-finding outcomes stay silent.
 # CLI: bash script [--help|--version]. No CLI modifies backup or application data.
 # BEGIN EMBEDDED OPERATIONS CONTRACT
 OPS_SCRIPT_ID="backup_health_audit"
@@ -379,11 +379,61 @@ LOG_MAX_BYTES=262144
 NOW=$(date +%s)
 FINDINGS=()
 ACTIONS=()
+BACKUP_EVIDENCE=()
 RUNTIME_SAFE=true
 PLATFORM_VERSION=unknown
 
 finding() { FINDINGS+=("$*"); }
 audit_log() { local line;line=$(usr_ops_log_line INFO audit "$*");printf '%s\n' "$line";usr_ops_append_log "$STATE_DIR/audit.log" "$line" "$LOG_MAX_BYTES"; }
+# Structured evidence drives presentation; native filenames stay in saved detail.
+audit_record_evidence() {
+    local key="$1" label="$2" at="$3" result="$4" reference="${5:-}" row
+    [[ "$at" =~ ^[0-9]+$ ]] || at=0
+    row=$(jq -nc --arg key "$key" --arg label "$label" --argjson at "$at" --arg result "$result" --arg reference "$reference" '{key:$key,label:$label,at:$at,result:$result,reference:$reference}') || return 1
+    BACKUP_EVIDENCE+=("$row")
+}
+
+audit_render_report() {
+    local status="$1" findings evidence notes output rc=0
+    findings=$(mktemp "$STATE_DIR/.finding-text.XXXXXX") || return 1
+    evidence=$(mktemp "$STATE_DIR/.evidence.XXXXXX") || { rm -f "$findings";return 1; }
+    notes=$(mktemp "$STATE_DIR/.notes.XXXXXX") || { rm -f "$findings" "$evidence";return 1; }
+    output=$(mktemp "$STATE_DIR/.report.XXXXXX") || { rm -f "$findings" "$evidence" "$notes";return 1; }
+    printf '%s\n' "${FINDINGS[@]}" >"$findings"
+    printf '%s\n' "${BACKUP_EVIDENCE[@]}" >"$evidence"
+    printf '%s\n' "${ACTIONS[@]}" >"$notes"
+    jq -nr --arg status "$status" --arg host "${HOSTNAME:-Unraid}" --arg os "$PLATFORM_VERSION" --argjson now "$NOW" --arg root "$STATE_DIR" --rawfile findings "$findings" --slurpfile evidence "$evidence" --rawfile notes "$notes" '
+      def lines:split("\n")|map(select(length>0));
+      def stamp:if .>0 then strflocaltime("%d %b %Y, %H:%M %Z") else "date not recorded" end;
+      ($findings|lines) as $f|($notes|lines|unique) as $notes|
+      ["Backup Health Audit — "+$status,
+       (if ($f|length)==0 then "No current findings require attention." else ($f|length|tostring)+" finding(s) require attention." end),
+       "Host: "+$host+" | Unraid "+$os,"",
+       (if ($f|length)>0 then "What needs attention\n"+($f|map("- "+.)|join("\n"))+"\n" else empty end),
+       "Backup evidence",
+       ($evidence[]|"- "+.label+": "+(if .at>0 then (.at|stamp)+" — " else "" end)+.result),
+       (if ($notes|length)>0 then "\nOperational notes\n"+($notes|map("- "+.)|join("\n")) else empty end),
+       "","Verification limits",
+       "This audit checked backup records and metadata. It did not reopen backup archives or rehash unchanged media. Payload checks remain with the backup, ISS verification and restore-drill jobs.",
+       "","Action taken",
+       "Checked backup protection and host capabilities. No backup or recovery job was started.",
+       "","Next step",
+       (if ($f|length)==0 then "None required from this audit." else "Review the affected backup/script and its stated condition above. The audit rechecks on its next scheduled run; it does not start a replacement backup or repair." end),
+       (if any($f[];test("overdue|backlog";"i")) then "Work backlog details: "+$root+"/overdue-work.txt" else empty end)]|join("\n")
+    ' >"$output" || rc=$?
+    if ((rc==0));then
+        cat "$output"
+        { cat "$output";printf '\nTechnical references (saved detail)\n';jq -r '.[]|"- "+.label+": "+.reference' --slurp "$evidence"; } >"$STATE_DIR/latest-report.txt.next" && mv "$STATE_DIR/latest-report.txt.next" "$STATE_DIR/latest-report.txt" || rc=1
+    fi
+    rm -f -- "$findings" "$evidence" "$notes" "$output"
+    return "$rc"
+}
+
+audit_notification_due() {
+    # Zero-finding outcomes, including recovery, are recorded but never mailed.
+    [[ "$1" != OK ]] && { [[ "$2" != "$3" ]] || ((NOW-$4>=REMINDER_SECONDS)); }
+}
+
 latest_path() {
     find "$1" -mindepth 1 -maxdepth 1 -type "$2" -name "$3" ! -name '*.partial' ! -name '*.failed' -printf '%f\n' 2>/dev/null | sort | tail -n 1
 }
@@ -529,7 +579,7 @@ audit_recovery_inventory() {
     volumes=$(jq -r .namedVolumeMounts "$root/inventory.json")
     [[ "$status" == complete ]] || finding "Recovery inventory: Docker capture $status; runtime reconstruction evidence incomplete"
     (( volumes==0 )) || finding "Recovery inventory: $volumes named-volume mount(s) need explicit payload-backup review"
-    ACTIONS+=("Recovery inventory: runtime=$status; named-volume mounts=$volumes. Metadata read only; payload checks remain the producer/restore drill responsibility.")
+    audit_record_evidence inventory 'Recovery inventory' 0 "Runtime capture: $status; Docker named-volume mounts: $volumes." "$root/inventory.json"
 }
 
 # Execution evidence is independent from each producer's domain result. A
@@ -758,7 +808,7 @@ audit_ram_archive_payloads() {
 }
 
 audit_backups() {
-    local latest path created epoch=0 request delivered requested source manifest old_digest new_digest log copy_epoch=0
+    local latest path created epoch=0 request delivered requested source manifest old_digest new_digest copy_epoch=0 manifest_ok=false
     if ! APPDATA_ROOT=$(pd_backup_root backup_cache_appdata "$APPDATA_ROOT") || ! FLASH_ROOT=$(pd_backup_root backup_boot_disk "$FLASH_ROOT"); then
         finding 'Backup source paths unverified: producer discovery record missing/invalid; no guessed backup root inspected'
         return
@@ -768,20 +818,21 @@ audit_backups() {
     if [[ -n "$latest" && -f "$path/backup_manifest.tsv" && -f "$path/backup_manifest.tsv.sha256" ]]; then
         old_digest=$(awk 'NR==1 {print $1}' "$path/backup_manifest.tsv.sha256")
         new_digest=$(sha256sum "$path/backup_manifest.tsv" | awk '{print $1}')
-        [[ "$old_digest" == "$new_digest" && "$old_digest" =~ ^[a-f0-9]{64}$ ]] || finding 'Appdata: current generation manifest checksum mismatch; archive payloads were not rehashed by this audit'
+        if [[ "$old_digest" == "$new_digest" && "$old_digest" =~ ^[a-f0-9]{64}$ ]];then manifest_ok=true
+        else finding 'Appdata: current generation manifest checksum mismatch; archive payloads were not rehashed by this audit';fi
         created=$(sed -n 's/^# created=//p' "$path/backup_manifest.tsv")
         epoch=$(date -d "$created" +%s 2>/dev/null || printf 0)
-        ACTIONS+=("Appdata generation: $latest; manifest checked, archive payload verification remains the producer/ISS/drill responsibility.")
+        audit_record_evidence appdata Appdata "$epoch" "$(if [[ "$manifest_ok" == true ]];then printf 'Manifest checksum checked.';else printf 'Manifest checksum mismatch; review required.';fi)" "$path"
     fi
     check_age Appdata "$epoch" "$APPDATA_MAX_AGE_SECONDS" backup_cache_appdata 43200
     latest=$(latest_path "$FLASH_ROOT" f '*-boot-backup-*.zip')
     epoch=0
-    if [[ -n "$latest" && -f "$FLASH_ROOT/$latest.sha256" ]]; then epoch=$(stat -c %Y "$FLASH_ROOT/$latest"); ACTIONS+=("Flash generation: $latest; checksum sidecar present (ZIP payload not rehashed)."); fi
+    if [[ -n "$latest" && -f "$FLASH_ROOT/$latest.sha256" ]]; then epoch=$(stat -c %Y "$FLASH_ROOT/$latest"); audit_record_evidence boot 'Boot disk' "$epoch" 'Backup and checksum file present; ZIP payload not rechecked.' "$FLASH_ROOT/$latest"; fi
     check_age Flash "$epoch" "$FLASH_MAX_AGE_SECONDS" backup_boot_disk 43200
     local mirror_success="$STATUS_DIR/backup_media_remote.last-success.json" mirror_attempt="$STATUS_DIR/backup_media_remote.last-attempt.json"
     if [[ -f "$mirror_success" ]] && jq -e '.schema==2 and .copy=="OK" and .verification=="rsync_transfer_verified" and (.jobs|length)>0 and all(.jobs[];.exitCode==0)' "$mirror_success" >/dev/null;then
         copy_epoch=$(jq -r .epoch "$mirror_success")
-        ACTIONS+=("Media mirror: structured per-job completion recorded; transferred-file checksums verified by rsync; unchanged files were not fully rehashed.")
+        audit_record_evidence media 'Media on ISS' "$copy_epoch" 'Completed copy recorded; rsync verified transferred files.' "$mirror_success"
         if [[ -f "$mirror_attempt" ]] && jq -e --argjson completed "$copy_epoch" '.epoch>$completed' "$mirror_attempt" >/dev/null;then finding "Media mirror: latest attempt did not complete verification. $(jq -r '.lastError // .status' "$mirror_attempt") Previous successful evidence retained.";fi
     else
         finding 'Media mirror: structured last-success receipt missing or invalid; completion is unverified'
@@ -793,15 +844,15 @@ audit_backups() {
             requested=$(jq -r .completedAt "$request")
             source=$(jq -r .generation "$request"); manifest=$(jq -r .manifestSha256 "$request")
             if [[ -f "$delivered" ]] && jq -e --arg id "${source##*/}:$manifest" '.requestId==$id and .verification=="sha256"' "$delivered" >/dev/null; then
-                ACTIONS+=("ISS acknowledged appdata generation ${source##*/}; remote SHA verification recorded.")
+                audit_record_evidence iss 'Appdata on ISS' "$(jq -r '.verifiedAt // 0' "$delivered")" 'Remote SHA verification recorded for this backup generation.' "${source##*/}"
                 [[ -f /mnt/vault/backup/operations_state/export.json ]] || finding 'Operational-state export missing after ISS delivery; check the vault script version and source map'
             else
                 check_age 'Pending ISS completion request' "$requested" "$ISS_PENDING_MAX_AGE_SECONDS"
-                ACTIONS+=("ISS request pending for ${source##*/}; hourly transfer retry remains responsible. ISS was not contacted by this audit.")
+                audit_record_evidence iss 'Appdata on ISS' "$requested" 'Transfer pending; the vault backup workflow retries automatically.' "${source##*/}"
             fi
         else finding 'ISS request: invalid completion receipt; existing file preserved'; fi
     else
-        ACTIONS+=('ISS handoff: awaiting the first successful appdata producer request after cutover.')
+        ACTIONS+=('Appdata on ISS: awaiting a successful local-backup completion request.')
     fi
     if [[ -f "$STATUS_DIR/backup_vault_remote.json" ]]; then
         [[ $(jq -r '.restoreDrill // "not_observed"' "$STATUS_DIR/backup_vault_remote.json") != FAILED ]] || finding 'ISS restore drill failed after a verified copy; backup retained; inspect the vault drill summary'
@@ -811,7 +862,7 @@ audit_backups() {
     elif [[ -f "$STATUS_DIR/backup_restore_drill.json" ]]; then
         epoch=$(jq -r 'if .status=="OK" or .status=="WARNING" then .epoch else 0 end' "$STATUS_DIR/backup_restore_drill.json")
         check_age 'Local rotating restore drill' "$epoch" "$DRILL_MAX_AGE_SECONDS"
-        ACTIONS+=('ISS drill execution has not yet been recorded by the new vault workflow; local drill evidence is labelled separately.')
+        ACTIONS+=('ISS restore drill: execution evidence not recorded; local drill evidence is tracked separately.')
     else finding 'Restore drill: no successful local or ISS completion evidence'; fi
 }
 # Derived view only: never grants mutation authority or treats invocation as progress.
@@ -872,10 +923,9 @@ main() {
     exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 1
     flock -s -n "$export_fd" || return 0
     trap '[[ -z "${AUDIT_CATALOG_FILE:-}" ]] || rm -f -- "$AUDIT_CATALOG_FILE"; [[ -z "${AUDIT_EXECUTION_SNAPSHOT:-}" ]] || rm -f -- "$AUDIT_EXECUTION_SNAPSHOT"' EXIT
-    local previous='' last=0 fingerprint temp status=OK importance=normal body
+    local previous='' last=0 fingerprint temp status=OK importance=normal body notification=suppressed_healthy
     audit_runtime; audit_deployed_code; audit_restore_coverage; audit_ram_archive_payloads; usr_ops_retry_deliveries || true; audit_script_executions; audit_backups; audit_recovery_inventory; audit_disk_health_monitor; audit_media_integrity_monitor; audit_media_coordination; audit_update_coordinator
     audit_overdue_work_view || finding 'Common overdue-work view could not be published; individual producer evidence retained'
-    ACTIONS+=("Work backlog: $STATE_DIR/overdue-work.txt (JSON available with --overdue); derived evidence only.")
     fingerprint=$(printf '%s\n' "${FINDINGS[@]}" | sort | sha256sum | awk '{print $1}')
     if [[ -f "$STATE_DIR/state.json" ]]; then
         jq -e '.fingerprint|type=="string"' "$STATE_DIR/state.json" >/dev/null || { printf 'Invalid audit state preserved.\n' >&2; return 1; }
@@ -883,18 +933,18 @@ main() {
         [[ "$last" =~ ^[0-9]+$ ]] || return 1
     fi
     if (( ${#FINDINGS[@]}>0 )); then status=WARNING; importance=warning; fi
-    body="Backup audit: $status; Unraid $PLATFORM_VERSION; findings=${#FINDINGS[@]}."$'\n'"$(printf '%s\n' "${FINDINGS[@]}" "${ACTIONS[@]}")"$'\n''Actions: local backup evidence and host capabilities checked. No backup, remote wake, media scan, restart or cleanup was performed. Previously failed producer notifications may have been retried.'
-    if [[ "$fingerprint" != "$previous" && ( -n "$previous" || "$status" != OK ) ]] || { [[ "$status" != OK ]] && (( NOW-last>=REMINDER_SECONDS )); }; then
+    body=$(audit_render_report "$status") || return 1
+    [[ "$status" == OK ]] || notification=suppressed_unchanged
+    if audit_notification_due "$status" "$fingerprint" "$previous" "$last";then
         if [[ ! -x "$NOTIFY_BIN" ]] || ! usr_ops_notify timeout 30 "$NOTIFY_BIN" -i "$importance" -s 'Backup Health Audit' -d "Backup audit: $status" -m "$body"; then
             printf 'Audit notification failed; transition remains pending.\n' >&2; return 1
         fi
-        last=$NOW
+        last=$NOW;notification=sent
     fi
     temp=$(mktemp "$STATE_DIR/.state.XXXXXX") || return 1
-    jq -n --arg fingerprint "$fingerprint" --argjson notifiedAt "$last" --argjson epoch "$NOW" '{fingerprint:$fingerprint,notifiedAt:$notifiedAt,epoch:$epoch}' >"$temp" && mv "$temp" "$STATE_DIR/state.json" || return 1
+    jq -n --arg fingerprint "$fingerprint" --argjson notifiedAt "$last" --arg notification "$notification" --argjson epoch "$NOW" '{fingerprint:$fingerprint,notifiedAt:$notifiedAt,epoch:$epoch,notification:$notification}' >"$temp" && mv "$temp" "$STATE_DIR/state.json" || return 1
     temp=$(mktemp "$STATUS_DIR/.backup-audit.XXXXXX") || return 1
-    jq -n --arg name backup_health_audit --arg status "$status" --arg summary "$body" --arg version "$PLATFORM_VERSION" --argjson safe "$RUNTIME_SAFE" --argjson epoch "$NOW" '{name:$name,status:$status,summary:$summary,platformVersion:$version,runtimeCapabilitiesPassed:$safe,epoch:$epoch}' >"$temp" && mv "$temp" "$STATUS_DIR/backup_health_audit.json" || return 1
-    if [[ -f "$STATE_DIR/audit.log" ]] && (( $(stat -c %s "$STATE_DIR/audit.log")>=LOG_MAX_BYTES )); then mv -f "$STATE_DIR/audit.log" "$STATE_DIR/audit.log.1"; fi
-    audit_log "Audit complete: $status; findings=${#FINDINGS[@]}; platform=$PLATFORM_VERSION"
+    jq -n --arg name backup_health_audit --arg status "$status" --arg summary "$body" --arg version "$PLATFORM_VERSION" --argjson safe "$RUNTIME_SAFE" --arg notification "$notification" --argjson evidence "$(printf '%s\n' "${BACKUP_EVIDENCE[@]}"|jq -sc '.')" --argjson epoch "$NOW" '{name:$name,status:$status,summary:$summary,platformVersion:$version,runtimeCapabilitiesPassed:$safe,epoch:$epoch,notification:$notification,backupEvidence:$evidence}' >"$temp" && mv "$temp" "$STATUS_DIR/backup_health_audit.json" || return 1
+    audit_log "Audit complete: $status; findings=${#FINDINGS[@]}; platform=$PLATFORM_VERSION; notification=$notification"
 }
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
