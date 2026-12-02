@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.12.0"
+readonly SCRIPT_VERSION="2.12.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -2416,7 +2416,19 @@ class Audit:
                 return (path not in self.cfg.get('recoveryPriority',[]),not bool(f.get('offset',0)),f.get('lastAttemptAt',0),f.get('verifiedAt',0),path)
             new.sort(key=order);old.sort(key=order)
             lane='new' if new and (not old or spent['new']<=0.6*sum(spent.values())) else 'old'
-            path=(new if lane=='new' else old)[0]
+            eligible=new if lane=='new' else old
+            priority=[p for p in eligible if p in self.cfg.get('recoveryPriority',[])]
+            if priority:path=priority[0]
+            else:
+                # Rotate libraries after each bounded file slice. A large sports
+                # backlog must not occupy every run before movies/TV get decode
+                # coverage. Within each library, resume saved offsets first.
+                libraries=self.cfg['libraries'];cursor=self.state.get('decodeLibraryCursor')
+                start=(libraries.index(cursor)+1)%len(libraries) if cursor in libraries else 0
+                available={p.split('/')[0] for p in eligible}
+                library=next(libraries[(start+i)%len(libraries)] for i in range(len(libraries)) if libraries[(start+i)%len(libraries)] in available)
+                path=next(p for p in eligible if p.split('/')[0]==library)
+            self.state['decodeLibraryCursor']=path.split('/')[0]
             if lane=='old' and self.state['files'][path].get('verifiedAt'):
                 # Start a fresh periodic cycle; mtime/size alone cannot prove
                 # absence of bit rot since a previous successful decode.

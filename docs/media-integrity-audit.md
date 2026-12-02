@@ -494,3 +494,9 @@ most of the remaining budget. Notifications distinguish metadata probes, files
 with passed decode ranges, fully verified files, actual decode time and guard wait.
 A bounded run verifies a resumable portion of the library; probes do not count as
 full-file integrity verification.
+
+Decode scheduling rotates between available libraries after each bounded file
+slice, retaining per-file offsets and recovery priority. A long Formula 1 backlog
+therefore cannot consume every run before movies and TV receive decode work.
+The cursor persists across scheduled runs; the existing new/periodic work split
+and media identity checks still apply.
