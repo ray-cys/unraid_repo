@@ -49,3 +49,13 @@ if maintenance_active seerr;then exit 1;fi
 printf '{"schema":1,"jobs":{"plugin":{"kind":"plugin","name":"tailscale.plg","status":"ATTENTION"}}}' >"$UPDATE_COORDINATOR_STATE_FILE"
 maintenance_active seerr
 printf 'Host-plugin dispatch/uncertainty protects unrelated Docker apps without suppressing normal post-install monitoring\n'
+# Removing an obsolete application profile must not strand its saved alerts.
+(
+ SERVICE_SPECS=();inventory_present=false
+ jq -n '{version:2,inventory:{seerr:{missing:0}},services:{seerr:{id:"old"}},jobs:{},recovery:{},observations:{"seerr:availability":{active:true,severity:"CRITICAL"}},notification:{issues:{}}}' >"$STATE_WORK"
+ NOW=$((NOW+300));resolve_inventory
+ jq -e '.inventory.seerr.missing==1 and .observations["seerr:availability"].active' "$STATE_WORK" >/dev/null
+ NOW=$((NOW+300));resolve_inventory
+ jq -e '.inventory.seerr.retiredAt>0 and .services.seerr==null and .observations["seerr:availability"].retired==true' "$STATE_WORK" >/dev/null
+)
+printf 'Retirement remains dynamic after an obsolete application profile is removed from the script\n'

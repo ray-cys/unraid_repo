@@ -209,7 +209,7 @@ MOCK_REDIRECT_TO=http://other-host/login; : >"$TEST_ROOT/requests"
 readiness_probe tautulli http://fixture/ || fail 'cross-origin handling failed'
 [[ "$PROBE_RESULT" == unconfigured && "$(wc -l <"$TEST_ROOT/requests")" -eq 1 ]] || fail 'cross-origin redirect followed'
 MOCK_REDIRECT_TO=http://fixture/; : >"$TEST_ROOT/requests"
-readiness_probe photoprism http://fixture/ || fail 'redirect-loop handling failed'
+readiness_probe tautulli http://fixture/ || fail 'redirect-loop handling failed'
 [[ "$PROBE_RESULT" == unconfigured && "$(wc -l <"$TEST_ROOT/requests")" -eq $((PROBE_MAX_REDIRECTS + 1)) ]] || fail 'redirect loop not bounded'
 MOCK_REDIRECT_FIRST=""; MOCK_REDIRECT_TO=""
 

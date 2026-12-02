@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.22.1"
+readonly SCRIPT_VERSION="3.23.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -75,8 +75,8 @@ arr_contract_validate() {
 }
 # END EMBEDDED ARR API CONTRACT
 
-# UI-only profiles use bounded native backend APIs for SABnzbd, Bazarr, Tautulli
-# and PhotoPrism. Credentials stay inside containers; no configuration is changed.
+# UI-only profiles use bounded native backend APIs for SABnzbd, Bazarr and Tautulli.
+# Credentials stay inside containers; no configuration is changed.
 # Unverified/disabled API authentication never authorizes an automatic restart.
 clearLog=true
 # Docker Service Watchdog -- Unraid service availability and bounded recovery.
@@ -384,7 +384,6 @@ SERVICE_SPECS=(
     "tautulli||always|0"
     "seerr||always|1"
     "prowlarr||always|1"
-    "photoprism||always|0"
     "lumunarr||always|0"
 )
 # Exact names win; aliases are used only if the primary is absent. If both
@@ -433,7 +432,6 @@ PROBE_RULES=(
     "sabnzbd|8080|/|recognize|SABnzbd"
     "bazarr|6767|/|recognize|[Bb]azarr"
     "tautulli|8181|/|recognize|[Tt]autulli"
-    "photoprism|2342|/|recognize|[Pp]hoto[Pp]rism"
 )
 DOCKER_HOST_IP="192.168.50.4"
 # profile|exact hostname|TCP port|verified IPv4 address
@@ -2099,23 +2097,6 @@ except Exception:
     print(json.dumps(dict(schema=1,name='sabnzbd',verified=False,events=[],detail='Native SAB schedule unavailable; update deferred')))
 PYSAB
         ;;
-      photoprism)
-        info=$(docker_cmd inspect photoprism) || return 1
-        jq '{schema:1,name:"photoprism",verified:true,events:[],settings:([.[0].Config.Env[]|capture("^(?<key>[^=]+)=(?<value>.*)$")|select(.key|test("^(PHOTOPRISM_(BACKUP_SCHEDULE|INDEX_SCHEDULE|DEFAULT_TIMEZONE|DISABLE_BACKUPS|BACKUP_PATH)|TZ)$"))]|from_entries)}' <<<"$info" |
-        php -r '
-          $d=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);$s=$d["settings"];
-          $zone=$s["PHOTOPRISM_DEFAULT_TIMEZONE"]??($s["TZ"]??"UTC");$zone=$zone?:"UTC";
-          $events=[];$valid=true;
-          foreach(["BACKUP"=>3600,"INDEX"=>3600] as $kind=>$duration){
-            if($kind==="BACKUP" && ($s["PHOTOPRISM_DISABLE_BACKUPS"]??"false")==="true")continue;
-            $v=$s["PHOTOPRISM_".$kind."_SCHEDULE"]??null;
-            if($v===null){$valid=false;continue;}if($v===""||$v==="false")continue;
-            $v=["@daily"=>"0 0 * * *","@hourly"=>"0 * * * *","@weekly"=>"0 0 * * 0"][$v]??$v;
-            if(count(preg_split("/\\s+/",trim($v)))!==5){$valid=false;continue;}
-            $events[]=["label"=>"PhotoPrism ".strtolower($kind),"cron"=>$v,"timezone"=>$zone,"durationSeconds"=>$duration];
-          }
-          echo json_encode(["schema"=>1,"name"=>"photoprism","verified"=>$valid,"events"=>$events,"detail"=>$valid?"Explicit native scheduling inputs verified":"Random/default/unknown PhotoPrism schedule needs review"]);
-        '; ;;
       plex-media|plex-media-server)
         info=$(docker_cmd inspect "$name") || return 1
         zone=$(jq -r '.[0].Config.Env|map(select(startswith("TZ="))|sub("^TZ=";""))|.[0] // "UTC"|if .=="" then "UTC" else . end' <<<"$info")
@@ -2129,39 +2110,6 @@ PYSAB
         ' "$zone"; ;;
       *) jq -n --arg name "$name" '{schema:1,name:$name,verified:true,events:[]}' ;;
     esac
-}
-
-photoprism_backup_readiness() {
-    # Native scheduled backup intervals are reserved by the coordinator. These
-    # extra checks catch manual/overrunning backups without modifying the app.
-    local info pids path effective paths recent probe_rc=0
-    info=$(docker_cmd inspect photoprism) || return 1
-    path=$(jq -r '.[0].Config.Env|map(select(startswith("PHOTOPRISM_BACKUP_PATH="))|sub("^[^=]*=";""))|.[0] // "/photoprism/storage/backup"' <<<"$info")
-    [[ "$path" == /* && "$path" != / && "$path" != *$'\n'* ]] || return 1
-    effective=$(docker_cmd exec photoprism photoprism show config --tsv | awk -F '\t' '$1=="backup-path" {print $2}') || return 1
-    [[ "$effective" == /* && "$effective" != / && "$effective" != *$'\n'* ]] || return 1
-    # Some images/config files override BACKUP_PATH. Protect both the effective
-    # CLI location and the saved environment location; never rewrite either.
-    paths=$(jq -nc --arg a "$path" --arg b "$effective" '[$a,$b]|unique')
-    pids=$(docker_cmd top photoprism -eo pid,comm) || return 1
-    printf '%s' "$pids" | php -r '
-      $paths=array_map(fn($v)=>rtrim($v,"/")."/",json_decode($argv[1],true,512,JSON_THROW_ON_ERROR));$busy=false;$valid=false;
-      foreach(array_slice(explode("\n",stream_get_contents(STDIN)),1) as $line){
-        $v=preg_split("/\\s+/",trim($line));if(!ctype_digit($v[0]??""))continue;$pid=$v[0];$valid=true;
-        $cmd=@file_get_contents("/proc/$pid/cmdline");if($cmd===false)exit(2);
-        $words=str_replace("\0"," ",$cmd);
-        if(preg_match("~(?:^|/)(?:mariadb-dump|mysqldump|pg_dump|sqlite3)(?: |$)|photoprism (?:.* )?(?:backup|restore)(?: |$)~",$words))$busy=true;
-        $fds=glob("/proc/$pid/fd/*");if($fds===false)exit(2);
-        foreach($fds as $fd){$target=@readlink($fd);if($target!==false&&is_file($fd))foreach($paths as $path)if(str_starts_with($target,$path))$busy=true;}
-      }exit(!$valid?2:($busy?1:0));
-    ' "$paths" || probe_rc=$?
-    if ((probe_rc!=0));then
-      if ((probe_rc!=1));then return 1;fi
-      jq -n '{ready:false,classification:"busy",source:"native-photoprism-backup",detail:"PhotoPrism backup/restore process or open backup file detected; update waits for completion"}';return
-    fi
-    recent=$(docker_cmd exec photoprism sh -c 'for path do if test -d "$path";then find "$path" -maxdepth 3 -type f -mmin -2 -print -quit || exit 1;fi;done' _ "$path" "$effective") || return 1
-    if [[ -n "$recent" ]];then jq -n '{ready:false,classification:"busy",source:"native-photoprism-backup",detail:"PhotoPrism backup files changed within two minutes; short quiet period required before update"}'
-    else jq -n '{ready:true,classification:"ready",source:"native-photoprism-backup",detail:"No visible PhotoPrism backup activity or recent backup writes; scheduled backup interval protected separately"}';fi
 }
 
 vpn_readiness_json() (
@@ -2207,7 +2155,6 @@ readiness_json() {
           sabnzbd) [[ -n "$evidence" ]] || evidence=$(sab_readiness "$purpose" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-sab-api","detail":"SAB activity state could not be verified"}';;
           sonarr|radarr) evidence=$(arr_update_readiness "$name" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-arr-activity","detail":"Native Arr command/import activity unavailable; update deferred"}';;
           plex-media|plex-media-server) evidence=$(plex_update_readiness "$name" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"plex-sessions","detail":"Plex sessions could not be verified; update deferred"}';;
-          photoprism) evidence=$(photoprism_backup_readiness 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-photoprism-backup","detail":"PhotoPrism backup activity could not be verified; update deferred"}';;
           metafusion)
             if ! docker_cmd exec metafusion cat /tmp/metafusion-status.json | jq -e '.state=="idle"' >/dev/null 2>&1;then evidence='{"ready":false,"classification":"busy","source":"native-metafusion","detail":"MetaFusion is active or idle state unavailable; update deferred"}';fi;;
           pihole)
@@ -2538,10 +2485,6 @@ except Exception:
     result(False,'unconfigured','Native backend response unavailable/unrecognized; configuration/transport evidence requires review; automatic recovery prohibited')
 NATIVE_BACKEND
         ;;
-      photoprism)
-        if docker_cmd exec "$name" curl --noproxy '*' --silent --fail --max-time 5 --max-filesize 65536 http://127.0.0.1:2342/api/v1/status 2>/dev/null | jq -e '.status=="operational"' >/dev/null;then
-            jq -n '{schema:1,ready:true,classification:"ready",source:"native-photoprism-api",detail:"PhotoPrism native backend status is operational"}'
-        else jq -n '{schema:1,ready:false,classification:"unconfigured",source:"native-photoprism-api",detail:"PhotoPrism backend status unavailable/unrecognized; automatic recovery prohibited"}';fi;;
       *) return 2;;
     esac
 }
@@ -2551,7 +2494,7 @@ endpoint_healthy() {
     readiness_probe "$name" "$1" || rc=$?
     ((rc==0)) || return "$rc"
     [[ "$PROBE_RESULT" == reachable ]] || return 0
-    case "${PROFILE_BY_NAME[$name]:-$name}" in bazarr|tautulli|sabnzbd|photoprism) ;; *) return 0;;esac
+    case "${PROFILE_BY_NAME[$name]:-$name}" in bazarr|tautulli|sabnzbd) ;; *) return 0;;esac
     if ! evidence=$(application_backend_probe "$name" 2>/dev/null) || ! jq -e '.schema==1 and (.ready|type)=="boolean" and (.classification|type)=="string"' <<<"$evidence" >/dev/null 2>&1;then
         PROBE_RESULT=unconfigured;PROBE_MESSAGE='UI reachable; native backend evidence unavailable; automatic recovery prohibited';return 0
     fi

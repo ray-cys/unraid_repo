@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.14.0"
+readonly SCRIPT_VERSION="3.14.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
@@ -415,7 +415,6 @@ APPDATA_EXCLUDES=(
     "tautulli|cache"
     "tautulli|logs"
     "tautulli|backups"
-    "photoprism|cache"
     "metafusion|logs"
     "qbittorrent|qBittorrent/logs"
 )
@@ -2422,7 +2421,7 @@ appdata_wait_readiness() {
     APPDATA_READINESS_REASON="Readiness provider did not return valid evidence"
     # Removed/unclassified services retain Docker-state evidence; absence of a
     # supported backend probe is not an invented application failure.
-    case "$container" in sonarr|radarr|sabnzbd|bazarr|tautulli|photoprism|seerr|prowlarr|plex-media|plex-media-server|qbittorrent|metafusion|kometa|imagemaid|recyclarr) ;;
+    case "$container" in sonarr|radarr|sabnzbd|bazarr|tautulli|seerr|prowlarr|plex-media|plex-media-server|qbittorrent|metafusion|kometa|imagemaid|recyclarr) ;;
       *) log DOCKER INFO "Container running; backend readiness delegated/unconfigured: $container";return 0;;esac
     [[ -f "$provider" && ! -L "$provider" ]] || { log DOCKER WARNING "Container running; readiness provider absent: $container";return 0; }
     while (( $(date +%s)<deadline ));do

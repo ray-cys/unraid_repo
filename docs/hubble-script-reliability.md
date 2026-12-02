@@ -20,7 +20,7 @@ Maintain shared code in `tools/operations_contract.sh` and `tools/user_scripts_c
 
 The media mirror now publishes schema-2 per-job completion evidence before shutdown and notification. A later failed attempt cannot replace its last successful receipt. Verification means rsync completed with statistics and final source/lease checks; it does not mean unchanged media was fully rehashed. Backup audit freshness requires this structured receipt; old log messages are not accepted as completion proof. `backup_media_remote --evidence-status` is read-only and does not wake ISS.
 
-UI-reachable SABnzbd, Bazarr, Tautulli and PhotoPrism receive bounded native backend probes. Credentials remain inside the existing containers, response bodies are not logged, and unavailable/disabled authentication is reported as unverified configuration rather than a restart instruction. Docker health, maintenance and bounded recovery rules remain active.
+UI-reachable SABnzbd, Bazarr and Tautulli receive bounded native backend probes. Credentials remain inside the existing containers, response bodies are not logged, and unavailable/disabled authentication is reported as unverified configuration rather than a restart instruction. Docker health, maintenance and bounded recovery rules remain active.
 
 RAM checkpoint receipts identify the current boot, archive manifest and compressed size. The hourly audit independently checks this read-back and a one-hour checkpoint age; unchanged verified snapshots remain valid without repeated copying. This metadata check does not rehash compressed payloads. Syslog freshness uses its last successful scan/delivery receipt, current boot and dynamic enabled cadence rather than mere invocation. Both checks allow the first 30 minutes after boot and ignore retired/disabled optional jobs. Existing hourly audit grouping handles attention/reminders; no new timer is installed.
 
@@ -107,3 +107,10 @@ A historical requirement can close as `target-satisfied` only when all exact nat
 Identity-free historical review attempts can be administratively archived after **20 days without observed work**, followed by two separate healthy absence observations. Any current exact ID, matching active release, retained SAB history, positive terminal evidence or incomplete collector blocks archival. Attempts with known targets remain under exact-target reconciliation; an unmet known requirement is never age-dismissed. The original ledger, warning and Ack ID are retained under `monitor.historicalReviewArchive` with outcome `UNKNOWN`; notifications explain the reason and state that no import/cancellation was inferred. Positive queue reappearance reopens tracking. Archive evidence is bounded to 180 days and 1,000 entries; undelivered entries are retained and a full archive prevents further archival. This 20-day inactivity threshold is deliberately longer than normal flow/reconciliation windows; separate resolved-issue and ledger retention remain unchanged.
 
 Defaults are `WEEKLY_MEDIA_REVIEW_ENABLED=true`, `WEEKLY_MEDIA_REVIEW_KEEP_REPORTS=2`, `TARGET_SATISFACTION_RECONCILE_ENABLED=true` and `HISTORICAL_REVIEW_ARCHIVE_DAYS=20`. `tools/media_health_review.sh` is the maintained source; run `python3 tools/sync_media_health_review.py` to refresh its embedded standalone copy after changes. Existing acknowledgement, dismissal and automation CLI commands retain their current behaviour. Weekly reporting requires no additional cron entry or Docker/application configuration changes.
+
+Docker monitoring and update approval follow complete installed-container inventories.
+Removed applications retire after two confirmed observations; Docker inventory
+failures never count as removals. Optional service profiles are capabilities, not
+requirements to recreate an absent container. PhotoPrism-specific probes and
+backup scheduling are removed; existing appdata remains eligible as unmanaged
+backup data until deliberately removed by its owner.

@@ -11,7 +11,7 @@ Optional schedule: `*/5 * * * *`. Each rule is
 All listed applications now default to continuously running, including the
 internally scheduled Imagemaid, Kometa, Metafusion, and Recyclarr containers.
 The list includes both Plex instances, Sonarr, Radarr, SABnzbd, qBittorrent,
-Bazarr, Tautulli, Seerr, Prowlarr, PhotoPrism and Lumunarr. Pi-hole is monitored by
+Bazarr, Tautulli, Seerr, Prowlarr and Lumunarr. Pi-hole is monitored by
 `dns_redundancy_watchdog.sh` instead. Adjust exact names to the deployed stack.
 `lometa` and `tautilli` are supported aliases if the primary name is absent.
 Use on-demand only for a container intended to exit; nonzero exits still alert.
@@ -67,7 +67,7 @@ URLs; these conditions warn and block recovery rather than guessing.
 
 Plex validates `/identity`, the Arr ping probes validate JSON status, qBittorrent
 validates its application-version response, and Seerr validates its status version.
-The SABnzbd, Bazarr, Tautulli and PhotoPrism defaults recognize their web UI only:
+The SABnzbd, Bazarr, Tautulli defaults recognize their web UI only:
 that proves identity/reachability, not backend operation. Native Docker health
 can provide additional evidence. Configure a stronger supported API probe where
 desired. No probe requests library listings or touches physical media paths.

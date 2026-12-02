@@ -61,13 +61,20 @@ reporting, while the shared export lock protects persistent evidence.
 ## MetaFusion evidence
 
 The reader consumes the existing bind-mounted
-`/mnt/cache/appdata/metafusion/reports/findings-latest.json`, schema version 1.
-It supports older exports as well as optional new fields. Missing, malformed,
+`/mnt/cache/appdata/metafusion/reports/findings-latest.json`, schema version 2 (`kind: summary`). Totals come from `open_count`, with the
+breakdown from `open_by_reason`; `run`, `run.changes`, `issue_groups` and
+`provider_field_gaps` remain available. Summary arrays are intentionally absent.
+The installed schema-1 producer remains supported during its Docker rollout.
+A native detailed JSON export can also be supplied through the existing
+`METAFUSION_FINDINGS_FILE` override: its `data.open`, `data.recently_resolved`
+and `data.run_history` collections preserve exact item/recovery reporting.
+The script does not invoke exports or manufacture resolved events from absent
+summary arrays. Existing delivery ledgers survive summary-only runs. Missing, malformed,
 future-dated, over-32-MiB, stale (eight hours) or incomplete exports are reported
 as unverified. One producer's failed coverage does not prevent the other
 producers' findings from being presented.
 
-Open findings retain their exact server, library, Plex/TMDb identity, operation,
+When detailed evidence is supplied, open findings retain their exact server, library, Plex/TMDb identity, operation,
 reason, evidence and first/last checks. They remain open until native evidence
 resolves them; skipped processing, unchanged output and absence from a later
 sample are not recovery proof. Known provider gaps, policy holds, processing

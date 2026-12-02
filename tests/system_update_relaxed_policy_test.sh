@@ -26,13 +26,13 @@ if command -v php >/dev/null;then
   printf 'Actual backup schedule, one missed run, finish grace and invalid-schedule protection passed\n'
 fi
 jq -n '{schema:1,items:{},jobs:{failed:{kind:"docker",name:"radarr",identity:"radarr:nightly",status:"ATTENTION",installerFinishedVerified:true}},outbox:[]}' >"$STATE_FILE"
-pending_update_guard docker photoprism photoprism
+pending_update_guard docker fixture-app fixture-app
 if pending_update_guard docker sonarr sonarr;then exit 1;fi
 if pending_update_guard plugin test.plg '';then exit 1;fi
 jq '.jobs.failed.installerFinishedVerified=false' "$STATE_FILE" >"$fixture/next";mv "$fixture/next" "$STATE_FILE"
-if pending_update_guard docker photoprism photoprism;then echo 'Uncertain installer bypassed';exit 1;fi
+if pending_update_guard docker fixture-app fixture-app;then echo 'Uncertain installer bypassed';exit 1;fi
 jq '.jobs.failed.kind="plugin" | .jobs.failed.installerFinishedVerified=true' "$STATE_FILE" >"$fixture/next";mv "$fixture/next" "$STATE_FILE"
-if pending_update_guard docker photoprism photoprism;then echo 'Uncertain host plugin bypassed';exit 1;fi
+if pending_update_guard docker fixture-app fixture-app;then echo 'Uncertain host plugin bypassed';exit 1;fi
 printf 'Finished Docker failure isolates its dependency group; uncertain installer/plugin remains global\n'
 array_values=$'mdState=STARTED\nmdResync=100\nmdResyncAction=check P\nmdResyncCorr=0'
 bounded(){ printf '%s\n' "$array_values"; }

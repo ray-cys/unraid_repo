@@ -35,7 +35,7 @@ broken=copy.deepcopy(native);broken['run']['status']='incomplete'
 assert 'incomplete' in report(broken)['body']
 r=report(wrapper={'status':'missing; awaiting first producer export'})
 assert r['send'] and 'COVERAGE UNVERIFIED' in r['body'] and not r['state']['metafusionEvidenceOk']
-future=copy.deepcopy(native);future['schema_version']=2
+future=copy.deepcopy(native);future['schema_version']=3
 assert 'unsupported/invalid' in report(future)['body']
 r=report(cat=None);assert r['send'] and not r['state']['kometaEvidenceOk'] and r['metafusionOpen']==2
 empty=copy.deepcopy(native);empty.update(open=[],recently_resolved=[])
@@ -168,3 +168,26 @@ assert 'source_missing' in r['body'] and 'no_candidate_returned' in r['body'] an
 separate=copy.deepcopy(native);separate['open'][1]['plex_rating_key']='456'
 r=report(separate);assert r['body'].count('[MetaFusion] Example')==2
 print('MetaFusion same-item fields/artwork and mixed outcomes share one header; different exact Plex IDs remain separate')
+
+# Compact v2 publishes truthful totals without requiring removed detail arrays.
+compact={k:v for k,v in native.items() if k not in ('open','recently_resolved','run_history')}
+compact.update(schema_version=2,kind='summary',open_count=17,open_by_reason={'source_missing':16,'ownership_collision':1},provider_field_gaps=16,issue_groups={'ownership_collision':{'count':1,'examples':['exact-native-id']}})
+r=report(compact)
+assert r['metafusionOpen']==17 and r['metafusionResolved']==0 and r['state']['metafusionEvidenceOk']
+assert '17 open' in r['fullBody'] and 'ownership_collision' in r['body'] and 'exact-native-id' in r['body']
+assert 'not included in the compact summary' in r['fullBody']
+assert 'metafusionResolutionsDelivered' not in r['state']
+zero=copy.deepcopy(compact);zero.update(open_count=0,open_by_reason={},issue_groups={},provider_field_gaps=0)
+assert not report(zero)['send']
+bad=copy.deepcopy(compact);bad['open_count']=0
+assert not report(bad)['state']['metafusionEvidenceOk']
+bad=copy.deepcopy(compact);bad['open_count']=True
+assert not report(bad)['state']['metafusionEvidenceOk']
+# Diagnostic exports wrap arrays under data and may be exported after the run.
+detail=copy.deepcopy(native);detail['generated_at']=stamp(0)
+r=report({'schema_version':1,'report_type':'findings','data':detail})
+assert r['metafusionOpen']==2 and r['metafusionResolved']==1 and r['state']['metafusionEvidenceOk']
+kept=copy.deepcopy(saved);kept['metafusionResolutionsDelivered']={'prior-native-recovery':now-1000}
+r=report(compact,saved_value=kept)
+assert r['state']['metafusionResolutionsDelivered']==kept['metafusionResolutionsDelivered']
+print('Compact summary counts, grouped reasons, quiet zero, malformed counts, detailed data envelope and retained recovery tracking passed')

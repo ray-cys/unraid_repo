@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.12.0"
+readonly SCRIPT_VERSION="3.13.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -857,24 +857,52 @@ def metafusion_review():
     mf_blocks=[]
     email_groups={}
     summaries=[]
-    opened=[]; fixed=[]
+    opened=[]; fixed=[]; open_total=0; details_available=True
     readback_blocks=[]; readback_stats={};delivery_updates={};resolution_updates={};coverage_stats={}
     try:
         if wrapper.get("status")!="available":
             raise ValueError(str(wrapper.get("status","missing")))
-        if not isinstance(snapshot,dict) or type(snapshot.get("schema_version")) is not int or snapshot["schema_version"]!=1:
+        if not isinstance(snapshot,dict):
+            raise ValueError("invalid findings envelope")
+        # Native diagnostic exports wrap detailed schema-1 evidence in data.
+        # Compact schema-2 summaries intentionally contain no per-item arrays.
+        if isinstance(snapshot.get("data"),dict):
+            snapshot=snapshot["data"]
+        schema=snapshot.get("schema_version")
+        if type(schema) is not int or schema not in (1,2):
             raise ValueError("unsupported/invalid findings schema")
+        details_available=schema==1
+        if schema==2:
+            if snapshot.get("kind")!="summary":
+                raise ValueError("unsupported findings kind")
+            open_total=snapshot.get("open_count")
+            reasons=snapshot.get("open_by_reason")
+            groups=snapshot.get("issue_groups",{})
+            if (type(open_total) is not int or open_total<0 or not isinstance(reasons,dict)
+                or any(not isinstance(k,str) or type(v) is not int or v<0 for k,v in reasons.items())
+                or sum(reasons.values())!=open_total or not isinstance(groups,dict)):
+                raise ValueError("invalid compact findings counts")
+            gaps=snapshot.get("provider_field_gaps",0)
+            if type(gaps) is not int or not 0<=gaps<=open_total:
+                raise ValueError("invalid provider field gap count")
+            for value in groups.values():
+                if (not isinstance(value,dict) or type(value.get("count")) is not int or value["count"]<0
+                    or not isinstance(value.get("examples",[]),list)
+                    or any(not isinstance(v,str) for v in value.get("examples",[]))):
+                    raise ValueError("invalid compact issue group")
+            # Internal empty lists mean detail was not exported, never resolved.
+            snapshot={**snapshot,"open":[],"recently_resolved":[],"run_history":[]}
         generated=iso_epoch(snapshot.get("generated_at"))
         run=snapshot.get("run")
         if not isinstance(run,dict) or run.get("status") not in ("completed","incomplete") or not isinstance(run.get("run_id"),str):
             raise ValueError("invalid run envelope")
         finished=iso_epoch(run.get("finished_at"))
-        if abs(generated-finished)>300:
+        if (not details_available and abs(generated-finished)>300) or (details_available and finished>generated+300):
             raise ValueError("export and run timestamps disagree")
         for field in ("open","recently_resolved","run_history"):
             if not isinstance(snapshot.get(field),list):
                 raise ValueError("invalid "+field+" collection")
-        if now-generated>8*3600:
+        if now-min(generated,finished)>8*3600:
             problem="Latest findings export is older than eight hours; retained findings below are historical, not current verification."
         if run["status"]!="completed":
             problem="Latest MetaFusion run is incomplete; coverage is unverified and retained findings must not be interpreted as a complete inventory."
@@ -893,6 +921,8 @@ def metafusion_review():
         def unique(rows):
             return list({(r["finding_id"],r["first_seen"]):r for r in rows}.values())
         opened=unique(opened); fixed=unique(fixed)
+        if details_available:
+            open_total=len(opened)
         def priority(row):
             code=row["reason_code"]
             if row["operation"].startswith("application/readback/") and code in ("different","unverifiable"):
@@ -906,7 +936,7 @@ def metafusion_review():
         fixed.sort(key=lambda row:row["resolved_at"],reverse=True)
         histories=[r for r in snapshot["run_history"] if isinstance(r,dict) and iso_epoch(r.get("finished_at"))>=cutoff]
         histories=list({r["run_id"]:r for r in histories if isinstance(r.get("run_id"),str)}.values())
-        summaries=["MetaFusion native findings: "+str(len(opened))+" open; RECOVERY_COUNT newly reported verified recoveries.",
+        summaries=["MetaFusion native findings: "+str(open_total)+" open; RECOVERY_COUNT newly reported verified recoveries.",
                    "MetaFusion open reasons (native observations, not an error total): "+safe(json.dumps(snapshot.get("open_by_reason",{}),ensure_ascii=False),1500),
                    "MetaFusion export: "+stamp(generated)+"; latest run: "+run["status"]+"; mode: "+safe(run.get("mode","unknown"),30)+"; targeted: "+str(bool(run.get("targeted")))+".",
                    "MetaFusion recorded runs this week: "+str(len(histories))+"; completed: "+str(sum(r.get("status")=="completed" for r in histories))+". Counts describe recorded runs, not unique items.",
@@ -918,6 +948,22 @@ def metafusion_review():
                    "Enabled operations: "+safe(json.dumps(run.get("enabled_operations",{}),ensure_ascii=False),1000)+"; full-scan libraries: "+safe(json.dumps(run.get("full_scan_libraries",[]),ensure_ascii=False),500),
                    "Native source-missing observations concern provider/generated fields; they are not a direct audit of every field currently stored in Plex.",
                    "Native history is limited to retained producer runs; missing historical exports are not reconstructed from logs."]
+        summaries.append("Latest native changes: "+safe(json.dumps(run.get("changes",{}),ensure_ascii=False),1500))
+        if not details_available:
+            summaries[0]="MetaFusion native findings: "+str(open_total)+" open; item-level recoveries are not included in the compact summary."
+            summaries[3]="MetaFusion run history: not included in the compact summary; no weekly run count inferred."
+            summaries.append("Provider field gaps: "+safe(snapshot.get("provider_field_gaps","not supplied"),60)+"; native issue groups: "+safe(json.dumps(snapshot.get("issue_groups",{}),ensure_ascii=False),2500))
+            summaries.append("Item identities, recently resolved findings and run history require the native detailed findings export (arrays under data). Missing arrays in a summary are not evidence of recovery. Existing delivery tracking is retained.")
+            for reason,count in sorted(snapshot["open_by_reason"].items(),key=lambda pair:(-pair[1],pair[0])):
+                if count==0:continue
+                group=snapshot.get("issue_groups",{}).get(reason,{})
+                block=["","[MetaFusion] "+safe(reason,120)+" | "+str(count)+" open finding(s)",
+                       "Finding: Native summary count; per-item identity and evidence are not exported here.",
+                       "Action taken: Reported MetaFusion's current findings and retained existing recovery-delivery tracking; no media, metadata or artwork was modified.",
+                       "Recommended next step: "+("Allow native provider rechecks; review persistent gaps if they affect required metadata/artwork." if reason in ("source_missing","awaiting_provider_episode") else "Review this reason in MetaFusion's native detailed findings export; exact item evidence is required before any corrective action."),
+                       "Reference: native issue examples="+safe(json.dumps(group.get("examples",[])),500)]
+                mf_blocks.append(block)
+                email_groups[("summary",reason)]={"count":count,"block":block,"summary":True}
         if run.get("unreadable_audits"):
             problem=(problem+" " if problem else "")+"MetaFusion reported unreadable application audits; inspect native reports."
         readback_blocks,readback_summary,readback_problem,readback_stats,delivery_updates,confirmed_keys=metafusion_readback_review(run,histories)
@@ -1034,10 +1080,12 @@ def metafusion_review():
             email_groups[key]["reasons"][reason]["count"]+=1
     except (ValueError,TypeError,KeyError,OverflowError) as error:
         problem="Native findings unavailable/unverified: "+safe(error,200)+". Await the next non-dry MetaFusion run or inspect its native exporter. No missing file is interpreted as a clean result."
-        opened=[]; fixed=[]; mf_blocks=[]; email_groups={};readback_blocks=[];readback_stats={};delivery_updates={};resolution_updates={};coverage_stats={}
+        opened=[]; fixed=[]; open_total=0; mf_blocks=[]; email_groups={};readback_blocks=[];readback_stats={};delivery_updates={};resolution_updates={};coverage_stats={}
         summaries=["MetaFusion findings coverage: UNVERIFIED."]
     email_blocks=[]
     for group in email_groups.values():
+        if group.get("summary"):
+            email_blocks.append(group["block"]);continue
         example=group["block"]
         block=["","[MetaFusion] "+example[2].split("; item: ",1)[-1],example[2],example[3],
                "Related native findings: "+str(group["count"])+"; pending and resolved outputs remain independently tracked."]
@@ -1051,7 +1099,7 @@ def metafusion_review():
         warning=["","[MetaFusion] COVERAGE UNVERIFIED",problem,
                  "Recommended action: check the producer run, findings export freshness/schema and native application-audit availability; no automatic fix was inferred."]
         mf_blocks.insert(0,warning); email_blocks.insert(0,warning)
-    return mf_blocks,email_blocks,summaries,len(opened),len(fixed),bool(problem),readback_blocks,readback_stats,delivery_updates,resolution_updates,coverage_stats
+    return mf_blocks,email_blocks,summaries,open_total,len(fixed),bool(problem),readback_blocks,readback_stats,delivery_updates,resolution_updates,coverage_stats
 
 # BEGIN SCHEDULED JOB WEEKLY REPORT
 # Read only the watchdog's compact producer catalogues. Missing/stale evidence
@@ -1590,7 +1638,7 @@ next_due = saved.get("nextDue", next_review()) if saved.get("scheduleKey")==sche
 due = now >= next_due
 new_state = {**saved, "schema":1, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
              "renderer":(sys.argv[9] if len(sys.argv)>9 else "not supplied"), "lastEvidenceAt":scan, "kometaEvidenceOk":not bool(kometa_problem),
-             "metafusionEvidenceOk":not mf_partial,"metafusionReadback":mf_readback_stats,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-readback-v2","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
+             "metafusionEvidenceOk":not mf_partial,"metafusionReadback":mf_readback_stats,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-summary-v2","metafusion-readback-v2","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
 if due:
     new_state["lastReportAt"] = now
     if mf_delivery_updates or mf_resolution_updates:

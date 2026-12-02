@@ -10,7 +10,7 @@ are disabled during deployment so there is only one automatic installer.
 ## Default policy and schedule
 
 The current rollout approves **all 17 installed Docker apps** (including both
-Plex instances, Pi-hole, the VPN-backed qBittorrent app, PhotoPrism, Arr apps and
+Plex instances, Pi-hole, the VPN-backed qBittorrent app, Arr apps and
 scheduled media jobs), and **all 11 installed plugins** (including Tailscale,
 GPU tools, Unraid Connect, CA updater and both User Scripts plugins). Unraid OS
 remains manual. Approval is bound to the exact installed repository/channel or

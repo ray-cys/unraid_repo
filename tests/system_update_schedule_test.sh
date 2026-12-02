@@ -26,10 +26,10 @@ sab='{"verified":true,"events":[{"label":"SAB resume_post","cron":"30 15 * * *",
 calendar_eval guard "$(epoch '2026-11-26 15:10:00')" 1200 sabnzbd docker "$sab" | jq -e '.ready==false and any(.holds[];.label|contains("SAB"))' >/dev/null
 meta='{"verified":true,"events":[{"label":"MetaFusion scheduled run","cron":"35 23 * * *","timezone":"Asia/Singapore","durationSeconds":0}]}'
 calendar_eval guard "$(epoch '2026-11-26 22:30:00')" 1200 metafusion docker "$meta" | jq -e .ready >/dev/null
-photo='{"verified":true,"events":[{"label":"PhotoPrism backup","cron":"0 15 */2 * *","timezone":"Asia/Singapore","durationSeconds":3600}]}'
-calendar_eval guard "$(epoch '2026-11-27 14:45:00')" 1200 photoprism docker "$photo" | jq -e '.ready==false' >/dev/null
-calendar_eval guard "$(epoch '2026-11-27 15:05:00')" 780 photoprism docker "$photo" | jq -e 'any(.holds[];.label|contains("Protected scheduled interval"))' >/dev/null
-calendar_eval guard "$(epoch '2026-11-26 14:45:00')" 1200 photoprism docker "$photo" | jq -e .ready >/dev/null
+native_job='{"verified":true,"events":[{"label":"Fixture application backup","cron":"0 15 */2 * *","timezone":"Asia/Singapore","durationSeconds":3600}]}'
+calendar_eval guard "$(epoch '2026-11-27 14:45:00')" 1200 fixture-app docker "$native_job" | jq -e '.ready==false' >/dev/null
+calendar_eval guard "$(epoch '2026-11-27 15:05:00')" 780 fixture-app docker "$native_job" | jq -e 'any(.holds[];.label|contains("Protected scheduled interval"))' >/dev/null
+calendar_eval guard "$(epoch '2026-11-26 14:45:00')" 1200 fixture-app docker "$native_job" | jq -e .ready >/dev/null
 calendar_eval guard "$(epoch '2026-11-26 13:15:00')" 1200 seerr docker '{"verified":false,"events":[]}' | jq -e '.ready==false' >/dev/null
 jq '.windows[1].start="15:00"' "$POLICY_FILE" >"$fixture/bad"
 if policy_valid "$fixture/bad";then echo 'Overlapping windows accepted';exit 1;fi
