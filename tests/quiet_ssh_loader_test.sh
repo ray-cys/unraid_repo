@@ -3,6 +3,11 @@ set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo/user_script/ram_logs_watchdog.sh"
 f=$(mktemp -d /tmp/quiet-ssh-loader.XXXXXX);f=$(realpath "$f");trap 'rm -rf "$f"' EXIT
+# A PID file is valid with or without a trailing newline.
+(
+ cat(){ case "$1" in /var/run/rsyslogd.pid) printf '%s' "$$";; /proc/*/comm) printf 'rsyslogd\n';; *) command cat "$@";;esac; }
+ ramlog_syslog_running
+)
 mkdir "$f/runtime"
 RAMLOG_SYSLOG_SOURCE=$f/persistent/20-quiet-ssh-sessions.conf
 RAMLOG_SYSLOG_TARGET=$f/runtime/20-quiet-ssh-sessions.conf

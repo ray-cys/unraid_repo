@@ -5,8 +5,8 @@ RAMLOG_SYSLOG_CONFIG="${RAMLOG_SYSLOG_CONFIG:-/etc/rsyslog.conf}"
 ramlog_syslog_validate() { timeout --kill-after=2 10 rsyslogd -N1 -f "$RAMLOG_SYSLOG_CONFIG"; }
 ramlog_syslog_running() {
     local pid
-    [[ -r /var/run/rsyslogd.pid ]] && read -r pid </var/run/rsyslogd.pid &&
-      [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null &&
+    pid=$(cat /var/run/rsyslogd.pid 2>/dev/null) || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null &&
       [[ $(cat "/proc/$pid/comm" 2>/dev/null) == rsyslogd ]]
 }
 ramlog_syslog_restart() { timeout --kill-after=2 15 /etc/rc.d/rc.rsyslogd restart; }
