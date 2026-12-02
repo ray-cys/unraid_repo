@@ -61,9 +61,12 @@ The existing shared status directory contains:
   artifact kind and publication time. Updated atomically under its own lock.
 - `ram-log-bindings.json`: the latest complete installed RAM-log binding inventory.
 
-The rollout seeds producer records from existing validated generations and ZIP
-checksum evidence. Thereafter only successful producers publish replacements.
-Old backups and archives retain their original names and remain restorable.
+Successful backup producers publish verified roots and completed artifacts.
+Retention may remove the prior recorded appdata generation: consumers can use
+the exact completed generation in `iss-backup-request.json` within the same
+enrolled root, after checking its manifest against both checksum sidecar and
+request digest. They do not scan for guessed replacements or alter producer
+records. Existing backups retain their original names and remain restorable.
 A missing or invalid producer record is an explicit consumer finding; there is
 no fallback to a retired hard-coded backup root and no whole-server search.
 

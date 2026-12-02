@@ -10,20 +10,20 @@
       "sha256": "f91a433ded834644da16ff4cc9c779c993eef14acf64dd55aa50379dac17e687"
     },
     "backup_health_audit": {
-      "version": "1.19.0",
-      "sha256": "c68fc750f20dec429b0828ba4e69500ed3777cac82575c2a83dfaa220b5d3f61"
+      "version": "1.19.1",
+      "sha256": "fb83b34476dffad849012c620b47cef9d5dd1ce34bbe73e9d9b99966909666e1"
     },
     "backup_media_remote": {
       "version": "2.15.0",
       "sha256": "ca444024c387882ad8e774e95c5557c25595c61e776fc1d77d2d946dd6122a1c"
     },
     "backup_restore_drill": {
-      "version": "1.10.1",
-      "sha256": "0f589f4606e6421c1cbce1170e7e5352277d4b343959b43afee7bd4895d13008"
+      "version": "1.10.2",
+      "sha256": "fa78e1377353f53136fe2cffa70e452ac74b150536351dd7e1c5f3b1ea8cc9d3"
     },
     "backup_vault_remote": {
-      "version": "1.29.1",
-      "sha256": "2a7c874a4b11d5450969c751c225221c4cade0436dc7ab66d19113667561de55"
+      "version": "1.30.0",
+      "sha256": "bb75f371e51b09fbe55be3eac5034026a9b9d441f82572ab77cc17a1ddf97d85"
     },
     "dns_redundancy_watchdog": {
       "version": "1.5.1",

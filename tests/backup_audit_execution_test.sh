@@ -59,3 +59,17 @@ if [[ -r /proc/$$/stat ]];then
  if audit_execution_worker_active "$source_receipt" "$boot";then exit 1;fi
  printf 'Native PID/start-time/boot identity checks passed\n'
 fi
+
+# Hourly check failures cannot inherit an older transfer's successful outcome.
+STATUS_DIR="$fixture/status";mkdir "$STATUS_DIR"
+printf '{"epoch":1000,"summary":"copy=OK; verified old transfer"}' >"$STATUS_DIR/backup_vault_remote.json"
+printf '{"startedAt":2000,"lastCompletedAt":2001}' >"$snapshot"
+printf '{"schema":1,"status":"FAILED","epoch":2001,"summary":"Producer path unavailable"}' >"$STATUS_DIR/backup_vault_remote.last-check.json"
+outcome=$(audit_execution_outcome backup_vault_remote "$snapshot")
+[[ "$outcome" == *'Local ISS request check: Producer path unavailable'* && "$outcome" != *'copy=OK'* ]]
+printf '{"schema":1,"status":"FAILED","epoch":1001,"summary":"stale issue"}' >"$STATUS_DIR/backup_vault_remote.last-check.json"
+outcome=$(audit_execution_outcome backup_vault_remote "$snapshot")
+[[ "$outcome" == *'predates this execution'* && "$outcome" != *'stale issue'* ]]
+printf '{"epoch":2001,"summary":"current transfer failed verification"}' >"$STATUS_DIR/backup_vault_remote.json"
+[[ $(audit_execution_outcome backup_vault_remote "$snapshot") == 'current transfer failed verification' ]]
+printf 'Coherent check/transfer outcomes preserve genuine failures without blaming an older successful backup\n'

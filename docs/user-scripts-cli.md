@@ -200,6 +200,12 @@ read/decompression of the large archive.
 
 ## 6. backup_vault_remote
 
+Already-delivered request identities exit before source discovery or age checks,
+so retention of an acknowledged request never wakes ISS or demands a new backup.
+`backup_vault_remote.last-check.json` records the local check separately from
+the completed transfer receipt; neither an idle check nor discovery repair
+refreshes successful-copy or SHA-verification timestamps.
+
 - `us backup_vault_remote`: check the completion request; copy/verify a new generation
   on ISS when eligible. No pending request means no remote wake or transfer.
 - `us backup_vault_remote --force`: repeat the current request despite its delivery

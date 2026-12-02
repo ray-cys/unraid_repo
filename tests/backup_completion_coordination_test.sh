@@ -12,6 +12,7 @@ bash <<'PENDING'
 set -euo pipefail
 source "$ROOT/user_script/backup_vault_remote.sh"
 LOCK_FILE="$TEST_ROOT/vault.lock"
+STATUS_DIR="$TEST_ROOT"
 ISS_REQUEST_FILE="$TEST_ROOT/request.json"; ISS_DELIVERED_FILE="$TEST_ROOT/delivered.json"
 wait_for_remote() { touch "$TEST_ROOT/unexpected-wake"; return 1; }
 (main)
@@ -25,7 +26,14 @@ jq -n --arg generation "$gen" --arg manifestSha256 "$hash" --argjson completedAt
 vault_pending_request
 REMOTE_FINAL=/mnt/user/backup/vault_versions/hubble-fixture
 vault_acknowledge_request
+# An acknowledged request does not consult removed producer paths or mounts.
+vault_discover_backup_jobs(){ touch "$TEST_ROOT/discovery-called";return 1; }
 rc=0; vault_pending_request || rc=$?; [[ "$rc" == 10 ]]
+[[ ! -e "$TEST_ROOT/discovery-called" ]]
+if vault_pending_request --force;then exit 1;fi
+[[ -e "$TEST_ROOT/discovery-called" ]]
+unset -f vault_discover_backup_jobs
+vault_discover_backup_jobs(){ return 0; }
 vault_pending_request --force
 # The appdata transfer manifest must preserve producer hashes despite local
 # same-size corruption, so the remote verifier rejects those changed bytes.
@@ -41,8 +49,9 @@ if vault_pending_request --force; then exit 1; fi
 printf 'completion request, deduplication and changed-source fixtures passed\n'
 PENDING
 # Exercise the actual gate block before any state/API initialization.
+printf 'appdata_backup_deferred(){ return 1; }\napp_update_requested(){ return 1; }\n' >"$TEST_ROOT/gate.sh"
 awk '/^ARR_BACKUP_GATE="/{copy=1} copy && /^# TEMP DIRECTORY/{exit} copy{print}' \
- "$ROOT/user_script/media_health_monitor.sh" >"$TEST_ROOT/gate.sh"
+ "$ROOT/user_script/media_health_monitor.sh" >>"$TEST_ROOT/gate.sh"
 cat >>"$TEST_ROOT/gate.sh" <<'GUARD'
 touch "$TEST_ROOT/api-called"
 GUARD
@@ -152,15 +161,16 @@ jq -n --arg invocation "$DRILL_INVOCATION_ID" --arg generation "${@: -1}" --argj
 printf 'called\n' >>"$DRILL_ROOT/calls"
 FAKE
 ssh_exec() { bash -c "$1"; }
-rsync() { local source="${@: -2:1}" target="${@: -1}"; cp "$source" "${target#fixture:}"; }
+backup_ssh() { "$@"; }
+rsync() { local source="${@: -2:1}" target="${@: -1}"; if [[ -d "$source" ]];then cp -a "${source%/}/." "${target#fixture:}";else cp -a "$source" "${target#fixture:}";fi; }
 backup_phase() { :; }
 vault_remote_restore_drill
 [[ "$RESTORE_DRILL_RESULT" == OK && "$RESTORE_DRILL_SUMMARY" == 'fixture archive and database restored' ]]
 vault_remote_restore_drill
 [[ $(wc -l <"$REMOTE_VERSION_ROOT/restore_drill/calls") == 1 ]]
-# Existing receipts from an in-flight prior worker preserve a known extension
-# limitation without turning it into a verified pass or a daily archive reread.
-jq '.status="WARNING" | .verificationComplete=false | .databases={failed:0,unverified:1,checks:[{status:"UNVERIFIED",evidence:"unknown tokenizer: collating"}]}' "$REMOTE_VERSION_ROOT/restore_drill/status/backup_restore_drill.json" >"$TMP_DIR/known-extension.json"
+# A current native-verifier receipt with an explicit completed cadence preserves
+# a known extension limitation without inventing a verified pass or daily reread.
+jq '.status="WARNING" | .verificationComplete=false | .cadenceSatisfied=true | .databases={nativePlexVerifierUsed:true,failed:0,unverified:1,checks:[{status:"UNVERIFIED",evidence:"unknown tokenizer: collating"}]}' "$REMOTE_VERSION_ROOT/restore_drill/status/backup_restore_drill.json" >"$TMP_DIR/known-extension.json"
 mv "$TMP_DIR/known-extension.json" "$REMOTE_VERSION_ROOT/restore_drill/status/backup_restore_drill.json"
 vault_remote_restore_drill
 [[ $(wc -l <"$REMOTE_VERSION_ROOT/restore_drill/calls") == 1 ]]

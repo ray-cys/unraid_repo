@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.19.0"
+readonly SCRIPT_VERSION="1.19.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -31,11 +31,25 @@ pd_backup_root() {
     local role="$1" override="${2:-}" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" record root artifact kind
     if [[ -n "$override" ]];then printf '%s\n' "$override";return 0;fi
     [[ -f "$file" && ! -L "$file" ]] || { printf 'Verified backup path registry unavailable: %s\n' "$file" >&2;return 1; }
-    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || return 1
+    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || { printf '%s: producer discovery record missing or invalid\n' "$role" >&2;return 1; }
     root=$(jq -r .root <<<"$record");artifact=$(jq -r .artifact <<<"$record");kind=$(jq -r .kind <<<"$record")
     case "$role:$kind" in backup_cache_appdata:appdata|backup_boot_disk:boot) ;;*) return 1;;esac
+    # Retention can remove the previously recorded generation while a newly
+    # completed generation is already published in the producer request. Use
+    # that exact manifest identity within the enrolled root; never scan guesses.
+    if [[ "$kind" == appdata ]];then
+        local request="${ISS_REQUEST_FILE:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/iss-backup-request.json}" candidate digest
+        if [[ -f "$request" && ! -L "$request" ]];then
+            candidate=$(jq -er 'select(.schema==1 and (.completedAt|type)=="number" and .completedAt>0 and (.manifestSha256|type)=="string" and (.manifestSha256|test("^[a-f0-9]{64}$")))|.generation|select(type=="string")' "$request" 2>/dev/null) || candidate=''
+            if [[ "$candidate" == "$root"/backup_* && "${candidate##*/}" =~ ^backup_[0-9]{8}_[0-9]{6}$ && $(realpath -e "$candidate" 2>/dev/null) == "$candidate" ]] &&
+               pd_backup_artifact_valid "$root" "$candidate" appdata;then
+                digest=$(jq -r .manifestSha256 "$request")
+                [[ $(sha256sum "$candidate/backup_manifest.tsv"|awk '{print $1}') != "$digest" ]] || artifact="$candidate"
+            fi
+        fi
+    fi
     # Only compact producer evidence is verified, never the archive payload.
-    pd_backup_artifact_valid "$root" "$artifact" "$kind" || return 1
+    pd_backup_artifact_valid "$root" "$artifact" "$kind" || { printf '%s: recorded backup artifact unavailable or its manifest/checksum is invalid: %s\n' "$role" "$artifact" >&2;return 1; }
     printf '%s\n' "$root"
 }
 # END SHARED PATH DISCOVERY
@@ -640,6 +654,22 @@ audit_cleanup_repaired() {
     audit_log "$summary";ACTIONS+=("$summary")
 }
 
+audit_execution_outcome() {
+    local role="$1" record="$2" native_summary check="$STATUS_DIR/$1.last-check.json" started completed receipt_epoch=0
+    native_summary=$(jq -r '.summary // "No separate producer summary was saved"' "$STATUS_DIR/$role.json" 2>/dev/null) || native_summary='No separate producer summary was saved'
+    [[ "$role" != media_health_monitor ]] || native_summary=$(jq -r '.monitor.lastError // "Monitor exited before publishing a detailed failure"' /mnt/vault/cloud/logs/script/media_health_monitor/state.json 2>/dev/null)
+    # A cheap hourly request check must not borrow the outcome of an
+    # older successful transfer and present it as the failed operation.
+    started=$(jq -r '.startedAt // 0' "$record");completed=$(jq -r '.lastCompletedAt // 0' "$record")
+    if [[ "$role" == backup_vault_remote && -f "$check" ]] && jq -e --argjson start "$started" --argjson end "$completed" ' .schema==1 and .status=="FAILED" and .epoch>=$start-2 and .epoch<=$end+2' "$check" >/dev/null 2>&1;then
+        native_summary="Local ISS request check: $(jq -r .summary "$check"). No transfer started; prior verified transfer evidence was retained."
+    elif [[ "$role" == backup_vault_remote ]];then
+        receipt_epoch=$(jq -r '.epoch // 0' "$STATUS_DIR/$role.json" 2>/dev/null) || receipt_epoch=0
+        if [[ "$receipt_epoch" =~ ^[0-9]+$ ]] && ((receipt_epoch<started-5));then native_summary="Current check ended before publishing transfer details. The last transfer receipt predates this execution; it is not evidence that this check transferred or lost data.";fi
+    fi
+    printf '%s\n' "$native_summary"
+}
+
 audit_script_executions() {
     [[ -s "${AUDIT_CATALOG_FILE:-}" ]] || return 0
     local name role record epoch window cutoff now="$NOW" pid boot status first grace max_active native_summary inventory="$STATE_DIR/execution-inventory.json" tmp
@@ -667,8 +697,7 @@ audit_script_executions() {
         record="$AUDIT_EXECUTION_SNAPSHOT"
         status=$(jq -r .executionStatus "$record");epoch=$(jq -r '.lastCompletedAt // 0' "$record")
         if [[ "$status" == FAILED ]] && ! { [[ "$role" == media_cleanup ]] && audit_cleanup_repaired; };then
-          native_summary=$(jq -r '.summary // "No separate producer summary was saved"' "$STATUS_DIR/$role.json" 2>/dev/null) || native_summary='No separate producer summary was saved'
-          [[ "$role" != media_health_monitor ]] || native_summary=$(jq -r '.monitor.lastError // "Monitor exited before publishing a detailed failure"' /mnt/vault/cloud/logs/script/media_health_monitor/state.json 2>/dev/null)
+          native_summary=$(audit_execution_outcome "$role" "$record")
           execution_finding "$role" "$name: latest execution failed (exit=$(jq -r .lastExitCode "$record")). Outcome: ${native_summary:0:1500}"
         fi
         if [[ "$status" == RUNNING ]];then
@@ -809,10 +838,18 @@ audit_ram_archive_payloads() {
 
 audit_backups() {
     local latest path created epoch=0 request delivered requested source manifest old_digest new_digest copy_epoch=0 manifest_ok=false
-    if ! APPDATA_ROOT=$(pd_backup_root backup_cache_appdata "$APPDATA_ROOT") || ! FLASH_ROOT=$(pd_backup_root backup_boot_disk "$FLASH_ROOT"); then
-        finding 'Backup source paths unverified: producer discovery record missing/invalid; no guessed backup root inspected'
-        return
+    local appdata_ready=true boot_ready=true discovery_error
+    discovery_error=$(mktemp /tmp/backup-path-error.XXXXXX) || return 1
+    if ! APPDATA_ROOT=$(pd_backup_root backup_cache_appdata "$APPDATA_ROOT" 2>"$discovery_error");then
+        finding "Appdata backup path unverified: $(head -c 700 "$discovery_error"). No guessed root inspected; other backup evidence remains checked."
+        appdata_ready=false
     fi
+    if ! FLASH_ROOT=$(pd_backup_root backup_boot_disk "$FLASH_ROOT" 2>"$discovery_error");then
+        finding "Boot backup path unverified: $(head -c 700 "$discovery_error"). No guessed root inspected; other backup evidence remains checked."
+        boot_ready=false
+    fi
+    rm -f "$discovery_error"
+    if [[ "$appdata_ready" == true ]];then
     latest=$(latest_path "$APPDATA_ROOT" d 'backup_[0-9]*_[0-9]*')
     path="$APPDATA_ROOT/$latest"
     if [[ -n "$latest" && -f "$path/backup_manifest.tsv" && -f "$path/backup_manifest.tsv.sha256" ]]; then
@@ -825,10 +862,13 @@ audit_backups() {
         audit_record_evidence appdata Appdata "$epoch" "$(if [[ "$manifest_ok" == true ]];then printf 'Manifest checksum checked.';else printf 'Manifest checksum mismatch; review required.';fi)" "$path"
     fi
     check_age Appdata "$epoch" "$APPDATA_MAX_AGE_SECONDS" backup_cache_appdata 43200
+    fi
+    if [[ "$boot_ready" == true ]];then
     latest=$(latest_path "$FLASH_ROOT" f '*-boot-backup-*.zip')
     epoch=0
     if [[ -n "$latest" && -f "$FLASH_ROOT/$latest.sha256" ]]; then epoch=$(stat -c %Y "$FLASH_ROOT/$latest"); audit_record_evidence boot 'Boot disk' "$epoch" 'Backup and checksum file present; ZIP payload not rechecked.' "$FLASH_ROOT/$latest"; fi
     check_age Flash "$epoch" "$FLASH_MAX_AGE_SECONDS" backup_boot_disk 43200
+    fi
     local mirror_success="$STATUS_DIR/backup_media_remote.last-success.json" mirror_attempt="$STATUS_DIR/backup_media_remote.last-attempt.json"
     if [[ -f "$mirror_success" ]] && jq -e '.schema==2 and .copy=="OK" and .verification=="rsync_transfer_verified" and (.jobs|length)>0 and all(.jobs[];.exitCode==0)' "$mirror_success" >/dev/null;then
         copy_epoch=$(jq -r .epoch "$mirror_success")

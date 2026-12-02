@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.29.1"
+readonly SCRIPT_VERSION="1.30.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -31,11 +31,25 @@ pd_backup_root() {
     local role="$1" override="${2:-}" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" record root artifact kind
     if [[ -n "$override" ]];then printf '%s\n' "$override";return 0;fi
     [[ -f "$file" && ! -L "$file" ]] || { printf 'Verified backup path registry unavailable: %s\n' "$file" >&2;return 1; }
-    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || return 1
+    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || { printf '%s: producer discovery record missing or invalid\n' "$role" >&2;return 1; }
     root=$(jq -r .root <<<"$record");artifact=$(jq -r .artifact <<<"$record");kind=$(jq -r .kind <<<"$record")
     case "$role:$kind" in backup_cache_appdata:appdata|backup_boot_disk:boot) ;;*) return 1;;esac
+    # Retention can remove the previously recorded generation while a newly
+    # completed generation is already published in the producer request. Use
+    # that exact manifest identity within the enrolled root; never scan guesses.
+    if [[ "$kind" == appdata ]];then
+        local request="${ISS_REQUEST_FILE:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/iss-backup-request.json}" candidate digest
+        if [[ -f "$request" && ! -L "$request" ]];then
+            candidate=$(jq -er 'select(.schema==1 and (.completedAt|type)=="number" and .completedAt>0 and (.manifestSha256|type)=="string" and (.manifestSha256|test("^[a-f0-9]{64}$")))|.generation|select(type=="string")' "$request" 2>/dev/null) || candidate=''
+            if [[ "$candidate" == "$root"/backup_* && "${candidate##*/}" =~ ^backup_[0-9]{8}_[0-9]{6}$ && $(realpath -e "$candidate" 2>/dev/null) == "$candidate" ]] &&
+               pd_backup_artifact_valid "$root" "$candidate" appdata;then
+                digest=$(jq -r .manifestSha256 "$request")
+                [[ $(sha256sum "$candidate/backup_manifest.tsv"|awk '{print $1}') != "$digest" ]] || artifact="$candidate"
+            fi
+        fi
+    fi
     # Only compact producer evidence is verified, never the archive payload.
-    pd_backup_artifact_valid "$root" "$artifact" "$kind" || return 1
+    pd_backup_artifact_valid "$root" "$artifact" "$kind" || { printf '%s: recorded backup artifact unavailable or its manifest/checksum is invalid: %s\n' "$role" "$artifact" >&2;return 1; }
     printf '%s\n' "$root"
 }
 # END SHARED PATH DISCOVERY
@@ -1176,8 +1190,8 @@ vault_select_sources() {
 vault_pending_request() {
     local digest completed now delivered="" root="" job label source
     VAULT_NOTIFICATION_REASON="request-schema"
-    [[ -f "$ISS_REQUEST_FILE" ]] || return 10
-    vault_discover_backup_jobs || { VAULT_NOTIFICATION_REASON="producer-paths-unverified";return 1; }
+    if [[ ! -e "$ISS_REQUEST_FILE" ]];then VAULT_NOTIFICATION_REASON=no-request;return 10;fi
+    [[ -f "$ISS_REQUEST_FILE" && ! -L "$ISS_REQUEST_FILE" ]] || return 1
     jq -e '.schema==1 and (.generation|type=="string") and
       (.manifestSha256|test("^[a-f0-9]{64}$")) and
       (.completedAt|type=="number" and .==floor and .>0)' "$ISS_REQUEST_FILE" >/dev/null || return 1
@@ -1185,19 +1199,33 @@ vault_pending_request() {
     digest=$(jq -r .manifestSha256 "$ISS_REQUEST_FILE") || return 1
     completed=$(jq -r .completedAt "$ISS_REQUEST_FILE") || return 1
     now=$(date +%s)
+    VAULT_NOTIFICATION_REASON="generation-path-invalid"
+    [[ "$ISS_REQUEST_GENERATION" == /* && "${ISS_REQUEST_GENERATION##*/}" =~ ^backup_[0-9]{8}_[0-9]{6}$ ]] || return 1
+    ISS_REQUEST_ID="${ISS_REQUEST_GENERATION##*/}:$digest"
+    VAULT_NOTIFICATION_REASON="delivery-receipt-invalid"
+    if [[ -e "$ISS_DELIVERED_FILE" ]];then
+        [[ -f "$ISS_DELIVERED_FILE" && ! -L "$ISS_DELIVERED_FILE" ]] || return 1
+        delivered=$(jq -er --arg source "$ISS_REQUEST_GENERATION" --argjson completed "$completed" --argjson now "$now" '
+          select(.schema==1 and .verification=="sha256" and (.requestId|type)=="string" and
+            (.source|type)=="string" and (.verifiedAt|type)=="number" and (.remote|type)=="string") |
+          if .source==$source and .verifiedAt>=$completed and .verifiedAt<=$now+300 then .requestId else "" end' "$ISS_DELIVERED_FILE") || return 1
+    fi
+    # Delivery identity precedes source discovery/age checks. Retaining an old
+    # acknowledged request must not wake ISS or require deleted local payloads.
+    if [[ "$ISS_REQUEST_ID" == "$delivered" && "${1:-}" != --force ]];then
+        VAULT_NOTIFICATION_REASON=already-delivered
+        return 10
+    fi
+    VAULT_NOTIFICATION_REASON="producer-paths-unverified"
+    vault_discover_backup_jobs || return 1
     for job in "${BACKUP_JOBS[@]}"; do
         IFS='|' read -r label source <<<"$job"
         [[ "$label" != appdata ]] || root="$source"
     done
     VAULT_NOTIFICATION_REASON="generation-path-unavailable"
     [[ -n "$root" && "$ISS_REQUEST_GENERATION" == "$root"/backup_* &&
-       "${ISS_REQUEST_GENERATION##*/}" =~ ^backup_[0-9]{8}_[0-9]{6}$ &&
        -d "$ISS_REQUEST_GENERATION" && ! -L "$ISS_REQUEST_GENERATION" &&
        $(realpath -e -- "$ISS_REQUEST_GENERATION") == "$ISS_REQUEST_GENERATION" ]] || return 1
-    ISS_REQUEST_ID="${ISS_REQUEST_GENERATION##*/}:$digest"
-    VAULT_NOTIFICATION_REASON="delivery-receipt-invalid"
-    if [[ -f "$ISS_DELIVERED_FILE" ]]; then delivered=$(jq -r '.requestId // ""' "$ISS_DELIVERED_FILE") || return 1; fi
-    [[ "$ISS_REQUEST_ID" != "$delivered" || "${1:-}" == --force ]] || return 10
     VAULT_NOTIFICATION_REASON="request-stale-or-future-dated"
     (( completed <= now && now-completed <= MAX_PRODUCER_AGE_SECONDS )) || {
         printf 'Pending ISS request is stale/future-dated; source backup must succeed again\n' >&2; return 1;
@@ -1205,6 +1233,21 @@ vault_pending_request() {
     VAULT_NOTIFICATION_REASON="producer-manifest-changed"
     [[ $(sha256sum "$ISS_REQUEST_GENERATION/backup_manifest.tsv" | awk '{print $1}') == "$digest" ]] || return 1
     VAULT_NOTIFICATION_REASON=""
+}
+vault_record_check() {
+    local status="$1" reason="$2" summary="$3" file="$STATUS_DIR/backup_vault_remote.last-check.json" tmp
+    [[ -d "$STATUS_DIR" && ! -L "$file" ]] || return 1
+    tmp=$(mktemp "$STATUS_DIR/.vault-check.XXXXXX") || return 1
+    jq -n --arg status "$status" --arg reason "$reason" --arg summary "$summary" --arg version "$SCRIPT_VERSION" --arg request "${ISS_REQUEST_ID:-}" --argjson epoch "$(date +%s)" \
+      '{schema:1,epoch:$epoch,status:$status,reason:$reason,summary:$summary,scriptVersion:$version,requestId:$request,scope:"local completion-request check; transfer freshness unchanged"}' >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file" || { rm -f "$tmp";return 1; }
+}
+vault_check_failure_summary() {
+    case "$VAULT_NOTIFICATION_REASON" in
+      producer-paths-unverified) printf 'Pending request could not be checked because a configured backup producer path or manifest is unavailable. Repair producer discovery evidence; a new backup is required only if the current completed generation cannot be verified.';;
+      delivery-receipt-invalid) printf 'Saved ISS delivery acknowledgement is invalid. Existing backup evidence was preserved; inspect the acknowledgement before retrying a transfer.';;
+      request-stale-or-future-dated) printf 'Pending generation exceeds the permitted age or has a future completion time. A fresh successful local backup is required.';;
+      *) printf 'Pending request failed validation (%s). Existing backups were retained; verify the exact request, source generation and manifest before retrying.' "$VAULT_NOTIFICATION_REASON";;
+    esac
 }
 vault_acknowledge_request() {
     [[ -n "$ISS_REQUEST_ID" ]] || return 0
@@ -2475,12 +2518,16 @@ main() {
     local pending_rc=0
     if [[ "$COMPLETION_DRIVEN" == true ]]; then
         vault_pending_request "${1:-}" || pending_rc=$?
-        if (( pending_rc == 10 )); then printf 'No new completed appdata generation; ISS remains undisturbed\n'; return 0; fi
+        if (( pending_rc == 10 )); then vault_record_check OK "${VAULT_NOTIFICATION_REASON:-no-new-request}" "No new undelivered generation; ISS remains undisturbed" || return 1; printf 'No new completed appdata generation; ISS remains undisturbed\n'; return 0; fi
         if (( pending_rc != 0 )); then
-            notify_unraid warning "ISS handoff unavailable" "Reason: $VAULT_NOTIFICATION_REASON. Pending appdata request is malformed, stale, or its source changed. No ISS wake or transfer was attempted. A fresh successful appdata backup is required."
+            local check_summary;check_summary=$(vault_check_failure_summary)
+            vault_record_check FAILED "$VAULT_NOTIFICATION_REASON" "$check_summary" || true
+            notify_unraid warning "ISS handoff unavailable" "$check_summary
+Reason: $VAULT_NOTIFICATION_REASON. No ISS wake or transfer was attempted; previous successful transfer evidence is unchanged."
             return 1
         fi
     fi
+    vault_record_check READY pending-transfer "Valid undelivered generation accepted for transfer" || return 1
     trap backup_finish EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -2603,6 +2650,7 @@ main() {
     case "$RESTORE_DRILL_RESULT" in FAILED|WARNING) importance=warning;; esac
     if [[ -n "$REMOTE_SHUTDOWN_SKIPPED_REASON" && "$SHUTDOWN_RESULT" != deferred ]] || (( REMOTE_SHUTDOWN_FAILED != 0 )); then importance=warning; fi
     notify_unraid "$importance" "Backup completed" "$notification_message"
+    return 0
 
 }
 
