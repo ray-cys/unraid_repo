@@ -113,9 +113,9 @@ try {
  $summary=$parts?'Updates: '.implode(', ',$parts):($counts['inventory']?'Update tracking: '.$counts['inventory'].' removed from tracking':($counts['other']?'Coordinator: '.$counts['other'].' notice'.($counts['other']===1?'':'s'):'System updates: no reportable changes'));
  $lines=['SYSTEM UPDATE REPORT — '.date('d M Y H:i',$now).' SGT',$summary];
  $titles=['attention'=>'NEEDS ATTENTION','verifying'=>'VERIFICATION IN PROGRESS','updated'=>'UPDATED SUCCESSFULLY','waiting'=>'WAITING FOR AUTOMATIC RETRY','inventory'=>'INVENTORY CHANGES','other'=>'OTHER NOTICES'];
- foreach($titles as $category=>$title){if(!$counts[$category])continue;$lines[]='';$lines[]=$title;foreach($selected as $g)if($g['category']===$category){$lines[]='- '.$g['name'].($g['kind']==='plugin'?' (plugin)':'');foreach($g['lines'] as $line)$lines[]='  '.$line;}}
+ foreach($titles as $category=>$title){if(!$counts[$category])continue;$lines[]='';$lines[]=$title;foreach($selected as $g)if($g['category']===$category){$lines[]='- '.$g['name'].($g['kind']==='plugin'?' (plugin)':'');foreach($g['lines'] as $line)if(!in_array($line,['Next step: Automatic verification will continue; no action currently required.','Next step: Automatic retry; no action currently required.'],true))$lines[]='  '.$line;}}
  if($times){$lines[]='';$lines[]='Next scheduled reassessment: '.when(min($times)).'. Eligibility will be checked again.';}
- $lines[]='';$lines[]=$counts['attention']?'Required action: Review the needs-attention entries above. Other work continues automatically.':'Required action: None currently. Waiting updates and verification continue automatically.';
+ $lines[]='';$lines[]=$counts['attention']?'Required action: Review the needs-attention entries above. Other work continues automatically.':'Automatic follow-up: waiting updates and verification continue on schedule.';
  $remaining=count($groups)-count($selected);if($remaining)$lines[]=$remaining.' additional application/report item(s) remain queued for the next delivery.';
  echo json_encode(['groups'=>$selected,'ids'=>array_values(array_unique($ids)),'body'=>implode("\n",$lines),'summary'=>$summary,'importance'=>$importance,'remainingGroups'=>$remaining],JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES);
 }catch(Throwable $e){fwrite(STDERR,"Update report could not be rendered; original events retained.\n");exit(1);}

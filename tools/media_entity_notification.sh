@@ -1,25 +1,17 @@
-# Presentation contract only; never changes action/state identity or delivery ACKs.
+# Integrity presentation only; exact path identity and all evidence records remain
+# producer-owned. A warning clearing does not prove successful media decoding.
 media_entity_jq() {
 cat <<'MEDIAENTITY'
 def media_entity_text:
-  def clean: tostring|gsub("[\\r\\n]+";" ");
-  def distinct: map(select(.!=null and .!=""))|unique;
   . as $records |
-  ($records|map(select(.status=="review"))|length) as $review |
-  ($records|map(select(.status=="pending"))|length) as $pending |
-  ($records|map(select(.status=="completed"))|length) as $completed |
   "- ["+($records[0].app // "Media")+"] "+($records[0].label // "Unidentified item")+
-  "\n  Status: "+([($review|select(.>0)|tostring+" require review"),($pending|select(.>0)|tostring+" pending"),($completed|select(.>0)|tostring+" completed/cleared")]|join("; "))+
-  "\n  Findings:"+
-  ($records|group_by([.status,.scope,.reason])|sort_by([if .[0].status=="review" then 0 elif .[0].status=="pending" then 1 else 2 end,.[0].scope,.[0].reason])|map(
-    "\n  - "+(if .[0].status=="completed" then "Completed" elif .[0].status=="review" then "Review" else "Pending" end)+": "+
-    (if (.[0].scope // "")!="" then .[0].scope+" — " else "" end)+(.[0].reason|clean)+
-    (if length>1 then " ("+(length|tostring)+" related records)" else "" end))|join(""))+
-  "\n  Action taken: "+([$records[].action|select(.!=null and .!="" and (test("No corrective action is recorded|Outcome recorded from the evidence above|No additional corrective action is asserted")|not))]|distinct|if length==0 then "Monitoring only; no corrective change recorded for these findings." else join(" ") end)+
-  ([$records[].files]|distinct|if length>0 then "\n  Files: "+join(" ") else "" end)+
-  "\n  Next step: "+([$records[]|select(.status!="completed")|.next]|distinct|if length==0 then "No further action for the reported outcomes." else join(" ") end)+
-  "\n  References: "+([$records[].reference]|distinct|join(", "))+
-  ([$records[].observedAt|select(.!=null and .!="")]|distinct|if length>0 then "\n  Observed/queued: "+join("; ") else "" end);
+  ($records|sort_by([if .status=="review" then 0 elif .status=="pending" then 1 else 2 end,.scope])|
+    map("\n  "+(if (.scope // "")!="" then .scope+" — " else "" end)+
+      (if .status=="review" then "Needs attention" elif .status=="pending" then "Pending verification" else "Outcome recorded" end)+
+      ": "+.reason+
+      (if (.action // "")!="" then "\n  Action: "+.action else "" end)+
+      (if .status=="completed" then "" else "\n  "+(if .status=="review" then "Recommended next step: " else "Pending: " end)+.next end)+
+      (if (.reference // "")!="" and (.status=="review" or (.reference|startswith("integrity:"))) then "\n  Reference: "+.reference else "" end))|join("\n"));
 MEDIAENTITY
 }
 

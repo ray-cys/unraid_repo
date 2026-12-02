@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.19.1"
+readonly SCRIPT_VERSION="1.20.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -426,13 +426,10 @@ audit_render_report() {
        (if ($f|length)>0 then "What needs attention\n"+($f|map("- "+.)|join("\n"))+"\n" else empty end),
        "Backup evidence",
        ($evidence[]|"- "+.label+": "+(if .at>0 then (.at|stamp)+" — " else "" end)+.result),
-       (if ($notes|length)>0 then "\nOperational notes\n"+($notes|map("- "+.)|join("\n")) else empty end),
-       "","Verification limits",
-       "This audit checked backup records and metadata. It did not reopen backup archives or rehash unchanged media. Payload checks remain with the backup, ISS verification and restore-drill jobs.",
-       "","Action taken",
-       "Checked backup protection and host capabilities. No backup or recovery job was started.",
-       "","Next step",
-       (if ($f|length)==0 then "None required from this audit." else "Review the affected backup/script and its stated condition above. The audit rechecks on its next scheduled run; it does not start a replacement backup or repair." end),
+       (if ($notes|length)>0 and ($f|length)>0 then "\nRelated operational notes\n"+($notes|map("- "+.)|join("\n")) else empty end),
+       "","Verification scope: backup records/metadata checked; archive payload checks remain with backup verification and restore drills.",
+       "Action taken: checked backup protection; no backup or repair started.",
+       (if ($f|length)>0 then "\nRecommended next step: review the affected backup and the finding above; scheduled audits recheck automatically." else empty end),
        (if any($f[];test("overdue|backlog";"i")) then "Work backlog details: "+$root+"/overdue-work.txt" else empty end)]|join("\n")
     ' >"$output" || rc=$?
     if ((rc==0));then

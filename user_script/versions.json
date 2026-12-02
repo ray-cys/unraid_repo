@@ -10,28 +10,28 @@
       "sha256": "f91a433ded834644da16ff4cc9c779c993eef14acf64dd55aa50379dac17e687"
     },
     "backup_health_audit": {
-      "version": "1.19.1",
-      "sha256": "fb83b34476dffad849012c620b47cef9d5dd1ce34bbe73e9d9b99966909666e1"
+      "version": "1.20.0",
+      "sha256": "001c97424a8b5e689042794521c91545ededbb6093abd8265b9e9c9a216cae68"
     },
     "backup_media_remote": {
-      "version": "2.15.0",
-      "sha256": "ca444024c387882ad8e774e95c5557c25595c61e776fc1d77d2d946dd6122a1c"
+      "version": "2.16.0",
+      "sha256": "6717df5161f4aeb46bf0ea08e8e560fa26ab08a0f7c8605cb882f92a97a5cca6"
     },
     "backup_restore_drill": {
       "version": "1.10.2",
       "sha256": "fa78e1377353f53136fe2cffa70e452ac74b150536351dd7e1c5f3b1ea8cc9d3"
     },
     "backup_vault_remote": {
-      "version": "1.30.0",
-      "sha256": "bb75f371e51b09fbe55be3eac5034026a9b9d441f82572ab77cc17a1ddf97d85"
+      "version": "1.31.0",
+      "sha256": "0f4215ab3f97ea10ed97fa9b7df9aa3d394c32b6bad970d7b333f3c63b8a177b"
     },
     "dns_redundancy_watchdog": {
       "version": "1.5.1",
       "sha256": "d7163c2986e701ee2e149d90b96d3107c477d4bc5b814fcfe6f8a86334863818"
     },
     "docker_service_watchdog": {
-      "version": "3.23.0",
-      "sha256": "171d0595f68a2d13a6f941fd4b53999f16ba54696a24ab57de8ab01a1f7c02ee"
+      "version": "3.24.0",
+      "sha256": "6115b300e933197c6d1556da891f55113eef2c9787a031b2d21be65e8c19f0c6"
     },
     "host_health_monitor": {
       "version": "3.5.5",
@@ -54,16 +54,16 @@
       "sha256": "1044ff994cb8913fcd8fc85d30721a4be016468acbb24704444cbf004863442b"
     },
     "media_integrity_audit": {
-      "version": "2.13.0",
-      "sha256": "4c170e0a44362817f33eca6e4881488d215a32d0beb3d40534a0713ed7760cb9"
+      "version": "2.14.0",
+      "sha256": "2c6a297a5fe2c0c57e073f1d138ecfb036cdf400a42952bf26aa985ba0e6145a"
     },
     "media_plex_dbrepair": {
       "version": "3.6.7",
       "sha256": "5980b5de5534b503cd7899d125f69867c9de4d16c2636eb348aed372c4d8e39c"
     },
     "media_stack_report": {
-      "version": "3.14.0",
-      "sha256": "bc1f221897612dc6b483dd53bceaf1ce9b499236454b244b5a7ed046951c0e7c"
+      "version": "3.15.0",
+      "sha256": "5e9039dfed679ab5efa90babf96e9f2cef2585a6c9086a9314f8a2b10288d199"
     },
     "media_torrent_management": {
       "version": "3.8.0",
@@ -74,8 +74,8 @@
       "sha256": "e4f2086c99a36acaf17e5e4fa50c7e23a59ae4364ca96067f1d5ae249fa4c91a"
     },
     "system_update_coordinator": {
-      "version": "1.12.0",
-      "sha256": "94ed0bbc09b9fcde145f3e48f38e00c8691b61d8b764483a7f2c30453acc01c7"
+      "version": "1.13.0",
+      "sha256": "22c65b0d9a54f336700ac0b63a866269d4e0b2575517b8195d0772ff0635fbd0"
     }
   }
 }

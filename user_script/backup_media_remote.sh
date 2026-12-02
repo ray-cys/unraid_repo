@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.15.0"
+readonly SCRIPT_VERSION="2.16.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_media_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -939,6 +939,22 @@ backup_start_notify() (
     return 0
 )
 # END EMBEDDED BACKUP START NOTIFICATION
+
+# BEGIN BACKUP NOTIFICATION PRESENTATION
+# Presentation only. Never infer physical power state or change shutdown policy.
+backup_shutdown_text() {
+    case "$1" in
+      offline_observed) printf '%s' 'Shutdown requested; ISS became unreachable. Physical power state is unverified.';;
+      deferred) printf '%s' 'ISS kept online for pending backup work; shutdown will be reconsidered.';;
+      requested_still_reachable) printf '%s' 'Shutdown requested, but ISS still responds; review remote shutdown.';;
+      requested_observation_disabled|requested) printf '%s' 'Shutdown requested; offline state has not been verified.';;
+      failed_or_unconfirmed) printf '%s' 'Shutdown failed or its outcome is unconfirmed; backup data retained.';;
+      not_requested) printf '%s' 'Shutdown was not requested.';;
+      skipped) printf '%s' 'ISS kept online; shutdown was skipped.';;
+      *) printf 'Shutdown outcome: %s; physical power state is unverified.' "$1";;
+    esac
+}
+# END BACKUP NOTIFICATION PRESENTATION
 
 notify_unraid() {
     BACKUP_NOTIFIED=true
@@ -2584,12 +2600,9 @@ send_final_notification() {
     local bwlimit=""
 
     local code=0
-    local total=0
     local transferred=0
     local files=0
     local deleted=0
-    local sent=0
-    local estimated=0
     local free=0
 
     local raw_log=""
@@ -2610,20 +2623,24 @@ send_final_notification() {
 
     if [ "$DRY_RUN" = "true" ]; then
         body+="DRY RUN"
+        [[ "$backup_failed" != 0 ]] || overall_status="PREVIEW ONLY"
     else
         body+="LIVE"
     fi
 
     body+=$'\n'
-    if [[ "$MD_STATUS" == FAILED || "$MD_STATUS" == UNVERIFIED ]];then level=warning;overall_status="Copy completed - restore check requires review";fi
-    body+="$MD_SUMMARY"$'\n'
-    body+="$MP_SUMMARY"$'\n'
-    body+="$BA_SUMMARY"$'\n'
-    body+="Version: ${SCRIPT_VERSION}; retention: ${RETENTION_RESULT}"$'\n'
-    body+="Runtime: ${runtime_human}"$'\n'
-    body+="Route: ${SRC_NAS} -> ${DEST_NAS}"$'\n'
+    if [[ "$backup_failed" == 0 && ( "$MD_STATUS" == FAILED || "$MD_STATUS" == UNVERIFIED ) ]];then level=warning;overall_status="Copy completed - restore check requires review";fi
+    body+="Media mirror: $overall_status; ${SRC_NAS} -> ${DEST_NAS}; runtime ${runtime_human}"$'\n'
+    if [[ "$backup_failed" != 0 ]];then
+        body+="Needs attention: one or more copy jobs failed. Completed jobs remain valid; failed jobs require review before the next guarded retry."$'\n'
+    fi
+    body+="Restore check: $MD_STATUS. $MD_SUMMARY"$'\n'
+    body+="Retention: $RETENTION_RESULT"$'\n'
     body+=$'\n'
 
+    # A report-only ordering; transfer order and safeguards are unchanged.
+    local report_pass
+    for report_pass in failed successful;do
     for descriptor in "${BACKUP_JOBS[@]}"; do
         IFS='|' read -r \
             label \
@@ -2634,32 +2651,25 @@ send_final_notification() {
             <<<"$descriptor"
 
         code="${RESULT_CODE[$label]:-1}"
+        if [[ "$report_pass" == failed && "$code" == 0 ]] || [[ "$report_pass" == successful && "$code" != 0 ]];then continue;fi
 
-        total="${TOTAL_BYTES[$label]:-0}"
         transferred="${TRANSFERRED_BYTES[$label]:-0}"
         files="${FILES_TRANSFERRED[$label]:-0}"
         deleted="${DELETED_FILES[$label]:-0}"
-        sent="${BYTES_SENT[$label]:-0}"
 
-        estimated="${ESTIMATED_BYTES[$label]:-0}"
         free="${DEST_FREE_BYTES[$dest]:-0}"
 
         if [ "$code" -eq 0 ]; then
-            body+="[OK] ${label}"$'\n'
+            body+="[$(if [[ "$DRY_RUN" == true ]];then printf PREVIEW;else printf OK;fi)] ${label}"$'\n'
         else
             body+="[FAILED] ${label}: exit=${code} (${RESULT_REASON[$label]:-Unknown failure})"$'\n'
         fi
 
-        body+="  Total source:      $(bytes_to_human "$total")"$'\n'
-        body+="  Estimated change:  $(bytes_to_human "$estimated")"$'\n'
-        body+="  Transferred:       $(bytes_to_human "$transferred")"$'\n'
-        body+="  Files transferred: ${files}"$'\n'
-        body+="  Files deleted:     ${deleted}"$'\n'
-        body+="  Network sent:      $(bytes_to_human "$sent")"$'\n'
-
-        if [ "$free" -gt 0 ]; then
-            body+="  Remote free:       $(bytes_to_human "$free")"$'\n'
-        fi
+        body+="  $(if [[ "$DRY_RUN" == true ]];then printf "Planned copy";else printf "Copied";fi): $(bytes_to_human "$transferred"); ${files} file(s). $(if [[ "$DRY_RUN" == true ]];then printf "Would remove from mirror";else printf "Removed from mirror";fi): ${deleted} entry/entries."$'\n'
+        if [[ "$code" == 0 && "$DRY_RUN" != true ]];then
+            body+="  Verification: rsync verified transferred data; unchanged files were not fully rehashed."$'\n'
+        elif [[ "$DRY_RUN" == true ]];then body+="  Preview only; no transfer or removal applied."$'\n';fi
+        if [ "$free" -gt 0 ];then body+="  ISS free space: $(bytes_to_human "$free")"$'\n';fi
 
         if [ "$code" -ne 0 ]; then
             raw_log="${RAW_LOG_BY_LABEL[$label]:-}"
@@ -2670,7 +2680,7 @@ send_final_notification() {
                 excerpt="$(
                     extract_rsync_errors \
                         "$raw_log" \
-                        "$NOTIFY_EXCERPT_LINES"
+                        3
                 )"
 
                 body+="  Recent error output:"$'\n'
@@ -2680,10 +2690,11 @@ send_final_notification() {
 
         body+=$'\n'
     done
+    done
 
     if [ "$REMOTE_SHUTDOWN_REQUESTED" -eq 1 ]; then
         if [ "$REMOTE_SHUTDOWN_FAILED" -eq 0 ]; then
-            body+="Remote shutdown: $SHUTDOWN_RESULT; network observation does not prove physical power state"$'\n'
+            body+="ISS shutdown: $(backup_shutdown_text "$SHUTDOWN_RESULT")"$'\n'
         else
             body+="Remote shutdown: FAILED"$'\n'
         fi
@@ -2695,7 +2706,11 @@ send_final_notification() {
         body+="Remote shutdown: skipped after backup failure"$'\n'
     fi
 
-    body+="Log: ${LOG_FILE}"
+    if [[ "$backup_failed" != 0 || "$level" != normal ]];then
+        body+=$'\n'"Recommended next step: review the failed job, restore check or shutdown condition above; successful copies are retained."
+    fi
+    body+=$'\n'"Performance: $MP_SUMMARY"
+    body+=$'\n'"Detailed copy/verification evidence: ${LOG_FILE}"
 
     notify_unraid \
         "$level" \

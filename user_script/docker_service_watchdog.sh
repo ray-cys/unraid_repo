@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.23.0"
+readonly SCRIPT_VERSION="3.24.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -3031,6 +3031,37 @@ weekly_job_delegates() {
     jq -nc --argjson base "$base" --argjson extra "$extra" '$base+$extra|unique'
 }
 
+# Presentation only: group exact container keys; report changes and persistent
+# critical conditions without repeating every unchanged warning in each email.
+watchdog_notification_body() {
+    jq -r --argjson now "$NOW" --argjson current "$1" --argjson previous "$2" '
+      def concise: gsub("[\\r\\n]+";" ")|if length>1200 then .[0:1200]+"… (additional evidence retained)" else . end;
+      . as $state |
+      [ .observations|to_entries[]|.key as $key|select($current|has($key))|
+        .+{changed:($previous[$key]!=$current[$key]),app:(.key|split(":")[0]),kind:(.key|split(":")[1])}] as $active |
+      [$active[]|select(.changed or .value.severity=="CRITICAL")] as $shown |
+      ["DOCKER SERVICE REPORT",
+       ([($active|map(select(.kind!="recovery-action"))|length|tostring)+" active finding(s)",
+         ($active|map(select(.kind=="recovery-action"))|length|tostring)+" recovery verification(s) pending"]|join("; ")),""]+
+      ([$shown|group_by(.app)[]]|sort_by([if any(.[];.value.severity=="CRITICAL") then 0 else 1 end,.[0].app])|
+        map(["- "+.[0].app]+[.[]|
+          "  "+(if .kind=="recovery-action" then "Recovery verifying" elif .value.severity=="CRITICAL" then "NEEDS ATTENTION" else "Finding" end)+": "+.kind+" — "+(.value.message|concise),
+          (if (.value.runFinishedAt // 0)>0 then "  Native run: "+(.value.runFinishedAt|strflocaltime("%d %b %H:%M %Z"))+"; this reports that job outcome, not a new job failure at every check." else empty end),
+          (if .kind=="recovery-action" then "  Pending: stable health checks after the verified container action."
+           elif .kind=="probe-configuration" or .kind=="unclassified" then "  Recommended next step: correct this monitoring configuration; automatic restart is withheld."
+           elif .kind=="availability" or .kind=="recovery-failed" or .kind=="recovery-budget" then "  Recommended next step: review current container/readiness evidence; bounded recovery continues only when its safeguards permit."
+           elif .kind|startswith("job-") then "  Recommended next step: review the native job result; job/content findings do not authorize container restarts."
+           else "  Recommended next step: review the stated condition; scheduled checks continue." end)]|join("\n")))+
+      [if ($active|length)>($shown|length) then "\nUnchanged findings still active: "+([$active[]|select((.changed or .value.severity=="CRITICAL")|not)]|group_by(.app)|map(.[0].app+" ("+(length|tostring)+")")|join(", ")) else empty end]+
+      [($previous|keys)-($current|keys)|.[]|. as $key|
+        if ($state.inventory[($key|split(":")[0])].retiredAt // 0)>0 then "Retired alert: "+$key
+        elif ($key|endswith(":job-failed")) and ($state.observations[(($key|split(":")[0])+":job-partial")].active // false) then "Job outcome reclassified: "+$key+"; partial item failures remain in weekly review; job success is not asserted."
+        elif ($key|endswith(":job-failed")) and ($state.jobs[($key|split(":")[0])].maintenanceOutcome // null)!=null then "Job outcome reclassified: "+$key+"; maintenance blocked execution; success is unverified."
+        else "Resolved: "+$key end]+
+      [(.inventoryOutbox // {})|to_entries[]|"Inventory: "+.key+" — "+.value.message] |
+      join("\n")' "$STATE_WORK"
+}
+
 notify_changes() {
     local current previous body importance=normal description delegates
     delegates=$(weekly_job_delegates) || return 1
@@ -3052,16 +3083,11 @@ notify_changes() {
     if ((retired_pending>0));then description='Monitoring inventory updated';fi
     if jq -e 'any(.[]; . == "CRITICAL")' <<<"$current" >/dev/null; then importance=alert
     elif [[ "$current" != '{}' ]]; then importance=warning; fi
-    body="$(TZ=Asia/Singapore jq -r --argjson now "$NOW" --argjson current "$current" '.observations | to_entries[] | .key as $key | select($current|has($key)) |
-        "[\(.value.severity)] \(.key)\n  Condition: \(.value.message)\n  \(if (.value.evidenceIdentity // "")!="" then "Tracking this completed run" else "Condition tracked" end): \(($now - .value.first) / 60 | floor)m; monitor observations: \(.value.bad)" + (if (.value.runFinishedAt // 0)>0 then "\n  Native run finished: "+(.value.runFinishedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z")) else "" end)' "$STATE_WORK")"
-    body+=$'\n'"$(jq -r --argjson current "$current" --argjson previous "$previous" '
-        . as $root | (.inventory // {}) as $inventory | ($previous|keys)-($current|keys)|.[]|. as $key|
-        if ($inventory[($key|split(":")[0])].retiredAt // 0)>0 then "Retired alert: "+$key
-        elif ($key|endswith(":job-failed")) and ($root.observations[(($key|split(":")[0])+":job-partial")].active // false) then "Reclassified using native item accounting: "+$key+"; overall job remains failed with partial item results; weekly metadata review retains content findings"
-        elif ($key|endswith(":job-failed")) and ($root.jobs[($key|split(":")[0])].maintenanceOutcome // null)!=null then "Reclassified as maintenance-blocked: "+$key+"; native job success is still unverified"
-        else "Resolved: "+$key end' "$STATE_WORK")"
-    body+=$'\n'"$(jq -r '(.inventoryOutbox // {})|to_entries[]|(if (.key|startswith("schedule:")) then "Schedule reconciliation: " else "Retired monitoring: "+.key+"; " end)+.value.message' "$STATE_WORK")"
-    body+=$'\n'"State: $STATE_FILE; log: $LOG_FILE"
+    if [[ "$current" != '{}' ]] && jq -e 'all(keys[];endswith(":recovery-action"))' <<<"$current" >/dev/null;then
+        description='Docker watchdog: recovery verification pending';importance=normal
+    fi
+    body=$(watchdog_notification_body "$current" "$previous") || return 1
+    body+=$'\n\n'"Detailed condition and recovery evidence: $LOG_FILE"
     if [[ ! -x "$NOTIFY_BIN" ]] || ! usr_ops_notify timeout 30 "$NOTIFY_BIN" -i "$importance" -s "Docker Service Watchdog" -d "$description" -m "$body"; then
         log ERROR "Notification failed; delivery checkpoint unchanged"
         return 1

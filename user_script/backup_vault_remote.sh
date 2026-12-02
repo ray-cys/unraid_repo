@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.30.0"
+readonly SCRIPT_VERSION="1.31.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -760,7 +760,8 @@ backup_finish() {
         local last_error
         last_error=$(awk '/\[ERROR\]| \| ERROR \| / {last=$0} END {sub(/^.*(\[ERROR\] | \| phase=[^|]*\| )/,"",last); print last}' "$LOG_FILE" 2>/dev/null)
         VAULT_NOTIFICATION_REASON="$BACKUP_PHASE|$BACKUP_RESULT|$VERIFICATION_RESULT|$RETENTION_RESULT|$last_error"
-        notify_unraid alert 'Backup failed' "$summary
+        notify_unraid alert 'Backup failed' "Vault backup requires attention
+Phase: $BACKUP_PHASE; copy: $BACKUP_RESULT; verification: $VERIFICATION_RESULT; retention: $RETENTION_RESULT.
 Last error: ${last_error:-No structured error line was captured; phase and exit state above identify the failed step.}
 ISS shutdown was not forced after this failure; any undelivered appdata request remains eligible for retry.
 Log: $LOG_FILE"
@@ -923,6 +924,22 @@ backup_start_notify() (
 )
 # END EMBEDDED BACKUP START NOTIFICATION
 
+# BEGIN BACKUP NOTIFICATION PRESENTATION
+# Presentation only. Never infer physical power state or change shutdown policy.
+backup_shutdown_text() {
+    case "$1" in
+      offline_observed) printf '%s' 'Shutdown requested; ISS became unreachable. Physical power state is unverified.';;
+      deferred) printf '%s' 'ISS kept online for pending backup work; shutdown will be reconsidered.';;
+      requested_still_reachable) printf '%s' 'Shutdown requested, but ISS still responds; review remote shutdown.';;
+      requested_observation_disabled|requested) printf '%s' 'Shutdown requested; offline state has not been verified.';;
+      failed_or_unconfirmed) printf '%s' 'Shutdown failed or its outcome is unconfirmed; backup data retained.';;
+      not_requested) printf '%s' 'Shutdown was not requested.';;
+      skipped) printf '%s' 'ISS kept online; shutdown was skipped.';;
+      *) printf 'Shutdown outcome: %s; physical power state is unverified.' "$1";;
+    esac
+}
+# END BACKUP NOTIFICATION PRESENTATION
+
 notify_unraid() {
     BACKUP_NOTIFIED=true
     local importance="$1" description="$2" message="$3"
@@ -969,6 +986,23 @@ notify_unraid() {
         NOTIFICATION_RESULT=failed
         log WARN 'Notification delivery failed; cooldown was not advanced and the next retry can notify'
     fi
+}
+
+# Report verified copy and follow-up protection separately; no payload actions.
+vault_completion_message() {
+    local notification_message
+    notification_message="Vault backup: VERIFIED"$'\n'"Generation: $GENERATION_NAME"$'\n'"Copied and SHA-256 verified: $FILES_VERIFIED file(s), $(human_bytes "$BYTES_TRANSFERRED")."$'\n'"Retention: $RETENTION_RESULT"$'\n'"Restore check: $RESTORE_DRILL_RESULT. $RESTORE_DRILL_SUMMARY"
+    if [[ -n "$REMOTE_SHUTDOWN_SKIPPED_REASON" ]];then
+        notification_message+=$'\n'"ISS shutdown: $SHUTDOWN_RESULT — $REMOTE_SHUTDOWN_SKIPPED_REASON; ISS remains available."
+    elif (( REMOTE_SHUTDOWN_FAILED != 0 ));then notification_message+=$'\n'"ISS shutdown: FAILED; verified backup retained."
+    else notification_message+=$'\n'"ISS shutdown: $(backup_shutdown_text "$SHUTDOWN_RESULT")";fi
+    if [[ "$RESTORE_DRILL_RESULT" == FAILED || "$RESTORE_DRILL_RESULT" == WARNING || "$RECOVERY_CAPTURE_WARNING" == true || "$RETENTION_RESULT" == FAILED || "$REMOTE_SHUTDOWN_FAILED" != 0 || ( -n "$REMOTE_SHUTDOWN_SKIPPED_REASON" && "$SHUTDOWN_RESULT" != deferred ) ]];then
+        notification_message="NEEDS ATTENTION: backup copy verified; follow-up protection or shutdown needs review."$'\n'"$notification_message"$'\n'"Recommended next step: review the failed check above; the verified generation is retained."
+    fi
+    notification_message+=$'\n'"Recovery inventory: $RECOVERY_SUMMARY"
+    notification_message+=$'\n'"Performance: source manifest $((VAULT_PROFILE_MANIFEST_MS/1000))s; transfer $((VAULT_PROFILE_TRANSFER_MS/1000))s; ISS SHA-256 verification $((VAULT_PROFILE_VERIFY_MS/1000))s (attempts included)."
+    notification_message+=$'\n'"Saved generation: $REMOTE_FINAL"
+    printf '%s\n' "$notification_message"
 }
 
 human_bytes() {
@@ -2622,7 +2656,7 @@ Reason: $VAULT_NOTIFICATION_REASON. No ISS wake or transfer was attempted; previ
 
         RESULT_SUMMARY="Generation verified, but retention pruning failed"
         notify_unraid warning "Backup completed with warning" \
-            "$RESULT_SUMMARY"$'\n'"Generation: $REMOTE_FINAL"
+            "NEEDS ATTENTION: retention cleanup failed; copied generation passed SHA-256 verification."$'\n'"Generation: $REMOTE_FINAL"$'\n'"Recommended next step: review retention cleanup; the verified generation is retained."
 
         return 1
     fi
@@ -2637,14 +2671,7 @@ Reason: $VAULT_NOTIFICATION_REASON. No ISS wake or transfer was attempted; previ
     log INFO "$RESULT_SUMMARY"
     backup_phase shutdown
     shutdown_remote || true
-    notification_message="$RESULT_SUMMARY"$'\n'"$BA_SUMMARY"$'\n'"Destination: $REMOTE_FINAL"
-    if [[ -n "$REMOTE_SHUTDOWN_SKIPPED_REASON" ]]; then
-        notification_message+=$'\n'"Remote shutdown: skipped (${REMOTE_SHUTDOWN_SKIPPED_REASON}); $DEST_NAS left powered on"
-    elif (( REMOTE_SHUTDOWN_FAILED == 1 )); then
-        notification_message+=$'\n'"Remote shutdown: request failed"
-    fi
-    notification_message+=$'\n'"Recovery inventory: $RECOVERY_SUMMARY"
-    notification_message+=$'\n'"Restore drill: $RESTORE_DRILL_RESULT. $RESTORE_DRILL_SUMMARY"
+    notification_message=$(vault_completion_message) || return 1
     local importance=normal
     [[ "$RECOVERY_CAPTURE_WARNING" != true ]] || importance=warning
     case "$RESTORE_DRILL_RESULT" in FAILED|WARNING) importance=warning;; esac

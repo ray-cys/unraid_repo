@@ -29,6 +29,27 @@ repairs, remove original details or advance a producer's delivery checkpoint.
 Every delivery has a timeout with termination escalation. Healthy quiet periods,
 daily/weekly grouping and existing acknowledgement/reminder policies are retained.
 
+Notification bodies lead with current attention and recorded actions, then useful
+progress or verification details. Repeated diagnostic paths, counters and generic
+instructions stay in saved reports/logs. Exact entity/job IDs remain the delivery
+identity; concise display never substitutes for native read-back or payload proof.
+
+- Integrity reports show actionable files/replacement outcomes before scan
+  coverage. Pending confirmation does not authorize replacement.
+- Backup audits remain silent when healthy. Remote backups retain start/final
+  notices, copy results, verification, restore-check and ISS shutdown outcomes.
+  A verified copy with a failed restore sample is reported as separate outcomes;
+  ISS becoming unreachable is not proof of physical power-off.
+- The Docker watchdog groups conditions by container, shows changed findings and
+  persistent critical conditions, and summarizes unchanged warnings. A verified
+  restart awaiting stable probes is pending recovery, not a new content failure.
+- The weekly stack report puts attention groups before completed outcomes;
+  producer counts and evidence limits follow the findings. Reporting never
+  performs the producer's corrective action.
+- System update reports retain one current outcome per application. Automatic
+  retries/verification share one follow-up note instead of repeated per-app
+  no-action text. Normal batching and urgent delivery remain producer-owned.
+
 ## Media coordination
 
 - Health owns Arr/SAB collection and download/import workflow findings.

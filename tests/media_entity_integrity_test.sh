@@ -13,7 +13,7 @@ recovery_valid(){ return 0; };usr_scripts_schedule_evidence(){ printf '{}'; }
 integrity_notify(){ printf '%s' "${@: -1}" >"$f/email"; }
 render_report WARNING fixture
 [[ $(grep -c '^- \[Media integrity\] Show' "$f/email") -eq 1 ]]
-grep -q '2 require review; 1 pending' "$f/email"
+[[ $(grep -c 'Needs attention' "$f/email") -eq 2 ]];grep -q 'Pending verification' "$f/email"
 grep -q 'S01E01.mkv' "$f/email";grep -q 'S01E02.mkv' "$f/email";grep -q 'awaiting import' "$f/email"
 grep -q 'integrity:job' "$f/email"
 printf 'Integrity file findings and replacement progress share one exact media-directory entry; evidence/outcome references retained\n'

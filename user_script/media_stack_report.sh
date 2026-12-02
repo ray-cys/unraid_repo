@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.14.0"
+readonly SCRIPT_VERSION="3.15.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -1295,21 +1295,30 @@ def concise_email_block(block):
     steps=[line.split(":",1)[1].strip() for line in rows if line.startswith(("Recommended action:","Next action:","Recommended next step:","Next eligible native retry:"))]
     facts=[line for line in rows if line not in reasons and not line.startswith(("Recommended action:","Next action:","Recommended next step:","Issue ID:","YAML/source:","File ownership:"))]
     refs=[line for line in rows if line.startswith(("Issue ID:","YAML/source:","Reference:","Container:"))]
-    return ["",safe(heading,200),"Finding: "+safe(finding or heading,650),
-            "Action taken: Weekly reporting only; no corrective action was performed by this report."]+[
-            "Producer evidence: "+safe(line,450) for line in facts[:8]]+[
-            "Recommended next step: "+safe(" ".join(steps[:2]) or "Review the owning application and the stated finding; retain uncertain outcomes for verification.",650)]+(
-            ["Reference: "+safe("; ".join(refs[:2]),350)] if refs else [])
+    terminal=bool(re.search(r"\] (RESOLVED|RECOVERED|COMPLETED|OK|SUCCESS|VERIFIED INSTALLED)\b| \| COMPLETED\b",heading))
+    result=["",safe(heading,200),"Finding: "+safe(finding or heading,650)]+[safe(line,450) for line in facts[:8]]
+    if not terminal:
+        result += ["Recommended next step: "+safe(" ".join(steps[:2]) or "Review the owning application and the stated finding; retain uncertain outcomes for verification.",650)]
+        if refs: result += ["Reference: "+safe("; ".join(refs[:2]),350)]
+    return result
 email_candidates=grouped_email_blocks(email_candidates)
+def email_priority(block):
+    heading=block[1] if len(block)>1 else ""
+    if re.search(r"COVERAGE UNVERIFIED|REVIEW REQUIRED|FAILED|CRITICAL|NEEDS ATTENTION|\bWARNING\b|\bATTENTION\b",heading): return 0
+    if re.search(r"RESOLVED|RECOVERED|COMPLETED",heading): return 2
+    return 1
+email_candidates.sort(key=email_priority)
 email_candidates=[concise_email_block(block) for block in email_candidates]
 email_header=["MEDIA STACK WEEKLY REVIEW",lines[1],
     "Finding: "+str(active+mf_active+job_active+media_active+protection_active)+" retained findings need review; "+str(resolved+job_resolved+media_resolved)+" recorded resolutions/recoveries.",
     "Coverage: "+("partial/unverified evidence exists; see the affected producer groups." if partial or mf_partial or kometa_problem or job_partial or media_partial or protection_partial else "producer evidence available; this does not certify every media file or output."),
-    "Related findings are grouped by owner, reason and outcome; full evidence is retained in weekly-report.txt."]
-# Keep administrative closures, sampled/unknown proof and backlog scope visible.
-email_header += [line for line in mf_summary+media_summary+protection_summary if re.search(r"not |unknown|unverified|incomplete|closures|observed|pending|coverage|retired|quarantined",line,re.I)]
+    "Grouped by owner and outcome; this report does not perform corrective actions."]
+# Keep counts and proof limits visible after the actionable groups.
+scope_lines=list(dict.fromkeys(line for line in mf_summary+media_summary+protection_summary if re.search(r"not |unknown|unverified|incomplete|closures|observed|pending|coverage|retired|quarantined",line,re.I)))
+scope_bytes=len("\n".join(scope_lines).encode())
 email_lines=email_header+["", "GROUPED FINDINGS AND ACTIONS", "---------------------------"]
 shown=0
+email_total_groups=len(email_candidates)
 # Reserve one entry per owner so a large metadata catalogue cannot hide backup,
 # integrity or update attention. Rotate the remaining detail within the budget.
 if len(email_candidates)>maximum:
@@ -1321,17 +1330,18 @@ if len(email_candidates)>maximum:
             seen_owners.add(owner);fixed.append(block)
         else:rotating.append(block)
     offset=int(saved.get("reviewOffset",0))%len(rotating) if rotating else 0
-    email_candidates=fixed+rotating[offset:]+rotating[:offset]
+    email_candidates=fixed+(rotating[offset:]+rotating[:offset])[:max(0,maximum-len(fixed))]
+email_candidates.sort(key=email_priority)
 for block in email_candidates[:maximum]:
-    if len("\n".join(email_lines+block+["Reference: weekly-report.txt"]).encode())>22000:
+    if len("\n".join(email_lines+block+["Reference: weekly-report.txt"]).encode())>max(8000,22000-scope_bytes):
         break
     email_lines.extend(block); shown+=1
-if shown<len(email_candidates):
-    email_lines += ["",f"Email includes {shown} of {len(email_candidates)} review entries/groups. {len(email_candidates)-shown} additional entries/groups are retained with details in weekly-report.txt. All installed producers share the item/byte budget."]
+if shown<email_total_groups:
+    email_lines += ["",f"Email includes {shown} of {email_total_groups} review entries/groups. {email_total_groups-shown} additional entries/groups are retained with details in weekly-report.txt. All installed producers share the item/byte budget."]
 if not all_blocks:
     footer.insert(0,"No actionable findings recorded. This does not certify unprocessed items or disabled operations.")
 full_body="\n".join(header+[line for block in all_blocks for line in block]+footer)
-body="\n".join(email_lines+["", "Reference: weekly-report.txt retains detailed evidence and coverage. Corrective actions remain with the owning application/script."])
+body="\n".join(email_lines+(["", "RECORDED COUNTS AND EVIDENCE SCOPE"]+scope_lines if scope_lines else [])+["", "Reference: weekly-report.txt retains detailed evidence and coverage. Corrective actions remain with the owning application/script."])
 if len(body.encode())>24000:
     body=body.encode()[:23000].decode(errors="ignore")+"\n[Email size limit reached; full details retained.]"
 schedule_key = f"{zone}/{weekday}/{hour}/{minute}"

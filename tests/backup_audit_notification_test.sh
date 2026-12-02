@@ -9,7 +9,7 @@ audit_record_evidence appdata Appdata 1796090000 'Manifest checksum checked.' ba
 audit_record_evidence boot 'Boot disk' 1796036401 'Backup and checksum file present; ZIP payload not rechecked.' long-native-filename.zip
 audit_record_evidence media 'Media on ISS' 1796090000 'Completed copy recorded; rsync verified transferred files.' mirror-receipt.json
 body=$(audit_render_report OK)
-[[ "$body" == *'No current findings require attention.'* && "$body" == *'Backup evidence'* && "$body" == *'Verification limits'* && "$body" == *'None required from this audit.'* ]]
+[[ "$body" == *'No current findings require attention.'* && "$body" == *'Backup evidence'* && "$body" == *'Verification scope:'* && "$body" != *'Next step'* ]]
 [[ "$body" != *'backup_technical_id'* && "$body" != *'long-native-filename.zip'* && "$body" != *'overdue-work.txt'* ]]
 grep -q backup_technical_id "$STATE_DIR/latest-report.txt"
 # All healthy outcomes are silent, including first run and warning->OK recovery.
