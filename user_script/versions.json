@@ -10,8 +10,8 @@
       "sha256": "18e2da6fb036107dec76a066229e1965523f22874ca9a02489f5d7f816055b31"
     },
     "backup_health_audit": {
-      "version": "1.17.1",
-      "sha256": "b2d69057960e1ed94a15999844457ca74c671ec11e28bf07558bc2f8e24f6f6f"
+      "version": "1.18.0",
+      "sha256": "ebdf82237ddd5aafa3e8549d1dc811563bc47413a33e6a352b0a0c008a85550a"
     },
     "backup_media_remote": {
       "version": "2.15.0",
@@ -70,8 +70,8 @@
       "sha256": "8dc2da5c639199b368ff9a4b695fd4d2947caeeef90338c03c5c28870c00f8f6"
     },
     "ram_logs_watchdog": {
-      "version": "3.4.0",
-      "sha256": "e749cdbc8f3b5829f6a5503e7d3799ab75adc89653a12777f7005227f47a4a62"
+      "version": "3.5.0",
+      "sha256": "258f60408ad6d5e1ab9916de0aced782ef9b7c417a75745ce034f8141a87bb58"
     },
     "system_update_coordinator": {
       "version": "1.10.6",

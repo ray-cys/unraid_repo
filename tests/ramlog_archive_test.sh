@@ -87,3 +87,11 @@ if run_ramlog_archive manual; then exit 1; fi
 [[ "$ARCHIVE_LAST_ERROR" == *'exit=124'* && "$before" == "$(find "$ARCHIVE_ROOT" -name payload.tar.gz -exec sha256sum {} + | sort)" ]]
 unset -f tar
 printf 'Bounded worker timeout preserves completed snapshots\n'
+# Success is established from read-back, not a grepped human log sentence.
+ARCHIVE_MAX_BYTES=$((256*1024*1024));ARCHIVE_TIMEOUT_SECONDS=25
+timeout(){ archive_ramlogs manual >/dev/null; }
+run_ramlog_archive manual
+jq -e --arg boot "$(cat "$BOOT_ID_FILE")" '.schema==1 and .bootId==$boot and .payloadBytes>0 and (.manifestSha256|length)==64' "$STATE_DIR/checkpoint.json" >/dev/null
+[[ ! -e "$STATE_DIR/archive-checked.epoch" ]]
+unset -f timeout
+printf 'Silent worker completion publishes verified current-boot checkpoint without legacy text parsing/timestamp files\n'

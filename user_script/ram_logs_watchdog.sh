@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.4.0"
+readonly SCRIPT_VERSION="3.5.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'ram_logs_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -316,6 +316,7 @@ INSTALLED_SCRIPT="${INSTALLED_SCRIPT:-/boot/config/plugins/user.scripts/scripts/
 BOOT_ID_FILE="${BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
 readonly SELF_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 ARCHIVE_LAST_ERROR=""
+RAMLOG_CHECKPOINT_LOCK="${RAMLOG_CHECKPOINT_LOCK:-/run/ram-logs-checkpoint.lock}"
 
 # This is a RAM-resident event adapter, not another User Scripts entry. The
 # existing --prepare call recreates it before emhttp starts on every boot.
@@ -493,29 +494,64 @@ archive_ramlogs() (
     usr_ops_log_line INFO archive "Completed RAM-log archive: reason=$reason; files=$count; compressed=$size bytes; destination=$target; retained=at most two boot snapshots"
 )
 
+# One owner covers promotion, retention and the public checkpoint receipt.
+# The timeout worker calls only the capture function, avoiding nested CLI locks.
 run_ramlog_archive() {
-    local reason="$1" result rc=0
+    local reason="$1" result rc=0 checkpoint newest='' candidate boot at files inventory
     mkdir -p -- "$STATE_DIR" || return 1
     result=$(mktemp "$STATE_DIR/.archive-result.XXXXXX") || return 1
-    timeout --kill-after=2 "$ARCHIVE_TIMEOUT_SECONDS" /bin/bash "$SELF_PATH" --archive "$reason" >"$result" 2>&1 || rc=$?
+    timeout --kill-after=2 "$ARCHIVE_TIMEOUT_SECONDS" /bin/bash -c 'source "$1"; archive_ramlogs "$2"' ramlog-worker "$SELF_PATH" "$reason" >"$result" 2>&1 || rc=$?
     cat "$result"
-    if ((rc==0)) && grep -Eq 'Archive checkpoint (not due|unchanged)|Completed RAM-log archive:|Archive skipped: RAM log tree has no regular files' "$result";then
-        local checked_tmp checkpoint newest='' candidate boot
-        boot=$(cat /proc/sys/kernel/random/boot_id)
+    if ((rc==0));then
+        boot=$(cat "$BOOT_ID_FILE") || rc=1
         while IFS= read -r candidate;do
             if archive_generation_valid "$candidate" && [[ $(jq -r .bootId "$candidate/manifest.json") == "$boot" ]];then newest="$candidate";break;fi
-        done < <(find "$ARCHIVE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'ramlogs_*' | sort -r)
-        if grep -q 'Archive skipped: RAM log tree has no regular files' "$result";then
-            checkpoint=$(mktemp "$STATE_DIR/.checkpoint.XXXXXX") || return 1
-            jq -n --arg boot "$boot" --arg source "$RAMLOG_PATH" --argjson at "$(date +%s)" '{schema:1,bootId:$boot,checkedAt:$at,empty:true,source:$source}' >"$checkpoint" && mv "$checkpoint" "$STATE_DIR/checkpoint.json" || rc=1
-        elif [[ -n "$newest" ]];then
-            checkpoint=$(mktemp "$STATE_DIR/.checkpoint.XXXXXX") || return 1
-            jq -n --arg boot "$boot" --arg path "$newest" --arg manifest "$(sha256sum "$newest/manifest.json"|cut -d ' ' -f1)" --argjson bytes "$(stat -c %s "$newest/payload.tar.gz")" --argjson at "$(date +%s)" '{schema:1,bootId:$boot,checkedAt:$at,path:$path,manifestSha256:$manifest,payloadBytes:$bytes}' >"$checkpoint" && mv "$checkpoint" "$STATE_DIR/checkpoint.json" || rc=1
+        done < <(find "$ARCHIVE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'ramlogs_*' 2>/dev/null|sort -r)
+        at=$(date +%s);checkpoint=$(mktemp "$STATE_DIR/.checkpoint.XXXXXX") || rc=1
+        if [[ -n "$newest" ]];then
+            jq -n --arg boot "$boot" --arg path "$newest" --arg manifest "$(sha256sum "$newest/manifest.json"|cut -d ' ' -f1)" --argjson bytes "$(stat -c %s "$newest/payload.tar.gz")" --argjson at "$at" '{schema:1,bootId:$boot,checkedAt:$at,path:$path,manifestSha256:$manifest,payloadBytes:$bytes}' >"$checkpoint" || rc=1
+        else
+            files=$(mktemp "$STATE_DIR/.empty-files.XXXXXX");inventory=$(mktemp "$STATE_DIR/.empty-inventory.XXXXXX")
+            if archive_source_inventory "$files" "$inventory" && [[ ! -s "$files" ]];then
+                jq -n --arg boot "$boot" --arg source "$RAMLOG_PATH" --argjson at "$at" '{schema:1,bootId:$boot,checkedAt:$at,empty:true,source:$source}' >"$checkpoint" || rc=1
+            else rc=1;fi
+            rm -f -- "$files" "$inventory"
         fi
-        checked_tmp=$(mktemp "$STATE_DIR/.archive-checked.XXXXXX") && date +%s >"$checked_tmp" && mv "$checked_tmp" "$STATE_DIR/archive-checked.epoch" || rc=1
+        if ((rc==0));then mv "$checkpoint" "$STATE_DIR/checkpoint.json" || rc=1;else rm -f -- "$checkpoint";fi
     fi
-    if ((rc!=0)); then ARCHIVE_LAST_ERROR="Archive attempt failed (exit=$rc). $(tail -n 3 "$result") Previous completed snapshots were retained."; fi
+    if ((rc!=0));then ARCHIVE_LAST_ERROR="Archive/checkpoint publication failed (exit=$rc). $(tail -n 3 "$result") Previous completed snapshots were retained.";fi
     rm -f -- "$result"
+    return "$rc"
+}
+
+publish_ramlog_checkpoint() {
+    mountpoint -q "$VAULT_MOUNT" || return 1
+    mkdir -p -- "$STATUS_DIR" || return 1
+    local previous="$STATUS_DIR/ram_logs_watchdog.json" temp
+    temp=$(mktemp "$STATUS_DIR/.ramlog-checkpoint.XXXXXX") || return 1
+    # Archive-only invocations update protection evidence without claiming a new
+    # health/usage scan. Normal monitoring publishes its complete state below.
+    if [[ -f "$previous" ]];then
+        jq --slurpfile c "$STATE_DIR/checkpoint.json" '.checkpoint=$c[0]|.archiveCheckedAt=$c[0].checkedAt' "$previous" >"$temp"
+    else
+        jq -n --slurpfile c "$STATE_DIR/checkpoint.json" '{name:"ram_logs_watchdog",status:"UNVERIFIED",summary:"RAM-log checkpoint recorded; health usage has not been scanned",epoch:0,checkpoint:$c[0],archiveCheckedAt:$c[0].checkedAt}' >"$temp"
+    fi || { rm -f "$temp";return 1; }
+    mv "$temp" "$previous"
+}
+
+coordinated_ramlog_capture() {
+    local reason="$1" health="${2:-false}" fd rc=0 monitor_rc=0
+    [[ ! -L "$RAMLOG_CHECKPOINT_LOCK" ]] || return 1
+    exec {fd}>"$RAMLOG_CHECKPOINT_LOCK" || return 1
+    if ! flock -x -w 5 "$fd";then exec {fd}>&-;usr_ops_log_line INFO archive 'Checkpoint deferred: another archive/publication is active; next scheduled run retries';[[ "$health" == true ]] && return 0;return 75;fi
+    run_ramlog_archive "$reason" || rc=$?
+    if ((rc==0)) && ! publish_ramlog_checkpoint;then
+        rc=1;ARCHIVE_LAST_ERROR='Checkpoint receipt publication failed; inspect the status directory. Archive evidence retained.'
+    fi
+    if [[ "$health" == true ]];then monitor_ramlogs || monitor_rc=$?;fi
+    exec {fd}>&-
+    ((monitor_rc==0)) || return "$monitor_rc"
+    [[ "$health" != true ]] || return 0
     return "$rc"
 }
 
@@ -605,7 +641,7 @@ monitor_ramlogs() {
     if mountpoint -q /mnt/vault; then
         mkdir -p -- "$STATUS_DIR" || return 1
         temp=$(mktemp "$STATUS_DIR/.ramlog.XXXXXX") || return 1
-        jq --slurpfile checkpoint <(cat "$STATE_DIR/checkpoint.json" 2>/dev/null || printf '{}') --argjson checked "$(cat "$STATE_DIR/archive-checked.epoch" 2>/dev/null || printf 0)" --arg name ram_logs_watchdog '{name:$name,status:.condition,summary:.reason,epoch:.epoch,archiveCheckedAt:$checked,checkpoint:($checkpoint[0] // {})}' "$STATE_DIR/state.json" >"$temp" && mv "$temp" "$STATUS_DIR/ram_logs_watchdog.json" || return 1
+        jq --slurpfile checkpoint <(cat "$STATE_DIR/checkpoint.json" 2>/dev/null || printf '{}') --argjson checked "$(jq -r '.checkedAt // 0' "$STATE_DIR/checkpoint.json" 2>/dev/null || printf 0)" --arg name ram_logs_watchdog '{name:$name,status:.condition,summary:.reason,epoch:.epoch,archiveCheckedAt:$checked,checkpoint:($checkpoint[0] // {})}' "$STATE_DIR/state.json" >"$temp" && mv "$temp" "$STATUS_DIR/ram_logs_watchdog.json" || return 1
     fi
     [[ "$condition" != CRITICAL ]]
 }
@@ -613,13 +649,12 @@ main() {
     case "${1:-}" in
         --prepare) prepare_ramlogs && install_archive_hook;;
         --install-hook) install_archive_hook;;
-        --archive) archive_ramlogs "${2:-manual}";;
+        --archive) coordinated_ramlog_capture "${2:-manual}" false;;
         --version) printf 'ram_logs_watchdog.sh %s\n' "$SCRIPT_VERSION";;
         --help) printf 'Usage: bash script [--prepare|--install-hook|--archive [manual|checkpoint|shutdown]|--version]\nNormal schedule stays */10 * * * *: health checks plus changed-log checkpoints. Two boot snapshots maximum, 256 MiB compressed each. --prepare mounts RAM logs before Docker and installs the shutdown event hook. --install-hook changes only the owned RAM-resident event adapter. --archive writes a vault snapshot; never restores old logs. Sudden power loss loses changes since the last successful checkpoint.\n';;
         '')
             if ! install_archive_hook; then ARCHIVE_LAST_ERROR='Archive shutdown hook unavailable; checkpoint protection remains best effort.'; fi
-            run_ramlog_archive checkpoint || true
-            monitor_ramlogs
+            coordinated_ramlog_capture checkpoint true
             ;;
         *) return 2;;
     esac

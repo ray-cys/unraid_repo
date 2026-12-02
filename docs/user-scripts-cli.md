@@ -556,3 +556,12 @@ passes, five minutes apart, only while eligible confirmation work remains. All
 passes share the 45-minute budget and existing safeguards; SAB/retention run once
 and grouped notification delivery follows. Scoped commands and previews do not
 repeat. See [pre-Mover cleanup](hubble-automation-backlog.md#cleanup-before-mover).
+
+RAM Logs Watchdog archive commands coordinate capture, same-boot rotation and
+checkpoint publication with Backup Health Audit. `--archive manual` and shutdown
+captures publish checkpoint evidence without claiming a new RAM-usage health scan.
+The normal ten-minute run publishes capture and health evidence together. Audit
+reads wait briefly for the writer and then validate one receipt snapshot. A busy
+writer with recent prior evidence is an explicit deferral; overdue, wrong-boot,
+missing-archive, manifest-hash and payload-size failures remain attention findings.
+Archive retention and native schedules are unchanged.

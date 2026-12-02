@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.17.1"
+readonly SCRIPT_VERSION="1.18.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -648,35 +648,15 @@ audit_script_executions() {
       operation_pid=$(jq -r '.pid // 0' "$operation" 2>/dev/null)
       if ! [[ "$operation_pid" =~ ^[1-9][0-9]*$ ]] || ! kill -0 "$operation_pid" 2>/dev/null;then finding 'Plex DBRepair: interrupted operation journal retained; updates/recovery held for reconciliation';fi
     fi
-    local receipt="$STATUS_DIR/ram_logs_watchdog.json" checkpoint path manifest bytes checked boot_now archives="${RAMLOG_ARCHIVE_ROOT:-/mnt/vault/cloud/logs/ram_logs_watchdog_archives}"
-    boot_now=$(cat /proc/sys/kernel/random/boot_id)
-    if audit_script_active ram_logs_watchdog && (( $(cut -d . -f1 /proc/uptime)>=1800 ));then
-      checked=$(jq -r '.checkpoint.checkedAt // 0' "$receipt" 2>/dev/null)
-      path=$(jq -r '.checkpoint.path // ""' "$receipt" 2>/dev/null)
-      checkpoint=false
-      case "$path" in "${RAMLOG_ARCHIVE_ROOT:-/mnt/vault/cloud/logs/ram_logs_watchdog_archives}"/ramlogs_*)
-        if [[ $(dirname "$path") == "$archives" && -f "$path/.owner" && ! -L "$path/.owner" && $(cat "$path/.owner") == ramlog_archive && -d "$path" && ! -L "$path" && -f "$path/manifest.json" && ! -L "$path/manifest.json" && -f "$path/payload.tar.gz" && ! -L "$path/payload.tar.gz" ]];then
-          manifest=$(sha256sum "$path/manifest.json"|cut -d ' ' -f1);bytes=$(stat -c %s "$path/payload.tar.gz")
-          jq -e --arg boot "$boot_now" --arg manifest "$manifest" --argjson bytes "$bytes" '.checkpoint.bootId==$boot and .checkpoint.manifestSha256==$manifest and .checkpoint.payloadBytes==$bytes' "$receipt" >/dev/null 2>&1 && checkpoint=true
-        fi;;esac
-      if jq -e --arg boot "$boot_now" '.checkpoint.bootId==$boot and .checkpoint.empty==true' "$receipt" >/dev/null 2>&1;then
-        local ram_source="${RAMLOG_PATH:-/mnt/ramlogs}"
-        if [[ $(jq -r '.checkpoint.source // ""' "$receipt") == "$ram_source" ]] && mountpoint -q "$ram_source" && [[ $(findmnt -rn -T "$ram_source" -o FSTYPE) == tmpfs && -z $(find "$ram_source" -type f -print -quit) ]];then checkpoint=true;fi
-      fi
-      local ram_window ram_cutoff
-      ram_window=$(usr_scripts_due_window "$AUDIT_CATALOG_FILE" ram_logs_watchdog "$NOW" 1800 3600) || ram_window='{"cutoff":0}'
-      ram_cutoff=$(jq -r '.cutoff // 0' <<<"$ram_window");((ram_cutoff<=NOW-3600)) || ram_cutoff=$((NOW-3600))
-      if ! [[ "$checked" =~ ^[0-9]+$ ]] || ((checked>NOW+60 || checked<ram_cutoff)) || [[ "$checkpoint" != true ]];then
-        finding 'RAM logs: current-boot checkpoint is stale or its archive read-back does not match; previous archives retained, crash-log coverage requires attention'
-      fi
-    fi
+    if audit_script_active ram_logs_watchdog && (( $(cut -d . -f1 /proc/uptime)>=1800 ));then audit_ram_checkpoint;fi
+    local receipt
     if audit_script_active host_health_watchdog && (( $(cut -d . -f1 /proc/uptime)>=1800 ));then
       receipt="$STATUS_DIR/host_health_watchdog.json"
       # Dynamic schedule owns the allowance; disabled/retired scripts are excluded.
       local freshness cutoff
       freshness=$(usr_scripts_due_window "$AUDIT_CATALOG_FILE" host_health_watchdog "$NOW" 600 900) || freshness='{"cutoff":0}'
       cutoff=$(jq -r '.cutoff // 0' <<<"$freshness")
-      jq -e --arg boot "$boot_now" --argjson now "$NOW" --argjson cutoff "$cutoff" '.schema==1 and .bootId==$boot and .lastSuccessfulScanAt<=$now+60 and .lastSuccessfulScanAt>=$cutoff and $cutoff>0' "$receipt" >/dev/null 2>&1 || finding 'Host health watchdog: no recent successful scan and delivery receipt within the current schedule allowance; execution alone does not prove monitoring coverage'
+      jq -e --arg boot "$boot" --argjson now "$NOW" --argjson cutoff "$cutoff" '.schema==1 and .bootId==$boot and .lastSuccessfulScanAt<=$now+60 and .lastSuccessfulScanAt>=$cutoff and $cutoff>0' "$receipt" >/dev/null 2>&1 || finding 'Host health watchdog: no recent successful scan and delivery receipt within the current schedule allowance; execution alone does not prove monitoring coverage'
     fi
 }
 
@@ -705,13 +685,64 @@ audit_restore_coverage() {
     done < <(jq -r '.archives|to_entries[]|[.key,.value.verifiedAt,.value.scope]|@tsv' "$file")
 }
 
+# stdout is a precise finding (rc=1) or an explicit in-progress note (rc=75).
+# Snapshot the receipt once, after acquiring the same lock as the producer.
+audit_ram_checkpoint_read() (
+    local receipt="$STATUS_DIR/ram_logs_watchdog.json" lock="${RAMLOG_CHECKPOINT_LOCK:-/run/ram-logs-checkpoint.lock}" fd snapshot boot checked path manifest bytes cutoff window root="${RAMLOG_ARCHIVE_ROOT:-/mnt/vault/cloud/logs/ram_logs_watchdog_archives}"
+    boot=$(cat "${RAMLOG_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}") || { printf 'RAM logs: current boot identity unavailable; checkpoint verification deferred';return 1; }
+    window=$(usr_scripts_due_window "$AUDIT_CATALOG_FILE" ram_logs_watchdog "$NOW" 1800 3600) || window='{}'
+    cutoff=$(jq -r '.cutoff // 0' <<<"$window");[[ "$cutoff" =~ ^[0-9]+$ ]] || cutoff=0
+    ((cutoff>0 && cutoff<=NOW-3600)) || cutoff=$((NOW-3600))
+    [[ ! -L "$lock" ]] || { printf 'RAM logs: checkpoint coordination lock is a symlink; verification refused';return 1; }
+    exec {fd}>"$lock" || { printf 'RAM logs: checkpoint coordination lock unavailable';return 1; }
+    if ! flock -s -w "${RAMLOG_AUDIT_WAIT_SECONDS:-5}" "$fd";then
+        if jq -e --arg boot "$boot" --argjson cutoff "$cutoff" --argjson now "$NOW" '.checkpoint.bootId==$boot and (.checkpoint.checkedAt|type)=="number" and .checkpoint.checkedAt>=$cutoff and .checkpoint.checkedAt<=$now+60' "$receipt" >/dev/null 2>&1;then
+            printf 'RAM logs: checkpoint currently being written; read-back deferred after bounded wait. Recent prior receipt retained; no new archive verification claimed';return 75
+        fi
+        printf 'RAM logs: checkpoint publication busy and the last current-boot receipt is missing or overdue; crash-log coverage requires attention';return 1
+    fi
+    snapshot=$(mktemp "$STATE_DIR/.ram-checkpoint.XXXXXX") || return 1
+    trap 'rm -f -- "$snapshot"' EXIT
+    jq -ce 'select(type=="object")' "$receipt" >"$snapshot" 2>/dev/null || { printf 'RAM logs: checkpoint receipt missing or unreadable; crash-log coverage requires attention';return 1; }
+    jq -e '.checkpoint.schema==1 and (.checkpoint.checkedAt|type)=="number" and .checkpoint.checkedAt==(.checkpoint.checkedAt|floor)' "$snapshot" >/dev/null || { printf 'RAM logs: checkpoint receipt fields are invalid; no archive verification claimed';return 1; }
+    jq -e --arg boot "$boot" '.checkpoint.bootId==$boot' "$snapshot" >/dev/null || { printf 'RAM logs: checkpoint belongs to a previous/different boot; current-boot crash logs are not protected';return 1; }
+    checked=$(jq -r .checkpoint.checkedAt "$snapshot")
+    ((checked<=NOW+60)) || { printf 'RAM logs: checkpoint timestamp is in the future; check the host clock';return 1; }
+    ((checked>=cutoff)) || { printf 'RAM logs: checkpoint overdue; last verified read-back was %s minute(s) ago; crash-log coverage requires attention' "$(((NOW-checked)/60))";return 1; }
+    if jq -e '.checkpoint.empty==true' "$snapshot" >/dev/null;then
+        local source="${RAMLOG_PATH:-/mnt/ramlogs}" listing
+        listing=$(mktemp "$STATE_DIR/.ram-empty.XXXXXX") || return 1
+        if [[ $(jq -r '.checkpoint.source // ""' "$snapshot") == "$source" ]] && mountpoint -q "$source" && [[ $(findmnt -rn -T "$source" -o FSTYPE) == tmpfs ]] && find "$source" -xdev -type f -print -quit >"$listing" && [[ ! -s "$listing" ]];then rm -f "$listing";return 0;fi
+        rm -f "$listing";printf 'RAM logs: empty checkpoint cannot be confirmed against the current RAM filesystem; new logs or mount/access changes need a fresh capture';return 1
+    fi
+    path=$(jq -r '.checkpoint.path // ""' "$snapshot")
+    [[ "$path" == "$root"/ramlogs_* && $(dirname "$path") == "$root" ]] || { printf 'RAM logs: checkpoint archive path is outside the managed archive root; verification refused';return 1; }
+    [[ -d "$path" && ! -L "$path" && -f "$path/.owner" && ! -L "$path/.owner" && $(cat "$path/.owner") == ramlog_archive ]] || { printf 'RAM logs: checkpoint archive is missing or ownership cannot be verified; previous archives retained';return 1; }
+    [[ -f "$path/manifest.json" && ! -L "$path/manifest.json" && -f "$path/payload.tar.gz" && ! -L "$path/payload.tar.gz" ]] || { printf 'RAM logs: checkpoint archive manifest/payload missing or unsafe; archive retained for review';return 1; }
+    manifest=$(sha256sum "$path/manifest.json"|cut -d ' ' -f1) || { printf 'RAM logs: archive manifest could not be read; verification incomplete';return 1; }
+    bytes=$(stat -c %s "$path/payload.tar.gz") || { printf 'RAM logs: archive payload size could not be read; verification incomplete';return 1; }
+    jq -e --arg digest "$manifest" '.checkpoint.manifestSha256==$digest' "$snapshot" >/dev/null || { printf 'RAM logs: checkpoint manifest hash mismatch; archive retained for review';return 1; }
+    jq -e --argjson bytes "$bytes" '.checkpoint.payloadBytes==$bytes' "$snapshot" >/dev/null || { printf 'RAM logs: checkpoint payload size mismatch; archive retained for review';return 1; }
+    jq -e --arg boot "$boot" '.schema==1 and .bootId==$boot' "$path/manifest.json" >/dev/null || { printf 'RAM logs: archive manifest boot/schema does not match the checkpoint; archive retained for review';return 1; }
+)
+
+audit_ram_checkpoint() {
+    local message rc=0
+    message=$(audit_ram_checkpoint_read) || rc=$?
+    if ((rc==75));then ACTIONS+=("$message");audit_log "$message"
+    elif ((rc!=0));then finding "${message:-RAM logs: checkpoint verification failed; prior archive evidence retained}";fi
+}
+
 audit_ram_archive_payloads() {
     audit_script_active ram_logs_watchdog || return 0
-    local root="${RAMLOG_ARCHIVE_ROOT:-/mnt/vault/cloud/logs/ram_logs_watchdog_archives}" dir mark="$STATE_DIR/ram-payload-verification.json" previous=0 signature='' now_sig
-    if [[ -f "$mark" ]];then previous=$(jq -r '.at // 0' "$mark");signature=$(jq -r '.signature // ""' "$mark");fi
-    now_sig=$(find "$root" -mindepth 2 -maxdepth 2 -name SHA256SUMS -type f -exec sha256sum {} + 2>/dev/null|sort|sha256sum|cut -d ' ' -f1)
-    # Avoid rehashing rolling payloads every hour; verify at most once weekly.
+    local root="${RAMLOG_ARCHIVE_ROOT:-/mnt/vault/cloud/logs/ram_logs_watchdog_archives}" dir mark="$STATE_DIR/ram-payload-verification.json" previous=0 now_sig fd
+    if [[ -f "$mark" ]];then previous=$(jq -r '.at // 0' "$mark");fi
+    # Weekly payload validation shares the checkpoint lock so retention cannot
+    # remove a managed generation between checksum and gzip checks.
     ((NOW-previous>=604800)) || return 0
+    exec {fd}>"${RAMLOG_CHECKPOINT_LOCK:-/run/ram-logs-checkpoint.lock}" || return 1
+    if ! flock -s -w 5 "$fd";then exec {fd}>&-;ACTIONS+=('RAM logs: weekly payload validation deferred while a checkpoint is being published');return 0;fi
+    now_sig=$(find "$root" -mindepth 2 -maxdepth 2 -name SHA256SUMS -type f -exec sha256sum {} + 2>/dev/null|sort|sha256sum|cut -d ' ' -f1)
     local success=true checked=0
     while IFS= read -r -d '' dir;do
       [[ -d "$dir" && ! -L "$dir" && -f "$dir/.owner" && $(cat "$dir/.owner") == ramlog_archive && -f "$dir/SHA256SUMS" ]] || continue
@@ -722,6 +753,8 @@ audit_ram_archive_payloads() {
       checked=$((checked+1));((checked<2)) || break
     done < <(find "$root" -mindepth 1 -maxdepth 1 -type d -name 'ramlogs_*' -print0 2>/dev/null)
     if [[ "$success" == true && "$checked" != 0 ]];then jq -n --argjson at "$NOW" --arg signature "$now_sig" '{at:$at,signature:$signature}' >"$mark.tmp" && mv "$mark.tmp" "$mark";fi
+    exec {fd}>&-
+
 }
 
 audit_backups() {
