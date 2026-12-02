@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.18.0"
+MC_VERSION="1.19.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -418,6 +418,12 @@ arrayStarted=true
 # daily byte limit and a 250-file cap. A single file above the byte limit remains
 # protected/reported. Existing correct quarantine permissions are not rewritten.
 # Run receipts include counts, protection reasons, timing and notification backlog.
+# EMAIL: one daily grouped report; outstanding blockers first, one section per
+# exact Arr entity, then SAB actions and permanent purge. Retirement holds stay
+# pending until verified removal; eligibility dates use saved hold timestamps.
+# Source dates identify delayed reports. No-op healthy runs remain silent.
+# The last two accepted notification receipts retain complete messages and IDs;
+# an email failure leaves all selected records pending for the next delivery.
 # One module failure does not authorize another module to bypass its safeguards.
 # Existing originals remain in GitHub as reference; this file is standalone.
 #
@@ -496,34 +502,16 @@ usr_ops_log_line() {
 # Presentation only. Delivery, severity, journals and automation remain producer-owned.
 # BEGIN MEDIA ENTITY NOTIFICATION
 # Presentation contract only; never changes action/state identity or delivery ACKs.
-media_entity_jq() {
-cat <<'MEDIAENTITY'
-def media_entity_text:
-  def clean: tostring|gsub("[\\r\\n]+";" ");
-  def distinct: map(select(.!=null and .!=""))|unique;
-  . as $records |
-  ($records|map(select(.status=="review"))|length) as $review |
-  ($records|map(select(.status=="pending"))|length) as $pending |
-  ($records|map(select(.status=="completed"))|length) as $completed |
-  "- ["+($records[0].app // "Media")+"] "+($records[0].label // "Unidentified item")+
-  "\n  Status: "+([($review|select(.>0)|tostring+" require review"),($pending|select(.>0)|tostring+" pending"),($completed|select(.>0)|tostring+" completed/cleared")]|join("; "))+
-  "\n  Findings:"+
-  ($records|group_by([.status,.scope,.reason])|sort_by([if .[0].status=="review" then 0 elif .[0].status=="pending" then 1 else 2 end,.[0].scope,.[0].reason])|map(
-    "\n  - "+(if .[0].status=="completed" then "Completed" elif .[0].status=="review" then "Review" else "Pending" end)+": "+
-    (if (.[0].scope // "")!="" then .[0].scope+" — " else "" end)+(.[0].reason|clean)+
-    (if length>1 then " ("+(length|tostring)+" related records)" else "" end))|join(""))+
-  "\n  Action taken: "+([$records[].action|select(.!=null and .!="" and (test("No corrective action is recorded|Outcome recorded from the evidence above|No additional corrective action is asserted")|not))]|distinct|if length==0 then "Monitoring only; no corrective change recorded for these findings." else join(" ") end)+
-  ([$records[].files]|distinct|if length>0 then "\n  Files: "+join(" ") else "" end)+
-  "\n  Next step: "+([$records[]|select(.status!="completed")|.next]|distinct|if length==0 then "No further action for the reported outcomes." else join(" ") end)+
-  "\n  References: "+([$records[].reference]|distinct|join(", "))+
-  ([$records[].observedAt|select(.!=null and .!="")]|distinct|if length>0 then "\n  Observed/queued: "+join("; ") else "" end);
-MEDIAENTITY
-}
-
-# Cleanup retains every raw event for delivery and full-evidence receipts.
-# Only the accepted email body is grouped; file disposition remains explicit.
 mc_entity_email_body() {
-    jq -r "$(media_entity_jq) group_by(.entityRow.key)|map([.[].entityRow]|media_entity_text)|join(\"\\n\\n\")" "$1"
+    jq -r '
+      "MEDIA CLEANUP REPORT\n"+
+      (map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|min)+
+      (if (map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|min)!=(map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|max) then " to "+(map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|max) else "" end)+
+      " — recorded actions and outstanding attention\n"+
+      "Arr entries removed: "+([.[]|select(.presentation.workflow=="retirement" and .presentation.outcome=="completed")|.entityRow.key]|unique|length|tostring)+
+      " | Retirement holds started: "+([.[]|select(.presentation.workflow=="retirement-start" and .presentation.outcome=="pending")|.entityRow.key]|unique|length|tostring)+"\n\n"+
+      ([.[]|select(.message!="")|.message]|join("\n\n"))+
+      "\n\nFile handling: sidecars and completed downloads use script-managed quarantine. SABnzbd has no native recycle bin. No library media moved by retirement; native Arr bin not used. Permanent purge is listed separately."' "$1"
 }
 # END MEDIA ENTITY NOTIFICATION
 
@@ -541,7 +529,7 @@ media_ops_notify() {
     # their own semantic renderer. Never truncate or reinterpret those bodies.
     if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
        [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
-       [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
+       [[ "$media_message" != 'MEDIA CLEANUP REPORT'* && "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
       media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
         def short($n): if length>$n then .[0:$n]+"…" else . end;
         ($raw|split("\n")|map(select(length>0))) as $lines |
@@ -560,35 +548,53 @@ media_ops_notify() {
 
 # A central cleanup event remains an exact independent journal/delivery record.
 # This renderer does not merge identities or infer that deferred work succeeded.
+# Rendering is read-only. Each source ID and complete message remains an
+# independent delivery record; exact entities or one producer event group share
+# a heading. Native message chunks are reassembled before selecting action lines.
+mc_cleanup_report_jq() {
+    cat <<'CLEANUP_REPORT_JQ'
+def stable_unique: reduce .[] as $v ([]; if index($v)==null then .+[$v] else . end);
+def compact_lines:
+  split("\n") | map(gsub("^\\s+|\\s+$";"")) |
+  map(select(length>0 and (test("^(SABnzbd Cleanup v|Working folders:|Protected/skipped:|Purge backlog:|Index:|Current index:|Full receipt:|Full report:|Media path:|Removed empty directory with rmdir:|Largest purged files:|Showing |Run:|State:|Log:|202[0-9][- /])";"i")|not))) |
+  map(if test("^- Quarantined ") then
+        sub(": /.*$"; " — moved to download quarantine")
+      elif test("^- .* /mnt/") then sub(" /mnt/.*$";" (details retained in receipt)")
+      elif test("^/mnt/| -> /mnt/|^Recovered interrupted actions: 0|^Exceptions and preserved items:$") then empty
+      elif test("^Completed downloads:.*quarantined 0 payload|^Quarantine purge:.*purged 0 payload|^Backup cleanup:.*removed 0 NZB.*0 application") then empty
+      elif test("^- (movies|series)/.* - ") then "Purged metadata from: "+(capture("^- (?<folder>(?:movies|series)/.*)/[^/]+ - ").folder)
+      elif test("^Backup cleanup:") then sub("^Backup cleanup: [A-Z_]+; ";"Expired backup files: ")
+      elif test("^Completed downloads:") then sub("^Completed downloads: [A-Z_]+; ";"Download quarantine: ")
+      elif test("^Quarantine purge:") then sub("^Quarantine purge: [A-Z_]+; ";"Permanent purge: ")
+      else (if length>700 then .[0:700]+"… (full diagnostics retained)" else . end) end) | stable_unique;
+def report_group:
+  . as $g | $g[0] as $e |
+  (any(.[];.importance=="alert" or .importance=="warning")) as $attention |
+  (sort_by(.sourceOffset) | map(.originalMessage) | join("")) as $raw |
+  ([.[]|select(.presentation.schema==1)]|length>0) as $structured |
+  (if $structured then
+      [.[]|select(.presentation.schema==1)|.presentation |
+        select((.workflow!="tags" or (any($g[];.presentation.workflow=="retirement-start" or (.presentation.workflow=="retirement" and .presentation.outcome=="completed"))|not)) and (.workflow!="retirement-start" or (any($g[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not))) |
+        (if .workflow=="retirement" then .finding+" "+.action else .action end), (if (.outcome=="pending" or .outcome=="partial") and .nextStep!="None." then .nextStep else empty end),
+        (if .workflow==null then .disposition.text else empty end)]
+    else ($raw|compact_lines) end | map(select(type=="string" and length>0)) | stable_unique) as $actions |
+  (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "Completed downloads and backup cleanup" elif $e.module=="quarantine" then "Permanent quarantine purge" else $e.subject end) as $label |
+  "- ["+($e.entityRow.app // $e.module)+"] "+$label+
+  (if $attention then " — NEEDS ATTENTION" elif (any(.[];.presentation.outcome=="pending" or .presentation.outcome=="partial") and (any(.[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not)) then " — pending" else "" end)+
+  "\n  "+($actions|if length==0 then ($e.description // "Outcome recorded; detailed evidence retained.") else join("\n  ") end);
+CLEANUP_REPORT_JQ
+}
 mc_email_events() {
-    jq '
-      def short($n): gsub("[\\r\\n]+";" ") | if length>$n then .[0:$n]+"…" else . end;
-      def structured: .presentation.schema==1 and (.presentation.finding|type)=="string" and (.presentation.action|type)=="string" and (.presentation.nextStep|type)=="string";
-      def render:
-        (.message|split("\n")|map(select(length>0))) as $lines |
-        ($lines|map(select(test("\\[WARNING\\]|\\[ERROR\\]|blocked|unverified|failed|preserving:";"i")))|.[0:2]|join(" ")|short(220)) as $blocker |
-        ($lines|map(select(test("^(Sidecars quarantined:|Quarantined |Removed |Purged |All episodes|The fully deleted|Exact |Backup cleanup:|Completed downloads:|Quarantine purge:|Lifecycle |Current result:)";"i")))|.[0:4]|join(" ")|short(340)) as $actions |
-        "["+.module+"] "+(.subject|short(150))+
-        "\nFinding: "+(if structured then (.presentation.finding|short(200)) else (.description|short(200)) end)+(if $blocker!="" then " — "+$blocker else "" end)+
-        "\nAction taken: "+(if structured then (.presentation.action|short(340)) elif $actions!="" then $actions else ($lines|.[0:2]|join(" ")|short(340)) end)+
-        (if (.presentation.disposition.text|type)=="string" then "\nFiles: "+(.presentation.disposition.text|short(400)) elif (.fileDisposition.text|type)=="string" then "\nFiles: "+(.fileDisposition.text|short(400)) else "" end)+
-        "\nRecommended next step: "+(if structured then .presentation.nextStep else (if .importance=="normal" then "No intervention indicated; pending eligible work is reconsidered on schedule." else "Review the preserved item or phase blocker; eligible work retries on the next daily run." end) end)+
-        "\nReference: "+.id[0:12]+" | Collected: "+(.epoch|strflocaltime("%Y-%m-%d %H:%M %Z"));
-      . as $state | [.events[] | . as $original |
-        (if (structured|not) and (.topic // "")!="" and $state.topics[.topic].status=="healthy" then .importance="normal" | .description+="; historical report, current condition resolved" else . end) |
-        . as $effective | render | explode | map(select(.!=8205 and .!=8419 and .!=65039 and (. < 9728 or . > 10175) and (. < 126976 or . > 129791))) | implode as $rendered | $effective+{originalMessage:$original.message,message:$rendered,consumed:($original.message|length)}]
-    ' | jq '
-      map(. as $e |
+    jq "$(mc_cleanup_report_jq)"'
+      . as $state | [.events[] | . as $e |
         (.presentation.entity // {}) as $entity |
-        (.subject // "Cleanup"|sub("^\\[[^]]+\\] ";"")) as $title |
-        ($title|sub(" — (cleanup|retirement).*$";"")) as $label |
-        (.message|split("\n")) as $lines |
-        def line($p):[$lines[]|select(startswith($p))|ltrimstr($p)]|first // "";
-        .+{entityRow:{key:(if ($entity.id|type)=="number" then ($entity.app|ascii_downcase)+":"+(if $entity.app=="Sonarr" then "series:" else "movie:" end)+($entity.id|tostring) else "event:"+.id end),
-          app:($entity.app // .module),label:($entity.label // $label),scope:.module,
-          status:(if .importance=="alert" or .importance=="warning" then "review" elif .presentation.outcome=="pending" then "pending" else "completed" end),
-          reason:line("Finding: "),action:line("Action taken: "),next:line("Recommended next step: "),files:line("Files: "),reference:.id[0:12],observedAt:(.epoch|strflocaltime("%Y-%m-%d %H:%M %Z"))}})
-    '
+        (if ($entity.id|type)=="number" then ($entity.app|ascii_downcase)+":"+($entity.id|tostring)
+         elif (.eventGroup // "")!="" then .module+":"+.eventGroup else "event:"+.id end) as $key |
+        .+{originalMessage:.message,consumed:(.message|length),sourceOffset:(.sourceOffset // 0),
+           entityRow:{key:$key,app:($entity.app // .module),label:($entity.label // .subject)}}] |
+      group_by(.entityRow.key) |
+      sort_by([if any(.[];.importance=="alert" or .importance=="warning") then 0 else 1 end,([.[].epoch]|min)]) |
+      map((report_group) as $text | to_entries | map(.value+{message:(if .key==0 then $text else "" end)})) | add // []'
 }
 # END MEDIA NOTIFICATION PRESENTATION
 
@@ -906,13 +912,10 @@ mc_flush() (
       reduce .[] as $group ({items:[],bytes:0};
         ([$group[]|(.message|utf8bytelength)+4]|add) as $size|
         if .bytes+$size<=$budget then .items+=$group|.bytes+=$size
-        elif $size>$budget then
-          reduce $group[] as $e (.; (($e.message|utf8bytelength)+4) as $part|if .bytes+$part<=$budget then .items+=[$e]|.bytes+=$part else . end)
         else . end)|.items' "$selected.rendered" >"$selected" || return 1
     rm -f -- "$selected.rendered"
     count=$(jq length "$selected"); ((count>0)) || return 1
     mc_entity_email_body "$selected" >"$body" || return 1
-    printf '\nRun outcome: %s\n' "${MC_OUTCOMES:-notification retry only; no new cleanup performed}" >>"$body"
     importance=$(jq -r 'if any(.[];.importance=="alert") then "alert" elif any(.[];.importance=="warning") then "warning" else "normal" end' "$selected")
     exec {MC_EXPORT_FD}>&-
     media_ops_notify timeout --signal=TERM --kill-after=5 "$MC_NOTIFY_TIMEOUT_SECONDS" "$MC_NOTIFY_BIN" -i "$importance" -s "Media Cleanup" -d "Daily cleanup actions and attention" -m "$(cat "$body")"
@@ -1417,7 +1420,7 @@ mc_handoff_arr() (
       {events:[.[] | . as $e | {nativeId:($e|to_entries|sort_by(.key)|from_entries|tojson),module:"arr",kind:.event,
         topic:(if .key!="" then "arr:"+.key else "" end),eventGroup:(.app+"|"+.runId+"|"+.key+"|"+.event+"|"+(.title|sub(" \\(detail part [0-9]+\\)$";""))+"|"+.signature),
         importance:(if .severity=="ERROR" then "alert" elif .event=="attention" then "warning" else "normal" end),
-        subject:("["+.app+"] "+.title),description:(.event+"; observed "+.queuedAt),message:.detail,epoch:$now}
+        subject:("["+.app+"] "+.title),description:(.event+"; observed "+.queuedAt),message:.detail,sourceOffset:(.chunkOffset // 0),observedAt:.queuedAt,epoch:$now}
           + (if .presentation.schema==1 then {presentation:.presentation} else {} end)],
        topics:(reduce (.[]|select(.key!="" and (.event=="resolved" or .event=="attention"))) as $e ({};
          .["arr:"+$e.key]={status:(if $e.event=="resolved" then "healthy" else "attention" end),summary:$e.title}))}' "$batch" >"$work" && mc_accept_records "$work"
@@ -1430,8 +1433,8 @@ mc_handoff_ops() (
     trap 'rm -f -- "$work"' EXIT
     jq --arg module "$module" --argjson now "$(date +%s)" --arg storage "${QUARANTINE_DIR:-${QUARANTINE_ROOT:-}}" '
       {events:[.outbox[]|{nativeId:(.id+"|"+.queuedAt),module:$module,kind:.kind,
-        topic:(if .topic!="" then $module+":"+.topic else "" end),eventGroup:(.eventId+"|"+.queuedAt),
-        importance:.importance,subject:.subject,description:(.description+"; observed "+.queuedAt),message:.message,epoch:$now}
+        topic:(if .topic!="" then $module+":"+.topic else "" end),eventGroup:(.eventId+"|"+.queuedAt),sourceOffset:(.offset // 0),
+        importance:.importance,subject:.subject,description:(.description+"; observed "+.queuedAt),message:.message,observedAt:.queuedAt,epoch:$now}
           + (if $module=="sab" or $module=="quarantine" then {fileDisposition:{nativeArrBin:"not_used",manager:"media_cleanup",root:$storage,
               text:(if $module=="sab" then "Script-managed download quarantine: "+$storage+". SABnzbd has no native recycle bin." else "Script-managed metadata quarantine: "+$storage+". Native Arr recycle bin not used by this action." end)}} else {} end)],
        topics:(.topics|with_entries(.key=($module+":"+.key)))}' "$OPS_NOTIFICATION_STATE" >"$work" && mc_accept_records "$work"
@@ -2656,14 +2659,31 @@ queue_retirement_outcome() {
 queue_action_notification() {
     local app_name="$1"
     local title="$2"
-    local detail="$3"
+    local detail="$3" presentation="${4:-}"
 
     if [[ "$DRY_RUN" == true ]]; then
         [[ "$NOTIFY_DRY_RUN" == true ]] || return 0
         title="DRY RUN: $title"
     fi
 
-    append_notification_record action INFO "$app_name" "" "" "$title" "$detail"
+    append_notification_record action INFO "$app_name" "" "" "$title" "$detail" "$presentation"
+}
+
+# Exact native IDs only; no title matching or guessed retirement deadline.
+queue_entity_action_notification() {
+    local app="$1" id="$2" label="$3" workflow="$4" outcome="$5" detail="$6" presentation started="" due="" epoch
+    [[ "$id" =~ ^[1-9][0-9]*$ && ( "$app" == Sonarr || "$app" == Radarr ) ]] || return 1
+    if [[ "$workflow" == retirement-start && -f "${WORK_STATE:-}" ]];then
+        started=$(jq -r --arg id "$id" --arg app "$app" '(if $app=="Sonarr" then .seriesRetirements else .movieRetirements end)[$id].startedAt // empty' "$WORK_STATE") || return 1
+        if [[ -n "$started" ]] && epoch=$(timestamp_to_epoch "$started");then
+            due=$(date -d "@$((epoch+ARR_RETIREMENT_DAYS*86400))" '+%Y-%m-%d %H:%M %Z') || return 1
+            detail+=" Eligible after $due unless media or monitoring returns."
+        fi
+    fi
+    if [[ "$DRY_RUN" == true ]];then outcome=preview;detail="Preview only: $detail No changes applied.";fi
+    presentation=$(jq -cn --arg app "$app" --argjson id "$id" --arg label "$label" --arg workflow "$workflow" --arg outcome "$outcome" --arg detail "$detail" --arg started "$started" --arg due "$due" \
+      '{schema:1,entity:{app:$app,id:$id,label:$label},workflow:$workflow,outcome:$outcome,finding:$detail,action:$detail,hold:{startedAt:$started,dueAt:$due},nextStep:"None."}') || return 1
+    queue_action_notification "$app" "$label — $workflow" "$detail" "$presentation"
 }
 
 queue_attention_notification() {
@@ -5192,7 +5212,7 @@ arr_sync_lifecycle_tags() {
     before=$(jq -c '.tags|sort' <<<"$detail");after=$(jq -c '.tags|sort' <<<"$payload")
     if [[ "$before" != "$after" ]];then
       api_put_json "/api/v3/$kind/$id" "$payload" || return 1
-      queue_action_notification "$ARR_NAME" 'Lifecycle tags reconciled' "$(jq -r '.title // "Media"' <<<"$detail") ($kind ID=$id): current lifecycle tags=$desired. $reason Other tags and monitoring settings preserved; native read-back verified."
+      queue_entity_action_notification "$ARR_NAME" "$id" "$(jq -r '.title // "Media"' <<<"$detail")" tags completed "Lifecycle tags verified: $desired. $reason Other tags and monitoring settings preserved."
     fi
     arr_record_lifecycle_tags "$kind" "$id" "$desired" "$reason"
 }
@@ -5469,8 +5489,8 @@ sonarr_process_full_retirement() {
     api_put_json "/api/v3/series/$series_id" "$payload" || return 1
     sonarr_mark_retirement_started "$series_id" "$series_title" "$status" || return 1
     sonarr_mark_series_action "$series_id" || return 1
-    queue_action_notification Sonarr "$series_title full-series retirement started" \
-        "All episodes, seasons, and the series were unmonitored; the ${ARR_RETIREMENT_DAYS}-day removal hold has started."
+    queue_entity_action_notification Sonarr "$series_id" "$series_title" retirement-start pending \
+        "All episodes, seasons and series unmonitored; ${ARR_RETIREMENT_DAYS}-day Arr removal hold started. Tag: $SONARR_RETIREMENT_PENDING_TAG."
     log INFO "Started full-series retirement for $series_title; removal hold is ${ARR_RETIREMENT_DAYS} days."
     ((RETIREMENTS_STARTED += 1))
     return 10
@@ -5906,8 +5926,8 @@ while IFS= read -r SERIES_ID; do
         fi
 
         if (( $(jq length <<< "$EFFECTIVE") > 0 )); then
-            queue_action_notification Sonarr "$SERIES_TITLE episodes unmonitored" \
-                "Count: $ACTION_ID_COUNT; episode IDs: $(jq -r 'join(", ")' <<< "$EFFECTIVE")"
+            queue_entity_action_notification Sonarr "$SERIES_ID" "$SERIES_TITLE" monitoring completed \
+                "Episodes unmonitored: $ACTION_ID_COUNT. Other episodes retained their monitoring settings."
         fi
     fi
 
@@ -6134,7 +6154,7 @@ while IFS= read -r SERIES_ID; do
         fi
         log INFO "Ensured series tag(s) [$ACTION_TAG_LABEL_TEXT] on $SERIES_TITLE."
         ((TAGGED_SERIES_ACTIONS += 1))
-        queue_action_notification Sonarr "$SERIES_TITLE monitoring and tags" \
+        queue_entity_action_notification Sonarr "$SERIES_ID" "$SERIES_TITLE" monitoring completed \
             "Seasons unmonitored: $(jq -r 'if length == 0 then "none" else join(", ") end' <<< "$ACTIVE"); series unmonitored: $SERIES_ACTION; tags: $ACTION_TAG_LABEL_TEXT"
     else
         if [[ "$?" == 75 ]];then log INFO "Arr update deferred before dispatch; remaining work retained.";break;fi
@@ -7011,8 +7031,8 @@ radarr_process_retirements() {
         api_put_json "/api/v3/movie/$movie_id" "$payload" || return 1
         radarr_mark_retirement_started "$movie_id" "$title" "$year" || return 1
         arr_record_lifecycle_tags movie "$movie_id" "$(jq -cn --arg p "$RADARR_RETIREMENT_PENDING_TAG" '[$p]')" "${ARR_RETIREMENT_DAYS}-day Arr removal hold started; deletion history retained in state." || return 1
-        queue_action_notification Radarr "$title retirement hold started" \
-            "The confirmed deleted movie is unmonitored and clean; the ${ARR_RETIREMENT_DAYS}-day removal hold has started."
+        queue_entity_action_notification Radarr "$movie_id" "$title" retirement-start pending \
+            "Movie unmonitored; ${ARR_RETIREMENT_DAYS}-day Arr removal hold started. Tag: $RADARR_RETIREMENT_PENDING_TAG."
         log INFO "Started movie retirement for $title; removal hold is ${ARR_RETIREMENT_DAYS} days."
         ((RETIREMENTS_STARTED += 1))
     done <"$retirement_candidates"
@@ -7435,8 +7455,7 @@ if (( MOVIES_CONFIRMED > 0 )); then
                             while IFS= read -r MOVIE; do
                                 [[ -n "$MOVIE" ]] || continue
                                 log INFO "Added '$PLEX_DELETED_MOVIE_TAG' to $(radarr_movie_name "$MOVIE")."
-                                queue_action_notification Radarr \
-                                    "$(radarr_movie_name "$MOVIE") tag update" \
+                                queue_entity_action_notification Radarr "$(jq -r .id <<<"$MOVIE")" "$(jq -r .title <<<"$MOVIE")" tags completed \
                                     "Added tag: $PLEX_DELETED_MOVIE_TAG"
                             done < <(
                                 jq -c --argjson ids "$ELIGIBLE_IDS" '

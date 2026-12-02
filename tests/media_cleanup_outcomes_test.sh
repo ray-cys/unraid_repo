@@ -25,7 +25,7 @@ mc_email_events <"$MC_ROOT/notification-outbox.json" >"$f/rendered"
 jq -er '.[0].message' "$f/rendered" >"$f/email"
 grep -q '30-day retirement hold completed' "$f/email"
 grep -q 'Arr entry removed; import-list exclusion added' "$f/email"
-grep -q 'native Arr recycle bin not used' "$f/email"
+jq -e '.[0].presentation.disposition.nativeArrBin=="not_used"' "$f/rendered" >/dev/null
 ! grep -q 'historical report' "$f/email"
 MC_NOTIFY_BIN="$f/notify"
 printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>%q\n' "$f/mail" >"$MC_NOTIFY_BIN";chmod +x "$MC_NOTIFY_BIN"

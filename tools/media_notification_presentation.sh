@@ -13,7 +13,7 @@ media_ops_notify() {
     # their own semantic renderer. Never truncate or reinterpret those bodies.
     if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
        [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
-       [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
+       [[ "$media_message" != 'MEDIA CLEANUP REPORT'* && "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
       media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
         def short($n): if length>$n then .[0:$n]+"…" else . end;
         ($raw|split("\n")|map(select(length>0))) as $lines |
@@ -32,33 +32,51 @@ media_ops_notify() {
 
 # A central cleanup event remains an exact independent journal/delivery record.
 # This renderer does not merge identities or infer that deferred work succeeded.
+# Rendering is read-only. Each source ID and complete message remains an
+# independent delivery record; exact entities or one producer event group share
+# a heading. Native message chunks are reassembled before selecting action lines.
+mc_cleanup_report_jq() {
+    cat <<'CLEANUP_REPORT_JQ'
+def stable_unique: reduce .[] as $v ([]; if index($v)==null then .+[$v] else . end);
+def compact_lines:
+  split("\n") | map(gsub("^\\s+|\\s+$";"")) |
+  map(select(length>0 and (test("^(SABnzbd Cleanup v|Working folders:|Protected/skipped:|Purge backlog:|Index:|Current index:|Full receipt:|Full report:|Media path:|Removed empty directory with rmdir:|Largest purged files:|Showing |Run:|State:|Log:|202[0-9][- /])";"i")|not))) |
+  map(if test("^- Quarantined ") then
+        sub(": /.*$"; " — moved to download quarantine")
+      elif test("^- .* /mnt/") then sub(" /mnt/.*$";" (details retained in receipt)")
+      elif test("^/mnt/| -> /mnt/|^Recovered interrupted actions: 0|^Exceptions and preserved items:$") then empty
+      elif test("^Completed downloads:.*quarantined 0 payload|^Quarantine purge:.*purged 0 payload|^Backup cleanup:.*removed 0 NZB.*0 application") then empty
+      elif test("^- (movies|series)/.* - ") then "Purged metadata from: "+(capture("^- (?<folder>(?:movies|series)/.*)/[^/]+ - ").folder)
+      elif test("^Backup cleanup:") then sub("^Backup cleanup: [A-Z_]+; ";"Expired backup files: ")
+      elif test("^Completed downloads:") then sub("^Completed downloads: [A-Z_]+; ";"Download quarantine: ")
+      elif test("^Quarantine purge:") then sub("^Quarantine purge: [A-Z_]+; ";"Permanent purge: ")
+      else (if length>700 then .[0:700]+"… (full diagnostics retained)" else . end) end) | stable_unique;
+def report_group:
+  . as $g | $g[0] as $e |
+  (any(.[];.importance=="alert" or .importance=="warning")) as $attention |
+  (sort_by(.sourceOffset) | map(.originalMessage) | join("")) as $raw |
+  ([.[]|select(.presentation.schema==1)]|length>0) as $structured |
+  (if $structured then
+      [.[]|select(.presentation.schema==1)|.presentation |
+        select((.workflow!="tags" or (any($g[];.presentation.workflow=="retirement-start" or (.presentation.workflow=="retirement" and .presentation.outcome=="completed"))|not)) and (.workflow!="retirement-start" or (any($g[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not))) |
+        (if .workflow=="retirement" then .finding+" "+.action else .action end), (if (.outcome=="pending" or .outcome=="partial") and .nextStep!="None." then .nextStep else empty end),
+        (if .workflow==null then .disposition.text else empty end)]
+    else ($raw|compact_lines) end | map(select(type=="string" and length>0)) | stable_unique) as $actions |
+  (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "Completed downloads and backup cleanup" elif $e.module=="quarantine" then "Permanent quarantine purge" else $e.subject end) as $label |
+  "- ["+($e.entityRow.app // $e.module)+"] "+$label+
+  (if $attention then " — NEEDS ATTENTION" elif (any(.[];.presentation.outcome=="pending" or .presentation.outcome=="partial") and (any(.[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not)) then " — pending" else "" end)+
+  "\n  "+($actions|if length==0 then ($e.description // "Outcome recorded; detailed evidence retained.") else join("\n  ") end);
+CLEANUP_REPORT_JQ
+}
 mc_email_events() {
-    jq '
-      def short($n): gsub("[\\r\\n]+";" ") | if length>$n then .[0:$n]+"…" else . end;
-      def structured: .presentation.schema==1 and (.presentation.finding|type)=="string" and (.presentation.action|type)=="string" and (.presentation.nextStep|type)=="string";
-      def render:
-        (.message|split("\n")|map(select(length>0))) as $lines |
-        ($lines|map(select(test("\\[WARNING\\]|\\[ERROR\\]|blocked|unverified|failed|preserving:";"i")))|.[0:2]|join(" ")|short(220)) as $blocker |
-        ($lines|map(select(test("^(Sidecars quarantined:|Quarantined |Removed |Purged |All episodes|The fully deleted|Exact |Backup cleanup:|Completed downloads:|Quarantine purge:|Lifecycle |Current result:)";"i")))|.[0:4]|join(" ")|short(340)) as $actions |
-        "["+.module+"] "+(.subject|short(150))+
-        "\nFinding: "+(if structured then (.presentation.finding|short(200)) else (.description|short(200)) end)+(if $blocker!="" then " — "+$blocker else "" end)+
-        "\nAction taken: "+(if structured then (.presentation.action|short(340)) elif $actions!="" then $actions else ($lines|.[0:2]|join(" ")|short(340)) end)+
-        (if (.presentation.disposition.text|type)=="string" then "\nFiles: "+(.presentation.disposition.text|short(400)) elif (.fileDisposition.text|type)=="string" then "\nFiles: "+(.fileDisposition.text|short(400)) else "" end)+
-        "\nRecommended next step: "+(if structured then .presentation.nextStep else (if .importance=="normal" then "No intervention indicated; pending eligible work is reconsidered on schedule." else "Review the preserved item or phase blocker; eligible work retries on the next daily run." end) end)+
-        "\nReference: "+.id[0:12]+" | Collected: "+(.epoch|strflocaltime("%Y-%m-%d %H:%M %Z"));
-      . as $state | [.events[] | . as $original |
-        (if (structured|not) and (.topic // "")!="" and $state.topics[.topic].status=="healthy" then .importance="normal" | .description+="; historical report, current condition resolved" else . end) |
-        . as $effective | render | explode | map(select(.!=8205 and .!=8419 and .!=65039 and (. < 9728 or . > 10175) and (. < 126976 or . > 129791))) | implode as $rendered | $effective+{originalMessage:$original.message,message:$rendered,consumed:($original.message|length)}]
-    ' | jq '
-      map(. as $e |
+    jq "$(mc_cleanup_report_jq)"'
+      . as $state | [.events[] | . as $e |
         (.presentation.entity // {}) as $entity |
-        (.subject // "Cleanup"|sub("^\\[[^]]+\\] ";"")) as $title |
-        ($title|sub(" — (cleanup|retirement).*$";"")) as $label |
-        (.message|split("\n")) as $lines |
-        def line($p):[$lines[]|select(startswith($p))|ltrimstr($p)]|first // "";
-        .+{entityRow:{key:(if ($entity.id|type)=="number" then ($entity.app|ascii_downcase)+":"+(if $entity.app=="Sonarr" then "series:" else "movie:" end)+($entity.id|tostring) else "event:"+.id end),
-          app:($entity.app // .module),label:($entity.label // $label),scope:.module,
-          status:(if .importance=="alert" or .importance=="warning" then "review" elif .presentation.outcome=="pending" then "pending" else "completed" end),
-          reason:line("Finding: "),action:line("Action taken: "),next:line("Recommended next step: "),files:line("Files: "),reference:.id[0:12],observedAt:(.epoch|strflocaltime("%Y-%m-%d %H:%M %Z"))}})
-    '
+        (if ($entity.id|type)=="number" then ($entity.app|ascii_downcase)+":"+($entity.id|tostring)
+         elif (.eventGroup // "")!="" then .module+":"+.eventGroup else "event:"+.id end) as $key |
+        .+{originalMessage:.message,consumed:(.message|length),sourceOffset:(.sourceOffset // 0),
+           entityRow:{key:$key,app:($entity.app // .module),label:($entity.label // .subject)}}] |
+      group_by(.entityRow.key) |
+      sort_by([if any(.[];.importance=="alert" or .importance=="warning") then 0 else 1 end,([.[].epoch]|min)]) |
+      map((report_group) as $text | to_entries | map(.value+{message:(if .key==0 then $text else "" end)})) | add // []'
 }

@@ -45,7 +45,7 @@ mc_flush
 jq -e '.events|length==0' "$MC_ROOT/notification-outbox.json" >/dev/null
 jq -e --slurpfile original "$fixture/full-source" 'all(.events[];. as $event|any($original[0].events[];.id==$event.id and .message==$event.originalMessage))' "$MC_ROOT/notification-latest.json" >/dev/null
 [[ -f "$MC_ROOT/notification-previous.json" ]]
-grep -q 'Finding:' "$fixture/mail";grep -q 'Recommended next step:' "$fixture/mail"
+grep -q 'MEDIA CLEANUP REPORT' "$fixture/mail";grep -q 'Permanent purge is listed separately' "$fixture/mail"
 # One common bounded log; stale and excess generations are removed.
 for ((n=0;n<150;n++)); do mc_write_line "INFO fixture $n $(printf '%300s' x)"; done
 for file in "$MC_ROOT/media-cleanup.log"*; do (( $(stat -c %s "$file")<=MC_LOG_MAX_BYTES )); done

@@ -16,7 +16,7 @@ import pathlib,sys
 assert pathlib.Path(sys.argv[1]).read_bytes().split(b'\0')[-2].decode()==sys.argv[2]
 PY
 jq -nc '{events:[{id:"exact",module:"arr",subject:"Movie retirement completed",description:"action",message:"The fully deleted movie completed its hold; files were not deleted and an exclusion was added.",importance:"normal",epoch:1}],topics:{}}' | mc_email_events >"$f/rendered"
-jq -e '.[0]|.id=="exact" and .consumed==(.originalMessage|length) and (.message|contains("Recommended next step:")) and (.message|contains("exclusion was added"))' "$f/rendered" >/dev/null
+jq -e '.[0]|.id=="exact" and .consumed==(.originalMessage|length) and (.message|contains("Movie retirement completed")) and (.message|contains("exclusion was added"))' "$f/rendered" >/dev/null
 printf 'Shared media emergency presentation, severity/argument preservation, structured pass-through and exact cleanup evidence passed\n'
 
 original=$'- [Sonarr] Series\n  Findings:\n  - Pending import\n  Action taken: Payload retained\n  Next step: Await verification\n'$(printf 'Complete evidence %.0s' {1..150})
