@@ -86,7 +86,7 @@
   "media_integrity_audit": [
     "Check configured media for genuine corruption with bounded, resumable verification and optional Arr-native replacement.",
     "Use Bazarr-provided FFprobe/FFmpeg/Python for quick inventory and planned decode ranges; retain per-file/version coverage and confirming-run evidence. Classify unsupported/resource/protocol outcomes separately from corruption. Discover worker/download host mappings while preserving the configured library scope; API-only ticks reuse verified records.",
-    "Coordinates backup, Mover/array load, Bazarr availability and Plex transcodes; shares recovery follow-up and holds with media_health_monitor and media_cleanup. Native recovery discovers supported Arr APIs; ordinary user tags are preserved and explicit protection tags veto recovery.",
+    "Coordinates backup, Mover/array load, Bazarr availability and active Plex playback transcodes; background analysis is allowed after live-session verification; shares recovery follow-up and holds with media_health_monitor and media_cleanup. Native recovery discovers supported Arr APIs; ordinary user tags are preserved and explicit protection tags veto recovery.",
     "Automatic recovery is disabled by default. If enabled, exact Arr identities and repeated evidence gate replacement; the original stays in place and Arr owns import/recycling. A successful import alone does not prove integrity.",
     "Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and weekly unresolved findings while successful routine checks stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit; configured retention is not movement proof."
   ],

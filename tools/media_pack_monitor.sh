@@ -15,6 +15,7 @@ pack_update() {
 pack_snapshot() {
     local id="$1" output="$2" root="$SONARR_API_ROOT" key="$SONARR_API_KEY" queue="$TMP_DIR/pack-queue.json" sab="$TMP_DIR/pack-sab.json" history="$TMP_DIR/pack-history.json"
     local series="$TMP_DIR/pack-series.json" profiles="$TMP_DIR/pack-profiles.json" formats="$TMP_DIR/pack-formats.json" profile="$TMP_DIR/pack-profile.json" preview="$TMP_DIR/pack-preview.json" source="$TMP_DIR/pack-source.json"
+    PACK_PROOF_STAGE="SAB completion/age and queue/path identity"
     local folder parent signature rows="$TMP_DIR/pack-targets.jsonl" target ep="$TMP_DIR/pack-episode.json" file="$TMP_DIR/pack-file.json" prior="$TMP_DIR/pack-target-history.json" pid
     [[ "$id" =~ ^[a-z0-9-]+$ ]] || return 1
     jq --arg id "$id" '[.history.slots[]?|select((.nzo_id|ascii_downcase)==$id and .status=="Completed")]|select(length==1)|.[0]' "$SAB_HISTORY" >"$sab" || return 1
@@ -25,6 +26,7 @@ pack_snapshot() {
     fetch_arr_queue Sonarr "$root" "$key" "$queue" || return 1
     jq -e --arg id "$id" --arg folder "$folder" --argjson now "$START_TIME" 'all(.records[]|select((.downloadId // ""|ascii_downcase)==$id);.protocol=="usenet" and .status=="completed" and .outputPath==$folder and ((try (.added|sub("\\.[0-9]+Z$";"Z")|fromdateiso8601) catch $now)<=$now-21600))' "$queue" >/dev/null || return 1
     jq -e --arg id "$id" 'all(.records[]?;(.downloadId // ""|ascii_downcase)!=$id)' "$RADARR_QUEUE" >/dev/null || return 1
+    PACK_PROOF_STAGE="Arr grab history and exact series identity"
     fetch_arr_history_by_download_id Sonarr "$id" "$history" || return 1
     jq -e --arg id "$id" '.totalRecords==(.records|length) and all(.records[];(.downloadId // ""|ascii_downcase)==$id) and any(.records[];.eventType=="grabbed") and ([.records[]|select(.eventType=="grabbed")|{sourceTitle,quality}]|unique|length)==1' "$history" >/dev/null || return 1
     parent=$(jq -r '[.records[]|select(.eventType=="grabbed")|.seriesId]|unique|select(length==1)|.[0]' "$history")
@@ -35,11 +37,14 @@ pack_snapshot() {
     jq -e --argjson id "$parent" '.id==$id and .monitored==true and .tvdbId>0' "$series" >/dev/null || return 1
     pid=$(jq -r .qualityProfileId "$series");jq --argjson id "$pid" '.[]|select(.id==$id)' "$profiles" >"$profile"
     jq -e 'type=="object" and (.minFormatScore|type)=="number"' "$profile" >/dev/null || return 1
+    PACK_PROOF_STAGE="stable current profile"
     signature=$(pack_profile_signature "$profiles" "$formats") || return 1
     jq -e --arg signature "$signature" --argjson now "$START_TIME" '.profiles.Sonarr.signature==$signature and .profiles.Sonarr.holdUntil<=$now and $now-.profiles.Sonarr.checkedAt<=5400' "$AUTOMATION_STATE_FILE" >/dev/null || return 1
+    PACK_PROOF_STAGE="source filesystem inventory"
     pack_source_inventory "$folder" "$AUTOMATION_SONARR_COMPLETE_ROOT" "$source" || return 1
     local query
     query=$(jq -nr --arg folder "$folder" --arg id "$id" '"folder="+($folder|@uri)+"&downloadId="+($id|@uri)+"&filterExistingFiles=false"')
+    PACK_PROOF_STAGE="native manual-import preview and complete file mapping"
     api_get "$root/manualimport?$query" "$key" "$preview" || return 1
     jq -e --arg id "$id" --arg folder "$folder" --argjson parent "$parent" --slurpfile source "$source" '
       type=="array" and length>0 and length<=200 and
@@ -49,6 +54,7 @@ pack_snapshot() {
     local targets="$TMP_DIR/pack-target-ids"
     jq -r '[.records[]|select(.eventType=="grabbed")|.episodeId]|unique|select(length>0 and length<=40)|.[]' "$history" >"$targets" || return 1
     [[ -s "$targets" ]] || return 1
+    PACK_PROOF_STAGE="exact episode/file policy evidence"
     while IFS= read -r target;do
       runtime_budget_allows_optional_phase pack-proof || return 75
       [[ "$target" =~ ^[1-9][0-9]*$ ]] || return 1
@@ -221,6 +227,31 @@ pack_reconcile_receipts() {
       elif .value.status=="queue_verified" then .value as $v|([.value.disposalPlan.files[]|select(.disposition=="rejected")|.episodeIds[]]|unique) as $needed|
         if all($v.disposalPlan.files[];. as $f|$v.cleanup.files[$f.relative].status=="quarantined" and $v.cleanup.files[$f.relative].identity==$f.identity) and all($needed[];$v.proofs[tostring].verified==true and $v.proofs[tostring].at==$now) then .value.status="resolved"|.value.reason="Every source video has committed quarantine proof and all required replacements were verified on two scans" else . end else . end)' --slurpfile receipt "$file" --argjson now "$START_TIME"
 }
+# A completed native pack import may disappear from Arr queue before our next
+# action window. Reconcile exact IDs/file IDs/paths twice; do not invent a source
+# cleanup receipt or remove a still-required payload.
+pack_reconcile_native_import() {
+    local id="$1" history="$TMP_DIR/pack-native-history.json" episode="$TMP_DIR/pack-native-episode.json" file="$TMP_DIR/pack-native-file.json" proofs="$TMP_DIR/pack-native-proofs.jsonl" target parent fingerprint old at runs
+    jq -e --arg id "$id" 'all(.records[]?;(.downloadId // ""|ascii_downcase)!=$id)' "$SONARR_QUEUE" >/dev/null || return 1
+    jq -e --arg id "$id" 'all(.queue.slots[]?;(.nzo_id // ""|ascii_downcase)!=$id)' "$SAB_QUEUE" >/dev/null || return 1
+    fetch_arr_history_by_download_id Sonarr "$id" "$history" || return 1
+    jq -e --arg id "$id" '.totalRecords==(.records|length) and (.records|length)>0 and all(.records[];(.downloadId // ""|ascii_downcase)==$id) and any(.records[];.eventType=="grabbed") and ([.records[].seriesId]|unique|length)==1 and all(.records[]|select(.eventType=="grabbed");(.episodeId|type)=="number" and .episodeId>0)' "$history" >/dev/null || return 1
+    parent=$(jq -r '.records[0].seriesId' "$history");[[ "$parent" =~ ^[1-9][0-9]*$ ]] || return 1
+    : >"$proofs"
+    while read -r target;do
+        runtime_budget_allows_optional_phase pack-native-reconciliation || return 1
+        api_get "$SONARR_API_ROOT/episode/$target" "$SONARR_API_KEY" "$episode" || return 1
+        jq -e --argjson target "$target" --argjson parent "$parent" '.id==$target and .seriesId==$parent and .hasFile==true and .episodeFileId>0 and .seasonNumber>=0 and .episodeNumber>0' "$episode" >/dev/null || return 1
+        api_get "$SONARR_API_ROOT/episodefile/$(jq -r .episodeFileId "$episode")" "$SONARR_API_KEY" "$file" || return 1
+        jq -e --slurpfile e "$episode" --slurpfile h "$history" '. as $f|.id==$e[0].episodeFileId and .seriesId==$e[0].seriesId and .seasonNumber==$e[0].seasonNumber and .size>0 and (.path|type)=="string" and (.path|startswith("/")) and any($h[0].records[];.eventType=="downloadFolderImported" and .episodeId==$e[0].id and .seriesId==$e[0].seriesId and (.data.fileId|tonumber?)==$f.id and .data.importedPath==$f.path)' "$file" >/dev/null || return 1
+        jq -nc --slurpfile e "$episode" --slurpfile f "$file" '{episodeId:$e[0].id,seriesId:$e[0].seriesId,seasonNumber:$e[0].seasonNumber,episodeNumber:$e[0].episodeNumber,fileId:$f[0].id,path:$f[0].path}' >>"$proofs" || return 1
+    done < <(jq -r '[.records[]|select(.eventType=="grabbed")|.episodeId]|unique|select(length>0 and length<=40)|.[]' "$history")
+    [[ -s "$proofs" ]] || return 1
+    fingerprint=$(jq -sSc 'sort_by(.episodeId)' "$proofs"|sha256sum|cut -d ' ' -f1)
+    old=$(jq -r --arg id "$id" '.jobs[$id].nativeImport.fingerprint // ""' "$PACK_STATE_FILE");at=$(jq -r --arg id "$id" '.jobs[$id].nativeImport.at // 0' "$PACK_STATE_FILE");runs=$(jq -r --arg id "$id" '.jobs[$id].nativeImport.runs // 0' "$PACK_STATE_FILE")
+    if [[ "$old" == "$fingerprint" ]] && ((START_TIME-at>=240 && START_TIME-at<=86400));then runs=$((runs+1));elif [[ "$old" != "$fingerprint" ]] || ((START_TIME-at>86400));then runs=1;fi
+    pack_update '.jobs[$id].nativeImport={fingerprint:$fp,at:(if (.jobs[$id].nativeImport.fingerprint==$fp and $at-(.jobs[$id].nativeImport.at // 0)<240) then .jobs[$id].nativeImport.at else $at end),runs:$runs,targets:$proofs}|.jobs[$id].title=([$h[0].records[]|select(.eventType=="grabbed")|.sourceTitle]|first)|.jobs[$id].status=(if $runs>=2 then "resolved" else "observing" end)|.jobs[$id].reason=(if $runs>=2 then "Native pack import verified on two scans: every grabbed episode has the exact current imported file ID and path; queue is clear. No script rejection or source cleanup was performed" else "Exact native pack imports found for every grabbed episode; waiting for a second scan, no download action required" end)' --arg id "$id" --arg fp "$fingerprint" --argjson at "$START_TIME" --argjson runs "$runs" --slurpfile proofs "$proofs" --slurpfile h "$history"
+}
 pack_report() {
     local id job signature sent detail status event=progress commands="$TMP_DIR/pack-report-commands.json"
     while IFS= read -r job;do
@@ -250,6 +281,10 @@ process_media_packs() {
     [[ ! -L "$PACK_STATE_FILE" ]] || return 1
     [[ -f "$PACK_STATE_FILE" ]] || { printf '{"schema":1,"jobs":{}}' >"$TMP_DIR/pack-initial";pack_publish "$TMP_DIR/pack-initial"; } || return 1
     pack_document_valid "$PACK_STATE_FILE" || return 1
+    while read -r id;do
+      runtime_budget_allows_optional_phase pack-native-reconciliation || break
+      pack_reconcile_native_import "$id" || true
+    done < <(jq -r '.jobs|to_entries[]|select(.value.status=="blocked" or .value.status=="observing")|.key' "$PACK_STATE_FILE")
     pack_update '.jobs|=with_entries(select(.value.status!="resolved" or .value.createdAt>=$since))' --argjson since "$((START_TIME-90*86400))" || return 1
     [[ "$SONARR_QUEUE_OK" == true && "$RADARR_QUEUE_OK" == true && "$SAB_HISTORY_OK" == true && "$SAB_QUEUE_OK" == true ]] || { preserve_pack_issues;return 0; }
     local id plan="$TMP_DIR/pack-plan.json" fp previous at runs status n=0
@@ -265,7 +300,7 @@ process_media_packs() {
         [[ "$status" != queue_intent && "$status" != queue_verified && "$status" != resolved && "$status" != review && "$status" != manual_hold ]] || continue
         n=$((n+1))
         if ! pack_snapshot "$id" "$plan";then
-          pack_update '.jobs[$id]=((.jobs[$id] // {app:"Sonarr",downloadId:$id,createdAt:$at})+{checkedAt:$at,status:"blocked",reason:"Complete source inventory, native mapping, current policy or exact identity could not be proven; payload preserved"})' --arg id "$id" --argjson at "$START_TIME" || return 1
+          pack_update '.jobs[$id]=((.jobs[$id] // {app:"Sonarr",downloadId:$id,createdAt:$at})+{checkedAt:$at,status:"blocked",reason:$reason})' --arg id "$id" --argjson at "$START_TIME" --arg reason "Pack proof unavailable at: ${PACK_PROOF_STAGE:-unclassified evidence stage}; payload preserved. No completed source inventory is implied" || return 1
           continue
         fi
         fp=$(jq -Sc . "$plan"|sha256sum|cut -d ' ' -f1);previous=$(jq -r --arg id "$id" '.jobs[$id].observation.fingerprint // ""' "$PACK_STATE_FILE");at=$(jq -r --arg id "$id" '.jobs[$id].observation.at // 0' "$PACK_STATE_FILE");runs=$(jq -r --arg id "$id" '.jobs[$id].observation.runs // 0' "$PACK_STATE_FILE")

@@ -221,11 +221,18 @@ process_policy_remediation
 grep -q 'removeFromClient=false&blocklist=true&skipRedownload=true' "$fixture/mutations"
 START_TIME=300600; process_policy_remediation
 [[ "$(wc -l <"$fixture/mutations" | tr -d ' ')" = 1 ]]
-# Six simultaneous policy warnings stop before recording any intent.
+# Six distinct below-minimum replacement candidates retain the burst hold.
 reset_scan
-jq '.records += [.records[]|.id+=10|.downloadId+="x"] | .totalRecords=6' "$SONARR_QUEUE" >"$fixture/new"; mv "$fixture/new" "$SONARR_QUEUE"
+jq '.records += [.records[]|.id+=10|.downloadId+="x"] | .records[].statusMessages=[{messages:["Custom Format score 0 is below the profile minimum 10"]}] | .totalRecords=6' "$SONARR_QUEUE" >"$fixture/new"; mv "$fixture/new" "$SONARR_QUEUE"
 process_policy_remediation
 [[ ! -s "$fixture/mutations" ]]; grep -q POLICY:burst "$fixture/notices"
+# The same backlog with proven redundant candidates can drain bounded batches.
+fixture_candidate=$(jq '.mode="redundant"' <<<"$fixture_candidate")
+jq '.records[].statusMessages=[{messages:["Not a Custom Format upgrade for existing episode"]}]' "$SONARR_QUEUE" >"$fixture/new";mv "$fixture/new" "$SONARR_QUEUE"
+START_TIME=350000;process_policy_remediation
+START_TIME=350300;process_policy_remediation
+[[ "$(wc -l <"$fixture/mutations" | tr -d ' ')" = 2 ]]
+fixture_candidate=$(jq '.mode="replace"' <<<"$fixture_candidate")
 # An uncertain first mutation halts the whole scan, not merely the Sonarr loop.
 reset_scan; fixture_ambiguous=true
 START_TIME=400000; process_policy_remediation

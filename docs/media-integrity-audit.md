@@ -56,7 +56,7 @@ termination; no interrupted range is credited as passed.
 ## Cooperation with existing scripts
 
 Before and during work, check actual array/parity fields, Mover, existing backup
-locks, Bazarr maintenance leases and Plex transcoder processes. Do not set User
+locks, Bazarr maintenance leases and verified active Plex playback transcoding. Background Plex analysis is allowed only after live-session verification. Do not set User
 Scripts `noParity=true`: its stale position check can incorrectly block work.
 The audit's parity guard requires positive activity and position, rather than the
 historical action label. Paused parity with zero activity is not active parity I/O.
@@ -480,3 +480,17 @@ Both runs are managed entirely by User Scripts, with no supplemental cron file
 or duplicate script. Disabling the entry disables all scheduled runs. The normal
 User Scripts schedule files and script are already included in the recovery
 export. Weekly unchanged-issue reminders and the two-hour run limit are unchanged.
+
+The playback guard distinguishes active Plex audio/video playback transcoding from
+background thumbnail/analysis work. When a transcoder process exists, the audit
+discovers the container config bind and endpoint and reads live Plex sessions.
+Verified background-only work may coexist with the two-thread, low-priority audit.
+Unavailable/malformed session evidence still defers work. Tokens stay in temporary
+private curl configuration and never enter the report or state. This does not
+change Plex settings or its background jobs.
+
+The initial metadata-only pass is capped at two minutes so decode work receives
+most of the remaining budget. Notifications distinguish metadata probes, files
+with passed decode ranges, fully verified files, actual decode time and guard wait.
+A bounded run verifies a resumable portion of the library; probes do not count as
+full-file integrity verification.

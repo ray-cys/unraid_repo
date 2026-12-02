@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.11.1"
+readonly SCRIPT_VERSION="2.12.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -358,7 +358,7 @@ arrayStarted=true
 # limit. Slow ranges shrink after timeout; timeouts/resource limits are unverified,
 # not corruption. One worker at a time; interrupted ranges never advance.
 # Actual kernel I/O stalls may outlast termination requests. Missing mounts/API,
-# Mover, active parity, backups, Bazarr maintenance or Plex transcodes defer/stop
+# Mover, active parity, backups, Bazarr maintenance or Plex playback transcodes defer/stop
 # read work. A paused parity operation with mdResync=0 does not imply active I/O.
 # No long-held backup lock: appdata backup never waits two hours for this audit.
 #
@@ -731,7 +731,7 @@ GUARD_RETRY_SECONDS=30
 GUARD_WAIT_SECONDS=3600
 GUARD_ATTEMPTS=0
 GUARD_WAITED_SECONDS=0
-QUICK_PASS_MAX_SECONDS=1800
+QUICK_PASS_MAX_SECONDS=120
 VIDEO_THREADS=2
 DECODER_MEMORY_MIB=2048
 SEGMENT_MEDIA_SECONDS=600
@@ -803,6 +803,41 @@ probe_lock() {
     [[ ! -e "$path" ]] || { exec {fd}>"$path" || return 1; flock -s -n "$fd"; local rc=$?; exec {fd}>&-; return "$rc"; }
 }
 
+# Background thumbnail/analysis transcoders are not playback. Consult live Plex
+# sessions only when a transcoder process exists; unknown evidence still holds.
+plex_playback_transcode_guard() {
+    local container="$1" inspect="$TMP_DIR/plex-inspect.json" prefs config address request="$TMP_DIR/plex-session-request" response="$TMP_DIR/plex-sessions.xml" count
+    timeout 6 docker inspect "$container" >"$inspect" 2>/dev/null || return 2
+    config=$(jq -er '.[0].Mounts|map(select(.Destination=="/config" and .Type=="bind"))|select(length==1)|.[0].Source' "$inspect") || return 2
+    prefs="$config/Library/Application Support/Plex Media Server/Preferences.xml"
+    [[ -f "$prefs" && ! -L "$prefs" ]] || return 2
+    if jq -e '.[0].HostConfig.NetworkMode=="host"' "$inspect" >/dev/null;then address=127.0.0.1
+    else address=$(jq -er '[.[0].NetworkSettings.Networks[].IPAddress|select(test("^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$"))]|select(length==1)|.[0]' "$inspect") || return 2;fi
+    # Keep the token out of argv, logs and persistent state. No preferences change.
+    php -r '
+      libxml_use_internal_errors(true);$p=simplexml_load_file($argv[1],"SimpleXMLElement",LIBXML_NONET);
+      if($p===false)exit(1);$t=(string)$p["PlexOnlineToken"];
+      if(!preg_match("/^[A-Za-z0-9_-]+$/D",$t))exit(1);
+      $f=fopen($argv[2],"w");if(!$f)exit(1);chmod($argv[2],0600);
+      fwrite($f,"header = \"X-Plex-Token: ".$t."\"\n");fclose($f);
+    ' "$prefs" "$request" 2>/dev/null || { rm -f "$request";return 2; }
+    if ! curl --noproxy '*' --silent --show-error --fail --connect-timeout 3 --max-time 6 --max-filesize 1048576 --config "$request" "http://$address:32400/status/sessions" >"$response" 2>/dev/null;then rm -f "$request";return 2;fi
+    rm -f "$request"
+    count=$(php -r '
+      libxml_use_internal_errors(true);$x=simplexml_load_file($argv[1],"SimpleXMLElement",LIBXML_NONET);
+      if($x===false || $x->getName()!=="MediaContainer" || !isset($x["size"]) || !ctype_digit((string)$x["size"]) || (int)$x["size"]!==count($x->children()))exit(1);
+      $n=0;foreach($x->children() as $s){$has=false;$decisions=[];
+        foreach(array_merge([$s],$s->xpath(".//Media|.//Part|.//Stream|.//TranscodeSession")) as $v){
+          if($v->getName()==="TranscodeSession")$has=true;
+          foreach(["videoDecision","audioDecision","decision"] as $k)if(isset($v[$k]))$decisions[]=strtolower((string)$v[$k]);
+        }
+        if(in_array("transcode",$decisions,true) || ($has && count($decisions)===0))$n++;
+      }echo $n;
+    ' "$response" 2>/dev/null) || return 2
+    [[ "$count" =~ ^[0-9]+$ ]] || return 2
+    ((count==0)) || return 1
+}
+
 workload_guard() {
     local info values active position lock lease now processes container
     GUARD_REASON=""
@@ -833,7 +868,16 @@ workload_guard() {
     for container in "${PLEX_CONTAINERS[@]}"; do
         if [[ $(timeout 6 docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null) == false ]]; then continue;fi
         processes=$(timeout 6 docker top "$container" -eo pid,comm 2>/dev/null) || { GUARD_REASON="Plex workload unverified: $container"; return 1; }
-        if grep -Eq '[[:space:]]Plex Transcoder([[:space:]]|$)' <<<"$processes"; then GUARD_REASON="Plex transcoder active: $container"; return 1; fi
+        if grep -Eq '[[:space:]]Plex Transcoder([[:space:]]|$)' <<<"$processes";then
+            local playback_rc=0
+            plex_playback_transcode_guard "$container" || playback_rc=$?
+            if ((playback_rc==1));then GUARD_REASON="Plex playback transcode active: $container";return 1
+            elif ((playback_rc!=0));then GUARD_REASON="Plex playback workload unverified: $container";return 1;fi
+            if [[ "${PLEX_BACKGROUND_REPORTED:-}" != *"|$container|"* ]];then
+                log INFO "Plex background transcoder allowed: $container; live sessions show no playback transcoding; audit retains low CPU/I/O priority"
+                PLEX_BACKGROUND_REPORTED="${PLEX_BACKGROUND_REPORTED:-}|$container|"
+            fi
+        fi
     done
 }
 
@@ -843,7 +887,7 @@ wait_for_scan_slot() {
     while ! workload_guard;do
         GUARD_ATTEMPTS=$((GUARD_ATTEMPTS+1))
         case "$GUARD_REASON" in
-          'Plex transcoder active:'*|'Backup/maintenance lock active:'*|'Unraid Mover is active'|'Active parity/check/rebuild I/O'|'Bazarr maintenance lease active/unverified') ;;
+          'Plex transcoder active:'*|'Plex playback transcode active:'*|'Backup/maintenance lock active:'*|'Unraid Mover is active'|'Active parity/check/rebuild I/O'|'Bazarr maintenance lease active/unverified') ;;
           *) return 1;;
         esac
         remaining=$((invocation_started+MAX_RUNTIME_SECONDS-$(date +%s)))
@@ -1068,7 +1112,7 @@ render_report() {
     if [[ -f "$STATE_DIR/notified.json" ]];then cp "$STATE_DIR/notified.json" "$TMP_DIR/delivery.json";else printf '{}' >"$TMP_DIR/delivery.json";fi
     coverage_summary || return 1
     temp=$(mktemp "$STATE_DIR/.report.XXXXXX") || return 1
-    jq -n --slurpfile state "$TMP_DIR/state.json" --slurpfile stats "$TMP_DIR/stats.json" --slurpfile journal "$TMP_DIR/recovery-report.json" --slurpfile receipt "$TMP_DIR/delivery.json" --slurpfile progress "$TMP_DIR/coverage-summary.json" \
+    jq --argjson guardWait "$GUARD_WAITED_SECONDS" -n --slurpfile state "$TMP_DIR/state.json" --slurpfile stats "$TMP_DIR/stats.json" --slurpfile journal "$TMP_DIR/recovery-report.json" --slurpfile receipt "$TMP_DIR/delivery.json" --slurpfile progress "$TMP_DIR/coverage-summary.json" \
       --argjson enabled "$AUTO_RECOVERY_ENABLED" --argjson now "$now" --argjson max "$NOTIFY_MAX_ITEMS" --arg status "$status" --arg reason "$reason" --arg mode "$MODE" --arg note "$RECOVERY_NOTE" '
       def replacement_candidate:
         .value as $f | $f.issue as $i |
@@ -1104,7 +1148,8 @@ render_report() {
        summary:("Media integrity: "+$effective+"; findings="+($issues|length|tostring)+"; replacement candidates="+($candidates|length|tostring)+"; replacement updates="+($notices|length|tostring)+"; fully verified="+($progress[0].overall.verified|tostring)+"/"+($progress[0].overall.total|tostring)),
        emailBody:(["Finding: Media integrity "+$effective+"; replacement candidates="+($candidates|length|tostring)+"; other actionable findings="+(($actionable|length)-($candidates|length)|tostring),
         "Run: "+$mode+"; "+$reason,
-        "Checked this run: "+(($progress[0].run.uniqueFilesAttempted // "not recorded")|tostring)+" unique files; fully verified this run="+(($progress[0].run.uniqueFilesCompleted // "not recorded")|tostring),
+        "Metadata probes passed: "+(($progress[0].run.uniqueMetadataPassed // "not recorded")|tostring)+"; files with passed decode ranges="+(($progress[0].run.uniqueFilesDecoded // "not recorded")|tostring)+"; fully verified this run="+(($progress[0].run.uniqueFilesCompleted // "not recorded")|tostring),
+        "Decode work: "+(($stats[0].decodeWallSeconds // 0|floor)|tostring)+"s wall time; "+(($stats[0].mediaSecondsDecoded // 0|floor)|tostring)+"s media decoded. Guard wait: "+($guardWait|tostring)+"s.",
         "Coverage: fully verified="+($progress[0].overall.verified|tostring)+"/"+($progress[0].overall.total|tostring)+"; remaining="+($progress[0].overall.workRemaining|tostring)+". Metadata checks alone do not prove full decode integrity.",
         "Folders: complete="+($progress[0].directories.complete|tostring)+"; pending="+($progress[0].directories.pending|tostring)+"; blocked="+($progress[0].directories.blocked|tostring),
         "Last attempted file: "+(($progress[0].lastActivity.attempt.path // "not recorded")|.[0:180]),
@@ -2442,7 +2487,7 @@ main() {
         'Default: Wednesday/Sunday scan through Bazarr. Recovery is disabled by configuration; no installation or Docker changes.' \
         'Wednesday/Sunday 07:00 SGT, two-hour runtime, two video threads, low CPU/I/O priority.' \
         'Quick probes and resumable overlapping decode ranges are separate evidence; pending files remain unverified.' \
-        'Missing mounts, maintenance, active parity/Mover/backups or Plex transcoding defer/stop work.' \
+        'Missing mounts, maintenance, active parity/Mover/backups or active Plex playback transcoding defer/stop work; background analysis is allowed after live-session verification.' \
         '--evidence-status summarises normal-scan/decoding evidence separately from report generation; no media reads.' \
         '--status reads only saved receipts. --inventory-only stats library paths and saves inventory; no decoding or normal email.' \
         'AUTO_RECOVERY_ENABLED=false: observe for several weeks before changing it. No CLI option bypasses the switch.' \
