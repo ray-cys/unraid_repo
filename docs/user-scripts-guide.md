@@ -282,7 +282,7 @@ Source: [ram_logs_watchdog.sh](../user_script/ram_logs_watchdog.sh).
 
 **Purpose.** Keep dedicated RAM-log storage ready and preserve bounded recent logs on persistent storage for diagnosis.
 
-**Workflow.** Check RAM-log readiness and capacity, checkpoint logs to vault, verify retained archives periodically, and use the clean-stop hook for a final archive. After power loss, preserve the last completed checkpoint. Discover installed RAM-log consumers from bind mounts; pre-Docker preparation can use the last complete inventory.
+**Workflow.** Check RAM-log readiness and capacity, checkpoint logs to vault, verify retained archives periodically, and use the clean-stop hook for a final archive. After power loss, preserve the last completed checkpoint. Discover installed RAM-log consumers from bind mounts; pre-Docker preparation can use the last complete inventory. Boot preparation also validates and restores the persistent quiet-SSH syslog include; stock SSH/PAM and rsyslog configuration files are not edited.
 
 **Coordination.** Boot preparation supports applications using RAM-log mounts; backup_health_audit and host_health_watchdog independently check checkpoint/execution freshness.
 

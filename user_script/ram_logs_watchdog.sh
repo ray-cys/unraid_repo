@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.5.0"
+readonly SCRIPT_VERSION="3.6.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'ram_logs_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -141,7 +141,9 @@ pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"'
 # WORKFLOW: Check RAM-log readiness and capacity, checkpoint logs to vault, verify retained
 #   archives periodically, and use the clean-stop hook for a final archive. After power loss,
 #   preserve the last completed checkpoint. Discover installed RAM-log consumers from bind
-#   mounts; pre-Docker preparation can use the last complete inventory.
+#   mounts; pre-Docker preparation can use the last complete inventory. Boot preparation also
+#   validates and restores the persistent quiet-SSH syslog include; stock SSH/PAM and rsyslog
+#   configuration files are not edited.
 # COORDINATION: Boot preparation supports applications using RAM-log mounts; backup_health_audit
 #   and host_health_watchdog independently check checkpoint/execution freshness.
 # LIMITS: Keep only the configured latest two archives. Sudden power loss cannot capture logs
@@ -317,6 +319,104 @@ BOOT_ID_FILE="${BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
 readonly SELF_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 ARCHIVE_LAST_ERROR=""
 RAMLOG_CHECKPOINT_LOCK="${RAMLOG_CHECKPOINT_LOCK:-/run/ram-logs-checkpoint.lock}"
+
+# BEGIN QUIET SSH SYSLOG FILTER
+ramlog_quiet_ssh_defaults() {
+    cat <<'QUIETSSH'
+# Managed by ram_logs_watchdog: quiet SSH sessions v1
+# Persistent user-editable source; --prepare validates and installs a RAM copy.
+# Only known INFO/DEBUG lifecycle messages are discarded. All other messages pass.
+# Sources 192.168.50.100 (external watchdog) and .150 (Codex workstation).
+# PAM/elogind PID-only lifecycle messages cannot be scoped to a source IP.
+if ($inputname == "imuxsock" and $syslogseverity >= 6) then {
+    if ($programname == "sshd" or $programname == "sshd-session" or $programname == "sshd-auth") then {
+        if (re_match($msg, "^ *User child is on pid [0-9]+\$") or
+            re_match($msg, "^ *Accepted key [^ ]+ [^ ]+ found at /root/[.]ssh/authorized_keys:[0-9]+\$") or
+            re_match($msg, "^ *pam_unix[(]sshd:session[)]: session (opened for user root[(]uid=0[)] by [(]uid=0[)]|closed for user root)\$") or
+            re_match($msg, "^ *Connection from 192[.]168[.]50[.](100|150) port [0-9]+ on .+\$") or
+            re_match($msg, "^ *(Accepted|Postponed) publickey for root from 192[.]168[.]50[.](100|150) port [0-9]+ ssh2.*\$") or
+            re_match($msg, "^ *Starting session: .+ for root from 192[.]168[.]50[.](100|150) port [0-9]+ id [0-9]+\$") or
+            re_match($msg, "^ *Close session: user root from 192[.]168[.]50[.](100|150) port [0-9]+ id [0-9]+\$") or
+            re_match($msg, "^ *Received disconnect from 192[.]168[.]50[.](100|150) port [0-9]+:11: disconnected by user\$") or
+            re_match($msg, "^ *Disconnected from user root 192[.]168[.]50[.](100|150) port [0-9]+\$")) then {
+            stop
+        }
+    }
+    if ($programname == "elogind-daemon" or $programname == "elogind") then {
+        if (re_match($msg, "^ *New session [0-9]+ of user root[.]\$") or
+            re_match($msg, "^ *Session [0-9]+ logged out[.] Waiting for processes to exit[.]\$") or
+            re_match($msg, "^ *Removed session [0-9]+[.]\$")) then {
+            stop
+        }
+    }
+}
+QUIETSSH
+}
+# Persistent source, disposable runtime include. Stock SSH/PAM/rsyslog files stay intact.
+RAMLOG_SYSLOG_SOURCE="${RAMLOG_SYSLOG_SOURCE:-/boot/config/custom/rsyslog.d/20-quiet-ssh-sessions.conf}"
+RAMLOG_SYSLOG_TARGET="${RAMLOG_SYSLOG_TARGET:-/etc/rsyslog.d/20-quiet-ssh-sessions.conf}"
+RAMLOG_SYSLOG_CONFIG="${RAMLOG_SYSLOG_CONFIG:-/etc/rsyslog.conf}"
+ramlog_syslog_validate() { timeout --kill-after=2 10 rsyslogd -N1 -f "$RAMLOG_SYSLOG_CONFIG"; }
+ramlog_syslog_running() {
+    local pid
+    [[ -r /var/run/rsyslogd.pid ]] && read -r pid </var/run/rsyslogd.pid &&
+      [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null &&
+      [[ $(cat "/proc/$pid/comm" 2>/dev/null) == rsyslogd ]]
+}
+ramlog_syslog_restart() { timeout --kill-after=2 15 /etc/rc.d/rc.rsyslogd restart; }
+install_quiet_ssh_filter() (
+    local source="$RAMLOG_SYSLOG_SOURCE" target="$RAMLOG_SYSLOG_TARGET" marker='# Managed by ram_logs_watchdog: quiet SSH sessions v1'
+    local stage='' previous='' had_previous=false changed=false fd attempt rc=0
+    [[ "$source" == /* && "$target" == /* && ! -L "$source" && ! -L "$target" && -d "${target%/*}" &&
+       $(realpath -m "${source%/*}") == "${source%/*}" && $(realpath -e "${target%/*}") == "${target%/*}" ]] || { printf 'Quiet SSH filter paths unavailable/unsafe; existing logging retained.\n' >&2;return 1; }
+    if [[ "$source" == /boot/* ]];then mountpoint -q /boot || { printf 'Boot storage unavailable; no shadow filter directory created.\n' >&2;return 1; };fi
+    exec {fd}>"${RAMLOG_SYSLOG_LOCK:-/run/ram-logs-syslog-filter.lock}" || return 1
+    flock -w 5 "$fd" || return 1
+    mkdir -p -- "${source%/*}" || return 1
+    if [[ ! -e "$source" ]];then
+        stage=$(mktemp "${source%/*}/.quiet-ssh.XXXXXX") || return 1
+        ramlog_quiet_ssh_defaults >"$stage" && chmod 644 "$stage" && mv "$stage" "$source" || { rm -f "$stage";return 1; }
+        stage=''
+    fi
+    [[ -f "$source" ]] && grep -Fqx "$marker" "$source" || { printf 'Persistent quiet SSH filter is unrecognized; preserved without installation.\n' >&2;return 1; }
+    if [[ -e "$target" ]];then
+        [[ -f "$target" ]] && grep -Fqx "$marker" "$target" || { printf 'Runtime quiet SSH filter is not owned by this script; preserved.\n' >&2;return 1; }
+        if cmp -s "$source" "$target";then
+            ramlog_syslog_validate >/dev/null 2>&1 && ramlog_syslog_running || { printf 'Existing syslog configuration/service needs review; no restart attempted.\n' >&2;return 1; }
+            usr_ops_log_line INFO preparation 'Quiet SSH filter already active; persistent source unchanged; no logger restart needed';return 0
+        fi
+        previous=$(mktemp "${target%/*}/.quiet-ssh-previous.XXXXXX") || return 1
+        cp -p "$target" "$previous" || return 1;had_previous=true
+    fi
+    restore_quiet_filter() {
+        if [[ "$had_previous" == true ]];then mv -f "$previous" "$target";previous='';else rm -f "$target";fi
+        changed=false
+    }
+    cleanup_quiet_filter() {
+        local exit_rc=$?
+        if ((exit_rc!=0)) && [[ "$changed" == true ]];then restore_quiet_filter;fi
+        [[ -z "$stage" ]] || rm -f "$stage"
+        [[ -z "$previous" ]] || rm -f "$previous"
+    }
+    trap cleanup_quiet_filter EXIT
+    stage=$(mktemp "${target%/*}/.quiet-ssh-install.XXXXXX") || return 1
+    cp "$source" "$stage" && chmod 644 "$stage" && mv "$stage" "$target" || return 1
+    stage='';changed=true
+    if ! ramlog_syslog_validate >/dev/null 2>&1;then
+        printf 'Quiet SSH filter rejected by full rsyslog validation; previous runtime configuration restored.\n' >&2;return 1
+    fi
+    if ! ramlog_syslog_running;then printf 'Syslog daemon is not running; runtime filter restored without starting an unverified service.\n' >&2;return 1;fi
+    ramlog_syslog_restart || rc=$?
+    for ((attempt=0;attempt<10;attempt++));do ramlog_syslog_running && break;sleep .2;done
+    if ((rc!=0)) || ! ramlog_syslog_running;then
+        restore_quiet_filter
+        ramlog_syslog_validate >/dev/null 2>&1 && ramlog_syslog_restart || true
+        printf 'Logger restart failed; previous runtime filter restored; inspect syslog service readiness.\n' >&2;return 1
+    fi
+    changed=false
+    usr_ops_log_line INFO preparation "Quiet SSH filter active; persistent source=$source; known routine sessions suppressed; authentication failures, warnings/errors and unknown messages retained"
+)
+# END QUIET SSH SYSLOG FILTER
 
 # This is a RAM-resident event adapter, not another User Scripts entry. The
 # existing --prepare call recreates it before emhttp starts on every boot.
@@ -647,11 +747,16 @@ monitor_ramlogs() {
 }
 main() {
     case "${1:-}" in
-        --prepare) prepare_ramlogs && install_archive_hook;;
+        --prepare)
+            local prepare_rc=0
+            prepare_ramlogs && install_archive_hook || prepare_rc=$?
+            install_quiet_ssh_filter || prepare_rc=1
+            return "$prepare_rc";;
+        --install-syslog-filter) install_quiet_ssh_filter;;
         --install-hook) install_archive_hook;;
         --archive) coordinated_ramlog_capture "${2:-manual}" false;;
         --version) printf 'ram_logs_watchdog.sh %s\n' "$SCRIPT_VERSION";;
-        --help) printf 'Usage: bash script [--prepare|--install-hook|--archive [manual|checkpoint|shutdown]|--version]\nNormal schedule stays */10 * * * *: health checks plus changed-log checkpoints. Two boot snapshots maximum, 256 MiB compressed each. --prepare mounts RAM logs before Docker and installs the shutdown event hook. --install-hook changes only the owned RAM-resident event adapter. --archive writes a vault snapshot; never restores old logs. Sudden power loss loses changes since the last successful checkpoint.\n';;
+        --help) printf 'Usage: bash script [--prepare|--install-hook|--install-syslog-filter|--archive [manual|checkpoint|shutdown]|--version]\nNormal schedule stays */10 * * * *: health checks plus changed-log checkpoints. Two boot snapshots maximum, 256 MiB compressed each. --prepare mounts RAM logs before Docker, installs the shutdown event hook and restores the persistent quiet-SSH filter. --install-syslog-filter validates and applies only the persistent logging filter, restarting rsyslog when its runtime copy changes; SSH and application settings stay unchanged. --install-hook changes only the owned RAM-resident event adapter. --archive writes a vault snapshot; never restores old logs. Sudden power loss loses changes since the last successful checkpoint.\n';;
         '')
             if ! install_archive_hook; then ARCHIVE_LAST_ERROR='Archive shutdown hook unavailable; checkpoint protection remains best effort.'; fi
             coordinated_ramlog_capture checkpoint true

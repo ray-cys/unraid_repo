@@ -428,8 +428,11 @@ No CLI dry-run, forced ownership bypass or alternate category selector is implem
   monitor RAM-log health under existing limits.
 - `--help` / `--version`: usage / release.
 - `--prepare`: prepare/mount the configured RAM-log filesystem and install the
-  shutdown event adapter; changes host runtime setup.
+  shutdown event adapter and persistent quiet-SSH syslog filter; changes host runtime setup.
 - `--install-hook`: install the owned RAM-resident shutdown event adapter only.
+- `--install-syslog-filter`: create the persistent default if absent, validate and
+  apply its runtime include. Restart rsyslog only when the include changes; restore
+  the previous include on validation/restart failure. No SSH/authentication changes.
 - `--archive [manual|checkpoint|shutdown]`: create/update the bounded vault archive
   for that reason; never restore old logs into RAM.
 
@@ -572,3 +575,15 @@ reads wait briefly for the writer and then validate one receipt snapshot. A busy
 writer with recent prior evidence is an explicit deferral; overdue, wrong-boot,
 missing-archive, manifest-hash and payload-size failures remain attention findings.
 Archive retention and native schedules are unchanged.
+
+Quiet SSH rules persist at `/boot/config/custom/rsyslog.d/20-quiet-ssh-sessions.conf`.
+The existing `ram_logs_watchdog --prepare` boot call recreates the runtime copy at
+`/etc/rsyslog.d/20-quiet-ssh-sessions.conf`; no extra cron or User Script is added.
+The persistent source is never overwritten once present. Edit it and use
+`us ram_logs_watchdog --install-syslog-filter` to validate/apply changes immediately.
+Known local Unix-syslog informational/debug root-session messages from the external observer
+(192.168.50.100) and Codex workstation (192.168.50.150) are suppressed. PID-only
+PAM/elogind/root-key lookup lifecycle messages have no source IP and are matched
+by exact known forms. Authentication failures, unusual disconnects, notices,
+warnings/errors and unfamiliar messages pass through. Existing syslog history
+is retained; this filter does not classify a remote command exit as success.

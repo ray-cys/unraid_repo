@@ -70,8 +70,8 @@
       "sha256": "8dc2da5c639199b368ff9a4b695fd4d2947caeeef90338c03c5c28870c00f8f6"
     },
     "ram_logs_watchdog": {
-      "version": "3.5.0",
-      "sha256": "258f60408ad6d5e1ab9916de0aced782ef9b7c417a75745ce034f8141a87bb58"
+      "version": "3.6.0",
+      "sha256": "08dc989d4c9e98b3946044f943333a235bcec555238d8dcfd81aa0f0bf3299f8"
     },
     "system_update_coordinator": {
       "version": "1.10.6",
