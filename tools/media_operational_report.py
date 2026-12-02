@@ -18,15 +18,29 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
     def group_rows(label, rows, scope, kind='issue'):
         grouped=defaultdict(list)
         for row in rows:
-            key=(safe(row.get('app','Monitor'),60),safe(row.get('classification','unclassified'),100),safe(row.get('severity','WARNING'),20),safe(row.get('stage','unknown'),60))
-            grouped[key].append(row)
-        for (app,reason,severity,stage),items in sorted(grouped.items(), key=lambda x:(x[0][2] not in ('ERROR','CRITICAL'),x[0])):
-            block=['',f'[{label}] {severity} | {app} | {reason}',f'{scope}: {len(items)} {kind}(s); workflow state={stage}.']
-            for row in items[:3]:
-                block.extend(['- '+safe(row.get('title','not identified'),180)+'; Ack ID: '+safe(row.get('ackId') or 'not recorded',40),
-                              '  Reason: '+safe(row.get('message','No recorded reason'),500)])
-            if len(items)>3:block.append(f'Additional matching {kind}s: {len(items)-3}; exact records remain in the owning script state.')
-            block.append('Next action: '+('Guarded automation remains responsible; review the exact reason if the owner reports intervention required. This report does not retry, remove or dismiss media.' if stage not in ('deferred','queued','progress') else 'Await the owning script action window or maintenance completion; this is pending work, not a confirmed failure.'))
+            entity=row.get('entity') if isinstance(row.get('entity'),dict) else {}
+            app=safe(entity.get('app',row.get('app','Monitor')),60)
+            title=safe(row.get('title','not identified'),180)
+            if app=='Sonarr': title=re.sub(r' - [Ss][0-9]+[Ee][0-9]+.*$', '', title)
+            entity=row.get('entity') if isinstance(row.get('entity'),dict) else {}
+            identity=(app,str(entity.get('id'))) if isinstance(entity.get('id'),(int,float)) and entity['id']>0 else (app,title)
+            grouped[identity].append((title,row))
+        for identity,entries in sorted(grouped.items()):
+            app=identity[0];items=[r for _,r in entries]
+            current=[r for r in items if r.get('active') is True]
+            closed=[r for r in items if r.get('active') is False]
+            block=['',f'[{label}] {app} | {entries[0][0]}',f'Current findings: {len(current)}; cleared/administratively closed this period: {len(closed)}.']
+            reasons=defaultdict(list)
+            for row in items:
+                status='Pending' if row.get('active') is True and row.get('severity') not in ('WARNING','ERROR','CRITICAL') else 'Review' if row.get('active') is True else 'Closed'
+                reasons[(status,safe(row.get('classification','previous warning'),100))].append(row)
+            for (status,reason),matches in sorted(reasons.items()):
+                block.append(f'- {status}: {reason}; {len(matches)} related record(s).')
+                for row in matches[:3]:
+                    block.append('  '+safe(row.get('title','not identified'),180)+'; '+safe(row.get('message') if row.get('active') is True else row.get('resolutionReason') or row.get('resolutionKind') or 'Producer marked the warning inactive; import is not inferred.',500)+'; reference: '+safe(row.get('ackId') or 'not recorded',40))
+                if len(matches)>3:block.append(f'  Additional matching records: {len(matches)-3}; retained in the producer state.')
+            block.append('Action taken: '+('Monitoring/reporting only here; corrective actions remain owned by the producing script. ' if current else 'Producer lifecycle closure recorded. ')+'A cleared warning does not resolve another download or prove import/replacement.')
+            block.append('Next step: '+('Await guarded automation for pending work; review the specific manual/storage/policy blockers above.' if current else 'No further action for these closed reporting records; administrative closure is not verified recovery.'))
             blocks.append(block)
     for key,label,max_age in (('health','Media health',1200),('integrity','Media integrity',8*86400),('cleanup','Media cleanup',2*86400)):
         if key not in producers: continue # Older renderer fixtures/contracts remain supported.
@@ -56,12 +70,7 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
                 recovered=[r for r in changes if r not in administrative]
                 active+=len(attention);resolved+=len(recovered)
                 summary.append(f'Media health current issues: attention={len(attention)}; acknowledged within attention={acknowledged}; informational/deferred={len(informational)}. Recorded lifecycle resolutions this period={len(recovered)}; administrative closures={len(administrative)} (not recoveries).')
-                group_rows(label,attention,'Current active')
-                if informational: group_rows(label,informational,'Current informational/deferred')
-                if changes:
-                    blocks.append(['',f'[{label}] RECORDED LIFECYCLE UPDATES',f'Resolved={len(recovered)}; administrative/unknown-outcome closure={len(administrative)}.',
-                        *['- '+safe(r.get('app','Monitor'),40)+' / '+safe(r.get('title','not identified'),150)+': '+safe(r.get('resolutionReason') or r.get('resolutionKind') or 'Producer marked inactive; detailed proof remains with the producer',400) for r in changes[:4]],
-                        'Resolution describes the producer issue lifecycle; it does not by itself prove an import or replacement.'])
+                group_rows(label,current+changes,'Current and recent media outcomes')
             elif key=='integrity':
                 if obj.get('schema')!=1 or obj.get('evidenceSchema')!=2 or not isinstance(obj.get('coverage'),dict):
                     coverage(label,'Unsupported integrity receipt/coverage schema.');continue

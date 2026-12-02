@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.12.1"
+readonly SCRIPT_VERSION="2.13.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -423,6 +423,33 @@ usr_ops_log_line() {
 
 # BEGIN MEDIA NOTIFICATION PRESENTATION
 # Presentation only. Delivery, severity, journals and automation remain producer-owned.
+# BEGIN MEDIA ENTITY NOTIFICATION
+# Presentation contract only; never changes action/state identity or delivery ACKs.
+media_entity_jq() {
+cat <<'MEDIAENTITY'
+def media_entity_text:
+  def clean: tostring|gsub("[\\r\\n]+";" ");
+  def distinct: map(select(.!=null and .!=""))|unique;
+  . as $records |
+  ($records|map(select(.status=="review"))|length) as $review |
+  ($records|map(select(.status=="pending"))|length) as $pending |
+  ($records|map(select(.status=="completed"))|length) as $completed |
+  "- ["+($records[0].app // "Media")+"] "+($records[0].label // "Unidentified item")+
+  "\n  Status: "+([($review|select(.>0)|tostring+" require review"),($pending|select(.>0)|tostring+" pending"),($completed|select(.>0)|tostring+" completed/cleared")]|join("; "))+
+  "\n  Findings:"+
+  ($records|group_by([.status,.scope,.reason])|sort_by([if .[0].status=="review" then 0 elif .[0].status=="pending" then 1 else 2 end,.[0].scope,.[0].reason])|map(
+    "\n  - "+(if .[0].status=="completed" then "Completed" elif .[0].status=="review" then "Review" else "Pending" end)+": "+
+    (if (.[0].scope // "")!="" then .[0].scope+" — " else "" end)+(.[0].reason|clean)+
+    (if length>1 then " ("+(length|tostring)+" related records)" else "" end))|join(""))+
+  "\n  Action taken: "+([$records[].action|select(.!=null and .!="" and (test("No corrective action is recorded|Outcome recorded from the evidence above|No additional corrective action is asserted")|not))]|distinct|if length==0 then "Monitoring only; no corrective change recorded for these findings." else join(" ") end)+
+  ([$records[].files]|distinct|if length>0 then "\n  Files: "+join(" ") else "" end)+
+  "\n  Next step: "+([$records[]|select(.status!="completed")|.next]|distinct|if length==0 then "No further action for the reported outcomes." else join(" ") end)+
+  "\n  References: "+([$records[].reference]|distinct|join(", "))+
+  ([$records[].observedAt|select(.!=null and .!="")]|distinct|if length>0 then "\n  Observed/queued: "+join("; ") else "" end);
+MEDIAENTITY
+}
+# END MEDIA ENTITY NOTIFICATION
+
 media_ops_notify() {
     local -a media_args=("$@")
     local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
@@ -436,6 +463,7 @@ media_ops_notify() {
     # Modern issue pages and intentionally complete weekly chunks already have
     # their own semantic renderer. Never truncate or reinterpret those bodies.
     if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
        [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
       media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
         def short($n): if length>$n then .[0:$n]+"…" else . end;
@@ -1113,7 +1141,8 @@ render_report() {
     coverage_summary || return 1
     temp=$(mktemp "$STATE_DIR/.report.XXXXXX") || return 1
     jq --argjson guardWait "$GUARD_WAITED_SECONDS" -n --slurpfile state "$TMP_DIR/state.json" --slurpfile stats "$TMP_DIR/stats.json" --slurpfile journal "$TMP_DIR/recovery-report.json" --slurpfile receipt "$TMP_DIR/delivery.json" --slurpfile progress "$TMP_DIR/coverage-summary.json" \
-      --argjson enabled "$AUTO_RECOVERY_ENABLED" --argjson now "$now" --argjson max "$NOTIFY_MAX_ITEMS" --arg status "$status" --arg reason "$reason" --arg mode "$MODE" --arg note "$RECOVERY_NOTE" '
+      --argjson enabled "$AUTO_RECOVERY_ENABLED" --argjson now "$now" --argjson max "$NOTIFY_MAX_ITEMS" --arg status "$status" --arg reason "$reason" --arg mode "$MODE" --arg note "$RECOVERY_NOTE" "$(media_entity_jq)"'
+      def integrity_media($p): ($p|split("/")) as $a | {key:("path:"+($a[:2]|join("/"))),app:"Media integrity",label:($a[1] // $p),scope:($a[2:]|join("/"))};
       def replacement_candidate:
         .value as $f | $f.issue as $i |
         (.issueSlot // "issue")!="auditIssue" and $i.kind=="decode_error" and $i.proofVersion==4 and $i.origin=="decode" and
@@ -1158,24 +1187,13 @@ render_report() {
         [$progress[0].libraries[]|"Library "+.name+": fully verified="+(.counts.verified|tostring)+"/"+(.counts.total|tostring)+"; remaining="+(.counts.workRemaining|tostring)]+
         [$progress[0].directories.recent[:2][]|"Recent folder: "+.path[0:160]+"; "+.status]+
         [$progress[0].directories.pendingExamples[:2][]|"Pending folder: "+.path[0:160]+"; remaining="+(.counts.workRemaining|tostring)]+
-        [$notices[:$max][]|"\n["+.value.app+"] "+.value.path[0:140]+" — "+.value.status+
-          "\nFinding: Replacement workflow update."+
-          "\nAction taken: "+.value.reason[0:240]+
-          "\nFiles: This audit does not move library files. Native Arr recycle-bin movement is unverified."+
-          "\nRecommended next step: "+(if (.value.status=="recovered" or .value.status=="resolved") then "No further action for this verified workflow outcome."
-            elif .value.status=="blocked" or .value.status=="review" then "Review this blocker; original media remains protected."
-            else "Await native download/import and full replacement verification; neither a search nor an import alone proves integrity." end)+
-          "\nReference: integrity:"+.key]+
-        [$reclassified[:$max][]|"\nFinding: "+.path[0:140]+"; earlier evidence reclassified.\nAction taken: "+.resolution[0:200]+"\nRecommended next step: No replacement authorized by this reclassification.\nReference: "+.id]+
-        [$displayed[]|"\nFinding: "+.key[0:140]+" — "+.value.issue.kind+"; confirming runs="+((.value.issue.confirmedRuns // 0)|tostring)+
-          "\nEvidence: "+((.value.issue.evidence // "")|.[0:200])+
-          "\nAction taken: "+(if replacement_candidate then "Corruption evidence confirmed; replacement remains subject to the recovery setting and exact Arr safeguards."
-            else "Finding retained; this check does not authorize replacement." end)+
-          "\nRecommended next step: "+(if replacement_candidate then (if $enabled then "Follow the verified replacement workflow update." else "Review confirmed corruption before enabling automatic recovery." end)
-            elif .value.issue.kind=="read_error" then "Check storage, mount and drive health before retrying."
-            elif .value.issue.kind=="decode_error" then "Await an independent confirming scan; no replacement is authorized yet."
-            else "Review the verifier/stream evidence; a recoverable, additional-track or audit failure does not justify automatic replacement." end)+
-          "\nReference: "+.value.issue.id]+
+        (([$notices[:$max][]|integrity_media(.value.path)+{status:(if .value.status=="recovered" or .value.status=="resolved" then "completed" elif .value.status=="blocked" or .value.status=="review" then "review" else "pending" end),
+          reason:("Replacement workflow: "+.value.status),action:.value.reason[0:300],files:"This audit does not move library files; native Arr recycling is not asserted without proof.",
+          next:(if .value.status=="recovered" or .value.status=="resolved" then "No further action for this verified outcome." elif .value.status=="blocked" or .value.status=="review" then "Review the replacement blocker; library media remains protected." else "Await native import and full replacement verification." end),reference:("integrity:"+.key)}]+
+        [$reclassified[:$max][]|integrity_media(.path)+{status:"completed",reason:"Earlier evidence reclassified",action:.resolution[0:240],next:"No replacement authorized by reclassification.",reference:.id}]+
+        [$displayed[]|integrity_media(.key)+{status:"review",reason:(.value.issue.kind+"; confirming runs="+((.value.issue.confirmedRuns // 0)|tostring)+"; "+((.value.issue.evidence // "")|gsub("\\n";" ")|.[0:200])),
+          action:(if replacement_candidate then "Corruption confirmed; replacement still requires the recovery setting and exact Arr safeguards." else "Finding retained; no replacement authorized by this check." end),
+          next:(if replacement_candidate then (if $enabled then "Follow the guarded replacement workflow." else "Review confirmed corruption before enabling recovery." end) elif .value.issue.kind=="read_error" then "Check storage, mount and drive health." elif .value.issue.kind=="decode_error" then "Await an independent confirming scan." else "Review the verifier/container/stream evidence; this finding alone does not authorize replacement." end),reference:.value.issue.id}])|group_by(.key)|map(media_entity_text))+
         ["\nRecommended next step: "+(if $effective=="FAILED" then "Review the failed audit stage above; successful prior coverage and recovery journals remain retained." else "Follow the per-item next steps; successful unchanged checks remain silent." end),
          "Showing "+($displayed|length|tostring)+"/"+($actionable|length|tostring)+" actionable findings and "+([$notices[:$max][]]|length|tostring)+" replacement updates. Detailed ranges, stream evidence and remaining records are retained in latest-report.txt."]|join("\n")),
        body:(["Media integrity audit: "+$effective,"Automatic replacement: "+(if $enabled then "ENABLED" else "DISABLED; original files remain unchanged" end),

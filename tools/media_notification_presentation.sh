@@ -12,6 +12,7 @@ media_ops_notify() {
     # Modern issue pages and intentionally complete weekly chunks already have
     # their own semantic renderer. Never truncate or reinterpret those bodies.
     if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
        [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
       media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
         def short($n): if length>$n then .[0:$n]+"…" else . end;
@@ -48,5 +49,16 @@ mc_email_events() {
       . as $state | [.events[] | . as $original |
         (if (structured|not) and (.topic // "")!="" and $state.topics[.topic].status=="healthy" then .importance="normal" | .description+="; historical report, current condition resolved" else . end) |
         . as $effective | render | explode | map(select(.!=8205 and .!=8419 and .!=65039 and (. < 9728 or . > 10175) and (. < 126976 or . > 129791))) | implode as $rendered | $effective+{originalMessage:$original.message,message:$rendered,consumed:($original.message|length)}]
+    ' | jq '
+      map(. as $e |
+        (.presentation.entity // {}) as $entity |
+        (.subject // "Cleanup"|sub("^\\[[^]]+\\] ";"")) as $title |
+        ($title|sub(" — (cleanup|retirement).*$";"")) as $label |
+        (.message|split("\n")) as $lines |
+        def line($p):[$lines[]|select(startswith($p))|ltrimstr($p)]|first // "";
+        .+{entityRow:{key:(if ($entity.id|type)=="number" then ($entity.app|ascii_downcase)+":"+(if $entity.app=="Sonarr" then "series:" else "movie:" end)+($entity.id|tostring) else "event:"+.id end),
+          app:($entity.app // .module),label:($entity.label // $label),scope:.module,
+          status:(if .importance=="alert" or .importance=="warning" then "review" elif .presentation.outcome=="pending" then "pending" else "completed" end),
+          reason:line("Finding: "),action:line("Action taken: "),next:line("Recommended next step: "),files:line("Files: "),reference:.id[0:12],observedAt:(.epoch|strflocaltime("%Y-%m-%d %H:%M %Z"))}})
     '
 }

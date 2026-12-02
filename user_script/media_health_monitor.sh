@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.34.2"
+readonly SCRIPT_VERSION="3.35.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -752,6 +752,80 @@ usr_ops_log_line() {
 
 # BEGIN MEDIA NOTIFICATION PRESENTATION
 # Presentation only. Delivery, severity, journals and automation remain producer-owned.
+# BEGIN MEDIA ENTITY NOTIFICATION
+# Presentation contract only; never changes action/state identity or delivery ACKs.
+media_entity_jq() {
+cat <<'MEDIAENTITY'
+def media_entity_text:
+  def clean: tostring|gsub("[\\r\\n]+";" ");
+  def distinct: map(select(.!=null and .!=""))|unique;
+  . as $records |
+  ($records|map(select(.status=="review"))|length) as $review |
+  ($records|map(select(.status=="pending"))|length) as $pending |
+  ($records|map(select(.status=="completed"))|length) as $completed |
+  "- ["+($records[0].app // "Media")+"] "+($records[0].label // "Unidentified item")+
+  "\n  Status: "+([($review|select(.>0)|tostring+" require review"),($pending|select(.>0)|tostring+" pending"),($completed|select(.>0)|tostring+" completed/cleared")]|join("; "))+
+  "\n  Findings:"+
+  ($records|group_by([.status,.scope,.reason])|sort_by([if .[0].status=="review" then 0 elif .[0].status=="pending" then 1 else 2 end,.[0].scope,.[0].reason])|map(
+    "\n  - "+(if .[0].status=="completed" then "Completed" elif .[0].status=="review" then "Review" else "Pending" end)+": "+
+    (if (.[0].scope // "")!="" then .[0].scope+" — " else "" end)+(.[0].reason|clean)+
+    (if length>1 then " ("+(length|tostring)+" related records)" else "" end))|join(""))+
+  "\n  Action taken: "+([$records[].action|select(.!=null and .!="" and (test("No corrective action is recorded|Outcome recorded from the evidence above|No additional corrective action is asserted")|not))]|distinct|if length==0 then "Monitoring only; no corrective change recorded for these findings." else join(" ") end)+
+  ([$records[].files]|distinct|if length>0 then "\n  Files: "+join(" ") else "" end)+
+  "\n  Next step: "+([$records[]|select(.status!="completed")|.next]|distinct|if length==0 then "No further action for the reported outcomes." else join(" ") end)+
+  "\n  References: "+([$records[].reference]|distinct|join(", "))+
+  ([$records[].observedAt|select(.!=null and .!="")]|distinct|if length>0 then "\n  Observed/queued: "+join("; ") else "" end);
+MEDIAENTITY
+}
+
+
+# Derive grouping only from exact native target IDs or an exact display label.
+# Title fallback is presentation-only and never implies matching download IDs.
+monitor_entity_groups() {
+    local input="$1"
+    jq -sc --slurpfile state "$STATE_FILE" '
+      map(. as $r |
+        ([try (.detail|capture("Download ID: (?<id>[A-Za-z0-9-]+)").id|ascii_downcase) catch ""]|first // "") as $detailId |
+        (if $detailId!="" then $detailId elif (.issueKey // ""|test("^(Sonarr|Radarr):[a-z0-9-]+$";"i")) then (.issueKey|split(":")[1]|ascii_downcase)
+         elif (.issueKey // ""|test("^(FLOW:DOWNLOAD:|PACK:(ACTION|REVIEW):|POLICY:ACTION:)")) then (.issueKey|split(":")|last|ascii_downcase) else "" end) as $id |
+        ($state[0].downloadLedger[$id] // {}) as $ledger |
+        ([$ledger.targets[]?.seriesId|select(type=="number" and .>0)]|unique) as $series |
+        ([$ledger.targets[]?|.movieId // (if .type=="movie" then .id else null end)|select(type=="number" and .>0)]|unique) as $movies |
+        (if ($series|length)==1 then "Sonarr" elif ($movies|length)==1 then "Radarr" else (.source // "Monitor") end) as $app |
+        (if $app=="Sonarr" then (.title // ""|sub(" - [Ss][0-9]+[Ee][0-9]+.*$";"")) else (.title // "Unidentified item") end) as $label |
+        ([try (.title|capture("(?<scope>[Ss][0-9]+[Ee][0-9]+(?:[Ee-][0-9]+)*)").scope) catch ""]|first // "") as $scope |
+        .+{media:(.media // {app:$app,label:$label,scope:$scope,downloadId:$id,
+          key:(if .event=="weekly" then "weekly:"+(.issueKey // .signature // "")
+            elif ($series|length)==1 then "sonarr:series:"+($series[0]|tostring)
+            elif ($movies|length)==1 then "radarr:movie:"+($movies[0]|tostring)
+            else "label:"+$app+":"+$label end)})}) |
+      sort_by(.media.key)|group_by(.media.key)|.[]|. as $group|
+      ([$group[]|select(.source==.media.app and (.media.app!="Sonarr" or (.title // ""|test(" - [Ss][0-9]+[Ee]"))))|.media.label]|first // $group[0].media.label) as $label|map(.media.label=$label)
+    ' "$input"
+}
+monitor_entity_text() {
+    local group="$1" row text rendered="$TMP_DIR/entity-rendered.jsonl"
+    if jq -e 'length==1 and .[0].event=="weekly"' <<<"$group" >/dev/null;then
+      notification_record_text "$(jq -c '.[0]' <<<"$group")";return $?
+    fi
+    : >"$rendered"
+    # Coalesce repeated transitions for one issue in THIS presentation only.
+    # All original records remain on the delivered page and receive their ACK.
+    while IFS= read -r row;do
+      text=$(notification_record_text "$row") || return 1
+      jq -nc --argjson r "$row" --arg text "$text" '
+        def line($prefix): [$text|split("\n")[]|select(startswith($prefix))|ltrimstr($prefix)]|first // "";
+        ($r.event // "new") as $event |
+        {issue:($r.issueKey // $r.signature),key:$r.media.key,app:$r.media.app,label:$r.media.label,scope:$r.media.scope,
+         status:(if ($event|IN("resolved","completed","reconciled","dismissed","batch-dismissed")) then "completed" elif ($r.severity // "INFO")!="INFO" and (($r.automation.reason // ""|test("Eligible|Verified candidate|window|budget|grace|stable observations";"i"))|not) then "review" else "pending" end),
+         reason:(if $event=="resolved" and line("  Finding: ")=="Condition is no longer present" then (if $r.classification=="TBA_METADATA" then "Earlier episode-title/TBA hold cleared; import is not inferred." else ($r.classification // "Previous warning"|gsub("_";" "))+" cleared; this alone does not prove import." end) else line("  Finding: ") end),
+         action:((line("  Action taken: ")|if test("No corrective action is recorded|Outcome recorded from the evidence above") then "" else . end)+(if line("  Automatic handling: ")!="" then " Awaiting guarded automation: "+line("  Automatic handling: ") else "" end)),
+         next:line("  Recommended next step: "),reference:($r.ackId // $r.issueKey // ""),observedAt:line("  Observed/queued: ")}' >>"$rendered" || return 1
+    done < <(jq -c 'sort_by(.queuedAt // 0)|.[]' <<<"$group")
+    jq -sr "$(media_entity_jq) group_by(.issue)|map(last+{action:([.[].action|select(test(\"No corrective action is recorded|Outcome recorded from the evidence above\")|not)]|unique|join(\" \"))})|media_entity_text" "$rendered"
+}
+# END MEDIA ENTITY NOTIFICATION
+
 media_ops_notify() {
     local -a media_args=("$@")
     local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
@@ -765,6 +839,7 @@ media_ops_notify() {
     # Modern issue pages and intentionally complete weekly chunks already have
     # their own semantic renderer. Never truncate or reinterpret those bodies.
     if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
        [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
       media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
         def short($n): if length>$n then .[0:$n]+"…" else . end;
@@ -8096,25 +8171,13 @@ send_notification_page() {
 
     body+=$'\n'
 
-    # Presentation groups only: never combine identity, acknowledgement,
-    # resolution, or per-record delivery state merely because titles match.
-    local group_file="${TMP_DIR}/notification-groups.jsonl" group count member
-    jq -sc 'group_by([.source,.title,.classification,.severity,.event]) | .[]' "$page_file" >"$group_file" || return 1
-    while IFS= read -r group; do
-        count=$(jq 'length' <<<"$group")
-        if (( count > 1 )); then
-            body+="$(notification_record_text "$(jq -c '.[0]' <<<"$group")" | head -n 2)"$'\n'
-            body+="  Related records: $count. Each download retains its own lifecycle and Ack ID."$'\n'
-            while IFS= read -r member; do
-                entry=$(notification_record_text "$member")
-                body+="$(printf '%s\n' "$entry" | tail -n +3)"$'\n'
-            done < <(jq -c '.[]' <<<"$group")
-            body+=$'\n'
-        else
-            record=$(jq -c '.[0]' <<<"$group")
-            entry=$(notification_record_text "$record")
-            body+="$entry"$'\n\n'
-        fi
+    # One media heading across classifications/outcomes; native delivery records
+    # remain independent, including different downloads for the same episode.
+    local group_file="${TMP_DIR}/notification-groups.jsonl" group
+    monitor_entity_groups "$page_file" >"$group_file" || return 1
+    while IFS= read -r group;do
+        entry=$(monitor_entity_text "$group") || return 1
+        body+="$entry"$'\n\n'
     done <"$group_file"
 
     if [[ "${MONITOR_OUTBOX_ACTIVE:-false}" == true ]];then
@@ -8186,22 +8249,28 @@ send_grouped_notification() {
 
     sorted_file="${TMP_DIR}/notification_batch.sorted.jsonl"
 
-    jq -sc '
-        sort_by(
-            (
-                if (.event // "new") == "resolved" then 3
-                elif (.severity // "INFO") == "ERROR" then 0
-                elif (.severity // "INFO") == "WARNING" then 1
-                else 2
-                end
-            ),
-            (.source // ""),
-            (.title // ""),
-            (.classification // ""),
-            (.event // "new")
-        )
-        | .[]
-        ' "$NOTIFICATION_BATCH" >"$sorted_file" || return 1
+    local raw_groups="$TMP_DIR/media-groups.raw" group row chunk candidate text limit=$((GROUP_NOTIFICATION_MAX_BYTES-1536))
+    monitor_entity_groups "$NOTIFICATION_BATCH" >"$raw_groups" || return 1
+    : >"$sorted_file"
+    while IFS= read -r group;do
+        text=$(monitor_entity_text "$group") || return 1
+        if (( $(notification_text_bytes "$text")<=limit ));then
+            printf '%s\n' "$group" >>"$sorted_file"
+            continue
+        fi
+        # Only exceptionally large media groups need continuation pages. All
+        # constituent records stay queued/ACKed independently, with no truncation.
+        chunk='[]'
+        while IFS= read -r row;do
+            candidate=$(jq -c --argjson row "$row" '.+[$row]' <<<"$chunk") || return 1
+            text=$(monitor_entity_text "$candidate") || return 1
+            if [[ "$chunk" != '[]' ]] && (( $(notification_text_bytes "$text")>limit ));then
+                printf '%s\n' "$chunk" >>"$sorted_file"
+                chunk=$(jq -c '[.]' <<<"$row") || return 1
+            else chunk="$candidate";fi
+        done < <(jq -c '.[]' <<<"$group")
+        [[ "$chunk" == '[]' ]] || printf '%s\n' "$chunk" >>"$sorted_file"
+    done <"$raw_groups"
 
     page_file=$(mktemp "${TMP_DIR}/notification-page.XXXXXX") || return 1
     : >"$page_file"
@@ -8210,7 +8279,7 @@ send_grouped_notification() {
 
         [ -n "$record" ] || continue
 
-        entry=$(notification_record_text "$record")
+        entry=$(monitor_entity_text "$record") || return 1
         entry_bytes=$(( $(notification_text_bytes "$entry") + 512 ))
 
         if (( current_items > 0 )) &&
@@ -8224,7 +8293,7 @@ send_grouped_notification() {
             current_bytes=1024
         fi
 
-        printf '%s\n' "$record" >>"$page_file"
+        jq -c '.[]' <<<"$record" >>"$page_file" || return 1
         ((current_items++)) || true
         current_bytes=$((current_bytes + entry_bytes + 2))
 

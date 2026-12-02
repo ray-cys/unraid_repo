@@ -43,3 +43,29 @@ import event is not presented as verified media integrity or completed cleanup.
 The common Unraid Status/Summary envelope remains consistent with infrastructure
 scripts. No Docker image, application configuration, startup setting or live
 User Scripts description is changed by this notification update.
+
+Related media findings now share one entry within each email/report: media name,
+pending/review/completed counts, findings, actions taken, file disposition where
+applicable, next steps and original references. Media Health Monitor uses exact
+Arr parent IDs from its download ledger where available; cleanup uses its native
+entity IDs, and integrity uses the exact library directory. Unknown identities
+use an exact presentation label only; this never permits an action or merges
+download/acknowledgement state. Different known IDs stay separate even when
+titles match. The weekly report combines current and cleared health findings
+under the same media heading. MetaFusion metadata/artwork findings use the exact
+server, library UUID and Plex rating key as one media heading, with separate
+per-output reasons and native recovery evidence beneath it.
+
+A cleared TBA warning for one download cannot close a lower-score warning for
+another. Only repeat transitions of the same issue are collapsed for display;
+original delivery records, action evidence and acknowledgements remain separate.
+A media group normally stays on one page. Exceptionally large groups may continue
+on another bounded email page without truncating or dropping records. Cleanup
+still sends at most one daily email and retains overflow for its next delivery.
+Weekly chunks keep their complete supplied text. Failed sends acknowledge nothing.
+
+This is presentation grouping, not a central mail scheduler. Immediate health
+alerts, daily cleanup and weekly reporting retain their existing delivery times.
+No producer waits for another script before delivering urgent attention. No extra
+persistent script, cron entry or state directory is introduced. Canonical entity
+presentation is embedded with `python3 tools/sync_media_entity_notification.py`.

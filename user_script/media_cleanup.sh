@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.17.0"
+MC_VERSION="1.18.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -494,6 +494,39 @@ usr_ops_log_line() {
 
 # BEGIN MEDIA NOTIFICATION PRESENTATION
 # Presentation only. Delivery, severity, journals and automation remain producer-owned.
+# BEGIN MEDIA ENTITY NOTIFICATION
+# Presentation contract only; never changes action/state identity or delivery ACKs.
+media_entity_jq() {
+cat <<'MEDIAENTITY'
+def media_entity_text:
+  def clean: tostring|gsub("[\\r\\n]+";" ");
+  def distinct: map(select(.!=null and .!=""))|unique;
+  . as $records |
+  ($records|map(select(.status=="review"))|length) as $review |
+  ($records|map(select(.status=="pending"))|length) as $pending |
+  ($records|map(select(.status=="completed"))|length) as $completed |
+  "- ["+($records[0].app // "Media")+"] "+($records[0].label // "Unidentified item")+
+  "\n  Status: "+([($review|select(.>0)|tostring+" require review"),($pending|select(.>0)|tostring+" pending"),($completed|select(.>0)|tostring+" completed/cleared")]|join("; "))+
+  "\n  Findings:"+
+  ($records|group_by([.status,.scope,.reason])|sort_by([if .[0].status=="review" then 0 elif .[0].status=="pending" then 1 else 2 end,.[0].scope,.[0].reason])|map(
+    "\n  - "+(if .[0].status=="completed" then "Completed" elif .[0].status=="review" then "Review" else "Pending" end)+": "+
+    (if (.[0].scope // "")!="" then .[0].scope+" — " else "" end)+(.[0].reason|clean)+
+    (if length>1 then " ("+(length|tostring)+" related records)" else "" end))|join(""))+
+  "\n  Action taken: "+([$records[].action|select(.!=null and .!="" and (test("No corrective action is recorded|Outcome recorded from the evidence above|No additional corrective action is asserted")|not))]|distinct|if length==0 then "Monitoring only; no corrective change recorded for these findings." else join(" ") end)+
+  ([$records[].files]|distinct|if length>0 then "\n  Files: "+join(" ") else "" end)+
+  "\n  Next step: "+([$records[]|select(.status!="completed")|.next]|distinct|if length==0 then "No further action for the reported outcomes." else join(" ") end)+
+  "\n  References: "+([$records[].reference]|distinct|join(", "))+
+  ([$records[].observedAt|select(.!=null and .!="")]|distinct|if length>0 then "\n  Observed/queued: "+join("; ") else "" end);
+MEDIAENTITY
+}
+
+# Cleanup retains every raw event for delivery and full-evidence receipts.
+# Only the accepted email body is grouped; file disposition remains explicit.
+mc_entity_email_body() {
+    jq -r "$(media_entity_jq) group_by(.entityRow.key)|map([.[].entityRow]|media_entity_text)|join(\"\\n\\n\")" "$1"
+}
+# END MEDIA ENTITY NOTIFICATION
+
 media_ops_notify() {
     local -a media_args=("$@")
     local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
@@ -507,6 +540,7 @@ media_ops_notify() {
     # Modern issue pages and intentionally complete weekly chunks already have
     # their own semantic renderer. Never truncate or reinterpret those bodies.
     if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
        [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
       media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
         def short($n): if length>$n then .[0:$n]+"…" else . end;
@@ -543,6 +577,17 @@ mc_email_events() {
       . as $state | [.events[] | . as $original |
         (if (structured|not) and (.topic // "")!="" and $state.topics[.topic].status=="healthy" then .importance="normal" | .description+="; historical report, current condition resolved" else . end) |
         . as $effective | render | explode | map(select(.!=8205 and .!=8419 and .!=65039 and (. < 9728 or . > 10175) and (. < 126976 or . > 129791))) | implode as $rendered | $effective+{originalMessage:$original.message,message:$rendered,consumed:($original.message|length)}]
+    ' | jq '
+      map(. as $e |
+        (.presentation.entity // {}) as $entity |
+        (.subject // "Cleanup"|sub("^\\[[^]]+\\] ";"")) as $title |
+        ($title|sub(" — (cleanup|retirement).*$";"")) as $label |
+        (.message|split("\n")) as $lines |
+        def line($p):[$lines[]|select(startswith($p))|ltrimstr($p)]|first // "";
+        .+{entityRow:{key:(if ($entity.id|type)=="number" then ($entity.app|ascii_downcase)+":"+(if $entity.app=="Sonarr" then "series:" else "movie:" end)+($entity.id|tostring) else "event:"+.id end),
+          app:($entity.app // .module),label:($entity.label // $label),scope:.module,
+          status:(if .importance=="alert" or .importance=="warning" then "review" elif .presentation.outcome=="pending" then "pending" else "completed" end),
+          reason:line("Finding: "),action:line("Action taken: "),next:line("Recommended next step: "),files:line("Files: "),reference:.id[0:12],observedAt:(.epoch|strflocaltime("%Y-%m-%d %H:%M %Z"))}})
     '
 }
 # END MEDIA NOTIFICATION PRESENTATION
@@ -857,12 +902,16 @@ mc_flush() (
     # last two accepted delivery receipts rather than emailed as diagnostic parts.
     mc_email_events <"$MC_ROOT/notification-outbox.json" >"$selected.rendered" || return 1
     jq --argjson budget "$((MC_MAIL_MAX_BYTES-2000))" '
-      reduce (sort_by([if .importance=="alert" then 0 elif .importance=="warning" then 1 else 2 end,.epoch])[]) as $e
-        ({items:[],bytes:0}; (($e.message|utf8bytelength)+4) as $size |
-          if .bytes+$size<=$budget then .items+=[$e] | .bytes+=$size else . end) | .items' "$selected.rendered" >"$selected" || return 1
+      group_by(.entityRow.key)|sort_by([if any(.[];.importance=="alert") then 0 elif any(.[];.importance=="warning") then 1 else 2 end,([.[].epoch]|min)])|
+      reduce .[] as $group ({items:[],bytes:0};
+        ([$group[]|(.message|utf8bytelength)+4]|add) as $size|
+        if .bytes+$size<=$budget then .items+=$group|.bytes+=$size
+        elif $size>$budget then
+          reduce $group[] as $e (.; (($e.message|utf8bytelength)+4) as $part|if .bytes+$part<=$budget then .items+=[$e]|.bytes+=$part else . end)
+        else . end)|.items' "$selected.rendered" >"$selected" || return 1
     rm -f -- "$selected.rendered"
     count=$(jq length "$selected"); ((count>0)) || return 1
-    jq -r '.[]|.message+"\n"' "$selected" >"$body" || return 1
+    mc_entity_email_body "$selected" >"$body" || return 1
     printf '\nRun outcome: %s\n' "${MC_OUTCOMES:-notification retry only; no new cleanup performed}" >>"$body"
     importance=$(jq -r 'if any(.[];.importance=="alert") then "alert" elif any(.[];.importance=="warning") then "warning" else "normal" end' "$selected")
     exec {MC_EXPORT_FD}>&-
@@ -2594,8 +2643,8 @@ queue_retirement_outcome() {
         [[ "$NOTIFY_DRY_RUN" == true ]] || return 0
         preview=true;event=action;key=""
     fi
-    presentation=$(jq -cn --arg app "$app" --argjson id "$id" --arg outcome "$outcome" --arg detail "$detail" --argjson days "$ARR_RETIREMENT_DAYS" --argjson preview "$preview" \
-        '{schema:1,workflow:"retirement",entity:{app:$app,id:$id},outcome:(if $preview then "preview" else $outcome end),
+    presentation=$(jq -cn --arg app "$app" --argjson id "$id" --arg outcome "$outcome" --arg title "$title" --arg detail "$detail" --argjson days "$ARR_RETIREMENT_DAYS" --argjson preview "$preview" \
+        '{schema:1,workflow:"retirement",entity:{app:$app,id:$id,label:$title},outcome:(if $preview then "preview" else $outcome end),
           finding:(if $preview then "Preview only; no retirement applied." elif $outcome=="completed" then ($days|tostring)+"-day retirement hold completed." else "Retirement cancelled." end),
           action:(if $preview then "Proposed retirement outcome: "+$outcome+". No API or file mutation performed." elif $outcome=="completed" then "Arr entry removed; import-list exclusion added." else $detail end),nextStep:"None.",
           disposition:{nativeArrBin:"not_used",text:"No files moved or deleted by this retirement action; native Arr recycle bin not used."}}') || return 1
@@ -2777,8 +2826,8 @@ queue_cleanup_action_notification() {
     detail+=$'\n'"Media path: ${media_path}"
     detail+=$'\n'"${CLEANUP_OPERATION_DETAILS}"
     presentation=$(jq -cn --arg app "$app_name" --argjson id "$item_id" --arg state "$state" \
-        --arg root "$QUARANTINE_ROOT" --argjson preview "$preview" --argjson moved "$CLEANUP_QUARANTINED" --argjson folders "$CLEANUP_FOLDERS_REMOVED" \
-        '{schema:1,workflow:"folder-cleanup",entity:{app:$app,id:$id},outcome:$state,
+        --arg title "$title" --arg root "$QUARANTINE_ROOT" --argjson preview "$preview" --argjson moved "$CLEANUP_QUARANTINED" --argjson folders "$CLEANUP_FOLDERS_REMOVED" \
+        '{schema:1,workflow:"folder-cleanup",entity:{app:$app,id:$id,label:$title},outcome:$state,
           finding:(if $preview then "Preview only; no files changed." elif $state=="completed" then "Folder cleanup completed." else "Folder cleanup progressed; work remains." end),
           action:((if $preview then "Would quarantine " else "Quarantined " end)+($moved|tostring)+" sidecar file(s); "+(if $preview then "would remove " else "removed " end)+($folders|tostring)+" empty folder(s) with rmdir."),
           nextStep:(if $state=="completed" then "None." else "Remaining work retries on schedule; review any reported blockers." end),

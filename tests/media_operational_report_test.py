@@ -16,7 +16,7 @@ def render(h=health,i=integrity,c=cleanup,saved=None):
     data['mediaProducers']={k:{'status':'available','snapshot':v} for k,v in [('health',h),('integrity',i),('cleanup',c)]}
     return json.loads(subprocess.check_output([sys.executable,'-c',program,str(now),'Asia/Singapore','7','11','55','20','false'],input=json.dumps(data).encode()))
 r=render()
-for value in ['Current active: 100 issue(s)','Additional matching issues: 97','administrative closures=1 (not recoveries)','pending verification=9900','entries retired=10','1 distinct observed production run(s)','SAB payloads quarantined=2','GROUPED FINDINGS AND ACTIONS']:
+for value in ['attention=100','Current findings: 1; cleared/administratively closed this period: 0','administrative closures=1 (not recoveries)','pending verification=9900','entries retired=10','1 distinct observed production run(s)','SAB payloads quarantined=2','GROUPED FINDINGS AND ACTIONS']:
     assert value in r['body'],value
 assert 'private-secret' not in r['fullBody'] and len(r['body'].encode())<=24000
 assert r['resolved']==0 # Retained recovered-action counter is not a weekly recovery.
@@ -33,3 +33,9 @@ assert not render(h=bad)['state']['mediaEvidenceOk']['Media health']
 future=copy.deepcopy(cleanup);future['epoch']=now+600
 assert not render(c=future)['state']['cleanupObservedRuns']
 print('Grouped counts, credential redaction, archival separation, truthful coverage, sampled receipt deduplication, preview/future rejection and independent malformed producers passed')
+
+same=copy.deepcopy(health);same['issues']=[dict(health['issues'][0],title='Trinity (2026) - S01E01 - TBA',entity={'id':42}),dict(health['issues'][0],title='Trinity (2026) - S01E02 - TBA',entity={'id':42}),dict(health['issues'][0],title='Trinity (2026) - S01E01 - TBA',entity={'id':42},active=False,resolvedAt=now-100,classification='TBA_METADATA')]
+r=render(h=same)
+assert r['fullBody'].count('[Media health] Sonarr | Trinity (2026)')==1
+assert 'Current findings: 2; cleared/administratively closed this period: 1' in r['fullBody']
+print('Weekly native-entity grouping preserves mixed active and closed download outcomes')

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.11.0"
+readonly SCRIPT_VERSION="3.12.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -214,6 +214,7 @@ media_ops_notify() {
     # Modern issue pages and intentionally complete weekly chunks already have
     # their own semantic renderer. Never truncate or reinterpret those bodies.
     if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
        [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
       media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
         def short($n): if length>$n then .[0:$n]+"…" else . end;
@@ -494,8 +495,11 @@ weekly_media_report() {
     producer_dir=$(mktemp -d "$STATE_DIR/.producers.XXXXXX") || { rm -f "$input" "$result" "$saved";return 1; }
     if ! stack_report_read_producer "$MEDIA_HEALTH_STATE_FILE" '
       select(type=="object" and .version==17 and (.issues|type)=="object" and (.monitor|type)=="object") |
-      {version,epoch:.monitor.lastCompletedAt,status:.monitor.lastStatus,collectionCoverage:.monitor.collectionCoverage,
-       issues:[.issues[]|{app,title,classification,severity,stage,message,firstSeen,lastSeen,active,resolvedAt,resolutionKind,resolutionReason,ackId,
+      . as $state | {version,epoch:.monitor.lastCompletedAt,status:.monitor.lastStatus,collectionCoverage:.monitor.collectionCoverage,
+       issues:[.issues|to_entries[]|.key as $key|.value|. as $issue|
+        ($key|split(":")|last|ascii_downcase) as $download|
+        ([$state.downloadLedger[$download].targets[]?|.seriesId // .movieId|select(type=="number" and .>0)]|unique) as $ids|
+        {entity:(if ($ids|length)==1 then {app:($state.downloadLedger[$download].app // $issue.app),id:$ids[0]} else null end),app,title,classification,severity,stage,message,firstSeen,lastSeen,active,resolvedAt,resolutionKind,resolutionReason,ackId,
          acknowledged:((.acknowledgedSignature // "")!="" and .acknowledgedSignature==.signature)}]}' "$producer_dir/health" ||
        ! stack_report_read_producer "$MEDIA_INTEGRITY_RECEIPT_FILE" 'select(type=="object" and .schema==1 and .evidenceSchema==2) |
       {schema,evidenceSchema,epoch,status,mode,coverage,stats,progress,recoveryEnabled,actionableFindings,replacementCandidates,recoveries,recoveryAttention,lastRealScanAt,lastDecodeProgressAt,body}' "$producer_dir/integrity" ||
@@ -1017,19 +1021,31 @@ def metafusion_review():
             grouped_operation=re.sub(r"(?<=\.)[0-9]+(?=\.|$)","*",row["operation"])
             grouped_operation=re.sub(r"(?<=:)[0-9]+(?=[:/]|$)","*",grouped_operation)
             grouped_operation=re.sub(r"^season [0-9]+ poster$","season * poster",grouped_operation)
-            key=(row.get("server_id"),row.get("library_uuid"),row.get("library"),grouped_operation,code,lifecycle,row.get("mode"),row.get("resolution"),row.get("evidence",{}).get("output_root"))
+            grouped_operation=re.sub(r"(?<=/)[0-9]+(?=/|$)","*",grouped_operation)
+            # Exact Plex identity is the media heading. Distinct per-output
+            # reasons/lifecycles remain subentries; no native evidence is merged.
+            key=(row.get("server_id"),row.get("library_uuid"),row.get("plex_rating_key")) if row.get("plex_rating_key") else ("finding",row["finding_id"])
             if key not in email_groups:
-                email_groups[key]={"count":0,"block":block.copy(),"operation":grouped_operation}
+                email_groups[key]={"count":0,"block":block.copy(),"operation":grouped_operation,"reasons":{}}
             email_groups[key]["count"]+=1
+            reason=(grouped_operation,code,lifecycle,row.get("resolution"))
+            if reason not in email_groups[key]["reasons"]:
+                email_groups[key]["reasons"][reason]={"count":0,"block":block.copy()}
+            email_groups[key]["reasons"][reason]["count"]+=1
     except (ValueError,TypeError,KeyError,OverflowError) as error:
         problem="Native findings unavailable/unverified: "+safe(error,200)+". Await the next non-dry MetaFusion run or inspect its native exporter. No missing file is interpreted as a clean result."
         opened=[]; fixed=[]; mf_blocks=[]; email_groups={};readback_blocks=[];readback_stats={};delivery_updates={};resolution_updates={};coverage_stats={}
         summaries=["MetaFusion findings coverage: UNVERIFIED."]
     email_blocks=[]
     for group in email_groups.values():
-        block=group["block"]
-        if group["count"]>1:
-            block.insert(2,"Related native findings: "+str(group["count"])+"; grouped operation: "+safe(group["operation"],150)+"; one detailed example shown. Every exact finding ID/evidence is retained in weekly-report.txt.")
+        example=group["block"]
+        block=["","[MetaFusion] "+example[2].split("; item: ",1)[-1],example[2],example[3],
+               "Related native findings: "+str(group["count"])+"; pending and resolved outputs remain independently tracked."]
+        for reason,entry in group["reasons"].items():
+            block.append("- "+entry["block"][1].replace("[MetaFusion] ","")+"; related records="+str(entry["count"]))
+            block.extend(line.replace("Recommended action:","Recommended next step:") for line in entry["block"][4:])
+        block.append("Action taken: Weekly reporting only here; native application/recovery evidence is stated per output above.")
+        block.append("Recommended next step: Follow each pending output next step; a resolved field/artwork does not close another output.")
         email_blocks.append(block)
     if problem:
         warning=["","[MetaFusion] COVERAGE UNVERIFIED",problem,
@@ -1131,15 +1147,29 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
     def group_rows(label, rows, scope, kind='issue'):
         grouped=defaultdict(list)
         for row in rows:
-            key=(safe(row.get('app','Monitor'),60),safe(row.get('classification','unclassified'),100),safe(row.get('severity','WARNING'),20),safe(row.get('stage','unknown'),60))
-            grouped[key].append(row)
-        for (app,reason,severity,stage),items in sorted(grouped.items(), key=lambda x:(x[0][2] not in ('ERROR','CRITICAL'),x[0])):
-            block=['',f'[{label}] {severity} | {app} | {reason}',f'{scope}: {len(items)} {kind}(s); workflow state={stage}.']
-            for row in items[:3]:
-                block.extend(['- '+safe(row.get('title','not identified'),180)+'; Ack ID: '+safe(row.get('ackId') or 'not recorded',40),
-                              '  Reason: '+safe(row.get('message','No recorded reason'),500)])
-            if len(items)>3:block.append(f'Additional matching {kind}s: {len(items)-3}; exact records remain in the owning script state.')
-            block.append('Next action: '+('Guarded automation remains responsible; review the exact reason if the owner reports intervention required. This report does not retry, remove or dismiss media.' if stage not in ('deferred','queued','progress') else 'Await the owning script action window or maintenance completion; this is pending work, not a confirmed failure.'))
+            entity=row.get('entity') if isinstance(row.get('entity'),dict) else {}
+            app=safe(entity.get('app',row.get('app','Monitor')),60)
+            title=safe(row.get('title','not identified'),180)
+            if app=='Sonarr': title=re.sub(r' - [Ss][0-9]+[Ee][0-9]+.*$', '', title)
+            entity=row.get('entity') if isinstance(row.get('entity'),dict) else {}
+            identity=(app,str(entity.get('id'))) if isinstance(entity.get('id'),(int,float)) and entity['id']>0 else (app,title)
+            grouped[identity].append((title,row))
+        for identity,entries in sorted(grouped.items()):
+            app=identity[0];items=[r for _,r in entries]
+            current=[r for r in items if r.get('active') is True]
+            closed=[r for r in items if r.get('active') is False]
+            block=['',f'[{label}] {app} | {entries[0][0]}',f'Current findings: {len(current)}; cleared/administratively closed this period: {len(closed)}.']
+            reasons=defaultdict(list)
+            for row in items:
+                status='Pending' if row.get('active') is True and row.get('severity') not in ('WARNING','ERROR','CRITICAL') else 'Review' if row.get('active') is True else 'Closed'
+                reasons[(status,safe(row.get('classification','previous warning'),100))].append(row)
+            for (status,reason),matches in sorted(reasons.items()):
+                block.append(f'- {status}: {reason}; {len(matches)} related record(s).')
+                for row in matches[:3]:
+                    block.append('  '+safe(row.get('title','not identified'),180)+'; '+safe(row.get('message') if row.get('active') is True else row.get('resolutionReason') or row.get('resolutionKind') or 'Producer marked the warning inactive; import is not inferred.',500)+'; reference: '+safe(row.get('ackId') or 'not recorded',40))
+                if len(matches)>3:block.append(f'  Additional matching records: {len(matches)-3}; retained in the producer state.')
+            block.append('Action taken: '+('Monitoring/reporting only here; corrective actions remain owned by the producing script. ' if current else 'Producer lifecycle closure recorded. ')+'A cleared warning does not resolve another download or prove import/replacement.')
+            block.append('Next step: '+('Await guarded automation for pending work; review the specific manual/storage/policy blockers above.' if current else 'No further action for these closed reporting records; administrative closure is not verified recovery.'))
             blocks.append(block)
     for key,label,max_age in (('health','Media health',1200),('integrity','Media integrity',8*86400),('cleanup','Media cleanup',2*86400)):
         if key not in producers: continue # Older renderer fixtures/contracts remain supported.
@@ -1169,12 +1199,7 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
                 recovered=[r for r in changes if r not in administrative]
                 active+=len(attention);resolved+=len(recovered)
                 summary.append(f'Media health current issues: attention={len(attention)}; acknowledged within attention={acknowledged}; informational/deferred={len(informational)}. Recorded lifecycle resolutions this period={len(recovered)}; administrative closures={len(administrative)} (not recoveries).')
-                group_rows(label,attention,'Current active')
-                if informational: group_rows(label,informational,'Current informational/deferred')
-                if changes:
-                    blocks.append(['',f'[{label}] RECORDED LIFECYCLE UPDATES',f'Resolved={len(recovered)}; administrative/unknown-outcome closure={len(administrative)}.',
-                        *['- '+safe(r.get('app','Monitor'),40)+' / '+safe(r.get('title','not identified'),150)+': '+safe(r.get('resolutionReason') or r.get('resolutionKind') or 'Producer marked inactive; detailed proof remains with the producer',400) for r in changes[:4]],
-                        'Resolution describes the producer issue lifecycle; it does not by itself prove an import or replacement.'])
+                group_rows(label,current+changes,'Current and recent media outcomes')
             elif key=='integrity':
                 if obj.get('schema')!=1 or obj.get('evidenceSchema')!=2 or not isinstance(obj.get('coverage'),dict):
                     coverage(label,'Unsupported integrity receipt/coverage schema.');continue
@@ -1511,6 +1536,10 @@ def grouped_email_blocks(candidates):
     return result
 def concise_email_block(block):
     heading=block[1] if len(block)>1 else "[Media] Review"
+    if (heading.startswith("[MetaFusion]") and any(line.startswith("Related native findings:") for line in block)) or (heading.startswith("[Media health]") and any(line.startswith("Current findings:") for line in block)):
+        # These are already bounded entity groups. Re-shortening to eight facts
+        # would drop another output/episode outcome from the same media item.
+        return ["",safe(heading,240)]+[safe(line,1800) for line in block[2:]]
     rows=[safe(line,600) for line in block[2:] if line.strip()]
     reasons=[line for line in rows if line.startswith(("Message:","Reason:","Finding:","Condition:","Evidence:","Meaning:"))]
     finding=" ".join(reasons[:2] or rows[:1])

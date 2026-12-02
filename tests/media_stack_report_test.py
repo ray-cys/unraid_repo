@@ -49,12 +49,12 @@ many=copy.deepcopy(native);many['open']=[dict(base_row,finding_id=str(i),title='
 cat=copy.deepcopy(catalogue);cat['issues']={'k':dict(id='k',severity='ERROR',message='YAML Error: duplicate key',firstSeen=now-100,lastSeen=now-50,context={},affectedRuns=[],resolvedAt=0)}
 r=report(many,cat)
 assert '[Kometa]' in r['body'] and '[MetaFusion]' in r['body'] and len(r['body'].encode())<=24000
-assert 'additional entries/groups' in r['body'] and 'Item 99' in r['fullBody']
+assert 'Related native findings: 101' in r['body'] and 'Item 99' in r['fullBody']
 print('Native identity/evidence/recovery, skipped scopes, stale/missing/unknown schemas, redaction, quiet-empty and shared email budget tests passed')
 
 grouped=copy.deepcopy(native);grouped['open']=[dict(base_row,finding_id=str(i),title='Example '+str(i)) for i in range(100)]
 r=report(grouped)
-assert 'Related native findings: 100' in r['body'] and 'Example 99' in r['fullBody']
+assert 'Related native findings: 101' in r['body'] and 'Example 99' in r['fullBody']
 print('Repeated native observations grouped for email without losing individual full-report records')
 
 # Schema 1 adds per-output Plex observations without requiring a version bump.
@@ -161,3 +161,10 @@ assert 'does not distinguish every case or prove a repair was queued' in r['body
 managed['open']=[];managed['recently_resolved']=[dict(fixed,operation='managed_file/season 2 poster',resolution='verified')]
 assert 'does not prove a repair was performed' in report(managed)['body']
 print('Durable delayed readbacks/recoveries, acknowledgment-only tracking, sequence reuse, extraction coverage and truthful native managed-file repair presentation passed')
+
+r=report(native)
+assert r['body'].count('[MetaFusion] Example')==1
+assert 'source_missing' in r['body'] and 'no_candidate_returned' in r['body'] and 'RESOLVED' in r['body']
+separate=copy.deepcopy(native);separate['open'][1]['plex_rating_key']='456'
+r=report(separate);assert r['body'].count('[MetaFusion] Example')==2
+print('MetaFusion same-item fields/artwork and mixed outcomes share one header; different exact Plex IDs remain separate')
