@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.34.1"
+readonly SCRIPT_VERSION="3.34.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -7978,6 +7978,7 @@ notification_record_text() {
          if .automation.reason|test("Eligible|Verified candidate|grace|window|budget|stable observations";"i") then "No manual action while guarded automation waits; a later update reports verified disposal or its blocker."
          else (.automation.reason|short(360)) end
        elif ($class|startswith("CF_REJECT")) then "Await guarded policy evaluation; a lower score alone does not authorize disposal."
+       elif $class=="ARR_POLICY_AUTOMATION" and ($detail|contains("distinct below-minimum downloads")) then "Review recent Recyclarr/profile changes. Only replacement searches are held; redundant releases continue within their normal budgets."
        elif $class=="SAB_STRANDED_POLICY_CLEANUP" then "Guarded cleanup retries on schedule; inspect the specific cleanup blocker if it persists. No library deletion is required."
        elif $class=="ARR_PACK_AUTOMATION" then "Native pack import is rechecked automatically. Any unresolved mapping protects the payload; review the named proof stage if it persists."
        elif $class|test("API_UNREACHABLE|SAB.*UNREACHABLE") then "Check application availability and connectivity; monitoring will retry."
@@ -7993,6 +7994,7 @@ notification_record_text() {
        "\n  Action taken: "+(if $actions!="" then $actions
          elif $renamed!=null then "No rejection/import action is recorded in this issue notice; payload and library media remain protected."
          elif ($event|IN("resolved","completed","reconciled")) then "Outcome recorded from the evidence above; no additional action is implied."
+         elif $class=="ARR_POLICY_AUTOMATION" and ($detail|contains("distinct below-minimum downloads")) then "Held replacement searches and preserved payloads/library media; proven redundant releases remain eligible."
          elif $class=="SAB_STRANDED_POLICY_CLEANUP" then "Rejected download retained pending verified quarantine; existing library media preserved."
          elif $class=="ARR_PACK_AUTOMATION" then "Pack payload retained; no speculative rejection, forced import or library deletion."
          else "No corrective action is recorded in this issue notice." end)+
@@ -17626,7 +17628,7 @@ pack_report() {
       id=$(jq -r .key <<<"$job");jq --arg id "$id" '[.actions[]?|select(.packId==$id)]|group_by([.kind,.targetId])|map(sort_by(.startedAt)|last|{kind,targetId,status,commandId,nativeMessage})' "$AUTOMATION_STATE_FILE" >"$commands" || return 1;status=$(jq -r .value.status <<<"$job")
       signature=$(jq -Sc --slurpfile commands "$commands" '.value|{status,reason,proofs:((.proofs // {})|with_entries(.value|={fileId,verified})),cleanup:((.cleanup.files // {})|with_entries(.value|={status,reason,identity})),commands:$commands[0]}' <<<"$job"|sha256sum|cut -d ' ' -f1)
       sent=$(jq -r --arg id "$id" '.monitor.packNotifications[$id] // ""' "$STATE_FILE")
-      detail=$(jq -r --slurpfile commands "$commands" '.value|. as $j|(.disposalPlan // .plan // {}) as $p|"Download ID: "+.downloadId+"\nPack workflow: "+.status+"; "+(.reason // "Evidence collection pending")+"\nSource videos: "+(($p.files // []|length)|tostring)+"; mapped episode IDs: "+(($p.targets // {}|length)|tostring)+".\n"+
+      detail=$(jq -r --slurpfile commands "$commands" '.value|. as $j|(.disposalPlan // .plan // {}) as $p|"Download ID: "+.downloadId+"\nPack workflow: "+.status+"; "+(.reason // "Evidence collection pending")+"\nSource videos: "+(if $p.files==null then "not collected" else ($p.files|length|tostring) end)+"; mapped episode IDs: "+(if $j.nativeImport.targets!=null then ($j.nativeImport.targets|length|tostring) elif $p.targets==null then "not collected" else ($p.targets|length|tostring) end)+".\n"+
         ([($p.files // [])[]|. as $f|"- "+($f.relative|.[0:500])+": "+$f.disposition+"; cleanup="+(.relative as $r|($j.cleanup.files[$r].status // "pending"))+(.relative as $r|if $j.cleanup.files[$r].status=="blocked" then "; "+($j.cleanup.files[$r].reason // "Proof unavailable"|.[0:240]) else "" end)+(.relative as $r|if ($j.cleanup.files[$r].quarantinePath // "")!="" then " -> "+($j.cleanup.files[$r].quarantinePath|.[0:500]) else "" end)]|.[:12]|join("\n"))+"\nNative commands: "+([$commands[0][]|.kind+" episode "+(.targetId|tostring)+": "+.status+" (command "+(.commandId // "unconfirmed"|tostring)+")"+(if (.nativeMessage // "")!="" then ": "+(.nativeMessage|.[0:200]) else "" end)]|join("; "))+"\nExact files, IDs, per-file cleanup receipts and native command intents remain in the pack journal. No library media was moved/deleted; no forced import or series search was requested."' <<<"$job")
       if [[ "$status" == queue_intent ]] && ((START_TIME-$(jq -r '.value.queueIntentAt // 0' <<<"$job")>1200));then
         record_normalized_issue "PACK:REVIEW:$id" Sonarr 'Pack queue disposition unverified' ARR_PACK_AUTOMATION WARNING queue-unverified 'Exact queue disposition could not be verified; no request replay or file disposal' 0 "$detail";continue
