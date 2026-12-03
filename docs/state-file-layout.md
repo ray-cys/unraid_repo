@@ -4,7 +4,6 @@ All 19 installed Hubble scripts use this storage contract. Durable script-owned 
 
 ```text
 /mnt/vault/cloud/logs/script/<script>/
-  FILES.md       Generated navigation
   state/         Current/previous state, pending actions, notification tracking, policy
   receipts/      Completion/action evidence and coverage results
   reports/       Human-readable and rendered JSON reports; existing bounded retention
@@ -25,20 +24,37 @@ Media cleanup keeps separate `arr/`, `sab/` and `quarantine/` sections beneath t
 
 Torrent management already used a `state/` folder and console-only logging; its rolling movement receipt remains shared. RAM-log monitoring already used boot-scoped state and its existing bounded archive store. No duplicate persistent state is added for these exceptions. Device counter files that use a `.log` extension remain under `state/`: they are baselines, not diagnostic logs.
 
-## Navigation and CLI
+## Documentation location
 
-Open `/mnt/vault/cloud/logs/script/STATE_FILES.md`, then the owning script's `FILES.md`. Shared records have their own `user_scripts_status/FILES.md`. The machine-readable index is `user_scripts_status/state-layout.json` with `schema`, `owner`, `layoutVersion`, `observedAt`, `scripts` and `shared`.
+This guide and the [CLI reference](user-scripts-cli.md) are maintained in GitHub only. Hubble does not generate or retain navigation Markdown or a derived file index. These documents are not runtime dependencies.
 
-`backup_health_audit` refreshes navigation during its existing scheduled run. Discovery includes disabled installed scripts and drops removed scripts from the active index after the next complete inventory. Historical source files are retained. Inventory is bounded, does not follow symlinks or parse producer state contents, and lists incomplete coverage explicitly. Presence alone does not establish validity, freshness or completion.
+The scripts still require their actual state, receipts, reports, logs, caches and recovery history. Shared deployment records, execution receipts, producer-path discovery and ISS handoff JSON remain operational interfaces under `user_scripts_status/`; they are not navigation indexes.
 
-```bash
-script=/boot/config/plugins/user.scripts/scripts/backup_health_audit/script
-/bin/bash "$script" --files
-/bin/bash "$script" --files-json
-/bin/bash "$script" --refresh-files
-```
+## Per-script reference
 
-The first two commands read the saved index. Refresh only publishes navigation; it does not run backup probes, email, wake ISS, inspect media or change operational state. User-owned navigation documents are preserved. Existing live User Scripts descriptions remain unchanged.
+Paths below are relative to `/mnt/vault/cloud/logs/script/<script>/` unless marked shared, runtime or generation-local. They describe the configured layout, not a dated inventory or proof that a run succeeded. Scripts may add purpose-specific files within these categories.
+
+| Script | Essential state | Evidence and outputs |
+| --- | --- | --- |
+| backup_boot_disk | Backup-root `.backup_boot_disk_state.json` at the discovered backup root | `logs/`; checksums beside boot archives; shared execution record |
+| backup_cache_appdata | `state/source-discovery.json`; generation-local recovery records | `logs/`; manifests beside archives; shared producer discovery and ISS request |
+| backup_media_remote | `state/start-notification.json` | `receipts/performance-latest.json`, `receipts/media-restore-latest.json`, `logs/rsync_raw/`; shared current/last-success receipts |
+| backup_vault_remote | `state/notification-state.json`, `state/start-notification.json` | `receipts/restore-drill-latest.json`; shared ISS request/delivery and completion receipts |
+| backup_restore_drill | Coverage is retained as evidence | `receipts/restore-coverage.json`, `receipts/media-coverage.json`, `logs/`; shared completion receipt |
+| backup_health_audit | `state/state.json`, execution inventory and verification tracking | `reports/latest-report.txt`, `reports/overdue-work.json`, `reports/overdue-work.txt`; shared completion receipt |
+| dns_redundancy_watchdog | `state/state.json` | `receipts/latency.json`, `logs/`; shared completion receipt |
+| docker_service_watchdog | `state/state.json` | `receipts/jobs/`, `logs/`; shared completion receipt |
+| host_health_monitor | `state/devices/`, `state/filesystems/`, `state/notifications/`, `state/history/` and private configuration | `receipts/monitor_receipt.json`, `logs/`, `archive/state/` |
+| host_health_watchdog | `state/incidents.json`, `state/host-health.json` | Runtime `/run/host-health-receipt.json`, boot-scoped cursor/spool; shared completion receipt |
+| host_startup_audit | Boot-scoped runtime deduplication and notification tracking | `receipts/report-latest.json`, `receipts/report-previous.json`, `logs/`; runtime startup report |
+| media_cleanup | `state/arr/`, `state/sab/`, `state/quarantine/`, `state/notification-outbox.json` | `receipts/` including module/action/purge evidence; `reports/notification-latest.json`; combined `logs/media-cleanup.log` |
+| media_health_monitor | `state/state.json`, policy/pack/automation journals and action budget | `receipts/import-receipts.json`, `receipts/health-presentation.json`, `reports/weekly-reports/`, `cache/`, `logs/` |
+| media_integrity_audit | `state/state.json.gz`, required previous copy, `state/recovery.json` and notification tracking | `reports/latest-report.txt`, `logs/`; shared scan/recovery receipts |
+| media_plex_dbrepair | `state/active-operation.json`, `state/notification-state.json` | `reports/`, `logs/`; shared completion receipt |
+| media_stack_report | `state/weekly-report-state.json`, pending delivery and path discovery | `reports/weekly-report.txt`, previous report, `logs/`; shared completion receipt |
+| media_torrent_management | `state/state.json`, `state/path-discovery.json` | Console output; shared rolling movement receipt; optional `receipts/duplicate-cleanup-last.json` |
+| ram_logs_watchdog | Runtime `/run/ram_logs_watchdog/state.json` and `checkpoint.json` | Shared completion/checkpoint receipt; existing bounded RAM-log archive store |
+| system_update_coordinator | `state/state.json`, `state/policy.json` | `reports/latest-update-details.txt`, `logs/`; recovery bundles in backup storage |
 
 ## Essential file roles
 
@@ -57,7 +73,7 @@ The reviewed one-time mapping is `tools/storage_layout.json`; `tools/migrate_sto
 
 The deployment validates public/private script patches and snapshots the scripts, descriptions, deployment registry and critical moved state. Same-filesystem renames preserve file contents, owner, mode and inode; conflicting destinations, symlinks, unexpected changes or cross-filesystem moves stop the operation. A private migration journal records original/current locations and supports rollback before jobs resume. Log payloads are moved, not duplicated into a second large log store. No current checkpoint is reset or action replayed.
 
-The operations-state backup export preserves the new relative folders and excludes logs, caches, reports and archives. Required journals still gate export completion. Restore state together with the matching script/application versions. Earlier backup generations retain their original layout; use their matching script versions or review the migration mapping before resuming automation. Historical notification text can retain paths valid at the original observation time; FILES.md shows current locations.
+The operations-state backup export preserves the new relative folders and excludes logs, caches, reports and archives. Required journals still gate export completion. Restore state together with the matching script/application versions. Earlier backup generations retain their original layout; use their matching script versions or review the migration mapping before resuming automation. Historical notification text can retain paths valid at the original observation time; this guide describes current locations.
 
 Configured `/mnt/user/SHARE/...` roots also support Unraid's native exclusive-share
 alias. The directory initializer resolves the actual pool, requires the same
