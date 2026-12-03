@@ -2,68 +2,68 @@
   "schema": 1,
   "scripts": {
     "backup_boot_disk": {
-      "version": "3.5.0",
-      "sha256": "33929447d79a005c344bef28e4cc596d14f4c3edd8bd8925e4d3621f41e9b5bf"
+      "version": "3.5.1",
+      "sha256": "9f42e6656295fd9d53aa928a26fe7678b3357fe1c24f9dd36e639742502dc645"
     },
     "backup_cache_appdata": {
-      "version": "3.16.0",
-      "sha256": "8319e2499a8eb5820a6e4874ac9afb0509401e8c3e91ab9142d29e04c5dc1bb6"
+      "version": "3.16.1",
+      "sha256": "3fdb01e8711329c1fb9f6c55ecf327d7160ed97f2af4a29e72764c1561ae9921"
     },
     "backup_health_audit": {
-      "version": "1.23.0",
-      "sha256": "6a86cd70730b03c239bc34351c9f250e5c27557a0fc644d39eceb4e1f13b7e4f"
+      "version": "1.23.1",
+      "sha256": "dbace401b1a99e6ebf7e12aa60914e5ab28497de79172cf070238b16c650eca8"
     },
     "backup_media_remote": {
-      "version": "2.18.0",
-      "sha256": "bd7620a5844209d5de92d23551e159abf0e4f7452e3304ac0b6b8ef819ba919b"
+      "version": "2.18.1",
+      "sha256": "949127bb90736e3c0c23cda2010a3deb428813e627b6f60725658a2d2c3ef9c0"
     },
     "backup_restore_drill": {
-      "version": "1.12.0",
-      "sha256": "71cdb907eb2920f49e22564bf396c2b5f780f574a16cb99803f60224402e4878"
+      "version": "1.12.1",
+      "sha256": "e6d93530348eea661f5d0709a267b2ea72d8a28492ad1b616ac2fe06417a43ae"
     },
     "backup_vault_remote": {
-      "version": "1.33.0",
-      "sha256": "182f92bba46ee09d0b568f6fda98d6b08a45731f970fd3e77a4ddbd4c8d249c5"
+      "version": "1.33.1",
+      "sha256": "f1a6c1255a889badaa04ea4924140bf3b7219f062826b8611301743ff717d378"
     },
     "dns_redundancy_watchdog": {
-      "version": "1.7.0",
-      "sha256": "d61fdde9c2fe48a836ef40bfc8554e7dacb7ff23879100c83122426f81049baa"
+      "version": "1.7.1",
+      "sha256": "10343692c359b3b4cbc81a1b6101e088146dee0daabf340e2ae3e2bd1c86f423"
     },
     "docker_service_watchdog": {
-      "version": "3.25.0",
-      "sha256": "bc0431832c0411371aebae2c0ea94f1670361b51975866eef36f47cff1749946"
+      "version": "3.25.1",
+      "sha256": "d1c7114e414d1a0b522d82a725b23eca2dfee33a5874b0cf76a31a6e5b20489b"
     },
     "host_health_monitor": {
-      "version": "3.7.0",
-      "sha256": "0ed99cbd95998cf9b217f8b5c5ecbf5389b7cabac033163f58b7462c5d001fd9"
+      "version": "3.7.1",
+      "sha256": "2648c2f66798abf96dac7c6cbda8c61639dcb5f2f2fbb806f1aa60e998ee93c9"
     },
     "host_health_watchdog": {
-      "version": "1.15.0",
-      "sha256": "fb5273d00c639c45896d5d7b0885983a4b9f03a347c56898fbadf358f92e557d"
+      "version": "1.15.1",
+      "sha256": "e4b8fd8a379a1c211a99ac14a39058391ccdea0df180c2168dd81d3ed16f03fc"
     },
     "host_startup_audit": {
-      "version": "1.2.0",
-      "sha256": "b174d7ebf1abf3bd81f8f5afb44c1f7137a344353443bb47bcff783ab94c9ec8"
+      "version": "1.2.1",
+      "sha256": "5cd6fe8475fbbfa07b4ce86e33533300f7d3a75d761471f53801a28d171c1158"
     },
     "media_cleanup": {
-      "version": "1.20.0",
-      "sha256": "da4c9c16a356341437c037b95778803a80da6170c69c61fdb5310525cc02a5e1"
+      "version": "1.20.1",
+      "sha256": "195edf38cc3df868f9bc95215c6adf6623be5e4de2410ebc8e85dc134db8b1c5"
     },
     "media_health_monitor": {
-      "version": "3.39.0",
-      "sha256": "393a3a928ffa1bfdf84060df18c223a83f17b22c19c481f6ac0eba72aee50d15"
+      "version": "3.39.1",
+      "sha256": "5e1418f43fe04ef50840261d6a3b2ef387c31055adc3c9507b50e2e902bd628e"
     },
     "media_integrity_audit": {
-      "version": "4.2.0",
-      "sha256": "cf6537ebd69ca21402abe7e371de86e163fd84197b98e8178481b0d651457790"
+      "version": "4.2.1",
+      "sha256": "551046bac1294b203d8185a70345bf7c617de540d0cab7dac42d9541914a6e2c"
     },
     "media_plex_dbrepair": {
-      "version": "3.7.0",
-      "sha256": "a81cb7c1e2a03a9f630b128e18cb20565b90f28b4857655b72318916fb73c5e7"
+      "version": "3.7.1",
+      "sha256": "eb03704464f8b0bebf5fcf3d0c598ce9be681b0bc010d600a5540e7c322a19c6"
     },
     "media_stack_report": {
-      "version": "3.18.0",
-      "sha256": "6ca29b49765aaddf1ba5e751a7bd8cf905c57a7a173b38837b00b0b7a2eee2a2"
+      "version": "3.18.1",
+      "sha256": "8b002e1da9bf3da47d094dd8498ec548982b7fd5650d8d950fa965263a1793d6"
     },
     "media_torrent_management": {
       "version": "3.9.0",
@@ -74,8 +74,8 @@
       "sha256": "1030de6c4620aeff3f08cc7fdd536749b821e6d928487362e2abc38ea05c4000"
     },
     "system_update_coordinator": {
-      "version": "1.16.0",
-      "sha256": "72e26be8ceddd08e71382f8edd74d04df597eb1112b7bb66e6eeddd71baf8987"
+      "version": "1.16.1",
+      "sha256": "9b06800c25d84cb38d9c09deb13fc630eb89d8b1b272c1582559c5a69c12dbd0"
     }
   }
 }
