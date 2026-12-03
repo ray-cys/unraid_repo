@@ -86,6 +86,7 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
                     'Automatic replacement: '+('ENABLED' if obj.get('recoveryEnabled') is True else 'DISABLED; original files retained')+'.',
                     'Latest observation: '+stamp(at)+'; last real scan: '+stamp(obj.get('lastRealScanAt',0))+'; last decode progress: '+stamp(obj.get('lastDecodeProgressAt',0))+'.',
                     'Latest run checks: files passing samples='+count(stats,'sampleFilesPassed')+'; sample ranges='+count(stats,'sampleRangesPassed')+'; deep ranges='+count(stats,'segmentsPassed')+'; full cycles='+count(stats,'cyclesCompleted')+'.',
+                    'Decoder: GPU='+safe(stats.get('gpuStatus','not recorded'))+'; GPU sample ranges='+count(stats,'gpuSamplesPassed')+'; CPU sample ranges='+count(stats,'cpuSamplesPassed')+'; GPU-to-CPU retries='+count(stats,'gpuFallbacks')+'.',
                     'Recovery attention='+count(obj,'recoveryAttention')+'; candidate eligibility comes only from the integrity producer. No replacement is initiated by reporting.']
                 if isinstance(progress,dict):
                     for library in progress.get('libraries',[])[:6]:

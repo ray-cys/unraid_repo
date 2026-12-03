@@ -91,6 +91,44 @@ when the runtime returns within the remaining invocation budget. Same-run progre
 and independent-confirmation identity survive that relaunch. Control/state failure
 preserves prior evidence rather than guessing a successful result.
 
+## Intel GPU sampling
+
+`GPU_SAMPLING_ENABLED=true` prefers Intel VAAPI for supported ordinary video
+samples. Discover accessible Intel `/dev/dri/renderD*` devices from vendor identity;
+probe driver initialization once per worker invocation. The worker requires actual
+VAAPI hardware frames, positive video/frame progress and complete sample duration.
+Video and primary audio are checked separately, with audio decoded in software;
+audio duration cannot conceal incomplete GPU video coverage. Each saved position
+records its backend and observation time.
+
+No accessible device/driver, unsupported formats, missing hardware-frame proof or
+GPU errors fall back to software. GPU failure alone never enters the corruption
+classifier. CPU errors retain the existing context retry, stream isolation and
+separate-invocation proof. Deep checks and imported replacement verification remain
+software-only. Supported codecs/formats are gated conservatively; incompatible
+variants stay on CPU. Runtime fallback does not change library media or app settings.
+
+When Plex playback transcoding is observed, do not start new GPU samples; yield an
+in-flight GPU command and retry it on CPU. Other pressure/maintenance safeguards
+remain. Reports distinguish GPU/CPU sample counts, fallbacks and playback yields.
+Unavailable GPU configuration is an operational finding with bounded reminders,
+while successful unchanged checks remain silent.
+
+Hubble's approved Bazarr setup retains its original image and uses:
+
+```text
+Extra Parameters: --device=/dev/dri:/dev/dri
+DOCKER_MODS=linuxserver/mods:universal-package-install
+INSTALL_PACKAGES=intel-media-driver
+```
+
+The LinuxServer package mod reinstalls the distro-compatible driver during future
+container startup/recreation. The audit itself never installs packages. Device
+permissions and driver initialization must work for audit user `99:100`; merely
+listing a compiled hardware decoder does not prove usability. This setup accesses
+the Intel media hardware through VAAPI. Existing Tailscale, mounts, ports and other
+container settings are preserved. `GPU_SAMPLING_ENABLED=false` selects CPU sampling.
+
 ## Optional native Arr replacement
 
 `AUTO_RECOVERY_ENABLED=false` remains the default. Merely running this audit never

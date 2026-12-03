@@ -9,6 +9,11 @@ m.STOP='';m.CONTROL_MODE='run'
 def beat():m.CONTROL_MODE='pause'
 r=m.run_process([sys.executable,'-c','import time;time.sleep(10)'],1,4,beat,256)
 assert r['stop']=='paused' and r['wall']<3 and m.classify(r)=='paused'
+m.CONTROL_MODE='run';m.GPU_ACTIVE=True;m.GPU_ALLOWED=True
+def gpu_beat():m.GPU_ALLOWED=False
+r=m.run_process([sys.executable,'-c','import time;time.sleep(10)'],1,4,gpu_beat,256)
+assert r['stop']=='gpu_yield' and r['wall']<3
+m.GPU_ACTIVE=False
 with tempfile.TemporaryDirectory() as d:
  p=Path(d).resolve();(p/'movies').mkdir();(p/'movies/a.mkv').write_bytes(b'fixture')
  cfg=dict(root=str(p),hostRoot='/media',libraries=['movies'],mode='scan',budgetSeconds=3,maxStateBytes=1000000,segmentSeconds=30,segmentWallSeconds=2,fileSliceSeconds=2,recheckDays=180,settleSeconds=0,threads=4,memoryMiB=256,toolset='test')

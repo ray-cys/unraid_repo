@@ -16,8 +16,8 @@ docker(){
 }
 plex_playback_transcode_guard(){ return "$playback"; }
 integrity_resource_pressure(){ RESOURCE_PRESSURE=$pressure; }
-workload_guard;[[ "$WORKLOAD_THROTTLED" == false ]]
-playback=1;workload_guard;[[ "$WORKLOAD_THROTTLED" == true && -z "$GUARD_REASON" ]]
+workload_guard;[[ "$WORKLOAD_THROTTLED" == false && "$GPU_WORK_ALLOWED" == true ]]
+playback=1;workload_guard;[[ "$WORKLOAD_THROTTLED" == true && "$GPU_WORK_ALLOWED" == false && -z "$GUARD_REASON" ]]
 playback=0;backup=remote;workload_guard;[[ "$WORKLOAD_THROTTLED" == true ]]
 backup=appdata;if workload_guard;then exit 1;fi;[[ "$GUARD_REASON" == 'Backup/maintenance lock active:'* ]]
 backup=none;pressure=pause;if workload_guard;then exit 1;fi;[[ "$GUARD_REASON" == 'Host CPU/memory/storage pressure' ]]
