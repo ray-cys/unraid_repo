@@ -46,5 +46,5 @@ with tempfile.TemporaryDirectory() as d:
  assert a.state['files']['movies/a.mkv']['fullVerificationMethod']=='gpu-assisted-all-streams-with-cpu-checks'
  assert any(v[0]=='ffmpeg' and '-hwaccel' not in v and '-t' in v and float(v[v.index('-t')+1])==30 for v in calls)
  a=execute('cpu_witness_failure',deep);assert a.stats['cyclesCompleted']==0 and not a.state['files']['movies/a.mkv'].get('verifiedAt')
- assert a.state['files']['movies/a.mkv']['issue']['confirmedRuns']==1
+ assert not a.state['files']['movies/a.mkv']['issue']['confirmed'] # GPU/CPU disagreement vetoes replacement
 print('Hardware-frame proof, silent software fallback detection, one-shot driver probe, Plex yield, software corruption proof and GPU-assisted full decoding with software witnesses passed')

@@ -602,3 +602,9 @@ PAM/elogind/root-key lookup lifecycle messages have no source IP and are matched
 by exact known forms. Authentication failures, unusual disconnects, notices,
 warnings/errors and unfamiliar messages pass through. Existing syslog history
 is retained; this filter does not classify a remote command exit as success.
+
+GPU coverage: `us host_health_watchdog --health-status` reads the current shared
+GPU observations alongside other host findings. Normal runs discover native GPU
+devices/drivers and trusted sensors; they never stress/reset the GPU. Integrity
+confirmation backend/history is retained in its state, with controlled GPU or CPU
+confirmation and a disagreement veto. Existing schedules and CLI remain unchanged.

@@ -157,3 +157,24 @@ errors, other locations/applications, malformed requests and critical matches ar
 not covered. Existing matching ordinary incidents become informational with their
 original observations retained; this is suppression, not a claim of recovery.
 Raw nginx/syslog entries remain unchanged.
+
+## GPU host coverage
+
+The frequent watchdog dynamically inventories display adapters from PCI sysfs.
+For i915, xe, amdgpu and nouveau it checks driver binding and native render nodes;
+vfio devices are delegated to their VM and other drivers are explicitly unsupported.
+A previously observed GPU disappearing remains a warning requiring confirmation.
+No driver reload, GPU reset, stress test, package install or container change occurs.
+
+GPU hangs, wedged devices and failed resets are explicit critical syslog matches;
+ordinary reset/stopped-heartbeat events remain visible with existing deduplication.
+An absence of further log messages never declares a kernel fault repaired. Native
+GPU temperature is used only when dedicated GPU hwmon readings and driver limits
+exist, with hysteresis. Hubble's Intel GPU currently exposes no dedicated sensor;
+CPU package temperature remains separate and GPU temperature is marked unsupported.
+
+All observations use existing lifecycle/state, console GPU category and shared
+health receipts. The daily monitor consumes that coordinated context; it does not
+repeat GPU probing or deliver a second copy of the same fault. Current GPU device
+faults tell the integrity worker to use CPU; decoder control tests remain owned
+by the integrity audit. Healthy probes stay silent in email.

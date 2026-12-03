@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.0.0"
+readonly SCRIPT_VERSION="4.1.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -333,7 +333,7 @@ arrayStarted=true
 # playback. Read only movies/, series/ and formula1/ under /mnt/user/media using
 # Bazarr's existing FFprobe, FFmpeg and Python. No package/image/startup/config
 # installation or modification. Only confirmed corruption can authorize a native Arr release grab.
-# Bounded Arr-native recovery uses independent software corruption proof.
+# Bounded Arr-native recovery uses independent controlled decoder proof.
 # Download/quarantine folders and /mnt/user/secure are outside this scope.
 #
 # PROCESS / COVERAGE
@@ -356,7 +356,7 @@ arrayStarted=true
 # One worker, up to four video threads, one audio/filter thread, nice 15 and
 # best-effort I/O priority 7; 2 GiB per-decoder virtual-address-space limit.
 # GPU samples require hardware-frame proof and separate CPU audio validation.
-# GPU failures retry software. Deep video prefers GPU; all audio and corruption proof use CPU.
+# GPU failures retry software. Deep video prefers GPU; all audio uses CPU; controlled GPU/software checks confirm video faults.
 # Plex playback yields GPU work to CPU; playback/remote backups reduce CPU threads to one. Measured CPU/memory/storage
 # pressure pauses incomplete work; cleared guards resume within the same deadline.
 # Missing mounts, array/Mover/parity and decoder/appdata maintenance stay protected.
@@ -432,16 +432,31 @@ cat <<'MEDIAENTITY'
 def media_entity_text:
   . as $records |
   "- ["+($records[0].app // "Media")+"] "+($records[0].label // "Unidentified item")+
-  ($records|sort_by([if .status=="review" then 0 elif .status=="pending" then 1 else 2 end,.scope])|
-    map("\n  "+(if (.scope // "")!="" then .scope+" — " else "" end)+
-      (if .status=="review" then "Needs attention" elif .status=="pending" then "Pending verification" else "Outcome recorded" end)+
-      ": "+.reason+
-      (if (.action // "")!="" then "\n  Action: "+.action else "" end)+
-      (if .status=="completed" then "" else "\n  "+(if .status=="review" then "Recommended next step: " else "Pending: " end)+.next end)+
-      (if (.reference // "")!="" and (.status=="review" or (.reference|startswith("integrity:"))) then "\n  Reference: "+.reference else "" end))|join("\n"));
+  (if any(.[];.status=="review") then " — NEEDS ATTENTION" elif any(.[];.status=="pending") then " — pending" else " — completed" end)+
+  ($records|group_by(.scope)|map(
+    . as $scope |
+    (if (.[0].scope // "")!="" then "\n  "+.[0].scope else "" end)+
+    "\n  Finding: "+([.[].reason|select(.!="")]|unique|join("; "))+
+    "\n  Action: "+([.[].action|select(.!=null and .!="")]|unique|join(" "))+
+    (if any(.[];.status!="completed") then "\n  Next step: "+([.[]|select(.status!="completed")|.next|select(.!=null and .!="")]|unique|join(" ")) else "" end)+
+    (if any(.[];.status=="review") then "\n  Reference: "+([.[]|select(.status=="review")|.reference|select(.!=null and .!="")]|unique|join(", ")) else "" end))|join("\n"));
+
 MEDIAENTITY
 }
 
+# Cleanup retains every raw event for delivery and full-evidence receipts.
+# Only the accepted email body is grouped; file disposition remains explicit.
+mc_entity_email_body() {
+    jq -r '
+      "MEDIA CLEANUP REPORT\n"+
+      (map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|min)+
+      (if (map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|min)!=(map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|max) then " to "+(map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|max) else "" end)+
+      " — recorded actions and outstanding attention\n"+
+      "Arr entries removed: "+([.[]|select(.presentation.workflow=="retirement" and .presentation.outcome=="completed")|.entityRow.key]|unique|length|tostring)+
+      " | Retirement holds started: "+([.[]|select(.presentation.workflow=="retirement-start" and .presentation.outcome=="pending")|.entityRow.key]|unique|length|tostring)+"\n\n"+
+      ([.[]|select(.message!="")|.message]|join("\n\n"))+
+      "\n\nFile handling: sidecars and completed downloads use script-managed quarantine. SABnzbd has no native recycle bin. No library media moved by retirement; native Arr bin not used. Permanent purge is listed separately."' "$1"
+}
 # END MEDIA ENTITY NOTIFICATION
 
 media_ops_notify() {
@@ -458,7 +473,7 @@ media_ops_notify() {
     # their own semantic renderer. Never truncate or reinterpret those bodies.
     if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
        [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
-       [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
+       [[ "$media_message" != 'MEDIA INTEGRITY REPORT'* && "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
       media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
         def short($n): if length>$n then .[0:$n]+"…" else . end;
         ($raw|split("\n")|map(select(length>0))) as $lines |
@@ -782,7 +797,7 @@ ARR_BACKUP_GATE="/run/arr-appdata-coordination.lock"
 STATE_EXPORT_LOCK="/run/user-script-state-export.lock"
 DOCKER_MAINTENANCE_DIR="/run/docker-service-maintenance"
 # Validated automatic recovery permits bounded Arr-native release selection/grab
-# only after two separate audit runs confirm
+# only after two separate controlled decoder runs confirm
 # the same unchanged decoder error. Original remains in place; no forced import.
 AUTO_RECOVERY_ENABLED=true
 SONARR_API_ROOT="${SONARR_API_ROOT:-http://192.168.50.4:8989/api/v5}"
@@ -879,6 +894,11 @@ plex_playback_transcode_guard() {
 worker_control() {
     local mode="$1" threads="${2:-1}" gpu="${GPU_WORK_ALLOWED:-false}"
     [[ "$WORKER_TOKEN" =~ ^[a-f0-9-]{36}$ ]] || return 1
+    if [[ "$gpu" == true && -f /run/host-health-receipt.json && ! -L /run/host-health-receipt.json ]];then
+        if jq -e --arg boot "$(cat /proc/sys/kernel/random/boot_id)" --argjson now "$(date +%s)" '
+          .schema==1 and .bootId==$boot and .observedAt<=$now+60 and .observedAt>=$now-900 and
+          any(.observations[];(.id|startswith("gpu:")) and (.severity=="warning" or .severity=="critical"))' /run/host-health-receipt.json >/dev/null;then gpu=false;fi
+    fi
     timeout 6 docker exec --user 99:100 "$BAZARR_CONTAINER" python3 -c '
 import json,os,sys
 p="/tmp/media-integrity-audit."+sys.argv[1]+".control.json"
@@ -1208,7 +1228,7 @@ render_report() {
       def integrity_media($p): ($p|split("/")) as $a | {key:("path:"+($a[:2]|join("/"))),app:"Media integrity",label:($a[1] // $p),scope:($a[2:]|join("/"))};
       def replacement_candidate:
         .value as $f | $f.issue as $i |
-        (.issueSlot // "issue")!="auditIssue" and $i.kind=="decode_error" and $i.proofVersion==4 and $i.origin=="decode" and
+        (.issueSlot // "issue")!="auditIssue" and $i.kind=="decode_error" and $i.proofVersion==5 and $i.origin=="decode" and
         $i.confirmationMethod=="normal-isolated-streams-v1" and $i.confirmed==true and
         ($i.confirmedRuns // 0)>=2 and $i.identity==$f.identity and ($i.confirmationKey|type)=="string" and
         any($i.streamEvidence[]?; .primary==true and .kind=="decode_error" and .exit>0);
@@ -1250,24 +1270,16 @@ render_report() {
           reason:("Replacement: "+(.value.status|gsub("_";" "))),action:.value.reason[0:300],files:"This audit does not move library files; native Arr recycling is not asserted without proof.",
           next:(if .value.status=="recovered" or .value.status=="resolved" then "No further action for this verified outcome." elif .value.status=="blocked" or .value.status=="review" then "Review the replacement blocker; library media remains protected." else "Await native import and full replacement verification." end),reference:("integrity:"+.key)}]+
         [$reclassified[:$max][]|integrity_media(.path)+{status:"completed",reason:"Earlier evidence reclassified",action:.resolution[0:240],next:"No replacement authorized by reclassification.",reference:.id}]+
-        [$displayed[]|integrity_media(.key)+{status:(if replacement_candidate then (if $enabled then "pending" else "review" end) elif .value.issue.kind=="decode_error" then "pending" else "review" end),reason:((if replacement_candidate then "Confirmed primary-stream corruption" else (.value.issue.kind|gsub("_";" ")) end)+"; confirming runs="+((.value.issue.confirmedRuns // 0)|tostring)+"; "+((.value.issue.evidence // "")|gsub("\\n";" ")|.[0:200])),
+        [$displayed[]|. as $finding|select($finding.value.issue.kind!="decode_error" or all($jobs[];.value.path!=$finding.key or (.value.status|IN("downloading","verifying","recovered","resolved")|not)))|integrity_media(.key)+{status:(if replacement_candidate then (if $enabled then "pending" else "review" end) elif .value.issue.kind=="decode_error" then "pending" else "review" end),reason:((if replacement_candidate then "Confirmed primary-stream corruption" else (.value.issue.kind|gsub("_";" ")) end)+"; confirming runs="+((.value.issue.confirmedRuns // 0)|tostring)+"; "+((.value.issue.evidence // "")|gsub("\\n";" ")|.[0:200])),
           action:(if replacement_candidate then "Corruption confirmed; replacement still requires the recovery setting and exact Arr safeguards." else "Finding retained; no replacement authorized by this check." end),
           next:(if replacement_candidate then (if $enabled then "Follow the guarded replacement workflow." else "Review confirmed corruption before enabling recovery." end) elif .value.issue.kind=="read_error" then "Check storage, mount and drive health." elif .value.issue.kind=="decode_error" then "Await an independent confirming scan." else "Review the verifier/container/stream evidence; this finding alone does not authorize replacement." end),reference:.value.issue.id}])|group_by(.key)|sort_by([if any(.[];.status=="review" and (.action|startswith("Corruption confirmed"))) then 0 elif any(.[];.status=="review") then 1 elif any(.[];.status=="pending") then 2 else 3 end,.[0].key])|map(media_entity_text))+
-        ["", "SCAN PROGRESS",
-        "Video samples passed: Intel GPU="+(($stats[0].gpuSamplesPassed // 0)|tostring)+"; CPU="+(($stats[0].cpuSamplesPassed // 0)|tostring)+
-        (if ($stats[0].gpuFallbacks // 0)>0 then "; GPU-to-CPU retries="+($stats[0].gpuFallbacks|tostring) else "" end)+
-        (if ($stats[0].gpuYields // 0)>0 then "; GPU deferred for Plex="+($stats[0].gpuYields|tostring) else "" end)+
-        (if ($stats[0].gpuUnsupported // 0)>0 then "; unsupported GPU checks routed to CPU="+($stats[0].gpuUnsupported|tostring) else "" end),
-        "Files passing sample checks this run: "+(($stats[0].sampleFilesPassed // 0)|tostring)+"; sample ranges passed="+(($stats[0].sampleRangesPassed // 0)|tostring)+"; deep ranges passed="+(($stats[0].segmentsPassed // 0)|tostring)+"; full verifications="+(($stats[0].cyclesCompleted // 0)|tostring),
-        "Decode work: "+(($stats[0].decodeWallSeconds // 0|floor)|tostring)+"s wall time; "+(($stats[0].mediaSecondsDecoded // 0|floor)|tostring)+"s media decoded. Paused/waiting: "+((($stats[0].pauseWallSeconds // 0|floor)+$guardWait)|tostring)+"s.",
-        "Sample coverage: "+($progress[0].overall.sampledCurrent|tostring)+"/"+($progress[0].overall.total|tostring)+" current; awaiting sample checks="+($progress[0].overall.sampleRemaining|tostring)+". Unchecked positions remain unverified.",
-        "Folders: sample checks current="+($progress[0].directories.sampleComplete|tostring)+"; awaiting samples="+($progress[0].directories.samplePending|tostring)+"; with findings="+($progress[0].directories.blocked|tostring),
-        "Last attempted file: "+(($progress[0].lastActivity.attempt.path // "not recorded")|.[0:180])]+
-        [$progress[0].libraries[]|"Library "+.name+": sample checks current="+(.counts.sampledCurrent|tostring)+"/"+(.counts.total|tostring)+"; awaiting samples="+(.counts.sampleRemaining|tostring)]+
-        [$progress[0].directories.recent[:2][]|"Recent folder: "+.path[0:160]+"; "+.status]+
-        [$progress[0].directories.samplePendingExamples[:2][]|"Pending sample folder: "+.path[0:160]+"; remaining="+(.counts.sampleRemaining|tostring)]+
-        ["\nRecommended next step: "+(if $effective=="FAILED" then "Review the failed audit stage above; successful prior coverage and recovery journals remain retained." else "Follow the per-item next steps; successful unchanged checks remain silent." end),
-         "Showing "+($displayed|length|tostring)+"/"+($actionable|length|tostring)+" actionable findings and "+([$notices[:$max][]]|length|tostring)+" replacement updates. Detailed ranges, stream evidence and remaining records are retained in latest-report.txt."]|join("\n")),
+        ["", "PROGRESS",
+         "Files inspected this run: "+(($stats[0].uniqueFilesAttempted // $progress[0].run.uniqueFilesAttempted // 0)|tostring)+"; samples passed="+(($stats[0].sampleFilesPassed // 0)|tostring)+"; fully verified="+(($stats[0].cyclesCompleted // 0)|tostring)+".",
+         "Coverage: samples current="+($progress[0].overall.sampledCurrent|tostring)+"/"+($progress[0].overall.total|tostring)+"; full verification remaining="+($progress[0].overall.awaitingVerification|tostring)+". Samples do not certify the whole file.",
+         "Decoder ranges: GPU="+((($stats[0].gpuSamplesPassed // 0)+($stats[0].gpuDeepRangesPassed // 0))|tostring)+"; CPU="+((($stats[0].cpuSamplesPassed // 0)+($stats[0].cpuDeepRangesPassed // 0))|tostring)+"; GPU-to-CPU retries="+(($stats[0].gpuFallbacks // 0)|tostring)+".",
+         "Last checked: "+(($progress[0].lastActivity.attempt.path // "No decoder work this invocation")|.[0:180]),
+         "File handling: Arr owns native replacement/recycling. This script never moves or deletes library media.",
+         "Showing "+($displayed|length|tostring)+"/"+($actionable|length|tostring)+" findings and "+([$notices[:$max][]]|length|tostring)+" replacement updates; full evidence retained in latest-report.txt."]|join("\n")),
        body:(["Media integrity audit: "+$effective,"Automatic replacement: "+(if $enabled then "ENABLED" else "DISABLED; original files remain unchanged" end),
         "Run: "+$mode+"; "+$reason,"Finding categories: replacement candidates="+($candidates|length|tostring)+"; audit/review findings="+(($issues|length)-($candidates|length)|tostring),"Checks passed: quick="+(($stats[0].quickPassed // 0)|tostring)+"; ranges="+(($stats[0].segmentsPassed // 0)|tostring)+"; full planned-range cycles="+(($stats[0].cyclesCompleted // 0)|tostring),
         "Sample coverage: current="+($progress[0].overall.sampledCurrent|tostring)+"; remaining="+($progress[0].overall.sampleRemaining|tostring)+". Sampling is not full verification.",
@@ -1735,7 +1747,7 @@ recovery_rebase_bad_import() {
     jq -n --slurpfile rows "$rows" --slurpfile state "$TMP_DIR/state.json" --argjson cutoff "$((now-48*3600))" '
       $rows[0][0] as $r|$state[0].files[$r.path] as $f|
       select($f.identity==$r.identity and $f.issue.identity==$f.identity and $f.issue.kind=="decode_error" and
-       $f.issue.proofVersion==4 and $f.issue.confirmationMethod=="normal-isolated-streams-v1" and
+       $f.issue.proofVersion==5 and $f.issue.confirmationMethod=="normal-isolated-streams-v1" and
        $f.issue.origin=="decode" and $f.issue.confirmed==true and $f.issue.confirmedRuns>=2 and $f.issue.lastSeen>=$cutoff and
        any($f.issue.streamEvidence[]?;.primary==true and .kind=="decode_error" and .exit>0))|
       {key:$r.path,value:$f}' >"$candidate" || return 1
@@ -1888,7 +1900,7 @@ recovery_resume_core() {
     [[ "$status" != retry_wait ]] || (( $(date +%s)>=$(jq -r '.retryAt // 0' "$job") )) || return 0
     [[ "$status" == required || "$status" == selected || "$status" == blocked || "$status" == retry_wait ]] || return 0
     [[ "$RECOVERY_ALLOW_GRAB" == true ]] && recovery_new_window_open || return 0
-    jq -e --slurpfile j "$job" --argjson cutoff "$(( $(date +%s)-48*3600 ))" '.files[$j[0].path] as $f|$f.identity==$j[0].identity and $f.issue.identity==$f.identity and $f.issue.kind=="decode_error" and $f.issue.proofVersion==4 and $f.issue.origin=="decode" and $f.issue.confirmationMethod=="normal-isolated-streams-v1" and any($f.issue.streamEvidence[]?; .primary==true and .kind=="decode_error" and .exit>0) and ($f.issue.confirmationKey|type)=="string" and $f.issue.confirmed==true and $f.issue.confirmedRuns>=2 and $f.issue.lastSeen>=$cutoff' "$TMP_DIR/state.json" >/dev/null || { recovery_set "$id" blocked 'Fresh unchanged-file corruption evidence required before release selection; original retained';return 0; }
+    jq -e --slurpfile j "$job" --argjson cutoff "$(( $(date +%s)-48*3600 ))" '.files[$j[0].path] as $f|$f.identity==$j[0].identity and $f.issue.identity==$f.identity and $f.issue.kind=="decode_error" and $f.issue.proofVersion==5 and $f.issue.origin=="decode" and $f.issue.confirmationMethod=="normal-isolated-streams-v1" and any($f.issue.streamEvidence[]?; .primary==true and .kind=="decode_error" and .exit>0) and ($f.issue.confirmationKey|type)=="string" and $f.issue.confirmed==true and $f.issue.confirmedRuns>=2 and $f.issue.lastSeen>=$cutoff' "$TMP_DIR/state.json" >/dev/null || { recovery_set "$id" blocked 'Fresh unchanged-file corruption evidence required before release selection; original retained';return 0; }
     local last
     last=$(jq -r '.selectionAt // 0' "$job");(( $(date +%s)-last>=RECOVERY_RETRY_SECONDS )) || return 0
     jq '{key:.path,value:{identity,issue:.finding}}' "$job" >"$candidate"
@@ -2021,7 +2033,7 @@ recovery_process() {
         jq -e --slurpfile p "$plan" --argjson cutoff "$((now-30*86400))" 'all(.actions[];. as $a|.app!=$p[0].app or .parentId!=$p[0].parentId or .startedAt<$cutoff or all(.targets[];. as $t|($p[0].targets|index($t))==null))' "$RECOVERY_FILE" >/dev/null || continue
         recovery_update '.actions[$id]=$p[0]' --arg id "$id" --slurpfile p "$plan" || { rc=1;break; }
         count=$((count+1));recovery_resume "$id" || rc=1
-      done < <(jq -c --argjson cutoff "$((now-48*3600))" '.files|to_entries[]|select((.value.issue.lastSeen // 0)>=$cutoff and .value.issue.kind=="decode_error" and .value.issue.proofVersion==4 and .value.issue.origin=="decode" and .value.issue.confirmationMethod=="normal-isolated-streams-v1" and any(.value.issue.streamEvidence[]?; .primary==true and .kind=="decode_error" and .exit>0) and (.value.issue.confirmationKey|type)=="string" and .value.issue.confirmed==true and (.value.issue.confirmedRuns // 0)>=2 and .value.issue.identity==.value.identity and (.value.replacementPending // false)==false)' "$TMP_DIR/state.json")
+      done < <(jq -c --argjson cutoff "$((now-48*3600))" '.files|to_entries[]|select((.value.issue.lastSeen // 0)>=$cutoff and .value.issue.kind=="decode_error" and .value.issue.proofVersion==5 and .value.issue.origin=="decode" and .value.issue.confirmationMethod=="normal-isolated-streams-v1" and any(.value.issue.streamEvidence[]?; .primary==true and .kind=="decode_error" and .exit>0) and (.value.issue.confirmationKey|type)=="string" and .value.issue.confirmed==true and (.value.issue.confirmedRuns // 0)>=2 and .value.issue.identity==.value.identity and (.value.replacementPending // false)==false)' "$TMP_DIR/state.json")
     fi
     exec {hold}>&-;exec {fd}>&-;return "$rc"
 }
@@ -2029,8 +2041,8 @@ recovery_process() {
 worker_program() {
     cat <<'PYWORKER'
 """Read-only worker executed in Bazarr; stdout is a private checkpoint protocol."""
-import base64, collections, errno, glob, gzip, hashlib, json, math, os, re, resource
-import selectors, signal, stat, subprocess, sys, time
+import base64, errno, glob, gzip, hashlib, json, math, os, re, resource
+import selectors, signal, stat, subprocess, sys, time, tempfile
 
 SCHEMA=1
 EXTENSIONS={'.mkv','.mp4','.m4v','.avi','.mov','.ts','.m2ts','.mts','.mpg','.mpeg','.webm','.wmv','.flv','.vob','.ogv','.3gp'}
@@ -2096,7 +2108,7 @@ GPU_ACTIVE=False
 
 # Policy 4: probe diagnostics never prove corruption. Successful decoding still
 # requires positive frames and complete range progress; unknown stderr is reviewed.
-PROOF_VERSION=4
+PROOF_VERSION=5
 
 def benign_diagnostics(text):
     lines=[line.strip() for line in text.splitlines() if line.strip()]
@@ -2110,6 +2122,8 @@ def failure_signature(text):
     for line in text.lower().splitlines():
         if re.search(r'last message repeated \d+ times',line):continue
         line=re.sub(r'0x[0-9a-f]+','ADDRESS',line)
+        line=re.sub(r'\[(?:warning|error|fatal|panic|info)\]\s*','',line)
+        line=re.sub(r'^\[[^\]\n]*@[^\]\n]*\]\s*','',line)
         line=re.sub(r'^\[?\d{4}-\d\d-\d\d[ t]\d\d:\d\d:\d\d(?:[.,]\d+)?\]?\s*','',line)
         line=' '.join(line.split())
         if line:lines.append(line)
@@ -2190,7 +2204,7 @@ class Audit:
                 entry.pop('coverage',None)
         self.stats={'startedAt':int(time.time()),'inventoryComplete':False,'inventoryFiles':0,'inventoryErrors':0,'symlinksSkipped':0,
                     'unsupportedImages':0,'newChanged':0,'quickPassed':0,'segmentsPassed':0,'cyclesCompleted':0,
-                    'decodeWallSeconds':0.0,'mediaSecondsDecoded':0.0,'pauseWallSeconds':0.0,'sampleRangesPassed':0,'sampleFilesPassed':0,'throttledChecks':0,'gpuSamplesPassed':0,'cpuSamplesPassed':0,'gpuDeepRangesPassed':0,'cpuDeepRangesPassed':0,'gpuFallbacks':0,'gpuYields':0,'gpuUnsupported':0,'gpuProbeSeconds':0.0,'gpuStatus':'not_checked' if cfg.get('gpuEnabled') else 'disabled','gpuReason':'','reason':'','mode':cfg['mode'],'invocationId':cfg.get('invocationId')}
+                    'decodeWallSeconds':0.0,'mediaSecondsDecoded':0.0,'pauseWallSeconds':0.0,'sampleRangesPassed':0,'sampleFilesPassed':0,'throttledChecks':0,'gpuSamplesPassed':0,'cpuSamplesPassed':0,'gpuDeepRangesPassed':0,'cpuDeepRangesPassed':0,'gpuFallbacks':0,'gpuYields':0,'gpuUnsupported':0,'gpuProbeSeconds':0.0,'gpuConfirmations':0,'cpuConfirmations':0,'decoderDisagreements':0,'gpuStatus':'not_checked' if cfg.get('gpuEnabled') else 'disabled','gpuReason':'','reason':'','mode':cfg['mode'],'invocationId':cfg.get('invocationId')}
         self.found=set();self.seen=set()
         self.initial_progress={p:(float(e.get('duration',0)) if e.get('verifiedAt',0)>0 and self.runEpoch-e['verifiedAt']<cfg['recheckDays']*86400 else float(e.get('offset',0))) for p,e in self.state['files'].items()}
         self.run_paths={name:set() for name in ('attempted','opened','probed','ranges','completed','sampled')}
@@ -2281,6 +2295,7 @@ class Audit:
         entry[slot]={'id':hashlib.sha256((path+('' if slot=='issue' else '|audit')).encode(errors='surrogateescape')).hexdigest()[:16],
                         'kind':kind,'firstSeen':old.get('firstSeen',now) if observation_same else now,'lastSeen':now,'confirmed':confirmed,
                         'confirmedRuns':runs if confirmed else 0,'lastConfirmedRunAt':self.runEpoch if confirmed else 0,
+                        'confirmationHistory':old.get('confirmationHistory',[]) if same else [],
                         'proofVersion':PROOF_VERSION,'origin':'decode' if confirmation_key else 'unverified','confirmationKey':confirmation_key,
                         'observationRuns':observations,'lastObservedRunAt':self.runEpoch,'alertable':not transient or observations>=2 or (observation_same and now-old.get('firstSeen',now)>=86400),
                         'stage':self.active_stage or ('decode' if offset is not None else 'storage'),'failedRange':dict(self.active_range) if offset is not None and self.active_range else old.get('failedRange'),
@@ -2403,7 +2418,7 @@ class Audit:
             self.stats['gpuProbeSeconds']+=r['wall']
             if r.get('stop') in ('paused','cancelled','gpu_yield'):
                 self.gpu_checked=False
-                if r.get('stop')=='gpu_yield':self.stats['gpuYields']+=1;self.stats.update(gpuStatus='yielded_to_plex',gpuReason='GPU initialization yielded to Plex; CPU sampling continues')
+                if r.get('stop')=='gpu_yield':self.stats['gpuYields']+=1;self.stats.update(gpuStatus='deferred_by_control',gpuReason='GPU initialization yielded to playback/host safety controls; CPU decoding continues')
                 return False
             if r['code']==0 and not r['err'].strip():
                 self.gpu_device=node;self.stats.update(gpuStatus='available',gpuReason='Intel VAAPI device initialized; GPU samples require hardware-frame proof',gpuDevice=node)
@@ -2422,6 +2437,64 @@ class Audit:
         for index in indices:maps+=['-map','0:'+str(index)]
         selected[at:at]=maps
         return selected
+    def gpu_command(self,args,index):
+        command=self.select_decode_maps(args,[index]);command[command.index('-v')+1]='repeat+level+verbose'
+        if '-threads:a' in command:
+            i=command.index('-threads:a');del command[i:i+2]
+        i=command.index('-i')
+        command[i:i]=['-init_hw_device','vaapi=audit:'+self.gpu_device,'-hwaccel','vaapi','-hwaccel_device','audit','-hwaccel_output_format','vaapi']
+        return command
+    def gpu_control_check(self,fd,stream):
+        # Same codec and bit depth, known generated input: prove decoding, not merely
+        # device initialization. Failure disqualifies GPU evidence, never media.
+        global GPU_ACTIVE
+        if self.remaining()<15 or not GPU_ALLOWED or not self.gpu_prepare(fd):return False
+        codec=stream.get('codec');pixel=stream.get('pix_fmt')
+        if codec not in ('h264','hevc') or pixel not in ('yuv420p','yuv420p10le','nv12','p010le'):return False
+        encoder='libx264' if codec=='h264' else 'libx265'
+        fmt='yuv420p10le' if pixel in ('yuv420p10le','p010le') else 'yuv420p'
+        if codec=='h264' and fmt!='yuv420p':return False
+        with tempfile.TemporaryDirectory(prefix='integrity-control.',dir='/dev/shm' if os.path.isdir('/dev/shm') else None) as work:
+            path=os.path.join(work,'control.mkv')
+            args=['ffmpeg','-hide_banner','-nostdin','-v','error','-f','lavfi','-i','color=size=64x64:rate=24:duration=0.25','-t','0.25','-c:v',encoder,'-preset','ultrafast','-pix_fmt',fmt,'-threads','1','-filter_threads','1']
+            if codec=='hevc':args+=['-x265-params','pools=1:frame-threads=1:log-level=error']
+            result=self.run_tool(args+[path],fd,5)
+            self.stats['gpuProbeSeconds']+=result['wall']
+            if result['code']!=0 or result.get('stop'):return False
+            control=self.decode_args(fd,0,0.25,[{'index':0}]);control[control.index('-i')+1]=path
+            GPU_ACTIVE=True
+            try:result=self.run_tool(self.gpu_command(control,0),fd,5)
+            finally:GPU_ACTIVE=False
+            hardware=bool(re.search(r'Video:\s*wrapped_avframe[^\n]*\bvaapi\b',result['err']))
+            errors='\n'.join(v for v in result['err'].splitlines() if re.search(r'\[(?:warning|error|fatal|panic)\]|libva error|MFX_ERR',v,re.I))
+            self.stats['gpuProbeSeconds']+=result['wall']
+            return hardware and classify(dict(result,err=errors),codecs=[codec])=='passed' and complete_progress(result,0.25)
+    def independent_decode(self,path,entry,fd,args,seconds,stream,expected,cpu_detected=True):
+        global GPU_ACTIVE
+        # GPU can confirm a CPU-detected suspicious interval only when an actual
+        # independent normal-handling decode and a same-codec control are proven.
+        # Resource/driver/unsupported failures are not corruption evidence.
+        if self.cfg.get('gpuEnabled') and stream['type']=='video' and self.gpu_control_check(fd,stream):
+            GPU_ACTIVE=True
+            try:gpu=self.run_tool(self.gpu_command(args,stream['index']),fd,seconds)
+            finally:GPU_ACTIVE=False
+            if not self.unchanged(path,entry,fd) or gpu.get('stop') in ('paused','cancelled'):return gpu,'unverified'
+            hardware=bool(re.search(r'Video:\s*wrapped_avframe[^\n]*\bvaapi\b',gpu['err']))
+            driver=bool(re.search(r'libva error|MFX_ERR|device (?:lost|failed)|GPU (?:hang|reset)|failed to (?:initial|create|sync)|unsupported|not supported|out of memory',gpu['err'],re.I))
+            gpu=dict(gpu,err='\n'.join(v for v in gpu['err'].splitlines() if re.search(r'\[(?:warning|error|fatal|panic)\]|libva error|MFX_ERR',v,re.I)))
+            if hardware and not driver and classify(gpu,codecs=[stream.get('codec')])=='passed' and complete_progress(gpu,expected):
+                cpu=self.run_tool(args,fd,seconds);cpu['wall']+=gpu['wall']
+                if classify(cpu,codecs=[stream.get('codec')])=='decode_error':return dict(cpu,code=1,err='GPU and CPU results disagree; no replacement authorized'),'disagreement'
+                return cpu,'software'
+            if cpu_detected and hardware and not driver and classify(gpu,codecs=[stream.get('codec')])=='decode_error':
+                # A passing CPU result vetoes a GPU-only accusation. If normal
+                # CPU decoding is unavailable, retain GPU proof only when the
+                # original CPU strict/context detections already matched.
+                cpu=self.run_tool(args,fd,seconds)
+                if cpu['code']==0 and complete_progress(cpu,expected):return dict(cpu,code=1,err='GPU and CPU results disagree; no replacement authorized'),'disagreement'
+                if classify(cpu,codecs=[stream.get('codec')]) not in ('decode_error','unverified_tool_or_resource','timeout'):return cpu,'software'
+                gpu['wall']+=cpu['wall'];return gpu,'intel-vaapi-controlled'
+        return self.run_tool(args,fd,seconds),'software'
     def sample_decode(self,path,entry,fd,args,length):
         global GPU_ACTIVE
         self.sample_backend='software'
@@ -2434,11 +2507,9 @@ class Audit:
         gpu_wall=0.0;unverified_gpu=False
         if self.cfg.get('gpuEnabled') and not GPU_ALLOWED:
             self.stats['gpuYields']+=1
-            if not self.gpu_device:self.stats.update(gpuStatus='yielded_to_plex',gpuReason='Plex playback transcoding owns the GPU; CPU sampling continues')
+            if not self.gpu_device:self.stats.update(gpuStatus='deferred_by_control',gpuReason='GPU deferred by current playback/host safety controls; CPU decoding continues')
         elif self.cfg.get('gpuEnabled') and supported and signature not in self.gpu_rejected and self.gpu_prepare(fd):
-            command=self.select_decode_maps(args,[primary['index']]);command[command.index('-v')+1]='repeat+level+verbose'
-            i=command.index('-i')
-            command[i:i]=['-init_hw_device','vaapi=audit:'+self.gpu_device,'-hwaccel','vaapi','-hwaccel_device','audit','-hwaccel_output_format','vaapi']
+            command=self.gpu_command(args,primary['index'])
             GPU_ACTIVE=True
             try:r=self.run_tool(command,fd,min(12,max(1,(self.file_deadline-time.monotonic())/3)))
             finally:GPU_ACTIVE=False
@@ -2535,10 +2606,9 @@ class Audit:
                 kind=classify(result,codecs=[v.get('codec') for v in entry['streamDetails']])
                 if kind!='passed' or not complete_progress(result,span):
                     if kind in ('paused','cancelled','timeout'):return kind
-                    outcome,details,key=self.normal_confirmation(path,entry,fd,args,offset,span)
+                    outcome,details,key=self.normal_confirmation(path,entry,fd,args,offset,span,cpu_detected=kind=='decode_error')
                     self.issue(path,entry,outcome,result['err'],offset,outcome=='decode_error',key)
-                    entry[self.last_issue_slot]['streamEvidence']=details
-                    entry[self.last_issue_slot]['confirmationMethod']='normal-isolated-streams-v1'
+                    self.record_confirmation(entry,details)
                     return 'issue'
                 checked.append(offset);self.dirty=True
         entry.update(verificationPolicy=2,verifiedAt=int(time.time()),offset=0,probeAt=int(time.time()),coverage='all_planned_segments_decoded',fullVerificationMethod='gpu-assisted-all-streams-with-cpu-checks' if entry.get('gpuDeepUsed') else 'software-all-streams')
@@ -2589,7 +2659,16 @@ class Audit:
         entry['retryCount']=entry.get('retryCount',0)+1;entry['notBefore']=0
         if issue.get('kind')!='unverified_timeout':entry['chunkSeconds']=max(15,float(entry.get('chunkSeconds',self.cfg['segmentSeconds']))/2)
         return True
-    def normal_confirmation(self,path,entry,fd,args,offset,span):
+    def record_confirmation(self,entry,details):
+        issue=entry[self.last_issue_slot]
+        issue['streamEvidence']=details;issue['confirmationMethod']='normal-isolated-streams-v1'
+        backends=sorted(set(v.get('backend','software') for v in details if v.get('kind')=='decode_error'))
+        issue['confirmationBackends']=backends
+        if issue.get('confirmed'):
+            history=issue.get('confirmationHistory',[])
+            if not any(v.get('runEpoch')==self.runEpoch for v in history):history.append({'runEpoch':self.runEpoch,'backends':backends})
+            issue['confirmationHistory']=history[-4:]
+    def normal_confirmation(self,path,entry,fd,args,offset,span,cpu_detected=True):
         # Isolate streams only for suspicious ranges. Normal handling is an
         # independent check, not permission to discard/conceal errors as healthy.
         deadline=time.monotonic()+min(90,max(0,self.remaining()-5))
@@ -2625,13 +2704,15 @@ class Audit:
             if expected==0:
                 evidence.append(dict(stream,primary=stream['index'] in primary,exit=0,kind='outside_stream_timeline',complete=True,expectedSeconds=0))
                 continue
-            result=self.run_tool(isolated,fd,min(self.cfg['segmentWallSeconds'],deadline-time.monotonic()))
+            result,backend=self.independent_decode(path,entry,fd,isolated,min(self.cfg['segmentWallSeconds'],deadline-time.monotonic()),stream,expected,cpu_detected)
             self.stats['decodeWallSeconds']+=result['wall']
             if not self.unchanged(path,entry,fd):return 'changed',evidence,None
+            self.stats['gpuConfirmations' if backend=='intel-vaapi-controlled' else 'cpuConfirmations']+=1
+            if backend=='disagreement':self.stats['decoderDisagreements']+=1
             kind=classify(result,codecs=[stream.get('codec')])
             if kind in ('paused','cancelled'):return kind,evidence,None
             complete=complete_progress(result,expected,video=stream['type']=='video')
-            evidence.append(dict(stream,index=stream['index'],primary=stream['index'] in primary,exit=result['code'],kind=kind,complete=complete,expectedSeconds=expected,seek=seek,length=length,evidence=result['err'][-1200:]))
+            evidence.append(dict(stream,index=stream['index'],primary=stream['index'] in primary,backend=backend,exit=result['code'],kind=kind,complete=complete,expectedSeconds=expected,seek=seek,length=length,evidence=result['err'][-1200:]))
             if kind=='decode_error':failures.append((stream,failure_signature(result['err'])))
             elif result['code']==0 and complete and kind in ('passed','unverified_decoder_warning'):
                 pass
@@ -2712,8 +2793,7 @@ class Audit:
                     outcome,details,key=self.normal_confirmation(path,entry,fd,retry,offset,span)
                     if outcome in ('changed','paused','cancelled'):return outcome
                     self.issue(path,entry,outcome,result['err'],offset,outcome=='decode_error',key)
-                    entry[self.last_issue_slot]['streamEvidence']=details
-                    entry[self.last_issue_slot]['confirmationMethod']='normal-isolated-streams-v1'
+                    self.record_confirmation(entry,details)
                 else:
                     self.issue(path,entry,'intermittent_error' if again_kind=='decode_error' else again_kind,again['err'],offset)
                     if self.retry_transient(entry):return 'retry'
@@ -3009,7 +3089,7 @@ main() {
         'AUTO_RECOVERY_ENABLED controls native recovery; no CLI option bypasses the switch.' \
         '--recovery-tick performs bounded API follow-up only; no media decoding and no scan-freshness advance.' \
         '--recovery-status reads the journal only. --recover-only handles bounded Arr recovery; the existing Arr monitor dispatches priority work separately in approved action windows.' \
-        'Recovery: two independent CPU confirmations; exact monitored IDs; native-approved importable release; original retained; four grabs/run, twelve/day, thirty-six/week, three active jobs.' \
+        'Recovery: two independent controlled GPU/software confirmations; exact monitored IDs; native-approved importable release; original retained; four grabs/run, twelve/day, thirty-six/week, three active jobs.' \
         'Internal: --dispatch-priority queues bounded work; --priority-work checks confirmations/replacements for up to 30 minutes without extra cron. Six-hour verification goal; native retention remains independent.' \
         'Originals remain in their library locations until Arr replaces/recycles them. No repair_hold, file deletion or forced import. Required/blocked/completed replacement updates are grouped.' \
         'Timeouts, read errors, unsupported codecs, unmonitored/ambiguous/unmanaged media never authorize recovery.';return 0;;

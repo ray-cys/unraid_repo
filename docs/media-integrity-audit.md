@@ -102,12 +102,13 @@ audio duration cannot conceal incomplete GPU video coverage. Each saved position
 records its backend and observation time.
 
 No accessible device/driver, unsupported formats, missing hardware-frame proof or
-GPU errors fall back to software. GPU failure alone never enters the corruption
-classifier. CPU errors retain the existing context retry, stream isolation and
-separate-invocation proof. Deep checks and imported replacements use GPU-first decoding for every supported
+GPU errors fall back to software. An arbitrary GPU failure never authorizes replacement. Driver, unsupported-format
+and resource failures use CPU fallback. CPU-detected faults retain context retry,
+stream isolation and separate-invocation proof. Deep checks and imported replacements use GPU-first decoding for every supported
 video stream and software decoding for every audio stream. Full coverage additionally
 requires CPU checks at the beginning, middle, end and original damaged position.
-An existing corruption interval is always reconfirmed on CPU. Supported codecs/formats are gated conservatively; incompatible
+Suspicious intervals retain CPU strict/context detection, followed by independent
+normal-handling confirmation on controlled Intel GPU or software. Supported codecs/formats are gated conservatively; incompatible
 variants stay on CPU. Runtime fallback does not change library media or app settings.
 
 When Plex playback transcoding is observed, do not start new GPU samples; yield an
@@ -227,3 +228,34 @@ bounded targeted worker. The normal Wed/Sun 07:00 User Scripts schedule stays in
 `media_integrity_priority.json` stores targeted coverage separately from genuine broad
 scan freshness; the weekly report consumes newer priority results. The dispatcher
 record is `priority-dispatch.json`; its worker log rotates at 1 MiB with one old copy.
+
+## Independent GPU/software confirmation
+
+Current corruption proof is version 5. On CPU-detected suspicious ranges, Intel
+H.264/HEVC video can use a separate normal-handling VAAPI process to confirm the
+fault. First generate a tiny same-codec/bit-depth known input in container shared
+memory and prove hardware decoding and complete progress. A real hardware-frame
+trace and a repeatable primary-stream bitstream failure are required. Missing
+encoders, failed controls, unavailable drivers and unsupported formats select CPU.
+Audio remains software decoded. The control runs only for suspicious confirmation,
+not every healthy file; all temporary controls are removed.
+
+A complete successful check on either backend vetoes a conflicting corruption
+claim. A disagreement remains unverified for review; it does not trigger replacement.
+Controlled GPU evidence can complete confirmation when the normal CPU check is
+unavailable, provided the original strict/context CPU detections matched. Two
+separate invocations still have to agree on exact file identity, interval, streams
+and normalized failure signature. GPU/software runs can count together when those
+proof keys agree. State retains the backend history, not just a confirmation count.
+Old corruption evidence must be reconfirmed under this contract; valid inventory
+and healthy coverage are retained. No new global download or deletion permission
+is added. Current host watchdog GPU faults select CPU through the existing worker
+control; the host watchdog owns the fault notification.
+
+Integrity email follows cleanup presentation: one heading per exact media entity,
+related episode/file scopes together, concise finding/action/next step and counts.
+Advanced recovery progress supersedes its matching old corruption notice, while
+independent storage/container findings remain visible. A short progress footer
+includes inspected files, sample/full coverage, decoder counts and the last file.
+Detailed range/library diagnostics remain in the report/state rather than repeated
+in every email. Healthy unchanged checks and duplicate outcomes remain suppressed.

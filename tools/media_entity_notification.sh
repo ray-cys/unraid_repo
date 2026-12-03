@@ -5,13 +5,15 @@ cat <<'MEDIAENTITY'
 def media_entity_text:
   . as $records |
   "- ["+($records[0].app // "Media")+"] "+($records[0].label // "Unidentified item")+
-  ($records|sort_by([if .status=="review" then 0 elif .status=="pending" then 1 else 2 end,.scope])|
-    map("\n  "+(if (.scope // "")!="" then .scope+" — " else "" end)+
-      (if .status=="review" then "Needs attention" elif .status=="pending" then "Pending verification" else "Outcome recorded" end)+
-      ": "+.reason+
-      (if (.action // "")!="" then "\n  Action: "+.action else "" end)+
-      (if .status=="completed" then "" else "\n  "+(if .status=="review" then "Recommended next step: " else "Pending: " end)+.next end)+
-      (if (.reference // "")!="" and (.status=="review" or (.reference|startswith("integrity:"))) then "\n  Reference: "+.reference else "" end))|join("\n"));
+  (if any(.[];.status=="review") then " — NEEDS ATTENTION" elif any(.[];.status=="pending") then " — pending" else " — completed" end)+
+  ($records|group_by(.scope)|map(
+    . as $scope |
+    (if (.[0].scope // "")!="" then "\n  "+.[0].scope else "" end)+
+    "\n  Finding: "+([.[].reason|select(.!="")]|unique|join("; "))+
+    "\n  Action: "+([.[].action|select(.!=null and .!="")]|unique|join(" "))+
+    (if any(.[];.status!="completed") then "\n  Next step: "+([.[]|select(.status!="completed")|.next|select(.!=null and .!="")]|unique|join(" ")) else "" end)+
+    (if any(.[];.status=="review") then "\n  Reference: "+([.[]|select(.status=="review")|.reference|select(.!=null and .!="")]|unique|join(", ")) else "" end))|join("\n"));
+
 MEDIAENTITY
 }
 

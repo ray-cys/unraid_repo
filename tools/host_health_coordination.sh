@@ -82,6 +82,7 @@ hc_probe_action() {
       btrfs:*) printf 'Check pool capacity, member availability and filesystem errors. No balance or repair was attempted.';;
       space:*|inodes:*) printf 'Review the affected filesystem and free space deliberately. No files were deleted.';;
       memory) printf 'Identify sustained memory consumers and check recent OOM events. No application was restarted.';;
+      gpu:*) printf 'Inspect the GPU driver, device mapping and recent kernel faults; no reset or driver reload was attempted.';;
       network:*) printf 'Check the LAN interface, cable and switch. No network settings were changed.';;
       monitor:daily-health) printf 'Check the daily User Script execution and retained completion evidence. No disk test or backup was forced.';;
       *) printf 'Review the reported evidence and restore the affected collector or service. No automatic repair was attempted.';;
@@ -259,6 +260,7 @@ hc_print_status() {
       "Maintenance assessment: \(.health.daily.maintenance.freshness//"UNCLASSIFIED_LEGACY"); latest execution=\(.health.daily.maintenance.status//"unverified"); last completed operational assessment: \($maintenance)",
       "An assessment completion is not proof that a native test or scrub completed.",
       "Fast active incidents: \(.health.fastFindings|length); disk findings: \(.health.daily.findings|length)",
+      ([.observations[]?|select(.id|startswith("gpu:"))]|.[0:8][]|"GPU: \(.title) — \(.severity|ascii_upcase); \(.detail)"),
       "Fast coverage: unverified=\(.health.coverage.unverified), deferred=\(.health.coverage.deferred), unsupported=\(.health.coverage.unsupported//0)",
       "Disk coverage: \(.health.daily.coverage.inventory//0) inventoried; SMART read this collection=\(.health.daily.coverage.smart.fresh//0); deferred=\(.health.daily.coverage.smart.deferred//0); unverified=\(.health.daily.coverage.smart.unverified//0); never sampled=\(.health.daily.coverage.smart.neverSampled//0)",
       "Oldest retained SMART sample: \($oldest)",

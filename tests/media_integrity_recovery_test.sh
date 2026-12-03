@@ -52,7 +52,7 @@ setup() {
  if [[ "$app" == Radarr ]];then relative=movies/Example/film.mkv;else relative=series/Example/film.mkv;fi
  api_path="/data/$relative";printf original-damaged >"$MEDIA_HOST_ROOT/$relative"
  recovery_file_tool identity "$relative" >"$fixture/identity"
- jq -n --arg path "$relative" --argjson now "$(date +%s)" --slurpfile i "$fixture/identity" '{schema:1,toolset:"fixture",files:{($path):{identity:$i[0],issue:{id:"finding",kind:"decode_error",proofVersion:4,origin:"decode",confirmationMethod:"normal-isolated-streams-v1",streamEvidence:[{primary:true,kind:"decode_error",exit:1}],confirmationKey:"fixture",confirmed:true,confirmedRuns:2,lastSeen:$now,identity:$i[0]}}}}' >"$TMP_DIR/state.json"
+ jq -n --arg path "$relative" --argjson now "$(date +%s)" --slurpfile i "$fixture/identity" '{schema:1,toolset:"fixture",files:{($path):{identity:$i[0],issue:{id:"finding",kind:"decode_error",proofVersion:5,origin:"decode",confirmationMethod:"normal-isolated-streams-v1",streamEvidence:[{primary:true,kind:"decode_error",exit:1}],confirmationKey:"fixture",confirmed:true,confirmedRuns:2,lastSeen:$now,identity:$i[0]}}}}' >"$TMP_DIR/state.json"
 }
 setup Radarr;AUTO_RECOVERY_ENABLED=false;recovery_process;[[ ! -s "$requests" ]]
 AUTO_RECOVERY_ENABLED=true

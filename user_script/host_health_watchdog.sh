@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.12.1"
+readonly SCRIPT_VERSION="1.13.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -10,7 +10,7 @@ fi
 # PURPOSE: Monitor fast-changing host conditions and syslog without repeating daily SMART
 #   maintenance or waking disks solely for temperature checks.
 # WORKFLOW: Process bounded resumable syslog input and probe mounts, memory, capacity/inodes,
-#   native temperatures, LAN and monitoring freshness; persist confirmed findings and shared
+#   native temperatures, GPU device/driver availability, LAN and monitoring freshness; persist confirmed findings and shared
 #   host status. Honour FCP-marked ordinary ignores dynamically while critical events and
 #   independent probes remain active.
 # COORDINATION: Shares lifecycle evidence with host_health_monitor, checks external Raspberry Pi
@@ -154,7 +154,7 @@ SYSLOG_FILE="/var/log/syslog"
 #   failed
 #   failure
 #
-ERROR_REGEX="corrupt|error|fail|tainted|out of memory|oom-kill|invoked oom-killer|killed process|blocked for more than|soft lockup|hard lockup|NETDEV WATCHDOG|transmit queue.*timed out|reset adapter|resetting (chip|adapter)"
+ERROR_REGEX="GPU HANG|GPU.*wedged|(i915|xe|drm).*(reset|stopped heartbeat|timed out)|corrupt|error|fail|tainted|out of memory|oom-kill|invoked oom-killer|killed process|blocked for more than|soft lockup|hard lockup|NETDEV WATCHDOG|transmit queue.*timed out|reset adapter|resetting (chip|adapter)"
 STORAGE_MATCH_REGEX='XFS.*(shutdown|shut down|shutting down)'
 # Use the deployed User Scripts directory, not the generated execution copy.
 XFS_INCIDENT_FILE="/boot/config/plugins/user.scripts/scripts/host_health_watchdog/xfs_faults.tsv"
@@ -245,7 +245,7 @@ MAX_NOTIFY_LINES=20
 SYSLOG_BATCH_MAX_LINES=500
 SYSLOG_BATCH_MAX_BYTES=1048576
 SYSLOG_FILTER_BUDGET_SECONDS=30
-CRITICAL_REGEX='out of memory|oom-kill|killed process|kernel panic|BUG:|soft lockup|hard lockup|blocked for more than|corrupt|I/O error|input/output error|read-only file system|XFS.*(shutdown|error)|BTRFS.*(error|critical)|EXT4-fs error|nvme.*(timeout|reset controller)|Syslog coverage error'
+CRITICAL_REGEX='GPU HANG|GPU.*wedged|(i915|xe|drm).*(wedged|reset.*failed|reset.*failure|unrecoverable)|out of memory|oom-kill|killed process|kernel panic|BUG:|soft lockup|hard lockup|blocked for more than|corrupt|I/O error|input/output error|read-only file system|XFS.*(shutdown|error)|BTRFS.*(error|critical)|EXT4-fs error|nvme.*(timeout|reset controller)|Syslog coverage error'
 # Observed incidents are dynamic; detection/ignore rules are never auto-edited.
 # JSON is bounded to 2,000 incidents / 90 days; repeats use observations, not
 # an invented count of distinct kernel events. A quiet log does not prove repair.
@@ -1334,6 +1334,58 @@ hh_cpu() {
         else hh_observe cpu:coverage unsupported 'CPU temperature coverage' 'No trusted package sensor with firmware limits; no guessed limit applied.';fi
     else hh_observe cpu:coverage ok 'CPU temperature coverage' 'Trusted CPU package sensors were collected.';fi
 }
+# Native device/driver probes only; no stress test, debugfs reset or package install.
+hh_gpu() {
+    local device slot class vendor driver renders node severity id seen='[]' prior sensor name input maximum critical current label
+    for device in "$HH_SYS_ROOT"/bus/pci/devices/*;do
+        [[ -r "$device/class" && -r "$device/vendor" ]] || continue
+        read -r class <"$device/class";[[ "$class" == 0x03* ]] || continue
+        slot=${device##*/};read -r vendor <"$device/vendor"
+        id="gpu:$slot";seen=$(jq -c --arg id "$id" '.+[$id]' <<<"$seen")
+        driver=$(readlink "$device/driver" 2>/dev/null || true);driver=${driver##*/}
+        if [[ -z "$driver" ]];then
+            hh_observe "$id" warning 'GPU driver unavailable' "PCI $slot vendor=$vendor has no bound driver. No driver reload or container restart attempted." 3
+            continue
+        fi
+        # vfio-bound devices may intentionally belong to VMs; do not demand DRM.
+        if [[ "$driver" == vfio-pci ]];then hh_observe "$id" unsupported 'GPU assigned outside host' "PCI $slot uses vfio-pci; host render availability is not expected.";continue;fi
+        case "$driver" in i915|xe|amdgpu|nouveau) ;;*) hh_observe "$id" unsupported 'GPU driver coverage' "PCI $slot uses $driver; no generic render-node requirement inferred for this driver.";continue;;esac
+        renders=0
+        for node in "$device"/drm/renderD*;do
+            [[ -e "$node" ]] || continue
+            if [[ -c "${HH_DEV_ROOT:-/dev}/dri/${node##*/}" ]];then renders=$((renders+1));fi
+        done
+        severity=ok;((renders>0)) || severity=warning
+        hh_observe "$id" "$severity" 'GPU device and driver' "PCI $slot vendor=$vendor; driver=$driver; render devices=$renders. Device presence does not prove container permissions or successful decoding." 3
+    done
+    # A previously observed adapter disappearing is evidence, even if DRM vanishes.
+    while read -r prior;do
+        [[ -n "$prior" ]] || continue
+        jq -e --arg id "$prior" 'index($id)!=null' <<<"$seen" >/dev/null && continue
+        hh_observe "$prior" warning 'Previously observed GPU unavailable' 'GPU missing from native PCI inventory; confirm hardware/passthrough changes. No device restart attempted.' 3
+    done < <(jq -r '.conditions|keys[]|select(startswith("gpu:") and .!="gpu:coverage" and (startswith("gpu:temperature:")|not))' <<<"$HH_STATE")
+    if [[ "$seen" == '[]' ]];then hh_observe gpu:coverage unsupported 'GPU inventory' 'No native display adapter found; no healthy GPU result inferred.'
+    else hh_observe gpu:coverage ok 'GPU inventory' "$(jq length <<<"$seen") native adapter(s) inspected.";fi
+    # CPU package temperature is not relabelled as GPU temperature. Only a native
+    # GPU hwmon source and driver-supplied thresholds qualify.
+    local sensors=0
+    for sensor in "$HH_SYS_ROOT"/class/hwmon/hwmon*;do
+        [[ -r "$sensor/name" ]] || continue;read -r name <"$sensor/name"
+        case "$name" in i915|xe|amdgpu|nouveau) ;;*) continue;;esac
+        for input in "$sensor"/temp*_input;do
+            [[ -r "$input" ]] || continue
+            current=$(cat "$input");maximum=$(cat "${input%_input}_max" 2>/dev/null || true);critical=$(cat "${input%_input}_crit" 2>/dev/null || true)
+            [[ "$current" =~ ^[0-9]+$ && "$maximum" =~ ^[0-9]+$ && "$critical" =~ ^[0-9]+$ ]] || continue
+            ((maximum>0 && critical>=maximum && current<200000)) || continue
+            label=$(cat "${input%_input}_label" 2>/dev/null || true);id="gpu:temperature:$name:${input##*/}";severity=ok;sensors=$((sensors+1))
+            ((current>=maximum)) && severity=warning;((current>=critical)) && severity=critical
+            if [[ "$severity" == ok ]] && ((current>maximum-5000)) && jq -e --arg id "$id" '.conditions[$id].active==true' <<<"$HH_STATE" >/dev/null;then severity=warning;fi
+            hh_observe "$id" "$severity" 'GPU temperature' "$name $label: $((current/1000))C; native warning=$((maximum/1000))C, critical=$((critical/1000))C." 1
+        done
+    done
+    if ((sensors==0));then hh_observe gpu:temperature:coverage unsupported 'GPU temperature coverage' 'No dedicated GPU temperature sensor with trusted native limits; CPU package readings remain separate.';fi
+}
+
 hh_network() {
     local iface base carrier speed supported max_speed expected mac old previous_at delta_e delta_p errors packets severity detail flags
     # Only physical interfaces participating in an active default-route bridge,
@@ -1452,7 +1504,7 @@ hh_collect() {
         percent=$((100*available/total));severity=ok;((percent<10)) && severity=warning;((percent<3)) && severity=critical
         hh_observe memory "$severity" 'Available memory' "MemAvailable=${percent}% (${available}KiB of ${total}KiB); reclaimable cache is included." 2
     else hh_observe memory unknown 'Available memory' 'MemAvailable could not be read.';fi
-    hh_cpu;hh_network
+    hh_cpu;hh_gpu;hh_network
     if [[ "$scope" != startup ]];then hh_external_observer;fi
     emergency="$HH_RAM_ROOT/host-health-monitor-emergency.json"
     if [[ -f "$emergency" && ! -L "$emergency" ]] && jq -e --arg boot "$HH_BOOT" '.bootId==$boot and (.healthy|type)=="boolean"' "$emergency" >/dev/null 2>&1;then
@@ -1526,7 +1578,7 @@ hh_log_observations() {
           mount:*|monitor:mount-inventory) category=MOUNTS;;
           space:*) category=CAPACITY;; inodes:*) category=INODES;;
           disk-temperature:*|monitor:disk-temperatures) category=TEMPERATURE;;
-          memory) category=MEMORY;; cpu:*) category=CPU;; network:*) category=LAN;;
+          memory) category=MEMORY;; cpu:*) category=CPU;; gpu:*) category=GPU;; network:*) category=LAN;;
           btrfs:*) category=BTRFS;; monitor:external-observer) category=OBSERVER;;
           monitor:disk-state) category=DISK_STATE;;
         esac
@@ -1669,6 +1721,7 @@ hc_probe_action() {
       btrfs:*) printf 'Check pool capacity, member availability and filesystem errors. No balance or repair was attempted.';;
       space:*|inodes:*) printf 'Review the affected filesystem and free space deliberately. No files were deleted.';;
       memory) printf 'Identify sustained memory consumers and check recent OOM events. No application was restarted.';;
+      gpu:*) printf 'Inspect the GPU driver, device mapping and recent kernel faults; no reset or driver reload was attempted.';;
       network:*) printf 'Check the LAN interface, cable and switch. No network settings were changed.';;
       monitor:daily-health) printf 'Check the daily User Script execution and retained completion evidence. No disk test or backup was forced.';;
       *) printf 'Review the reported evidence and restore the affected collector or service. No automatic repair was attempted.';;
@@ -1801,6 +1854,7 @@ hc_print_status() {
       "Maintenance assessment: \(.health.daily.maintenance.freshness//"UNCLASSIFIED_LEGACY"); latest execution=\(.health.daily.maintenance.status//"unverified"); last completed operational assessment: \($maintenance)",
       "An assessment completion is not proof that a native test or scrub completed.",
       "Fast active incidents: \(.health.fastFindings|length); disk findings: \(.health.daily.findings|length)",
+      ([.observations[]?|select(.id|startswith("gpu:"))]|.[0:8][]|"GPU: \(.title) — \(.severity|ascii_upcase); \(.detail)"),
       "Fast coverage: unverified=\(.health.coverage.unverified), deferred=\(.health.coverage.deferred), unsupported=\(.health.coverage.unsupported//0)",
       "Disk coverage: \(.health.daily.coverage.inventory//0) inventoried; SMART read this collection=\(.health.daily.coverage.smart.fresh//0); deferred=\(.health.daily.coverage.smart.deferred//0); unverified=\(.health.daily.coverage.smart.unverified//0); never sampled=\(.health.daily.coverage.smart.neverSampled//0)",
       "Oldest retained SMART sample: \($oldest)",

@@ -13,7 +13,13 @@ recovery_valid(){ return 0; };usr_scripts_schedule_evidence(){ printf '{}'; }
 integrity_notify(){ printf '%s' "${@: -1}" >"$f/email"; }
 render_report WARNING fixture
 [[ $(grep -c '^- \[Media integrity\] Show' "$f/email") -eq 1 ]]
-[[ $(grep -c 'Needs attention' "$f/email") -eq 2 ]];grep -q 'Pending verification' "$f/email"
+[[ $(grep -c 'NEEDS ATTENTION' "$f/email") -eq 1 ]];grep -q 'Next step:' "$f/email"
 grep -q 'S01E01.mkv' "$f/email";grep -q 'S01E02.mkv' "$f/email";grep -q 'awaiting import' "$f/email"
-grep -q 'integrity:job' "$f/email"
+! grep -q 'Pending verification' "$f/email" # no repeated per-event status boilerplate
 printf 'Integrity file findings and replacement progress share one exact media-directory entry; evidence/outcome references retained\n'
+
+# The common delivery wrapper must not reinterpret/truncate the structured report.
+usr_ops_notify(){ local prev='' arg;for arg in "$@";do if [[ "$prev" == -m ]];then printf '%s' "$arg" >"$f/delivered";fi;prev=$arg;done; }
+media_ops_notify notify -i warning -d fixture -m "$(cat "$f/email")"
+cmp "$f/email" "$f/delivered"
+printf 'Structured integrity body survives the actual common notification wrapper unchanged\n'

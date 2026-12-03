@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.5.5"
+readonly SCRIPT_VERSION="3.5.6"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -9670,6 +9670,7 @@ hc_print_status() {
       "Maintenance assessment: \(.health.daily.maintenance.freshness//"UNCLASSIFIED_LEGACY"); latest execution=\(.health.daily.maintenance.status//"unverified"); last completed operational assessment: \($maintenance)",
       "An assessment completion is not proof that a native test or scrub completed.",
       "Fast active incidents: \(.health.fastFindings|length); disk findings: \(.health.daily.findings|length)",
+      ([.observations[]?|select(.id|startswith("gpu:"))]|.[0:8][]|"GPU: \(.title) — \(.severity|ascii_upcase); \(.detail)"),
       "Fast coverage: unverified=\(.health.coverage.unverified), deferred=\(.health.coverage.deferred), unsupported=\(.health.coverage.unsupported//0)",
       "Disk coverage: \(.health.daily.coverage.inventory//0) inventoried; SMART read this collection=\(.health.daily.coverage.smart.fresh//0); deferred=\(.health.daily.coverage.smart.deferred//0); unverified=\(.health.daily.coverage.smart.unverified//0); never sampled=\(.health.daily.coverage.smart.neverSampled//0)",
       "Oldest retained SMART sample: \($oldest)",
