@@ -72,3 +72,11 @@ flush_notifications
 jq -e '(.outbox|length)==1 and .outbox[0].eventKey=="unrelated-late"' "$STATE_FILE" >/dev/null
 [[ $(grep -c -- '^- plex-media-server$' "$f/mail") == 1 ]]
 printf 'One heading per app, exact source-ID acknowledgements, current outcomes, native version display, urgent isolation and resolved-warning presentation passed\n'
+# An unchanged-image no-op is distinct from a third/unexpected installed image.
+mutate '.items={} | .jobs={noop:{item:"docker:bazarr",kind:"docker",name:"bazarr",status:"ATTENTION",startedAt:1,reason:"expected=sha256:long; observed=sha256:old",lastVerification:{gate:"image_not_applied"},versionBefore:{version:"v1.6.2-ls374"},nativeDiagnostic:"Native UI: Error: registry request failed"}}'
+render_update_report >"$f/noop-preview"
+grep -q 'Update not applied; previous container and image remain in place' "$f/noop-preview"
+grep -q 'Retained version: v1.6.2-ls374' "$f/noop-preview"
+grep -q 'registry request failed' "$f/noop-preview"
+! grep -q 'sha256:' "$f/noop-preview"
+printf 'No-op update explains retained version/native failure without flooding email with digests\n'

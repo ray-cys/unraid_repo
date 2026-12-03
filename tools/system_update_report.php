@@ -40,7 +40,21 @@ try {
   foreach($source as $e)if(isset($e['jobId'])&&isset($jobs[$e['jobId']]))$linkedJob=true;
   if($active){
    $j=$active[0];
-   if($j['status']==='ATTENTION'){$category='attention';$lines[]='Update outcome needs review: '.text($j['reason']??$j['lastVerification']['detail']??'Installation or verification could not be confirmed.');$lines[]='Next step: Review the failed check; automatic replay remains blocked.';$importance='warning';}
+   if($j['status']==='ATTENTION'){
+    $category='attention';$gate=$j['lastVerification']['gate']??'';
+    if($gate==='image_not_applied'){
+     $lines[]='Update not applied; previous container and image remain in place.';
+     if(isset($j['versionBefore']['version']))$lines[]='Retained version: '.text($j['versionBefore']['version'],150).'.';
+     if(!empty($j['nativeDiagnostic']))$lines[]='Native updater: '.text($j['nativeDiagnostic'],600);
+     $lines[]='Next step: Review native update evidence; one controlled retry can be approved only after unchanged image/settings and completed-installer checks.';
+    }else{
+     $detail=$j['reason']??$j['lastVerification']['detail']??'Installation or verification could not be confirmed.';
+     if($gate==='digest_mismatch')$detail='Installed image does not match the approved update; detailed digests are retained in the update evidence.';
+     $lines[]='Update outcome needs review: '.text($detail);
+     $lines[]='Next step: Review the failed check; automatic replay remains blocked.';
+    }
+    $importance='warning';
+   }
    else{$category='verifying';$lines[]=$j['status']==='INTENT'?'Installation outcome has not yet been confirmed.':(($j['verifiedScans']??0)>0?'Update applied; waiting for the second successful verification check.':'Startup/image/configuration verification is still in progress.');$lines[]='Next step: Automatic verification will continue; no action currently required.';}
    if(count($active)>1)$lines[]='Additional unresolved update jobs: '.(count($active)-1).'; details retained in the journal.';
   }elseif($i!==null&&(($i['available']??false)||($i['checkStatus']??'')!=='VERIFIED'||($i['missingScans']??0)>0)){

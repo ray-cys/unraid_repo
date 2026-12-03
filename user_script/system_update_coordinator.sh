@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.13.0"
+readonly SCRIPT_VERSION="1.14.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -1173,7 +1173,13 @@ job_verified() {
       identity=$(jq -r --arg id "$id" '.jobs[$id].identity' "$STATE_FILE")
       same_repository "$(jq -r .runtimeImage "$TMP_DIR/definition-after.json")" "$identity" || { verification_failed repository 'Running image repository differs from the approved identity';return 1; }
       current=$(adapter docker-local "$identity" "$name" "$STATE_FILE") || { verification_failed digest_readback 'Installed image digest could not be read';return 1; }
-      [[ $(jq -r .local <<<"$current") == "$expected" ]] || { verification_failed digest_mismatch "Installed digest differs from approved candidate: expected=$expected; observed=$(jq -r .local <<<"$current")";return 1; }
+      if [[ $(jq -r .local <<<"$current") != "$expected" ]];then
+        if jq -e --arg id "$id" --arg local "$(jq -r .local <<<"$current")" --slurpfile after "$TMP_DIR/definition-after.json" '
+          .jobs[$id] as $j|$local==$j.previous and $after[0].id==$j.oldId and $after[0].imageId==$j.oldImage' "$STATE_FILE" >/dev/null;then
+          verification_failed image_not_applied 'Update not applied; the previous container and image remain in place. Native exit zero did not establish installation.'
+        else verification_failed digest_mismatch "Unexpected installed image; approved digest=$expected; observed=$(jq -r .local <<<"$current"). Identity verification is held for review.";fi
+        return 1
+      fi
       [[ $(jq -r .id "$TMP_DIR/definition-after.json") != "$(jq -r --arg id "$id" '.jobs[$id].oldId' "$STATE_FILE")" ]] || { verification_failed recreation 'Container recreation could not be confirmed';return 1; }
       before="$(jq -r --arg id "$id" '.jobs[$id].recoveryPath' "$STATE_FILE")/definition-before.json"
       [[ -f "$before" && ! -L "$before" ]] || { verification_failed recovery_definition 'Pre-update configuration evidence missing or unsafe';return 1; }
@@ -1226,6 +1232,7 @@ release_pre_dispatch() {
 # newer registry candidate seen while startup verification was in progress.
 record_verified_installation() {
     job_update "$1" '.jobs[$id] as $job |
+      (if $job.retryOf!=null then .jobs[$job.retryOf]+={status:"CLOSED_BY_OPERATOR",closedAt:$job.verifiedAt,resolutionNote:("Original no-op retained; explicit controlled retry verified: "+$id)} else . end) |
       if .items[$job.item]!=null and .items[$job.item].identity==$job.identity then
         .items[$job.item].lastVerifiedInstall={jobId:$id,candidate:$job.candidate,at:$job.verifiedAt} |
         .items[$job.item].refreshAfterInstall=true |
@@ -1283,7 +1290,7 @@ cleanup_unissued_set() {
     fi
     [[ -d "$path" && ! -L "$path" && $(cat "$path/.owner" 2>/dev/null) == "$id" ]] || return 1
     [[ -z $(find "$path" -mindepth 1 ! -type f -print -quit) ]] || return 1
-    rm -f -- "$path/backup-evidence.json" "$path/definition-before.json" "$path/template.xml" "$path/image.tar.gz" "$path/image.tar.gz.partial" "$path/image.sha256" "$path/plugin-packages.tar.gz" "$path/plugin-packages.sha256" "$path/plugin-cache.json" "$path/installed.plg" "$path/candidate.plg" "$path/native-install.log" "$path/.owner"
+    rm -f -- "$path/backup-evidence.json" "$path/definition-before.json" "$path/template.xml" "$path/image.tar.gz" "$path/image.tar.gz.partial" "$path/image.sha256" "$path/plugin-packages.tar.gz" "$path/plugin-packages.sha256" "$path/plugin-cache.json" "$path/installed.plg" "$path/candidate.plg" "$path/native-install.log" "$path/native-diagnostics.json" "$path/.owner"
     rmdir "$path" && job_update "$id" '.jobs[$id].recoveryPrunedAt=$now' --argjson now "$(date +%s)"
 }
 
@@ -1296,7 +1303,7 @@ clean_recovery_sets() {
       [[ "$path" == "$ROLLBACK_ROOT/$id" && -d "$path" && ! -L "$path" && -f "$path/.owner" && $(cat "$path/.owner") == "$id" ]] || continue
       [[ -z $(find "$path" -mindepth 1 ! -type f -print -quit) ]] || continue
       # Only a known completed job's small fixed recovery set; no appdata paths.
-      rm -f -- "$path/backup-evidence.json" "$path/definition-before.json" "$path/template.xml" "$path/image.tar.gz" "$path/image.sha256" "$path/plugin-packages.tar.gz" "$path/plugin-packages.sha256" "$path/plugin-cache.json" "$path/installed.plg" "$path/candidate.plg" "$path/native-install.log" "$path/.owner"
+      rm -f -- "$path/backup-evidence.json" "$path/definition-before.json" "$path/template.xml" "$path/image.tar.gz" "$path/image.sha256" "$path/plugin-packages.tar.gz" "$path/plugin-packages.sha256" "$path/plugin-cache.json" "$path/installed.plg" "$path/candidate.plg" "$path/native-install.log" "$path/native-diagnostics.json" "$path/.owner"
       rmdir "$path" || continue
       job_update "$id" '.jobs[$id].recoveryPrunedAt=$now' --argjson now "$(date +%s)" || return 1
     done < <(jq -r '.jobs|to_entries|sort_by(-(.value.verifiedAt // .value.closedAt // 0))|.[]|select(.value.status=="COMPLETED" or .value.status=="RETIRED" or .value.status=="CLOSED_BY_OPERATOR")|.key' "$STATE_FILE")
@@ -1311,8 +1318,85 @@ quota_available() {
     ((count<limit))
 }
 
+# BEGIN NATIVE UPDATE DIAGNOSTICS
+prepare_native_update_diagnostics() {
+    bounded 10 php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$NATIVE_DOCKER_UPDATE" "$TMP_DIR/native-capture/update_container" "$TMP_DIR/native-capture/proof.json" <<'NATIVE_CAPTURE_PHP'
+<?php
+// Instrument only the UI message writer in a private RAM copy. The installed
+// Unraid helper, its publisher and all container/template operations are retained.
+declare(strict_types=1);
+try {
+ [$script,$source,$target,$evidence]=$argv;
+ if(!is_file($source)||is_link($source)||filesize($source)>262144||$source===$target)throw new RuntimeException('Unsafe native source');
+ $raw=file_get_contents($source);
+ if(preg_match('/__FILE__|__DIR__|\bchdir\s*\(/',$raw))throw new RuntimeException('Relative-path native helper unsupported');
+ $pattern='/function\s+write\s*\(\.\.\.\$messages\)\s*\{/';
+ if(preg_match_all($pattern,$raw)!==1)throw new RuntimeException('Native message writer unsupported');
+ $injection= <<<'CAPTURE'
+
+  // Coordinator diagnostics only; normal UI publication below is unchanged.
+  static $sucCapturedBytes=0;
+  foreach ($messages as $sucMessage) {
+    if(!is_string($sucMessage)||!str_starts_with($sucMessage,"addLog\0"))continue;
+    if(preg_match('/<legend>[^<]*Command execution/i',$sucMessage))continue;
+    $sucError=(bool)preg_match('/class=["\x27]error["\x27]/i',$sucMessage);
+    $sucText=html_entity_decode(strip_tags(substr($sucMessage,7)),ENT_QUOTES|ENT_HTML5,'UTF-8');
+    $sucText=trim(preg_replace('/[\x00-\x20]+/',' ',$sucText));
+    if(!$sucError&&!preg_match('/^(Error:|Configuration not found|Status:|Digest:|Successfully |TOTAL DATA PULLED:|The command (failed|finished))/i',$sucText))continue;
+    if(preg_match('/(?:--env\b|-e\s|--password\b)/i',$sucText))continue;
+    $sucText=preg_replace('~(https?://)[^\s/@]+:[^\s/@]+@~i','$1[REDACTED]@',$sucText);
+    $sucText=preg_replace('~(https?://[^\s?#]+)[?#][^\s]+~i','$1?[REDACTED]',$sucText);
+    $sucText=preg_replace('/Bearer\s+[A-Za-z0-9._~+\/-]+/i','Bearer [REDACTED]',$sucText);
+    $sucText=preg_replace('/((?:[A-Za-z0-9_]*)(?:key|token|password|secret|authorization)[A-Za-z0-9_]*\s*[=:]\s*)(["\x27]).*?\2/i','$1[REDACTED]',$sucText);
+    $sucText=preg_replace('/((?:[A-Za-z0-9_]*)(?:key|token|password|secret|authorization)[A-Za-z0-9_]*\s*[=:]\s*)[^\s,;]+/i','$1[REDACTED]',$sucText);
+    if($sucCapturedBytes>=16384)continue;
+    $sucLine='Native UI: '.substr($sucText,0,1800)."\n";
+    $sucLine=substr($sucLine,0,16384-$sucCapturedBytes);
+    fwrite(STDERR,$sucLine);$sucCapturedBytes+=strlen($sucLine);
+  }
+CAPTURE;
+ $result=preg_replace_callback($pattern,fn($m)=>$m[0].$injection,$raw,1);
+ $dir=dirname($target);
+ if(is_link($dir)||(!is_dir($dir)&&!mkdir($dir,0700,true))||is_link($target)||is_link($evidence))throw new RuntimeException('Unsafe capture destination');
+ if(file_put_contents($target,$result)===false||!chmod($target,0700))throw new RuntimeException('Capture copy unavailable');
+ $proof=['schema'=>1,'sourceSha256'=>hash('sha256',$raw),'capturedSha256'=>hash('sha256',$result),'scope'=>'UI message writer only; bounded/redacted diagnostics; native update operations unchanged'];
+ if(file_put_contents($evidence,json_encode($proof,JSON_THROW_ON_ERROR)."\n")===false)throw new RuntimeException('Capture proof unavailable');
+ chmod($evidence,0600);
+}catch(Throwable $e){fwrite(STDERR,"Native diagnostic adapter unavailable; no update dispatched.\n");exit(1);}
+NATIVE_CAPTURE_PHP
+    local capture_rc=$?
+    ((capture_rc==0)) || return "$capture_rc"
+    bounded 8 php -l "$TMP_DIR/native-capture/update_container" >/dev/null 2>&1
+}
+# END NATIVE UPDATE DIAGNOSTICS
+
+# Explicit one-shot approval after a proven no-op. It queues normal guarded work;
+# it never dispatches an installer, bypasses a window or marks the old job verified.
+request_unapplied_retry() {
+    local id="$1" name identity candidate before current proof
+    jq -e --arg id "$id" '.jobs[$id] as $j|$j.kind=="docker" and $j.status=="ATTENTION" and $j.nativeExit==0 and $j.installerFinishedVerified==true and ($j.retryOf // "")=="" and ($j.noOpRetryApprovedAt // 0)==0' "$STATE_FILE" >/dev/null || return 1
+    native_installer_idle || return 1
+    if job_verified "$id";then return 1;fi
+    [[ "$VERIFY_REASON" == image_not_applied ]] || return 1
+    name=$(jq -r --arg id "$id" '.jobs[$id].name' "$STATE_FILE")
+    identity=$(jq -r --arg id "$id" '.jobs[$id].identity' "$STATE_FILE")
+    candidate=$(jq -r --arg id "$id" '.jobs[$id].candidate' "$STATE_FILE")
+    before=$(jq -r --arg id "$id" '.jobs[$id].recoveryPath' "$STATE_FILE")/definition-before.json
+    [[ -f "$before" && ! -L "$before" ]] || return 1
+    jq -e --slurpfile old "$before" '.running==true and .templateHash==$old[0].templateHash' "$TMP_DIR/definition-after.json" >/dev/null || return 1
+    update_definition_preserved "$before" "$TMP_DIR/definition-after.json" || return 1
+    readiness "$name" --readiness || return 1
+    current=$(adapter docker-check "$identity" "$name" "$STATE_FILE") || return 1
+    jq -e --arg candidate "$candidate" '.available==true and .remote==$candidate' <<<"$current" >/dev/null || return 1
+    proof=$(jq -c '{id,imageId,templateHash,running}' "$TMP_DIR/definition-after.json") || return 1
+    record_job_verification "$id" || return 1
+    job_update "$id" '.jobs[$id]+={status:"DEFERRED",retryAt:$now,noOpRetryApprovedAt:$now,noOpProof:$proof,reason:"Previous container/image/settings unchanged; one explicit retry queued. Original native attempt and recovery evidence retained."}' --argjson now "$(date +%s)" --argjson proof "$proof" || return 1
+    event normal 'Controlled update retry queued' "$name: previous image and settings verified unchanged; native installer completion and application readiness checked. One retry is queued for the next eligible maintenance slot with normal backups, schedules, quotas and identity checks. No update success is claimed." "retry-approved:$id"
+}
+
+
 install_one() {
-    local key kind name identity candidate approved now count job_id old_id='' old_image='' recovery_path native_rc=0 post_guard_failed=false fresh version_before=null
+    local key kind name identity candidate approved now count job_id old_id='' old_image='' recovery_path native_rc=0 post_guard_failed=false fresh version_before=null retry_parent=''
     [[ $(jq -r .enabled "$POLICY_FILE") == true ]] && window_open && within_budget 630 || return 0
     # Uncertain/running installers remain global; completed Docker installers
     # hold only the affected dependency group while reconciliation continues.
@@ -1326,9 +1410,10 @@ install_one() {
       [[ "$approved" == true ]] || continue
       pending_update_guard "$kind" "$name" "$identity" || { decision "$key" "$SUMMARY";continue; }
       scheduled_work_guard "$kind" "$name" prepare || { decision "$key" "$SUMMARY";continue; }
-      # Failed/rejected digest/version stays quarantined until it changes or an
-      # operator explicitly resolves the job; no reinstall loops.
+      # Failed/unexpected outcomes stay held. An unchanged-image no-op can be
+      # deferred only by explicit one-shot approval; all dispatch guards remain.
       jq -e --arg key "$key" --arg candidate "$candidate" --argjson cutoff "$((now-6*3600))" --argjson now "$now" 'all(.jobs[];.item!=$key or .candidate!=$candidate or (.status=="DEFERRED" and (.retryAt // (.startedAt+21600))<=$now))' "$STATE_FILE" >/dev/null || continue
+      retry_parent=$(jq -r --arg key "$key" --arg candidate "$candidate" '[.jobs|to_entries[]|select(.value.item==$key and .value.candidate==$candidate and (.value.noOpRetryApprovedAt // 0)>0 and (.value.noOpRetryDispatchedAt // 0)==0)]|sort_by(.value.noOpRetryApprovedAt)|last|.key // ""' "$STATE_FILE") || return 1
       quota_available "$kind" || { decision "$key" "Rolling 24-hour $kind update limit reached";continue; }
       backup_evidence "$kind" || { decision "$key" "${BACKUP_REASON:-Recent verified backup evidence unavailable}";log INFO "$name: DEFERRED; ${BACKUP_REASON:-recent verified backup evidence unavailable}";continue; }
       if [[ "$kind" == docker ]];then
@@ -1341,6 +1426,14 @@ install_one() {
         [[ $(jq -r .templateHash "$TMP_DIR/definition-before.json") == "$(jq -r --arg name "$name" '.docker[$name].templateHash' "$TMP_DIR/inventory.json")" ]] || { decision "$key" "Template changed during preflight; current settings preserved";continue; }
         same_repository "$(jq -r .runtimeImage "$TMP_DIR/definition-before.json")" "$identity" || { decision "$key" "Running image channel differs from saved template";log WARNING "$name: DEFERRED; running image channel differs from saved template; no update started";continue; }
         old_id=$(jq -r .id "$TMP_DIR/definition-before.json");old_image=$(jq -r .imageId "$TMP_DIR/definition-before.json")
+        if [[ -n "$retry_parent" ]];then
+          local original_definition
+          original_definition=$(jq -r --arg id "$retry_parent" '.jobs[$id].recoveryPath' "$STATE_FILE")/definition-before.json
+          if ! jq -e --arg id "$retry_parent" --slurpfile fresh "$TMP_DIR/definition-before.json" '.jobs[$id].noOpProof as $p|$p.id==$fresh[0].id and $p.imageId==$fresh[0].imageId and $p.templateHash==$fresh[0].templateHash' "$STATE_FILE" >/dev/null ||
+             ! update_definition_preserved "$original_definition" "$TMP_DIR/definition-before.json";then
+            decision "$key" 'Controlled retry deferred: container/image/settings changed after approval; review current identity';continue
+          fi
+        fi
       else
         bounded 120 "$NATIVE_PLUGIN" check "$name" >"$TMP_DIR/plugin-final-check.log" 2>&1 && adapter plugin-check "$name" >"$TMP_DIR/fresh.json" || { decision "$key" "Fresh plugin evidence unavailable";continue; }
         jq -e --arg version "$candidate" --arg identity "$identity" '.available==true and .compatible==true and .busy==false and .candidate.version==$version and .candidate.url==$identity' "$TMP_DIR/fresh.json" >/dev/null || { decision "$key" "Plugin candidate incompatible, busy, changed or no longer available";continue; }
@@ -1366,11 +1459,15 @@ install_one() {
       if [[ "$kind" == docker ]];then version_before=$(update_capture_version "$name" "$old_id" "$old_image") || version_before=null;fi
       mutate --argjson versionBefore "$version_before" --arg id "$job_id" --arg item "$key" --arg kind "$kind" --arg name "$name" --arg identity "$identity" --arg candidate "$candidate" \
         --arg previous "$(jq -r '.local // .installed.version // "unknown"' "$TMP_DIR/fresh.json")" --arg oldId "$old_id" --arg oldImage "$old_image" --arg path "$recovery_path" --argjson now "$now" \
-        '.jobs[$id]={versionBefore:$versionBefore,previous:$previous,item:$item,kind:$kind,name:$name,identity:$identity,candidate:$candidate,status:"PREPARING",startedAt:$now,oldId:$oldId,oldImage:$oldImage,recoveryPath:$path,verifiedScans:0}' || return 1
+        --arg retryParent "$retry_parent" \
+        '.jobs[$id]={versionBefore:$versionBefore,previous:$previous,item:$item,kind:$kind,name:$name,identity:$identity,candidate:$candidate,status:"PREPARING",startedAt:$now,oldId:$oldId,oldImage:$oldImage,recoveryPath:$path,verifiedScans:0,retryOf:(if $retryParent=="" then null else $retryParent end)}' || return 1
       if ! prepare_recovery_set "$kind" "$name" "$job_id" "$old_image";then
         defer_prepared "$job_id" "Recovery evidence preparation failed; native installer not called: ${RECOVERY_REASON:-archive preparation unavailable}" || return 1
         event warning 'Update deferred before installation' "$name: recovery evidence could not be prepared; native installer was not called and the current application was retained. Reason: ${RECOVERY_REASON:-Recovery preparation did not complete}." "prepare:$key:$candidate" || return 1
         release_pre_dispatch;continue
+      fi
+      if [[ "$kind" == docker ]] && ! prepare_native_update_diagnostics;then
+        defer_prepared "$job_id" 'Native diagnostic interface unsupported; no update dispatched' || return 1;release_pre_dispatch;continue
       fi
       if [[ "$kind" == docker ]];then start_container_lease "$name" "$old_id" || { defer_prepared "$job_id" 'Existing maintenance lease; native installer not called' || return 1;release_pre_dispatch;continue; };fi
       # Recheck backup/interface/window and unchanged installed identity at the
@@ -1384,9 +1481,9 @@ install_one() {
       if ! scheduled_work_guard "$kind" "$name" dispatch;then
         decision "$key" "$SUMMARY";defer_prepared "$job_id" "$SUMMARY" || return 1;release_pre_dispatch;continue
       fi
-      job_update "$job_id" '.jobs[$id].status="INTENT" | .jobs[$id].dispatchedAt=$now | .jobs[$id].candidateHash=$hash | .items[.jobs[$id].item].missedUpdateWindows=0 | .items[.jobs[$id].item].updateWaitWindows={}' --arg hash "$( [[ "$kind" != plugin ]] || jq -r .candidate.sha256 "$TMP_DIR/fresh.json" )" --argjson now "$(date +%s)" || return 1
+      job_update "$job_id" '.jobs[$id].status="INTENT" | .jobs[$id].dispatchedAt=$now | .jobs[$id].candidateHash=$hash | (if .jobs[$id].retryOf!=null then .jobs[.jobs[$id].retryOf].noOpRetryDispatchedAt=$now | .jobs[.jobs[$id].retryOf].noOpRetryChild=$id else . end) | .items[.jobs[$id].item].missedUpdateWindows=0 | .items[.jobs[$id].item].updateWaitWindows={}' --arg hash "$( [[ "$kind" != plugin ]] || jq -r .candidate.sha256 "$TMP_DIR/fresh.json" )" --argjson now "$(date +%s)" || return 1
       INSTALL_ACTIVE=true
-      if [[ "$kind" == docker ]];then bounded 420 "$NATIVE_DOCKER_UPDATE" "$name" >"$TMP_DIR/native-install.log" 2>&1 || native_rc=$?
+      if [[ "$kind" == docker ]];then bounded 420 "$TMP_DIR/native-capture/update_container" "$name" >"$TMP_DIR/native-install.log" 2>&1 || native_rc=$?
       else bounded 300 "$NATIVE_PLUGIN" update "$name" >"$TMP_DIR/native-install.log" 2>&1 || native_rc=$?;fi
       INSTALL_ACTIVE=false
       local finished_verified=false
@@ -1396,6 +1493,13 @@ install_one() {
         enforce_single_installer || post_guard_failed=true
       fi
       tail -c 16384 "$TMP_DIR/native-install.log" >"$recovery_path/native-install.log" || true
+      if [[ "$kind" == docker ]];then
+        cp "$TMP_DIR/native-capture/proof.json" "$recovery_path/native-diagnostics.json" || return 1
+        local diagnostic_line
+        diagnostic_line=$(grep -E '^Native UI: (Error:|Configuration not found)' "$recovery_path/native-install.log" | tail -1 || true)
+        [[ -n "$diagnostic_line" ]] || diagnostic_line=$(grep '^Native UI:' "$recovery_path/native-install.log" | tail -1 || true)
+        job_update "$job_id" '.jobs[$id].nativeDiagnostic=$detail' --arg detail "${diagnostic_line:-No recognized native UI status/error message was captured; installation still requires exact read-back verification.}" || return 1
+      fi
       # Native helpers can return zero despite a failed recreation. Read-back,
       # not the exit code or an HTML completion banner, establishes completion.
       job_update "$job_id" '.jobs[$id].status="VERIFYING" | .jobs[$id].nativeExit=$exit | .jobs[$id].postInstallGuardFailed=$guard' --argjson guard "$post_guard_failed" --argjson exit "$native_rc" || return 1
@@ -1727,7 +1831,21 @@ try {
   foreach($source as $e)if(isset($e['jobId'])&&isset($jobs[$e['jobId']]))$linkedJob=true;
   if($active){
    $j=$active[0];
-   if($j['status']==='ATTENTION'){$category='attention';$lines[]='Update outcome needs review: '.text($j['reason']??$j['lastVerification']['detail']??'Installation or verification could not be confirmed.');$lines[]='Next step: Review the failed check; automatic replay remains blocked.';$importance='warning';}
+   if($j['status']==='ATTENTION'){
+    $category='attention';$gate=$j['lastVerification']['gate']??'';
+    if($gate==='image_not_applied'){
+     $lines[]='Update not applied; previous container and image remain in place.';
+     if(isset($j['versionBefore']['version']))$lines[]='Retained version: '.text($j['versionBefore']['version'],150).'.';
+     if(!empty($j['nativeDiagnostic']))$lines[]='Native updater: '.text($j['nativeDiagnostic'],600);
+     $lines[]='Next step: Review native update evidence; one controlled retry can be approved only after unchanged image/settings and completed-installer checks.';
+    }else{
+     $detail=$j['reason']??$j['lastVerification']['detail']??'Installation or verification could not be confirmed.';
+     if($gate==='digest_mismatch')$detail='Installed image does not match the approved update; detailed digests are retained in the update evidence.';
+     $lines[]='Update outcome needs review: '.text($detail);
+     $lines[]='Next step: Review the failed check; automatic replay remains blocked.';
+    }
+    $importance='warning';
+   }
    else{$category='verifying';$lines[]=$j['status']==='INTENT'?'Installation outcome has not yet been confirmed.':(($j['verifiedScans']??0)>0?'Update applied; waiting for the second successful verification check.':'Startup/image/configuration verification is still in progress.');$lines[]='Next step: Automatic verification will continue; no action currently required.';}
    if(count($active)>1)$lines[]='Additional unresolved update jobs: '.(count($active)-1).'; details retained in the journal.';
   }elseif($i!==null&&(($i['available']??false)||($i['checkStatus']??'')!=='VERIFIED'||($i['missingScans']??0)>0)){
@@ -1922,6 +2040,10 @@ the configured Singapore windows, reconciliation and grouped reporting. Schedule
 --archive-limit GIB             Bound previous-image size/archive (1-8 GiB; default 4).
 --limits DOCKER PLUGINS HOLD_H  Set independent daily caps (1-12 Docker, 0-4 plugins) and
                                candidate hold (1-168 hours); one update/run stays fixed.
+--retry-unapplied JOB_ID        Approve one guarded retry only when the old image,
+                               container/settings and running state remain verified unchanged.
+                               Retried jobs cannot request another retry; no installer runs
+                               from this command. Normal maintenance windows/quotas apply.
 --resolve JOB_ID NOTE           Close a reviewed failed/uncertain job without
                                claiming success; no installer/recovery is executed.
 --help / --version              No network checks or installation.
@@ -1989,6 +2111,7 @@ main() {
         if [[ "$1" == --add-window ]];then
           policy_update --arg start "$2" --arg end "$3" '.windows=((.windows // [.window])+[{start:$start,end:$end}]|unique|sort_by(.start)) | .window=.windows[0]'
         else policy_update --arg start "$2" --arg end "$3" '.windows=((.windows // [.window])|map(select(.start!=$start or .end!=$end))) | .window=.windows[0]';fi;return $?;;
+      --retry-unapplied) [[ $# == 2 ]] || return 2;request_unapplied_retry "$2";return $?;;
       --resolve) [[ $# == 3 && -n "$3" && ${#3} -le 2000 ]] || return 2;jq -e --arg id "$2" '.jobs[$id]!=null and (.jobs[$id].status|IN("ATTENTION","VERIFYING","INTENT"))' "$STATE_FILE" >/dev/null || return 2;job_update "$2" '.jobs[$id].status="CLOSED_BY_OPERATOR" | .jobs[$id].resolutionNote=$note | .jobs[$id].closedAt=$now' --arg note "$3" --argjson now "$(date +%s)";return $?;;
       --report-preview) QUIET_FINISH=true;render_update_report;return $?;;
       --allow-installed)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.14.1"
+readonly SCRIPT_VERSION="3.15.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
@@ -3765,6 +3765,29 @@ build_largest_archives_report() {
 }
 
 
+# Email only: archive sizes already appear on the per-directory result lines.
+# Full compression/verification/exclusion profiles remain in the bounded log.
+build_backup_timing_highlight() {
+    local name slowest='' seconds=0 maximum=0 archive previous growth shown=0
+    for name in "${!APP_ARCHIVE_BYTES[@]}";do
+        seconds=$(( ${APP_COMPRESSION_SECONDS[$name]:-0}+${APP_VERIFICATION_SECONDS[$name]:-0} ))
+        if ((seconds>maximum));then maximum=$seconds;slowest=$name;fi
+    done
+    if [[ -n "$slowest" ]];then
+        printf 'Backup timing: %s — archive %s; verify %s.\n' "$slowest" "$(format_duration "${APP_COMPRESSION_SECONDS[$slowest]:-0}")" "$(format_duration "${APP_VERIFICATION_SECONDS[$slowest]:-0}")"
+    fi
+    for name in "${!APP_ARCHIVE_BYTES[@]}";do
+        archive=${APP_ARCHIVE_BYTES[$name]};previous=${PREVIOUS_ARCHIVE_BYTES[$name]:-0}
+        ((previous>0 && archive>previous)) || continue
+        growth=$((archive-previous))
+        if ((growth>=5*1024*1024*1024 || (previous>=1024*1024*1024 && growth*100>=previous*25)));then
+            printf 'Notable archive growth: %s — %s (previous %s; %s).\n' "$name" "$(bytes_to_human "$archive")" "$(bytes_to_human "$previous")" "$(format_archive_change "$archive" "$previous")"
+            shown=$((shown+1));((shown<3)) || break
+        fi
+    done
+}
+
+
 log_largest_archives_report() {
     local report=""
     local line=""
@@ -3890,23 +3913,23 @@ send_final_notification() {
 
     if [ "${#APP_ARCHIVE_BYTES[@]}" -gt 0 ]; then
         body+=$'\n'
-        body+="$(build_largest_archives_report)"
+        body+="$(build_backup_timing_highlight)"
     fi
 
     body+=$'\n'
-    body+="Container restart: ${restart_status}"$'\n'
     local container
     if (( ${#CONTAINER_READINESS_PENDING[@]}>0 ));then
+        body+="Container restart/recovery: ${restart_status}"$'\n'
         body+="Application readiness: UNVERIFIED (${#CONTAINER_READINESS_PENDING[@]} running container(s)); verified archive integrity is unaffected."$'\n'
         for container in "${!CONTAINER_READINESS_PENDING[@]}";do
             body+="  - $container: ${CONTAINER_READINESS_PENDING[$container]}. Rechecked before finalization; Docker watchdog continues monitoring."$'\n'
         done
-    else body+="Application readiness: no outstanding startup warnings from this backup run."$'\n';fi
+    else body+="Container restart/recovery: ${restart_status}; no outstanding readiness warnings."$'\n';fi
     for container in "${!CONTAINER_READINESS_RECOVERED[@]}";do
         body+="  [RECOVERED] $container: ${CONTAINER_READINESS_RECOVERED[$container]}."$'\n'
     done
     case "$ISS_HANDOFF_RESULT" in
-        queued) body+="ISS backup: verified generation queued; next hourly check will transfer it and acknowledge remote verification."$'\n';;
+        queued) body+="ISS protection: transfer queued for the next hourly check; remote verification pending."$'\n';;
         failed) body+="ISS backup: local generation completed, but its request could not be saved; no remote freshness is established. Check status-directory write access and retry the handoff."$'\n';;
         *) body+="ISS backup: no completion request published for this run."$'\n';;
     esac

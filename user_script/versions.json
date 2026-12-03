@@ -6,8 +6,8 @@
       "sha256": "71e37b6e15bb539d23e37c925e593a96c365c066862909d5eb61189f000dee80"
     },
     "backup_cache_appdata": {
-      "version": "3.14.1",
-      "sha256": "f91a433ded834644da16ff4cc9c779c993eef14acf64dd55aa50379dac17e687"
+      "version": "3.15.0",
+      "sha256": "4e6a824b72d77047ea8d2a4a57a9b860db354dd24956f318231edf3b4b10512a"
     },
     "backup_health_audit": {
       "version": "1.20.0",
@@ -74,8 +74,8 @@
       "sha256": "e4f2086c99a36acaf17e5e4fa50c7e23a59ae4364ca96067f1d5ae249fa4c91a"
     },
     "system_update_coordinator": {
-      "version": "1.13.0",
-      "sha256": "22c65b0d9a54f336700ac0b63a866269d4e0b2575517b8195d0772ff0635fbd0"
+      "version": "1.14.0",
+      "sha256": "7150a528225b160fc11770b0ffdb1d87147ca21a7f81ce4ca5c134cce056075f"
     }
   }
 }

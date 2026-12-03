@@ -142,6 +142,11 @@ run_backup() {
         NOTIFY_BIN="$root/bin/notify" \
         MOCK_NOTIFY_LOG="$root/notify.log" \
         MOCK_DOCKER_INVENTORY="$root/docker-inventory.json" \
+        STATUS_DIR="$root/status" \
+        USR_OPS_STATUS_ROOT="$root/status" \
+        PATH_DISCOVERY_REGISTRY="$root/status/producer-paths.json" \
+        STATE_EXPORT_LOCK="$root/export.lock" \
+        DOCKER_WATCHDOG_SCRIPT="$root/no-live-watchdog" \
         "$@" \
         bash "$SCRIPT" >"$output" 2>&1
 }
@@ -409,6 +414,8 @@ assert_contains "$DIRECT_ROOT/direct.out" "Largest archives (top 10):"
 assert_contains "$DIRECT_ROOT/direct.out" "change new, compress "
 assert_contains "$DIRECT_ROOT/direct.out" "verify "
 assert_contains "$DIRECT_ROOT/direct.out" "exclusions "
+assert_not_contains "$DIRECT_ROOT/notify.log" "Largest archives"
+assert_not_contains "$DIRECT_ROOT/notify.log" "Stream profile:"
 
 mapfile -t DIRECT_ARCHIVE_ORDER < <(
     sed -n \
