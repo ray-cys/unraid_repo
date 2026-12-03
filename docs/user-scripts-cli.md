@@ -91,6 +91,11 @@ sufficient capacity. It is not an inspection command.
 - `us backup_health_audit`: audit backup evidence, freshness and runtime capability;
   no backup, remote wake, media scan or repair. Eligible queued notifications may send.
 - `us backup_health_audit --help` / `--version`: usage / release.
+- `us backup_health_audit --files`: list the saved per-script JSON navigation locations.
+- `us backup_health_audit --files-json`: print the metadata-only file index.
+- `us backup_health_audit --refresh-files`: refresh navigation only; no backup probes,
+  notification, state migration or deletion. Start with `STATE_FILES.md` under the
+  script log root, then each script's `FILES.md`. See [state-file-layout.md](state-file-layout.md).
 
 Audit emails contain an attention-first summary, concise backup evidence, verification
 limits and the next step. All zero-finding runs, including return to OK, are silent.
