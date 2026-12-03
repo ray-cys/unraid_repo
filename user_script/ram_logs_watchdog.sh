@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.6.1"
+readonly SCRIPT_VERSION="3.7.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'ram_logs_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -682,8 +682,30 @@ prepare_ramlogs() {
     chown 99:100 "$RAMLOG_PATH" && chmod 775 "$RAMLOG_PATH"
 }
 
+ramlog_notification_body() {
+    local condition="$1" reason="$2" usage="$3" count=0 finding
+    shift 3
+    printf 'RAM LOG PROTECTION — %s\n\n' "$condition"
+    if [[ "$condition" == OK ]];then printf 'RECOVERED: Current readiness/capacity checks passed.\n'
+    else printf 'NEEDS ATTENTION\nFinding: %s\n' "$reason";fi
+    if [[ -n "$ARCHIVE_LAST_ERROR" ]];then printf '\n- Archive/checkpoint: %s\n' "${ARCHIVE_LAST_ERROR:0:700}";fi
+    for finding in "$@";do
+      count=$((count+1));((count<=3)) || continue
+      printf '\n- Large application log directory: %s\n' "$finding"
+    done
+    ((count<=3)) || printf '\nAdditional oversized directories: %s; full inventory retained in operational output.\n' "$((count-3))"
+    printf '\nAction taken: RAM-log readiness/capacity and archive outcome checked; previous completed checkpoints retained.\n'
+    if [[ "$condition" != OK ]];then
+      local next=''
+      [[ -z "$ARCHIVE_LAST_ERROR" ]] || next='Check vault availability/free space and checkpoint write permissions. '
+      if ! [[ "$usage" =~ ^[0-9]+$ ]] || ((usage==0)) || [[ "$reason" == *binding* ]];then next+='Check the RAM-log mount and Docker log bindings. ';fi
+      if [[ "$usage" =~ ^[0-9]+$ ]] && ((usage>=WARNING_PERCENT || count>0));then next+='Review the named applications and native log retention/verbosity. ';fi
+      printf 'Next step: %s\n' "${next:-Review the stated protection finding.}"
+    fi
+}
+
 monitor_ramlogs() {
-    local condition=OK reason='' usage=0 previous=OK last=0 now temp details='' largest='' bytes path severity=normal
+    local condition=OK reason='' usage=0 previous=OK last=0 now temp details='' largest='' bytes path severity=normal notification_body
     local -a findings=()
     for dependency in jq flock timeout findmnt mountpoint df stat du date; do command -v "$dependency" >/dev/null || { usr_ops_log_line INFO archive "$(printf 'Missing dependency: %s\n' "$dependency")" >&2; return 1; }; done
     mkdir -p -- "$STATE_DIR" || return 1
@@ -731,7 +753,8 @@ monitor_ramlogs() {
     if [[ "$condition" != "$previous" ]] || { [[ "$condition" != OK ]] && (( now-last>=REMINDER_SECONDS )); }; then
         [[ "$condition" != CRITICAL ]] || severity=alert
         [[ "$condition" != WARNING ]] || severity=warning
-        if [[ ! -x "$NOTIFY" ]] || ! usr_ops_notify timeout 30 "$NOTIFY" -i "$severity" -s 'RAM Logs Watchdog' -d "RAM logs: $previous -> $condition" -m "$reason"$'\n'"$details"$'\n''Action: readiness/usage checked; existing application logs preserved.'; then
+        notification_body=$(ramlog_notification_body "$condition" "$reason" "$usage" "${findings[@]}") || return 1
+        if [[ ! -x "$NOTIFY" ]] || ! usr_ops_notify timeout 30 "$NOTIFY" -i "$severity" -s 'RAM Logs Watchdog' -d "RAM logs: $previous -> $condition" -m "$notification_body"; then
             printf 'Notification delivery failed; transition remains pending.\n' >&2; return 1
         fi
         last=$now

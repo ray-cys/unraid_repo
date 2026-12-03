@@ -2,32 +2,32 @@
   "schema": 1,
   "scripts": {
     "backup_boot_disk": {
-      "version": "3.3.6",
-      "sha256": "71e37b6e15bb539d23e37c925e593a96c365c066862909d5eb61189f000dee80"
+      "version": "3.4.0",
+      "sha256": "e7eb501036bec335c67e5e8103d01f5ee3979ee2397d2c2ea282236061efcc85"
     },
     "backup_cache_appdata": {
       "version": "3.15.0",
       "sha256": "4e6a824b72d77047ea8d2a4a57a9b860db354dd24956f318231edf3b4b10512a"
     },
     "backup_health_audit": {
-      "version": "1.20.0",
-      "sha256": "001c97424a8b5e689042794521c91545ededbb6093abd8265b9e9c9a216cae68"
+      "version": "1.21.0",
+      "sha256": "c683edf5db1b2023c84010c662439d47960cce6956fa82cfcdb9e77e9592e469"
     },
     "backup_media_remote": {
       "version": "2.16.0",
       "sha256": "6717df5161f4aeb46bf0ea08e8e560fa26ab08a0f7c8605cb882f92a97a5cca6"
     },
     "backup_restore_drill": {
-      "version": "1.10.2",
-      "sha256": "fa78e1377353f53136fe2cffa70e452ac74b150536351dd7e1c5f3b1ea8cc9d3"
+      "version": "1.11.0",
+      "sha256": "a154c6275b34df72e5ee8258d48941f1bff26267a51a085e0fb84f2189e388ac"
     },
     "backup_vault_remote": {
       "version": "1.31.0",
       "sha256": "0f4215ab3f97ea10ed97fa9b7df9aa3d394c32b6bad970d7b333f3c63b8a177b"
     },
     "dns_redundancy_watchdog": {
-      "version": "1.5.1",
-      "sha256": "d7163c2986e701ee2e149d90b96d3107c477d4bc5b814fcfe6f8a86334863818"
+      "version": "1.6.0",
+      "sha256": "8b9840b1c76577b231ff9ae33cb6bfae8ad0acdee67b26f24628140a47f74ab9"
     },
     "docker_service_watchdog": {
       "version": "3.24.0",
@@ -42,8 +42,8 @@
       "sha256": "cdc3c7727546044897ffb8accf077c686ce73c6635d4d1f56aa53249b0daedff"
     },
     "host_startup_audit": {
-      "version": "1.0.2",
-      "sha256": "faa703956e5f05b7d2dcaaa9434c84ce902af84f1cee812760beea942176f2ab"
+      "version": "1.1.0",
+      "sha256": "c2669b8c10e02a39c0e4226380bbf50fe6cd87f97fdf1b4755e01a45f796cf45"
     },
     "media_cleanup": {
       "version": "1.19.1",
@@ -70,8 +70,8 @@
       "sha256": "8dc2da5c639199b368ff9a4b695fd4d2947caeeef90338c03c5c28870c00f8f6"
     },
     "ram_logs_watchdog": {
-      "version": "3.6.1",
-      "sha256": "e4f2086c99a36acaf17e5e4fa50c7e23a59ae4364ca96067f1d5ae249fa4c91a"
+      "version": "3.7.0",
+      "sha256": "1030de6c4620aeff3f08cc7fdd536749b821e6d928487362e2abc38ea05c4000"
     },
     "system_update_coordinator": {
       "version": "1.15.0",

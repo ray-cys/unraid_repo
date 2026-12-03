@@ -3,7 +3,7 @@
 #backgroundOnly=true
 #clearLog=true
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.0.2"
+readonly SCRIPT_VERSION="1.1.0"
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]];then
     printf 'host_startup_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
@@ -538,16 +538,13 @@ sa_report() {
 }
 sa_body() {
     TZ=Asia/Singapore jq -r '
-      "Status: "+.status+"\nSummary: Hubble startup readiness\nObserved: "+(.observedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+"\n\nActions and findings:\n"+
-      "Checked "+(.checks|length|tostring)+" conditions in "+(.duration_seconds|tostring)+" seconds.\n"+
-      "Ready: "+((.counts.READY//0)|tostring)+"; attention: "+((.counts.FAILED//0)|tostring)+"; pending: "+((.counts.PENDING//0)|tostring)+"; deferred: "+((.counts.DEFERRED//0)|tostring)+"; unverified: "+((.counts.UNVERIFIED//0)|tostring)+".\n",
-      "Ready groups: "+([.checks[]|select(.status=="READY")]|group_by(.id|split("/")[0])|map((.[0].id|split("/")[0])+"="+(length|tostring))|join(", ")),
-      "Docker ready: "+([.checks[]|select(.status=="READY" and (.id|startswith("docker/")))|.id|ltrimstr("docker/")]|join(", "))+"\n",
-      ([.checks[]|select(.status|IN("FAILED","PENDING","DEFERRED","UNVERIFIED"))]|group_by([.status,.detail])[]|
-        "["+.[0].status+"] "+(length|tostring)+" check(s): "+(map(.id)|join(", "))+"\n"+.[0].detail+"\n"),
-      (if (.counts.INFO//0)>0 then "Informational/deferred observations: "+(.counts.INFO|tostring)+". Sleeping-device readings are explicitly unavailable; no disks were woken. Full observations are retained in the report.\n" else "" end),
-      "Action taken: Readiness checked; existing watchdogs retain recovery ownership.\nFollow-up: "+(if .status=="READY" then "No intervention indicated." else "Review the named attention or verification gaps; startup audit changed no services." end),
-      "Scope: "+.scope' "$1"
+      "Status: "+.status+"\nSummary: Hubble startup readiness\n\n"+
+      "Ready: "+((.counts.READY//0)|tostring)+" | Needs attention: "+((.counts.FAILED//0)|tostring)+" | Pending/deferred: "+(((.counts.PENDING//0)+(.counts.DEFERRED//0))|tostring)+" | Unverified: "+((.counts.UNVERIFIED//0)|tostring)+" | Informational: "+((.counts.INFO//0)|tostring)+"\n\n"+
+      ([.checks[]|select(.status|IN("FAILED","PENDING","DEFERRED","UNVERIFIED"))]|group_by([.status,.detail])|sort_by(if .[0].status=="FAILED" then 0 elif .[0].status=="UNVERIFIED" then 1 else 2 end)|
+       map("- "+(map(.id|ltrimstr("docker/"))|join(", "))+" — "+.[0].status+" ("+(length|tostring)+")\n  Finding: "+.[0].detail)|join("\n\n")),
+      "\nAction taken: Startup readiness checked; recovery remains owned by the existing watchdogs.",
+      (if .status=="READY" then "Result: Startup checks passed; no intervention indicated." else "Next step: Review the failed/unverified checks above; pending/deferred checks retain their stated prerequisites." end),
+      "\nCoverage: "+(.checks|length|tostring)+" checks in "+(.duration_seconds|tostring)+" seconds; observed "+(.observedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+". Startup readiness is not a full media/backup integrity test."' "$1"
 }
 
 sa_store() {

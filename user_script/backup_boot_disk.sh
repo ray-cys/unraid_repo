@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.3.6"
+readonly SCRIPT_VERSION="3.4.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_boot_disk.sh %s\n' "$SCRIPT_VERSION"
@@ -1308,6 +1308,13 @@ prepare_destination() {
 # MAIN
 ###############################################################################
 
+boot_verified_notification() {
+    local runtime_value="$1" available="$2"
+    printf 'BOOT BACKUP — VERIFIED\nCreated and checked: %s; %s files; runtime %s.\n' "$(bytes_human "$GENERATED_SIZE")" "$ARCHIVE_FILE_COUNT" "$runtime_value"
+    printf 'Verification: Archive checks passed; SHA-256 saved with the backup.\nRecovery copy: %s\n' "$BACKUP_NAME"
+    printf 'Retention: %s backups; free space %s.\n' "$MAX_BACKUPS" "$(bytes_human "$available")"
+}
+
 main() {
     local available runtime_value notification_message notification_description
 
@@ -1406,16 +1413,7 @@ main() {
     log "Runtime: $runtime_value"
 
     notification_description="Backup - OK"
-    notification_message="Boot-device backup completed successfully."
-    notification_message+=$'\n\n'"File: $BACKUP_NAME"
-    notification_message+=$'\n'"Backend: $SELECTED_BACKEND"
-    notification_message+=$'\n'"Size: $(bytes_human "$GENERATED_SIZE")"
-    notification_message+=$'\n'"Files verified: $ARCHIVE_FILE_COUNT"
-    notification_message+=$'\n'"SHA-256: $ARCHIVE_SHA256"
-    notification_message+=$'\n'"Destination: $BACKUP_DIR"
-    notification_message+=$'\n'"Free space: $(bytes_human "$available")"
-    notification_message+=$'\n'"Retention: $MAX_BACKUPS backups"
-    notification_message+=$'\n'"Runtime: $runtime_value"
+    notification_message=$(boot_verified_notification "$runtime_value" "$available") || return 1
 
     if [ "$FALLBACK_USED" = true ]; then
         notification_description="Backup - OK WITH FALLBACK"
@@ -1432,4 +1430,4 @@ main() {
     return 0
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

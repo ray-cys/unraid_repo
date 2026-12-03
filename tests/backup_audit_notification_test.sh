@@ -25,6 +25,8 @@ FINDINGS=('RAM logs: checkpoint manifest hash mismatch; archive retained for rev
 body=$(audit_render_report WARNING)
 [[ "$body" == *'What needs attention'* && "$body" == *'manifest hash mismatch'* && "$body" != *'overdue-work.txt'* ]]
 [[ ${body%%'What needs attention'*} != *'Backup evidence'* ]]
+[[ "$body" != *'Manifest checksum checked.'* && "$body" == *'evidence record(s) checked'* ]]
+grep -q 'Manifest checksum checked.' "$STATE_DIR/latest-report.txt"
 FINDINGS=('Appdata: completion overdue against its current User Scripts schedule')
 body=$(audit_render_report WARNING)
 [[ "$body" == *'Work backlog details:'* && "$body" == *'overdue-work.txt'* ]]

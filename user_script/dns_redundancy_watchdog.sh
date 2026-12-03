@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.5.1"
+readonly SCRIPT_VERSION="1.6.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'dns_redundancy_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -1209,7 +1209,7 @@ append_array_block() {
 }
 
 
-build_notification_body() {
+build_diagnostic_body() {
     local body=""
 
     body+="Classification: ${CLASSIFICATION}"$'\n'
@@ -1253,6 +1253,37 @@ build_notification_body() {
 }
 
 
+# Email describes resolver impact; transport details stay in bounded diagnostics.
+build_notification_body() {
+    local role available reason next
+    printf 'DNS REDUNDANCY — %s\n\n' "$CLASSIFICATION"
+    case "$CLASSIFICATION" in
+      HEALTHY) printf 'Resolver checks passed.\n';next='No intervention indicated unless an additional finding is listed.';;
+      PRIMARY_FAILED) printf 'NEEDS ATTENTION: Primary DNS unavailable; fallback is answering.\n';next='Inspect the primary Pi-hole finding; fallback availability is retained.';;
+      FALLBACK_FAILED) printf 'NEEDS ATTENTION: Primary DNS answers, but fallback protection is unavailable.\n';next='Inspect the Raspberry Pi/Pi-hole fallback.';;
+      SHARED_UPSTREAM_FAILURE) printf 'NEEDS ATTENTION: Both resolvers show an upstream DNS problem.\n';next='Check the shared upstream DNS/network path before restarting either resolver.';;
+      *) printf 'NEEDS ATTENTION: DNS availability is degraded or unverified.\n';next='Check the resolver findings and network path.';;
+    esac
+    for role in primary fallback;do
+      if [[ "$role" == primary ]];then
+        if [[ "$PRIMARY_IN_MAINTENANCE" == true ]];then printf '\n- Primary Pi-hole — planned maintenance; availability not assessed.\n';continue;fi
+        available=$PRIMARY_DNS_OK;reason=$PRIMARY_UDP_REASON
+      else available=$FALLBACK_DNS_OK;reason=$FALLBACK_UDP_REASON;fi
+      if [[ "$available" == true ]];then printf '\n- %s resolver: answering DNS queries.\n' "${role^}"
+      else
+        printf '\n- %s resolver — NEEDS ATTENTION\n  Finding: UDP: %s; TCP: %s; local resolver: %s.\n' "${role^}" "$reason" "$( [[ "$role" == primary ]] && printf '%s' "$PRIMARY_TCP_REASON" || printf '%s' "$FALLBACK_TCP_REASON" )" "$( [[ "$role" == primary ]] && printf '%s' "$PRIMARY_LOCAL_REASON" || printf '%s' "$FALLBACK_LOCAL_REASON" )"
+      fi
+    done
+    if ((${#ACTIONS[@]}>0));then printf '\n%s\n' "$(append_array_block 'Action taken' "${ACTIONS[@]}")"
+    else printf '\nAction taken: Resolver availability and recovery eligibility checked; no recovery action dispatched.\n';fi
+    if ((${#EVENTS[@]}>0));then printf '\n%s\n' "$(append_array_block 'Observed changes' "${EVENTS[@]}")";fi
+    if ((${#DEEP_FINDINGS[@]}+${#RUNTIME_FINDINGS[@]}>0));then
+      printf '\n%s\n' "$(append_array_block 'Additional findings' "${DEEP_FINDINGS[@]}" "${RUNTIME_FINDINGS[@]}")"
+      next='Review the additional findings; successful DNS answers do not resolve a separate host/runtime issue.'
+    fi
+    printf '\nNext step: %s\n' "$next"
+}
+
 send_lifecycle_notification() {
     local importance="warning"
     local description="DNS redundancy degraded"
@@ -1260,6 +1291,7 @@ send_lifecycle_notification() {
 
     CURRENT_SIGNATURE="$(build_signature)"
     notification_due || return 0
+    log INFO "Notification diagnostic evidence: $(build_diagnostic_body)"
     body="$(build_notification_body)"
 
     case "$CLASSIFICATION" in

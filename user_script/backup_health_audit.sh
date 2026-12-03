@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.20.0"
+readonly SCRIPT_VERSION="1.21.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -407,6 +407,19 @@ audit_record_evidence() {
     BACKUP_EVIDENCE+=("$row")
 }
 
+audit_concise_attention() {
+    local status="$1" findings="$2" evidence="$3" notes="$4"
+    jq -nr --arg status "$status" --rawfile findings "$findings" --slurpfile evidence "$evidence" --rawfile notes "$notes" '
+      ($findings|split("\n")|map(select(length>0))) as $f |
+      "BACKUP HEALTH AUDIT — "+$status+"\n"+($f|length|tostring)+" finding(s) need attention.\n\nWhat needs attention\n"+
+      ($f|map("- "+.)|join("\n"))+"\n\nAction taken: Backup records, freshness and protection evidence checked.\n"+
+      "Next step: Review the affected backup/check above; scheduled audits reassess automatically.\n\n"+
+      "Coverage: "+($evidence|length|tostring)+" evidence record(s) checked; archive payload verification remains with producers and restore drills.\n"+
+      "Evidence groups: "+($evidence|map(.label)|unique|join(", "))+".\n"+
+      ([$notes|split("\n")[]|select(test("notification|delivery|reconcil";"i"))]|unique|.[0:2]|map("Operational update: "+.[0:300])|join("\n"))+"\n"+
+      (if any($f[];test("overdue|backlog";"i")) then "Work backlog details: overdue-work.txt (alongside the full audit report).\n" else "" end)'
+}
+
 audit_render_report() {
     local status="$1" findings evidence notes output rc=0
     findings=$(mktemp "$STATE_DIR/.finding-text.XXXXXX") || return 1
@@ -433,8 +446,11 @@ audit_render_report() {
        (if any($f[];test("overdue|backlog";"i")) then "Work backlog details: "+$root+"/overdue-work.txt" else empty end)]|join("\n")
     ' >"$output" || rc=$?
     if ((rc==0));then
-        cat "$output"
         { cat "$output";printf '\nTechnical references (saved detail)\n';jq -r '.[]|"- "+.label+": "+.reference' --slurp "$evidence"; } >"$STATE_DIR/latest-report.txt.next" && mv "$STATE_DIR/latest-report.txt.next" "$STATE_DIR/latest-report.txt" || rc=1
+    fi
+    if ((rc==0));then
+        if [[ "$status" == OK ]];then cat "$output"
+        else audit_concise_attention "$status" "$findings" "$evidence" "$notes" || rc=$?;fi
     fi
     rm -f -- "$findings" "$evidence" "$notes" "$output"
     return "$rc"

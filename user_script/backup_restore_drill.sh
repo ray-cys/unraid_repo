@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.10.2"
+readonly SCRIPT_VERSION="1.11.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
@@ -363,6 +363,8 @@ APPDATA_BACKUP=""
 FLASH_BACKUP=""
 FLASH_CHECKSUM_STATUS="NOT_CHECKED"
 FLASH_ARCHIVE_FILES=0
+FLASH_DRILL_COMPLETED=0
+DRILL_RETENTION_FAILED=0
 ARCHIVES_CHECKED=0
 ARCHIVES_EXTRACTED=0
 DATABASES_CHECKED=0
@@ -389,6 +391,7 @@ SELECTED_RAW=()
 EXTRACTED_BASE=""
 CHECKED_NAMES=()
 SKIPPED_NAMES=()
+DRILL_NOTICE_DETAILS=()
 
 ###############################################################################
 # HELPERS
@@ -397,14 +400,53 @@ SKIPPED_NAMES=()
 log() {
     local level="$1"
     shift
+    if [[ "$level" == WARN || "$level" == WARNING ]] && ((${#DRILL_NOTICE_DETAILS[@]}<12));then DRILL_NOTICE_DETAILS+=("$*");fi
     local line
     line=$(usr_ops_log_line "$level" MAIN "$*")
     printf '%s\n' "$line"
     [[ -d "$LOG_DIR" ]] && printf '%s\n' "$line" >>"$LOG_FILE" 2>/dev/null || true
 }
 
+# Presentation consumes only committed check counters; it performs no restore I/O.
+drill_notification_body() {
+    local status="${RESULT_STATUS:-FAILED}" notice shown=0
+    printf 'BACKUP RESTORE DRILL — %s\n\n' "$status"
+    if [[ "$status" != OK ]];then
+        printf 'NEEDS ATTENTION\n'
+        if ((DRILL_RETENTION_FAILED==1));then printf 'Finding: Restore checks passed, but old drill evidence could not be pruned.\n'
+        elif [[ "$status" == WARNING && "$WORK_PROMOTED" == 1 ]];then printf 'Finding: %s warning/unverified check(s); inspect the coverage gaps below.\n' "$DRILL_WARNINGS"
+        else printf 'Finding: %s\n' "$RESULT_SUMMARY";fi
+        [[ -z "$SQLITE_ATTENTION_SUMMARY" ]] || printf 'Database findings: %s\n' "${SQLITE_ATTENTION_SUMMARY:0:700}"
+        for notice in "${DRILL_NOTICE_DETAILS[@]}";do
+            [[ -z "$SQLITE_ATTENTION_SUMMARY" || "$notice" != SQLite* ]] || continue
+            shown=$((shown+1));((shown<=6)) || continue
+            printf -- '- %s\n' "${notice:0:350}"
+        done
+    fi
+    printf '\nCHECK RESULTS\nAppdata archives: extracted=%s; checks completed=%s.\n' "$ARCHIVES_EXTRACTED" "${#CHECKED_NAMES[@]}"
+    if ((${#CHECKED_NAMES[@]}>0));then printf 'Applications checked: %s\n' "${CHECKED_NAMES[*]}";fi
+    printf 'Databases: passed=%s; failed=%s; unverified=%s.\n' "$DATABASES_PASSED" "$DATABASES_FAILED" "$DATABASES_UNVERIFIED"
+    if ((FLASH_DRILL_COMPLETED==1));then printf 'Boot archive: %s file(s) restored/checked; checksum=%s.\n' "$FLASH_ARCHIVE_FILES" "$FLASH_CHECKSUM_STATUS"
+    else printf 'Boot archive: Restore not confirmed; checksum=%s.\n' "$FLASH_CHECKSUM_STATUS";fi
+    printf 'Recovery configuration: templates checked=%s; script syntax checked=%s; %s.\n' "$CONTROL_TEMPLATES_CHECKED" "$CONTROL_SCRIPTS_CHECKED" "$RECOVERY_CHECK_RESULT"
+    if ((ARCHIVES_SKIPPED>0));then printf 'Outside extraction budget: %s.\n' "${SKIPPED_NAMES[*]}";fi
+    if ((${#SELECTIVE_CHECKED[@]}>0));then printf 'Selective Plex scope: %s — database/preferences only.\n' "${SELECTIVE_CHECKED[*]}";fi
+    if ((WORK_PROMOTED==1));then
+        printf '\nAction taken: Selected backup payloads extracted and checked; successful temporary appdata/boot payloads removed; result evidence retained.\n'
+    else printf '\nAction taken: Checks stopped at the reported stage; completed results retained. Incomplete extraction is not a successful restore.\n';fi
+    if [[ "$status" != OK ]];then
+        if ((DRILL_RETENTION_FAILED==1));then printf 'Next step: Check drill-evidence retention permissions/free space; passed restore checks remain valid.\n'
+        elif ((DATABASES_FAILED>0));then printf 'Next step: Investigate the named database/backup generation before restoring that application.\n'
+        elif ((DATABASES_UNVERIFIED>0));then printf 'Next step: Retry verification when its runtime/budget is available; an unverified check is not confirmed corruption.\n'
+        else printf 'Next step: Review the stated stage or configuration warning before relying on that restore scope.\n';fi
+    fi
+    printf '\nCoverage: Rotating bounded selection; no application startup or boot test.\n'
+    printf 'Backup generation: %s; run %s.\n' "${APPDATA_BACKUP##*/}" "$RUN_STAMP"
+}
+
 notify_unraid() {
-    local importance="$1" description="$2" message="$3"
+    local importance="$1" description="$2" message
+    message=$(drill_notification_body) || return 1
     [[ "$NOTIFY_BIN" != /nonexistent ]] || { DRILL_NOTIFICATION=suppressed;return 0; }
     [[ -x "$NOTIFY_BIN" ]] || { DRILL_NOTIFICATION=failed;return 1; }
     if usr_ops_notify "$NOTIFY_BIN" -i "$importance" -s "Backup Restore Drill" \
@@ -464,8 +506,14 @@ cleanup() {
         wait "$EXTRACT_PID" 2>/dev/null || true
     fi
     if (( rc != 0 )); then
-        RESULT_SUMMARY="Restore drill failed: ${RESULT_SUMMARY}; archives restored=$ARCHIVES_EXTRACTED, database failures=$DATABASES_FAILED. Production data was not modified."
-        notify_unraid alert "Restore drill failed" "$RESULT_SUMMARY"$'\n'"Source: $APPDATA_BACKUP"$'\n'"Log: $LOG_FILE"
+        if [[ "$RESULT_STATUS" == WARNING && "$WORK_PROMOTED" == 1 ]];then
+            notify_unraid warning "Restore drill passed; evidence cleanup needs attention" || true
+        else
+            RESULT_STATUS=FAILED
+            RESULT_SUMMARY="Restore checks stopped: ${RESULT_SUMMARY}; archives extracted=$ARCHIVES_EXTRACTED, database failures=$DATABASES_FAILED."
+            notify_unraid alert "Restore drill failed" || true
+        fi
+        write_receipt "$RESULT_STATUS" "$RESULT_SUMMARY"
     fi
     if (( RECEIPT_WRITTEN == 0 )); then
         write_receipt "$RESULT_STATUS" "$RESULT_SUMMARY"
@@ -904,6 +952,7 @@ drill_recovery_bundle() {
 }
 
 drill_flash() {
+    FLASH_DRILL_COMPLETED=0
     local required found checksum_file checksum_name expected_hash actual_hash list_file
     log INFO "Testing boot-device backup: $FLASH_BACKUP"
 
@@ -972,6 +1021,7 @@ drill_flash() {
     drill_control_plane "$(find "$WORK_DIR/flash" -type d -name config -print -quit)" || return 1
     log INFO "Boot-device restore verified $FLASH_ARCHIVE_FILES files"
     rm -rf -- "$WORK_DIR/flash" || return 1
+    FLASH_DRILL_COMPLETED=1
 }
 
 sqlite_record_check() {
@@ -1346,10 +1396,10 @@ main() {
     drill_recovery_bundle || return 1
     promote_drill || return 1
     prune_drills || {
+        DRILL_RETENTION_FAILED=1
         RESULT_STATUS="WARNING"
         RESULT_SUMMARY="Restore drill passed, but old drill pruning failed"
         write_receipt "$RESULT_STATUS" "$RESULT_SUMMARY"
-        notify_unraid warning "Restore drill warning" "$RESULT_SUMMARY"
         return 1
     }
 
@@ -1363,8 +1413,7 @@ main() {
     log INFO "$RESULT_SUMMARY"
     write_receipt "$RESULT_STATUS" "$RESULT_SUMMARY"
     if ((${#SELECTIVE_CHECKED[@]}>0));then RESULT_SUMMARY+=" Selective Plex database/preferences restore: ${SELECTIVE_CHECKED[*]}; Plex Media payload not extracted.";fi
-    if ! notify_unraid "$importance" "Restore drill $RESULT_STATUS" \
-        "$RESULT_SUMMARY"$'\n'"Staging result: $FINAL_DIR";then
+    if ! notify_unraid "$importance" "Restore drill $RESULT_STATUS";then
         RESULT_STATUS=WARNING;RESULT_SUMMARY+=" Notification delivery failed; exact report queued for bounded retry."
     fi
     write_receipt "$RESULT_STATUS" "$RESULT_SUMMARY"
