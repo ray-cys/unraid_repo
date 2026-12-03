@@ -36,7 +36,15 @@ usr_ops_arr_reserve() (
       done
     fi
     if jq -e --arg key "$action" '.actions[$key]!=null' "$temp" >/dev/null;then return 75;fi
-    jq -e --argjson since "$((now-86400))" --arg run "$run" '[.actions[]|select(.at>=$since)] as $today | ($today|length)<4 and ([$today[]|select(.run==$run)]|length)<2' "$temp" >/dev/null || return 75
+    # Integrity repairs have a separate bounded lane; ordinary automation keeps
+    # its existing limits. Both lanes retain the same durable journal/lock.
+    jq -e --argjson since "$((now-86400))" --arg run "$run" --arg owner "$OPS_SCRIPT_ID" --arg action "$action" '
+      def repair: .value.owner=="media_integrity_audit" or .value.owner=="recovery.json" or (.key|startswith("integrity:"));
+      [.actions|to_entries[]|select(.value.at>=$since)] as $today |
+      ($owner=="media_integrity_audit" and ($action|startswith("integrity:"))) as $repair |
+      [$today[]|select(repair==$repair)] as $lane |
+      ($today|length)<16 and ($lane|length)<(if $repair then 12 else 4 end) and
+      ([$lane[]|select(.value.run==$run)]|length)<(if $repair then 4 else 2 end)' "$temp" >/dev/null || return 75
     jq --arg key "$action" --arg app "$app" --argjson target "$target" --arg run "$run" --arg owner "$OPS_SCRIPT_ID" --argjson now "$now" \
       '.actions |= with_entries(select(.value.at>=$now-30*86400)) | .actions[$key]={at:$now,run:$run,owner:$owner,app:$app,target:$target,outcome:"reserved; native journal owns dispatch/outcome"}' "$temp" >"$temp.next" && mv "$temp.next" "$temp" || return 1
     sync -f "$temp" && mv "$temp" "$file" && sync -f "$root"

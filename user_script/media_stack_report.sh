@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.15.2"
+readonly SCRIPT_VERSION="3.16.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -507,6 +507,15 @@ weekly_media_report() {
        ! jq --slurpfile health "$producer_dir/health" --slurpfile integrity "$producer_dir/integrity" --slurpfile cleanup "$producer_dir/cleanup" \
          '.mediaProducers={health:$health[0],integrity:$integrity[0],cleanup:$cleanup[0]}' "$input" >"$producer_dir/input";then
         rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1
+    fi
+    local current_integrity="${MEDIA_INTEGRITY_RECEIPT_FILE%/*}/media_integrity_priority.json"
+    if [[ -f "$current_integrity" && ! -L "$current_integrity" ]];then
+      if stack_report_read_producer "$current_integrity" 'select(.schema==1 and .evidenceSchema==2 and .mode=="priority")' "$producer_dir/priority";then
+        jq --slurpfile priority "$producer_dir/priority" '
+          if ($priority[0].epoch // 0)>(.mediaProducers.integrity.epoch // 0) then
+            .mediaProducers.integrity as $scan | .mediaProducers.integrity=($priority[0]+{lastRealScanAt:$scan.lastRealScanAt,lastDecodeProgressAt:$scan.lastDecodeProgressAt})
+          else . end' "$producer_dir/input" >"$producer_dir/merged" && mv "$producer_dir/merged" "$producer_dir/input" || return 1
+      fi
     fi
     local key file
     for key in plex mediaBackup mediaSuccess vaultBackup vaultAck vaultRequest restore updates;do

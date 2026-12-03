@@ -91,7 +91,7 @@ when the runtime returns within the remaining invocation budget. Same-run progre
 and independent-confirmation identity survive that relaunch. Control/state failure
 preserves prior evidence rather than guessing a successful result.
 
-## Intel GPU sampling
+## Intel GPU decoding
 
 `GPU_SAMPLING_ENABLED=true` prefers Intel VAAPI for supported ordinary video
 samples. Discover accessible Intel `/dev/dri/renderD*` devices from vendor identity;
@@ -104,8 +104,10 @@ records its backend and observation time.
 No accessible device/driver, unsupported formats, missing hardware-frame proof or
 GPU errors fall back to software. GPU failure alone never enters the corruption
 classifier. CPU errors retain the existing context retry, stream isolation and
-separate-invocation proof. Deep checks and imported replacement verification remain
-software-only. Supported codecs/formats are gated conservatively; incompatible
+separate-invocation proof. Deep checks and imported replacements use GPU-first decoding for every supported
+video stream and software decoding for every audio stream. Full coverage additionally
+requires CPU checks at the beginning, middle, end and original damaged position.
+An existing corruption interval is always reconfirmed on CPU. Supported codecs/formats are gated conservatively; incompatible
 variants stay on CPU. Runtime fallback does not change library media or app settings.
 
 When Plex playback transcoding is observed, do not start new GPU samples; yield an
@@ -131,7 +133,7 @@ container settings are preserved. `GPU_SAMPLING_ENABLED=false` selects CPU sampl
 
 ## Optional native Arr replacement
 
-`AUTO_RECOVERY_ENABLED=false` remains the default. Merely running this audit never
+`AUTO_RECOVERY_ENABLED=true` is enabled after validated user approval. Merely running this audit never
 moves/deletes library media, changes monitoring or forces imports. When explicitly
 enabled, exact native Sonarr/Radarr IDs, current monitored targets, profile/quality
 rules, capacity, release selection and shared mutation windows/budgets must agree.
@@ -139,8 +141,12 @@ Unknown/manual/storage failures remain protected. Original damaged media remains
 in place until native Arr replacement. Arr owns imports and native recycling;
 this audit does not assert bin placement without evidence.
 
-Native recovery is bounded to one new job per invocation and three per week, with
-at most two qualified attempts. Uncertain API mutations are reconciled rather than
+Native recovery permits up to four new grabs per invocation, twelve per rolling day
+and thirty-six per rolling week, with at most three active jobs and two qualified
+attempts per damaged version chain. Ordinary media automation retains its separate
+two-per-run/four-per-day lane. Unknown outcomes continue to consume their reservation.
+Only native-approved releases without rejection reasons qualify; an equivalent-quality
+release rejected at cutoff remains blocked rather than forcing an import. Uncertain API mutations are reconciled rather than
 blindly replayed. Imported files receive priority deep verification. Existing
 recovery holds remain consumed by media cleanup and health automation, preventing
 conflicting retirement or disposal of protected targets.
@@ -190,3 +196,34 @@ bash script --recover-only     # Bounded native recovery/priority verification;
 Normal execution without options performs the scheduled audit. Internal
 `--recovery-tick` performs bounded API-only follow-up when recovery is enabled;
 it does not replace the normal audit schedule or start an inventory/full scan.
+
+## Prompt confirmation and retention-priority verification
+
+The existing five-minute media health monitor performs a short API-only tick and
+dispatches a detached, single-instance priority worker only when needed. It releases
+monitor locks before the worker runs; no persistent cron is added. Each worker has
+a 30-minute ceiling and resumable per-file slices. Confirm suspicious intervals in
+a separate invocation after 30 minutes rather than waiting for the next broad scan.
+New grabs remain within the existing four-hour Arr action windows.
+
+After a proven native import, prioritize all-stream full verification with a six-hour
+goal, shortened further for smaller native retention. Alert when that goal is missed;
+retain the actual retention deadline separately. Do not admit additional repairs
+when verification is overdue. Native bins may expire regardless: no rollback or
+verification-before-purge guarantee is implied. Hubble currently retains Arr bins
+for two days. Queued post-processing is intentional: allow the next four-hour batch
+plus two hours for import, and report downloads with twelve hours of no observed
+progress without blindly downloading again.
+
+A replacement independently confirmed corrupt can be rebased onto its exact current
+Arr file, with unchanged profile/target proof, failed-release exclusion and a four-hour
+cooldown. The two-attempt chain limit still applies. Original/current media stays
+in place until native replacement. Different episodes do not share a series-wide
+repair cooldown. Unknown/global media-changing commands still block recovery;
+unrelated positively scoped work and ordinary indexer/update warnings do not.
+
+`--dispatch-priority` is an internal cheap dispatcher; `--priority-work` runs the
+bounded targeted worker. The normal Wed/Sun 07:00 User Scripts schedule stays intact.
+`media_integrity_priority.json` stores targeted coverage separately from genuine broad
+scan freshness; the weekly report consumes newer priority results. The dispatcher
+record is `priority-dispatch.json`; its worker log rotates at 1 MiB with one old copy.

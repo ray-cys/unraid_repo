@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as d:
   gpu='-hwaccel' in args
   if gpu and scenario=='yield':m.GPU_ALLOWED=False;return dict(code=-15,out='',err='',stop='gpu_yield',wall=.001)
   if gpu and scenario in ('failure','gpu_only_failure'):return dict(code=1,out='',err='[error] GPU driver failed',stop='',wall=.001)
-  if not gpu and scenario=='failure':return dict(code=1,out='',err='Invalid NAL unit; error while decoding',stop='',wall=.001)
+  if not gpu and (scenario=='failure' or (scenario=='cpu_witness_failure' and length==30)):return dict(code=1,out='',err='Invalid NAL unit; error while decoding',stop='',wall=.001)
   if gpu and scenario=='short_gpu':out='frame=1\nout_time_us=100000\n'
   if not gpu and scenario=='short_audio' and [args[i+1] for i,v in enumerate(args) if v=='-map']==['0:1']:out='out_time_us=100000\n'
   err='[info] Video: wrapped_avframe, vaapi(tv)' if gpu and scenario!='silent_cpu' else ''
@@ -40,7 +40,11 @@ with tempfile.TemporaryDirectory() as d:
  assert a.stats['gpuSamplesPassed']==0 and a.stats['sampleFilesPassed']==0 and issue.get('confirmedRuns',0)<=1
  for mode in ('gpu_only_failure','short_gpu','short_audio'):
   a=execute(mode);assert a.stats['gpuSamplesPassed']==0 and a.stats['cpuSamplesPassed']==3 and a.stats['sampleFilesPassed']==1 and not a.state['files']['movies/a.mkv'].get('issue'),mode
- # Imported replacements/deep scans never take the GPU-only proof path.
+ # Full all-stream coverage uses GPU plus independent software witnesses.
  deep=copy.deepcopy(cfg);deep.update(targeted=True,recoveryPriority=['movies/a.mkv'])
- a=execute('gpu',deep);assert not any('-hwaccel' in v for v in calls) and a.stats['cyclesCompleted']==1
-print('Hardware-frame proof, silent software fallback detection, one-shot driver probe, Plex yield, software corruption proof and deep CPU-only verification passed')
+ a=execute('gpu',deep);assert any('-hwaccel' in v for v in calls) and a.stats['cyclesCompleted']==1
+ assert a.state['files']['movies/a.mkv']['fullVerificationMethod']=='gpu-assisted-all-streams-with-cpu-checks'
+ assert any(v[0]=='ffmpeg' and '-hwaccel' not in v and '-t' in v and float(v[v.index('-t')+1])==30 for v in calls)
+ a=execute('cpu_witness_failure',deep);assert a.stats['cyclesCompleted']==0 and not a.state['files']['movies/a.mkv'].get('verifiedAt')
+ assert a.state['files']['movies/a.mkv']['issue']['confirmedRuns']==1
+print('Hardware-frame proof, silent software fallback detection, one-shot driver probe, Plex yield, software corruption proof and GPU-assisted full decoding with software witnesses passed')

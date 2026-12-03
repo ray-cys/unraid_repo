@@ -6,6 +6,7 @@ source "$repo/user_script/media_integrity_audit.sh"
 fixture=$(mktemp -d /tmp/media-integrity-entry-test.XXXXXX)
 VAULT_MOUNT="$fixture/vault"
 STATE_DIR="$VAULT_MOUNT/cloud/logs/script/media_integrity_audit"
+PRIORITY_DISPATCH_LOCK="$fixture/dispatch.lock"
 STATUS_DIR="$fixture/status";STATE_FILE="$STATE_DIR/state.json.gz";PREVIOUS_STATE_FILE="$STATE_DIR/state.previous.json.gz"
 RECOVERY_FILE="$STATE_DIR/recovery.json"
 LOG_FILE="$STATE_DIR/audit.log";LOCK_FILE="$fixture/audit.lock";STATE_EXPORT_LOCK="$fixture/export.lock"
@@ -43,6 +44,7 @@ integrity_discover_paths() {
 }
 # macOS fixtures have no /proc; Unraid uses the real source.
 cat() { if [[ "${1:-}" == /proc/sys/kernel/random/uuid && ! -e "$1" ]]; then printf '11111111-2222-3333-4444-555555555555\n';else command cat "$@";fi; }
+AUTO_RECOVERY_ENABLED=false # Entry-point fixture exercises scanning without Arr APIs.
 main
 trap 'cleanup;rm -rf -- "$fixture"' EXIT
 if [[ "${MEDIA_TEST_MAINTENANCE:-0}" == 1 ]]; then

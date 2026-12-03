@@ -72,12 +72,26 @@ recovery_retention "$id" "$fixture/job"
 jq -e 'all(.actions[];.binRetentionDays==2 and .verificationDeadlineAt==372800 and .verificationAttentionAt<.verificationDeadlineAt)' "$RECOVERY_FILE" >/dev/null
 # More than four waiting files rotate by actual decoder attempts; evidence gets
 # one reserved slot without a whole-library inventory.
-jq --argjson now "$(date +%s)" '.actions|to_entries[0].value as $job|{schema:1,workflow:"arr-native",actions:([range(0;6)|{key:(("a"*63)+tostring),value:($job+{status:"verifying",replacementPaths:[("movies/file"+tostring+".mkv")],verificationDeadlineAt:($now+172800)})}]|from_entries)}' "$RECOVERY_FILE" >"$fixture/schedule-journal"
+jq --argjson now "$(date +%s)" '.actions|to_entries[0].value as $job|{schema:1,workflow:"arr-native",actions:([range(0;10)|{key:(("a"*63)+tostring),value:($job+{status:"verifying",replacementPaths:[("movies/file"+tostring+".mkv")],verificationDeadlineAt:($now+172800)})}]|from_entries)}' "$RECOVERY_FILE" >"$fixture/schedule-journal"
 cp "$fixture/schedule-journal" "$RECOVERY_FILE"
-jq -n '{schema:1,files:([range(0;6)|{key:("movies/file"+tostring+".mkv"),value:{identity:["1","2","3","4","5"],lastAttemptAt:(100+.)}}]|from_entries)}' >"$TMP_DIR/state.json"
+jq -n '{schema:1,files:([range(0;10)|{key:("movies/file"+tostring+".mkv"),value:{identity:["1","2","3","4","5"],lastAttemptAt:(100+.)}}]|from_entries)}' >"$TMP_DIR/state.json"
 recovery_schedule
-jq -e '.paths==["movies/file0.mkv","movies/file1.mkv","movies/file2.mkv","movies/file3.mkv"]' "$TMP_DIR/recovery-schedule.json" >/dev/null
-jq '.files |= with_entries(if .value.lastAttemptAt<104 then .value.lastAttemptAt=1000 else . end)' "$TMP_DIR/state.json" >"$fixture/new";mv "$fixture/new" "$TMP_DIR/state.json"
+jq -e '.paths==["movies/file0.mkv","movies/file1.mkv","movies/file2.mkv","movies/file3.mkv","movies/file4.mkv","movies/file5.mkv","movies/file6.mkv","movies/file7.mkv"]' "$TMP_DIR/recovery-schedule.json" >/dev/null
+jq '.files |= with_entries(if .value.lastAttemptAt<108 then .value.lastAttemptAt=1000 else . end)' "$TMP_DIR/state.json" >"$fixture/new";mv "$fixture/new" "$TMP_DIR/state.json"
 recovery_schedule
-jq -e '.paths[:2]==["movies/file4.mkv","movies/file5.mkv"]' "$TMP_DIR/recovery-schedule.json" >/dev/null
+jq -e '(.paths|index("movies/file8.mkv"))!=null and (.paths|index("movies/file9.mkv"))!=null' "$TMP_DIR/recovery-schedule.json" >/dev/null
 printf 'Validated journal/no-op writes, external recovery, cancellation, bounded retry vetoes, native retention and fair verification rotation passed\n'
+# A faulty imported replacement needs fresh software proof and current ownership.
+make_job
+recovery_update '.actions[$id] += {status:"downloading",selected:{guid:"failed-import",title:"Failed.Import"},downloadId:"import-nzo",attempts:[{at:100,guid:"failed-import"}],grabSentAt:100}' --arg id "$id"
+jq --arg id "$id" '.actions[$id]' "$RECOVERY_FILE" >"$fixture/job"
+replacement=true;printf new-damaged-import >"$MEDIA_HOST_ROOT/$relative"
+recovery_file_tool identity "$relative" >"$fixture/new-identity"
+jq --arg path "$relative" --slurpfile i "$fixture/new-identity" '.files[$path].identity=$i[0] | .files[$path].issue.identity=$i[0]' "$TMP_DIR/state.json" >"$fixture/new";mv "$fixture/new" "$TMP_DIR/state.json"
+jq -n --arg path "$relative" --slurpfile i "$fixture/new-identity" '[{path:$path,fileId:101,identity:$i[0],importedAt:100}]' >"$fixture/import-rows"
+recovery_rebase_bad_import "$id" "$fixture/job" "$fixture/import-rows"
+jq -e 'all(.actions[];.status=="retry_wait" and .fileId==101 and .failedReleases[0].guid=="failed-import" and (.priorVersions|length)==1 and (.attempts|length)==1)' "$RECOVERY_FILE" >/dev/null
+jq '.attempts += [{at:200,guid:"second"}]' "$fixture/job" >"$fixture/limited"
+if recovery_rebase_bad_import "$id" "$fixture/limited" "$fixture/import-rows";then exit 1;fi
+! rg -q '^POST|^DELETE|^PUT' "$requests"
+printf 'Bad imported replacement rebase retains physical media, exact proof, attempt history and chain limit\n'

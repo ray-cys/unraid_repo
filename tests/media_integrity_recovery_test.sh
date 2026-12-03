@@ -26,7 +26,7 @@ recovery_api() {
  GET:/queue*) printf '{"totalRecords":0,"records":[]}' >"$output";;
  GET:/config/mediamanagement|GET:/settings/mediamanagement) printf '{"recycleBin":"/data/arr_bin","recycleBinCleanupDays":2}' >"$output";;
  GET:/qualityprofile/1) printf '%s' "$fixture_profile" >"$output";;
- GET:/movie) jq -n --argjson q "$quality" '[{id:10,tmdbId:99,monitored:true,tags:[],qualityProfileId:1,hasFile:true,movieFileId:100,movieFile:{id:100,path:"/data/movies/Example/film.mkv",quality:$q}}]' >"$output";;
+ GET:/movie) jq -n --argjson q "$quality" --argjson rep "$replacement" '[{id:10,tmdbId:99,monitored:true,tags:[],qualityProfileId:1,hasFile:true,movieFileId:(if $rep then 101 else 100 end),movieFile:{id:(if $rep then 101 else 100 end),path:"/data/movies/Example/film.mkv",quality:$q}}]' >"$output";;
  GET:/movie/10) jq -n --argjson replacement "$replacement" '{id:10,tmdbId:99,monitored:true,tags:[],qualityProfileId:1,hasFile:true,movieFileId:(if $replacement then 101 else 100 end)}' >"$output";;
  GET:/series) printf '[{"id":20,"tvdbId":88,"path":"/data/series/Example","monitored":true,"tags":[],"qualityProfileId":1,"seasons":[{"seasonNumber":1,"monitored":true}]}]' >"$output";;
  GET:/series/20) printf '{"id":20,"tvdbId":88,"monitored":true,"tags":[],"qualityProfileId":1,"seasons":[{"seasonNumber":1,"monitored":true}]}' >"$output";;
@@ -37,9 +37,9 @@ recovery_api() {
   jq -n --arg app "$app" --arg path "$api_path" --argjson id "${url##*/}" --argjson q "$quality" --arg added "$(date -u +%FT%TZ)" '{id:$id,path:$path,quality:$q,customFormatScore:100,sceneName:"Old.Release",dateAdded:$added}+(if $app=="Sonarr" then {seriesId:20} else {movieId:10} end)' >"$output";;
  GET:/release*)
   if [[ "$app" == Radarr ]];then
-   jq -n --argjson q "$quality" --argjson bad "$bad" '[{guid:"guid-new",indexerId:1,title:"New.Release",protocol:"usenet",size:100,quality:$q,customFormatScore:(if $bad then 0 else 100 end),approved:false,temporarilyRejected:false,rejections:["Existing file meets cutoff: WEB []"],downloadAllowed:true,movieRequested:true,mappedMovieId:10}]' >"$output"
+   jq -n --argjson q "$quality" --argjson bad "$bad" '[{guid:"guid-new",indexerId:1,title:"New.Release",protocol:"usenet",size:100,quality:$q,customFormatScore:(if $bad then 0 else 100 end),approved:true,temporarilyRejected:false,rejections:[],downloadAllowed:true,movieRequested:true,mappedMovieId:10}]' >"$output"
   else
-   jq -n --argjson q "$quality" '[{release:{guid:"guid-new",indexerId:1,title:"New.Release",protocol:"usenet",size:100},parsedInfo:{quality:$q,fullSeason:false},decision:{approved:false,temporarilyRejected:false,rejections:[{reason:"diskCutoffMet",message:"Existing cutoff"}]},customFormatScore:100,downloadAllowed:true,mappedSeriesId:20,mappedEpisodeInfo:[{id:201,seasonNumber:1,episodeNumber:1},{id:202,seasonNumber:1,episodeNumber:2}]}]' >"$output"
+   jq -n --argjson q "$quality" '[{release:{guid:"guid-new",indexerId:1,title:"New.Release",protocol:"usenet",size:100},parsedInfo:{quality:$q,fullSeason:false},decision:{approved:true,temporarilyRejected:false,rejections:[]},customFormatScore:100,downloadAllowed:true,mappedSeriesId:20,mappedEpisodeInfo:[{id:201,seasonNumber:1,episodeNumber:1},{id:202,seasonNumber:1,episodeNumber:2}]}]' >"$output"
   fi;;
  GET:/history*)
   jq -n --arg app "$app" --arg path "$api_path" --argjson grab "$grabbed" --argjson rep "$replacement" '{records:(if $grab then (if $app=="Sonarr" then [201,202] else [10] end)|map(. as $id|{id:$id,eventType:"grabbed",sourceTitle:"New.Release",downloadId:"sab-new",data:{guid:"guid-new"}}+(if $app=="Sonarr" then {episodeId:$id,seriesId:20} else {movieId:$id} end))+ (if $rep then (if $app=="Sonarr" then [201,202] else [10] end)|map(. as $id|{id:($id+1000),eventType:"downloadFolderImported",sourceTitle:"New.Release",downloadId:"sab-new",data:{fileId:"101",importedPath:$path}}+(if $app=="Sonarr" then {episodeId:$id,seriesId:20} else {movieId:$id} end)) else [] end) else [] end)}|.totalRecords=(.records|length)' >"$output";;

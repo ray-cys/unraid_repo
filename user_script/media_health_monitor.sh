@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.37.0"
+readonly SCRIPT_VERSION="3.38.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -1110,7 +1110,15 @@ usr_ops_arr_reserve() (
       done
     fi
     if jq -e --arg key "$action" '.actions[$key]!=null' "$temp" >/dev/null;then return 75;fi
-    jq -e --argjson since "$((now-86400))" --arg run "$run" '[.actions[]|select(.at>=$since)] as $today | ($today|length)<4 and ([$today[]|select(.run==$run)]|length)<2' "$temp" >/dev/null || return 75
+    # Integrity repairs have a separate bounded lane; ordinary automation keeps
+    # its existing limits. Both lanes retain the same durable journal/lock.
+    jq -e --argjson since "$((now-86400))" --arg run "$run" --arg owner "$OPS_SCRIPT_ID" --arg action "$action" '
+      def repair: .value.owner=="media_integrity_audit" or .value.owner=="recovery.json" or (.key|startswith("integrity:"));
+      [.actions|to_entries[]|select(.value.at>=$since)] as $today |
+      ($owner=="media_integrity_audit" and ($action|startswith("integrity:"))) as $repair |
+      [$today[]|select(repair==$repair)] as $lane |
+      ($today|length)<16 and ($lane|length)<(if $repair then 12 else 4 end) and
+      ([$lane[]|select(.value.run==$run)]|length)<(if $repair then 4 else 2 end)' "$temp" >/dev/null || return 75
     jq --arg key "$action" --arg app "$app" --argjson target "$target" --arg run "$run" --arg owner "$OPS_SCRIPT_ID" --argjson now "$now" \
       '.actions |= with_entries(select(.value.at>=$now-30*86400)) | .actions[$key]={at:$now,run:$run,owner:$owner,app:$app,target:$target,outcome:"reserved; native journal owns dispatch/outcome"}' "$temp" >"$temp.next" && mv "$temp.next" "$temp" || return 1
     sync -f "$temp" && mv "$temp" "$file" && sync -f "$root"
@@ -17089,9 +17097,10 @@ process_media_integrity_recovery() {
     monitor_release_mutation_gates
     local script="${MEDIA_INTEGRITY_SCRIPT:-/boot/config/plugins/user.scripts/scripts/media_integrity_audit/script}" rc=0
     local allow=false
-    if [[ "$ARR_AUTOMATION_ENABLED" == true && "$AUTOMATION_CONTROLS_OK" == true ]] && automation_window_open && automation_api_ready && automation_action_budget;then allow=true;fi
+    if [[ "$ARR_AUTOMATION_ENABLED" == true && "$AUTOMATION_CONTROLS_OK" == true ]] && automation_window_open && automation_api_ready;then allow=true;fi
     [[ -f "$script" && ! -L "$script" ]] || return 0
-    # The child may notify. Commit and release the parent's shared lease too;
+    # The short API tick may dispatch a separate bounded integrity worker. It never
+    # waits for decoding. Commit and release the parent's shared lease too;
     # releasing only the child's descriptor would still block an exclusive export.
     local child_lease_released=false
     if [[ "${MONITOR_STATE_LEASE_HELD:-false}" == true && -n "${STATE_EXPORT_FD:-}" ]];then

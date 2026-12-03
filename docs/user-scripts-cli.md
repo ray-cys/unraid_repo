@@ -368,16 +368,18 @@ for evidence-based reconciliation.
 - `us media_integrity_audit --evidence-status`: concise saved normal-scan, decode-progress and pending-coverage evidence; no media or Docker access.
 - `us media_integrity_audit`: bounded inventory and primary-stream sample checks; suspicious files and
   imported replacements get deep verification. Sample coverage is separate from
-  full decoding; configured recovery remains opt-in.
+  full decoding; recovery requires independent confirmed software evidence.
 - `--help` (`-h`) / `--version`: usage / release.
 - `--status`: saved scan receipt only; no Docker/media I/O.
 - `--inventory-only`: stat library paths and save inventory; no decoding or normal email.
 - `--recovery-status`: saved recovery journal only.
-- `--recovery-tick`: bounded API follow-up; no decoding or scan-freshness advancement.
+- `--recovery-tick`: bounded API follow-up; dispatches independent priority work without decoding inside the monitor or advancing broad-scan freshness.
+- `--dispatch-priority`: internal cheap dispatcher for pending confirmation/verification.
+- `--priority-work`: internal single-instance, 30-minute resumable targeted work.
 - `--recover-only`: bounded Arr recovery workflow, normally called in the Arr action window.
 
 Prefix each option with `us media_integrity_audit`. No CLI bypasses
-`AUTO_RECOVERY_ENABLED=false`. Originals remain in place until native Arr
+the `AUTO_RECOVERY_ENABLED` configuration switch. Recovery is enabled after validation. Originals remain in place until native Arr
 replacement/recycling; recovery modes can contact Arr and submit guarded work
 when enabled.
 

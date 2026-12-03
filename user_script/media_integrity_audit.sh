@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.1.0"
+readonly SCRIPT_VERSION="4.0.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -153,7 +153,7 @@ pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"'
 # PURPOSE: Check configured media for genuine corruption with bounded, resumable verification
 #   and optional Arr-native replacement.
 # WORKFLOW: Use Bazarr FFprobe/FFmpeg/Python for cached inventory and beginning/middle/end
-#   primary-stream samples with Intel VAAPI/software fallback. Deep checks use software; retain
+#   primary-stream samples with Intel VAAPI/software fallback. All-stream deep checks add CPU witnesses; retain
 #   separate sample/full coverage and confirming-run evidence. Classify
 #   unsupported/resource/protocol outcomes separately from corruption. Discover worker/download
 #   host mappings while preserving the configured library scope; API-only ticks reuse verified
@@ -162,7 +162,7 @@ pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"'
 #   shares recovery follow-up and holds with media_health_monitor and media_cleanup. Native
 #   recovery discovers supported Arr APIs; ordinary user tags are preserved and explicit
 #   protection tags veto recovery.
-# LIMITS: Automatic recovery is disabled by default. If enabled, exact Arr identities and
+# LIMITS: Automatic recovery is enabled after validation. Exact Arr identities and
 #   repeated evidence gate replacement; the original stays in place and Arr owns
 #   import/recycling. A successful import alone does not prove integrity.
 # REPORTING: Group required replacement, actions, blockers and verified completion; report
@@ -332,8 +332,8 @@ arrayStarted=true
 # Find unreadable containers and repeatable audio/video decoder errors before
 # playback. Read only movies/, series/ and formula1/ under /mnt/user/media using
 # Bazarr's existing FFprobe, FFmpeg and Python. No package/image/startup/config
-# installation or modification. Default observation performs no media/Arr mutation.
-# Optional bounded recovery is installed but AUTO_RECOVERY_ENABLED=false.
+# installation or modification. Only confirmed corruption can authorize a native Arr release grab.
+# Bounded Arr-native recovery uses independent software corruption proof.
 # Download/quarantine folders and /mnt/user/secure are outside this scope.
 #
 # PROCESS / COVERAGE
@@ -356,7 +356,7 @@ arrayStarted=true
 # One worker, up to four video threads, one audio/filter thread, nice 15 and
 # best-effort I/O priority 7; 2 GiB per-decoder virtual-address-space limit.
 # GPU samples require hardware-frame proof and separate CPU audio validation.
-# GPU failures retry software; suspicious/deep/replacement proof stays software-only.
+# GPU failures retry software. Deep video prefers GPU; all audio and corruption proof use CPU.
 # Plex playback yields GPU work to CPU; playback/remote backups reduce CPU threads to one. Measured CPU/memory/storage
 # pressure pauses incomplete work; cleared guards resume within the same deadline.
 # Missing mounts, array/Mover/parity and decoder/appdata maintenance stay protected.
@@ -706,7 +706,15 @@ usr_ops_arr_reserve() (
       done
     fi
     if jq -e --arg key "$action" '.actions[$key]!=null' "$temp" >/dev/null;then return 75;fi
-    jq -e --argjson since "$((now-86400))" --arg run "$run" '[.actions[]|select(.at>=$since)] as $today | ($today|length)<4 and ([$today[]|select(.run==$run)]|length)<2' "$temp" >/dev/null || return 75
+    # Integrity repairs have a separate bounded lane; ordinary automation keeps
+    # its existing limits. Both lanes retain the same durable journal/lock.
+    jq -e --argjson since "$((now-86400))" --arg run "$run" --arg owner "$OPS_SCRIPT_ID" --arg action "$action" '
+      def repair: .value.owner=="media_integrity_audit" or .value.owner=="recovery.json" or (.key|startswith("integrity:"));
+      [.actions|to_entries[]|select(.value.at>=$since)] as $today |
+      ($owner=="media_integrity_audit" and ($action|startswith("integrity:"))) as $repair |
+      [$today[]|select(repair==$repair)] as $lane |
+      ($today|length)<16 and ($lane|length)<(if $repair then 12 else 4 end) and
+      ([$lane[]|select(.value.run==$run)]|length)<(if $repair then 4 else 2 end)' "$temp" >/dev/null || return 75
     jq --arg key "$action" --arg app "$app" --argjson target "$target" --arg run "$run" --arg owner "$OPS_SCRIPT_ID" --argjson now "$now" \
       '.actions |= with_entries(select(.value.at>=$now-30*86400)) | .actions[$key]={at:$now,run:$run,owner:$owner,app:$app,target:$target,outcome:"reserved; native journal owns dispatch/outcome"}' "$temp" >"$temp.next" && mv "$temp.next" "$temp" || return 1
     sync -f "$temp" && mv "$temp" "$file" && sync -f "$root"
@@ -773,10 +781,10 @@ PLEX_CONTAINERS=(plex-media-server plex-media)
 ARR_BACKUP_GATE="/run/arr-appdata-coordination.lock"
 STATE_EXPORT_LOCK="/run/user-script-state-export.lock"
 DOCKER_MAINTENANCE_DIR="/run/docker-service-maintenance"
-# Observation remains the default. Enabling this later permits bounded
-# Arr-native release selection/grab, only after two separate audit runs confirm
+# Validated automatic recovery permits bounded Arr-native release selection/grab
+# only after two separate audit runs confirm
 # the same unchanged decoder error. Original remains in place; no forced import.
-AUTO_RECOVERY_ENABLED=false
+AUTO_RECOVERY_ENABLED=true
 SONARR_API_ROOT="${SONARR_API_ROOT:-http://192.168.50.4:8989/api/v5}"
 SONARR_API_KEY="${SONARR_API_KEY:-PUT_YOUR_SONARR_API_KEY_HERE}"
 RADARR_API_ROOT="${RADARR_API_ROOT:-http://192.168.50.4:7878/api/v3}"
@@ -788,12 +796,16 @@ RECOVERY_PREVIOUS_FILE="$STATE_DIR/recovery.previous.json"
 RECOVERY_DOWNLOAD_ROOTS=()
 RECOVERY_MAX_ATTEMPTS=2
 RECOVERY_RETRY_SECONDS=14400
-RECOVERY_MAX_NEW_PER_RUN=1
-RECOVERY_MAX_NEW_PER_WEEK=3
-RECOVERY_WAIT_DAYS=28
+RECOVERY_MAX_NEW_PER_RUN=4
+RECOVERY_MAX_NEW_PER_WEEK=36
+RECOVERY_WAIT_DAYS=7
 RECOVERY_ALLOW_GRAB="${RECOVERY_ALLOW_GRAB:-false}"
 RECOVERY_NEW_GRABS=0
-RECOVERY_MAX_SECONDS=90
+RECOVERY_MAX_SECONDS=120
+RECOVERY_MAX_NEW_PER_DAY=12
+RECOVERY_MAX_ACTIVE=3
+PRIORITY_RUNTIME_SECONDS=1800
+CONFIRMATION_DELAY_SECONDS=1800
 RECOVERY_DEADLINE=0
 NOTIFICATION_REMINDER_SECONDS=604800
 
@@ -1210,7 +1222,10 @@ render_report() {
       [$state[0].resolved[]?|select((.resolution // "")|startswith("Legacy probe-only"))|
         .notice=("reclassified:"+.id+":"+(.resolvedAt|tostring))|
         select(.notice as $k|($receipt[0].recoveryEvents // []|index($k))==null)] as $reclassified |
-      [$journal[0].actions|to_entries[]|.notice=(.key+":"+.value.status+":"+.value.reason+(if .value.status=="verifying" and (.value.verificationDeadlineAt // 0)>0 and $now>=.value.verificationDeadlineAt then ":native_retention_elapsed" else "" end))] as $jobs |
+      [$journal[0].actions|to_entries[]|.notice=(.key+":"+.value.status+":"+.value.reason+(if .value.status=="verifying" and (.value.verificationDeadlineAt // 0)>0 and $now>=.value.verificationDeadlineAt then ":native_retention_elapsed" elif .value.status=="verifying" and (.value.verificationDeadlineAt // 0)>0 and $now>=.value.verificationDeadlineAt-21600 then ":native_retention_at_risk" else "" end)) |
+        if .value.status=="verifying" and $now>=(.value.verificationTargetAt // 9999999999) then
+          .value.reason += (if (.value.verificationDeadlineAt // 0)>0 and $now>=.value.verificationDeadlineAt then " Native retention deadline elapsed; prior-file availability is not guaranteed." else " Six-hour verification goal missed; priority checks continue. No new repairs are admitted until this verification backlog clears." end)
+        else . end] as $jobs |
       [$jobs[]|select(.value.status=="required" or .value.status=="downloading" or .value.status=="blocked" or .value.status=="review" or .value.status=="recovered" or .value.status=="cancelled" or .value.status=="resolved" or .value.status=="retry_wait" or
         (.value.status=="verifying" and $now>=(.value.verificationAttentionAt // ((.value.importedAt // .value.startedAt)+86400))))|
         select(.notice as $k|($receipt[0].recoveryEvents // []|index($k))==null)] as $notices |
@@ -1273,7 +1288,7 @@ render_report() {
         "\n  Stream checks: "+((.value.issue.streamEvidence // []|map("#"+((.index // "unknown")|tostring)+" "+(.type // "stream")+" ("+(.codec // "unknown codec")+"; "+(if .primary then "primary" else "additional" end)+"): "+.kind+"; exit="+(.exit|tostring)+"; range="+(if .complete then "completed" else "not completed" end)))|join("; "))+"\n  Evidence: "+((.value.issue.evidence // "")|.[0:650])+"\n  Next action: "+
         (if replacement_candidate then "Primary-stream decode failure confirmed by strict and normal checks in two independent runs. Replacement eligible only after exact Arr safety checks. "+(if $enabled then "Exact-rule selection is bounded; see job outcome." else "Recovery disabled; review evidence before enabling automation." end)
          elif .value.issue.kind=="recoverable_media_defect" then "Strict check failed but normal stream checks completed. Possible recoverable defect; review required, no automatic replacement." elif .value.issue.kind=="auxiliary_track_error" then "Failure is confined to an additional track. Main selected streams were checked separately; no automatic replacement." elif .value.issue.kind=="decode_error" then "Suspected decode failure; another independent matching observation is required. No replacement authorized." elif .value.issue.kind=="read_error" then "Storage read failed. Check the array, drive or mount before retrying; downloading another copy is not authorized." elif .value.issue.alertable==false then "Transient audit limitation; one bounded retry was allowed and future verification is pending. No replacement authorized; email is suppressed unless persistent." else "Audit could not verify this range. Review access, container, tool or resource evidence; no replacement authorized." end)]+
-       ["", "Full verification requires all planned decode ranges; a download/import event alone does not prove integrity. Native bin retention continues independently. Verification alerts before the observed native retention expires (or after 24 hours when no deadline applies); no rollback is guaranteed. --recovery-status includes bounded transition history."]|join("\n"))}' >"$temp" || return 1
+       ["", "Full verification requires all planned decode ranges; a download/import event alone does not prove integrity. Native bin retention continues independently. Verification targets six hours after import, shortened for smaller native retention; missed goals alert while native retention continues independently. No rollback is guaranteed. --recovery-status includes bounded transition history."]|join("\n"))}' >"$temp" || return 1
     body=$(jq -r .body "$temp"|head -c 23000|iconv -f UTF-8 -t UTF-8 -c || true)
     printf '%s\n' "$body" >"$STATE_DIR/latest-report.txt.new" && mv "$STATE_DIR/latest-report.txt.new" "$STATE_DIR/latest-report.txt" || return 1
     # Detailed producer body remains available to status/report consumers.
@@ -1323,6 +1338,7 @@ render_report() {
       jq -e '(.mediaSecondsDecoded // 0)>0 or (.segmentsPassed // 0)>0' "$TMP_DIR/stats.json" >/dev/null && decode_progress="$now"
     fi
     [[ "$MODE" != tick ]] || destination="$STATUS_DIR/media_integrity_recovery.json"
+    [[ "$MODE" != priority ]] || destination="$STATUS_DIR/media_integrity_priority.json"
     jq --argjson real "$real_scan" --argjson decoded "$decode_progress" --argjson inventory "$inventory_at" --argjson schedule "$current_schedule" --arg notification "$delivery" --arg version "$SCRIPT_VERSION" --argjson progress "$progress_completed" --argjson completed "$completed" --argjson installed "$installed" --argjson first "$first" '.+{evidenceSchema:2,lastRealScanAt:$real,lastDecodeProgressAt:$decoded,lastInventoryCompletedAt:$inventory,notification:$notification,scriptVersion:$version,schedule:$schedule,lastCompletedScanAt:$completed,lastProgressScanAt:$progress,installedAt:$installed,firstScheduledAt:$first}' "$temp" >"$destination.new" && mv "$destination.new" "$destination" || return 1
 
     local pending_since=0 deferred_count=0
@@ -1437,14 +1453,23 @@ print(json.dumps([str(v) for v in (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.s
 ' "$MEDIA_CONTAINER_ROOT" "$2" </dev/null
 }
 recovery_quiet_app() {
-    local parent="$1" kind="$2" queue="$TMP_DIR/recovery-queue.json" commands="$TMP_DIR/recovery-commands.json" health="$TMP_DIR/recovery-health.json"
-    recovery_api GET '/health' "$health" && [[ "$RECOVERY_HTTP" == 200 ]] && jq -e 'type=="array" and all(.[]; (.type // ""|ascii_downcase) as $level | ["notice","info"]|index($level)!=null)' "$health" >/dev/null || return 1
+    local parent="$1" kind="$2" exact="${3:-[]}" queue="$TMP_DIR/recovery-queue.json" commands="$TMP_DIR/recovery-commands.json" health="$TMP_DIR/recovery-health.json"
+    recovery_api GET '/health' "$health" && [[ "$RECOVERY_HTTP" == 200 ]] && jq -e '
+      type=="array" and all(.[]; (.type // ""|ascii_downcase) as $level |
+        $level!="error" and (if $level=="warning" then (.source // ""|test("Indexer|ImportList|Update|Recycl";"i")) else ["notice","info"]|index($level)!=null end))' "$health" >/dev/null || return 1
     recovery_api GET '/queue?page=1&pageSize=1000&includeUnknownSeriesItems=true&includeUnknownMovieItems=true' "$queue" && [[ "$RECOVERY_HTTP" == 200 ]] || return 1
-    jq -e --arg field "$kind" --argjson parent "$parent" '
+    jq -e --arg field "$kind" --argjson parent "$parent" --argjson exact "$exact" '
       (.records|type)=="array" and (.totalRecords|type)=="number" and .totalRecords==(.records|length)
-      and all(.records[]; (.[$field] // 0)>0 and .[$field]!=$parent)' "$queue" >/dev/null || return 1
-    recovery_api GET '/command' "$commands" && [[ "$RECOVERY_HTTP" == 200 ]] && jq -e 'type=="array" and all(.[]; ((.status // ""|ascii_downcase) as $s | ["completed","failed","cancelled","aborted"] | index($s))!=null)' "$commands" >/dev/null
+      and all(.records[]; (.episodeId // .episode.id // 0) as $episode |
+        (.[$field] // 0)>0 and (.[$field]!=$parent or
+        ($field=="seriesId" and $episode>0 and ($exact|index($episode))==null)))' "$queue" >/dev/null || return 1
+    recovery_api GET '/command' "$commands" && [[ "$RECOVERY_HTTP" == 200 ]] && jq -e --arg field "$kind" --argjson parent "$parent" '
+      def routine: (.name // .body.name // ""|ascii_downcase) as $n |
+        ["checkhealth","rsssync","refreshmonitoreddownloads","applicationupdatecheck","messagingcleanup","trimlog","housekeeping","episodesearch","moviessearch","moviesearch","seasonsearch","seriessearch","missingepisodesearch","cutoffunmetepisodesearch","missingmoviessearch","cutoffunmetmoviessearch"]|index($n)!=null;
+      type=="array" and all(.[]; ((.status // ""|ascii_downcase) as $s|["completed","failed","cancelled","aborted"]|index($s)!=null) or routine or
+        ((.body[$field] // .[$field] // 0)>0 and (.body[$field] // .[$field])!=$parent))' "$commands" >/dev/null
 }
+
 recovery_platform_ready() {
     local version
     version=$(sed -n 's/^version="\([^"]*\)"/\1/p' /etc/unraid-version 2>/dev/null) || return 1
@@ -1483,7 +1508,7 @@ recovery_base_plan() {
         jq '[.[0].id]' "$TMP_DIR/recovery-match.json" >"$targets.ids"
     fi
     [[ "$file_id" =~ ^[1-9][0-9]*$ && "$parent_id" =~ ^[1-9][0-9]*$ ]] || return 1
-    recovery_quiet_app "$parent_id" "$([[ "$app" == Sonarr ]] && printf seriesId || printf movieId)" || return 1
+    recovery_quiet_app "$parent_id" "$([[ "$app" == Sonarr ]] && printf seriesId || printf movieId)" "$(cat "$targets.ids")" || return 1
     recovery_file_tool identity "$relative" >"$TMP_DIR/recovery-identity.json" || return 1
     jq -e --slurpfile expected "$expected" '.==$expected[0]' "$TMP_DIR/recovery-identity.json" >/dev/null || return 1
     jq -n --arg apiRoot "$RECOVERY_ROOT" --arg app "$app" --arg path "$relative" --arg apiPath "$path" --argjson parent "$parent_id" --argjson file "$file_id" \
@@ -1509,8 +1534,6 @@ for i,g in enumerate(profile['\''items'\'']):
   if q and g.get('\''allowed'\'') is True:weights[q['\''id'\'']]=i
 oldq=old['\''quality'\'']['\''quality'\'']['\''id'\''];minimum=profile['\''minFormatScore'\''];previous=old.get('\''customFormatScore'\'')
 if oldq not in weights or not isinstance(previous,int):raise ValueError('\''original quality/format score unavailable'\'')
-allowed={'\''diskCutoffMet'\'','\''diskHigherPreference'\'','\''diskHigherRevision'\'','\''diskCustomFormatCutoffMet'\'','\''diskCustomFormatScore'\'','\''diskCustomFormatScoreIncrement'\''}
-patterns=[r'\''Existing file meets cutoff: .+'\'',r'\''Existing file on disk meets (?:quality|Custom Format) cutoff: .+'\'',r'\''Existing file on disk is of equal or higher (?:preference|revision): .+'\'',r'\''Existing file on disk has a equal or higher Custom Format score: .+'\'',r'\''Existing file on disk has Custom Format score within Custom Format score increment: .+'\'']
 selected=[]
 for r in x['\''releases'\'']:
  try:
@@ -1525,20 +1548,18 @@ for r in x['\''releases'\'']:
   revision=lambda z:(z.get('\''real'\'',0),z.get('\''version'\'',1),bool(z.get('\''isRepack'\'',False)))
   if qid==oldq and revision(q.get('\''revision'\'',{}))<revision(old['\''quality'\''].get('\''revision'\'',{})):continue
   if old.get('\''languages'\'') and sorted(v['\''id'\''] for v in r.get('\''languages'\'',[]))!=sorted(v['\''id'\''] for v in old['\''languages'\'']):continue
-  if any(v.get('\''guid'\'')==release['\''guid'\''] or v.get('\''title'\'')==release['\''title'\''] for v in j.get('\''failedReleases'\'',[])):continue
-  if release['\''title'\'']==old.get('\''sceneName'\'') or (r.get('\''history'\'') or {}).get('\''grabbed'\''):continue
+  if any(v.get('\''guid'\'')==release['\''guid'\''] or re.sub(r'\''[\s._-]+'\'', '\'' '\'', (v.get('\''title'\'') or '\'''\'').casefold()).strip()==re.sub(r'\''[\s._-]+'\'', '\'' '\'', release['\''title'\''].casefold()).strip() for v in j.get('\''failedReleases'\'',[])):continue
+  if re.sub(r'\''[\s._-]+'\'', '\'' '\'', release['\''title'\''].casefold()).strip()==re.sub(r'\''[\s._-]+'\'', '\'' '\'', (old.get('\''sceneName'\'') or '\'''\'').casefold()).strip() or (r.get('\''history'\'') or {}).get('\''grabbed'\''):continue
   reasons=decision.get('\''rejections'\'')
   if not isinstance(reasons,list):continue
-  if not reasons and decision.get('\''approved'\'') is not True:continue
+  if reasons or decision.get('\''approved'\'') is not True:continue
   if app=='\''Sonarr'\'':
-   if any(not isinstance(v,dict) or v.get('\''reason'\'') not in allowed for v in reasons):continue
    mapped=r['\''mappedEpisodeInfo'\'']
    if r.get('\''mappedSeriesId'\'')!=j['\''parentId'\''] or sorted(v['\''id'\''] for v in mapped)!=sorted(j['\''targets'\'']) or parsed.get('\''fullSeason'\'') is not False:continue
    expected={v['\''id'\'']:(v['\''seasonNumber'\''],v['\''episodeNumber'\'']) for v in j['\''targetDetails'\'']}
    if any(expected[v['\''id'\'']]!=(v['\''seasonNumber'\''],v['\''episodeNumber'\'']) for v in mapped):continue
    payload={'\''guid'\'':release['\''guid'\''],'\''indexerId'\'':release['\''indexerId'\''],'\''searchInfo'\'':{'\''episodeId'\'':j['\''targets'\''][0]}}
   else:
-   if any(not isinstance(v,str) or not any(re.fullmatch(p,v) for p in patterns) for v in reasons):continue
    if r.get('\''mappedMovieId'\'')!=j['\''parentId'\''] or r.get('\''movieRequested'\'') is not True:continue
    if old.get('\''edition'\'') and r.get('\''edition'\'')!=old['\''edition'\'']:continue
    payload={'\''guid'\'':release['\''guid'\''],'\''indexerId'\'':release['\''indexerId'\''],'\''movieId'\'':j['\''parentId'\'']}
@@ -1556,6 +1577,16 @@ recovery_plan() {
     recovery_api GET "/$kind/$parent" "$owner" && [[ "$RECOVERY_HTTP" == 200 ]] || return 1
     jq -e --argjson parent "$parent" '.id==$parent and .monitored==true and (.qualityProfileId|type)=="number"' "$owner" >/dev/null || return 1
     recovery_tags_allow "$owner" || return 1
+    if [[ "$app" == Radarr ]];then
+        jq -e --argjson file "$file" '.hasFile==true and .movieFileId==$file' "$owner" >/dev/null || return 1
+    else
+        local target current="$TMP_DIR/native-current-target.json"
+        while read -r target;do
+            recovery_api GET "/episode/$target" "$current" && [[ "$RECOVERY_HTTP" == 200 ]] || return 1
+            jq -e --argjson id "$target" --argjson parent "$parent" --argjson file "$file" '.id==$id and .seriesId==$parent and .monitored==true and .hasFile==true and .episodeFileId==$file' "$current" >/dev/null || return 1
+        done < <(jq -r '.targets[]' "$base")
+        jq -e --slurpfile owner "$owner" 'all(.[];.seasonNumber as $season|any($owner[0].seasons[];.seasonNumber==$season and .monitored==true))' "$TMP_DIR/recovery-linked.json" >/dev/null || return 1
+    fi
     kind=moviefile;[[ "$app" != Sonarr ]] || kind=episodefile
     recovery_api GET "/$kind/$file" "$media" && [[ "$RECOVERY_HTTP" == 200 ]] || return 1
     jq -e --slurpfile job "$base" '.id==$job[0].fileId and .path==$job[0].apiPath and (.customFormatScore|type)=="number"' "$media" >/dev/null || return 1
@@ -1608,7 +1639,7 @@ recovery_followup() {
     recovery_api GET '/queue?page=1&pageSize=1000&includeUnknownSeriesItems=true&includeUnknownMovieItems=true' "$queue" && [[ "$RECOVERY_HTTP" == 200 ]] || return 1
     jq -e '(.records|type)=="array" and .totalRecords==(.records|length)' "$queue" >/dev/null || return 1
     jq --slurpfile j "$job" '[.records[]|select((.downloadId // ""|ascii_downcase)==($j[0].downloadId|ascii_downcase))|{status,trackedDownloadState,trackedDownloadStatus,sizeleft,statusMessages}]' "$queue" >"$progress" || return 1
-    recovery_update 'if (.actions[$id].nativeQueue // []|map({status,trackedDownloadState,trackedDownloadStatus,statusMessages}))==($p[0]|map({status,trackedDownloadState,trackedDownloadStatus,statusMessages})) and $now-(.actions[$id].progressSavedAt // 0)<900 then . else .actions[$id].progressSavedAt=$now | .actions[$id].nativeQueue=$p[0] | .actions[$id].downloadCompletedAt=(if any($p[0][];.status=="completed") then (.actions[$id].downloadCompletedAt // $now) else .actions[$id].downloadCompletedAt end) end' --arg id "$id" --slurpfile p "$progress" --argjson now "$(date +%s)" || return 1
+    recovery_update 'if (.actions[$id].nativeQueue // []|map({status,trackedDownloadState,trackedDownloadStatus,sizeleft,statusMessages}))==($p[0]|map({status,trackedDownloadState,trackedDownloadStatus,sizeleft,statusMessages})) and $now-(.actions[$id].progressSavedAt // 0)<900 then . else .actions[$id].progressSavedAt=$now | .actions[$id].lastProgressAt=$now | .actions[$id].nativeQueue=$p[0] | .actions[$id].downloadCompletedAt=(if any($p[0][];.status=="completed") then (.actions[$id].downloadCompletedAt // $now) else .actions[$id].downloadCompletedAt end) end' --arg id "$id" --slurpfile p "$progress" --argjson now "$(date +%s)" || return 1
     recovery_history "$job" "$history" "$(jq -r .downloadId "$job")" || return 1
     if jq -e 'any(.records[];.eventType=="downloadFailed" or .eventType=="downloadIgnored")' "$history" >/dev/null;then
         if recovery_prepare_retry "$id" "$job" "$history";then return 0;fi
@@ -1639,6 +1670,17 @@ recovery_followup() {
         jq -cn --arg path "$path" --argjson file "$file" --argjson added "$added" --slurpfile identity "$TMP_DIR/native-current-identity.json" '{path:$path,fileId:$file,identity:$identity[0],importedAt:$added}' >>"$rows"
     done < <(jq -r '.targets[]' "$job")
     if [[ "$valid" != true ]];then
+        local completed progress_at batch_deadline
+        completed=$(jq -r --arg id "$id" '.actions[$id].downloadCompletedAt // 0' "$RECOVERY_FILE")
+        progress_at=$(jq -r --arg id "$id" '.actions[$id].lastProgressAt // .actions[$id].grabSentAt // .actions[$id].startedAt' "$RECOVERY_FILE")
+        # Next four-hour import boundary plus two hours; queued post-processing
+        # is intentional and never authorizes a second download or forced import.
+        batch_deadline=$(( (completed/14400+1)*14400+7200 ))
+        if ((completed>0 && $(date +%s)>batch_deadline));then
+            recovery_set "$id" review 'Replacement completed but import is still unverified after the next four-hour batch plus two-hour grace. Payload/original retained; inspect exact native import reasons.'
+        elif ((completed==0 && $(date +%s)-progress_at>43200));then
+            recovery_set "$id" review 'Replacement download has no observed native progress for twelve hours. No additional grab or destructive action was taken.'
+        fi
         if (( $(date +%s)-$(jq -r .startedAt "$job")>RECOVERY_WAIT_DAYS*86400 ));then recovery_set "$id" review 'Replacement not imported by the recovery deadline. No original was moved/deleted by this script; inspect the exact native download/import outcome.';fi
         if jq -e 'any(.[];.trackedDownloadStatus=="warning" or .trackedDownloadStatus=="error")' "$progress" >/dev/null;then
             recovery_set "$id" review "Native replacement queue needs attention: $(jq -c '[.[].statusMessages[]?.messages[]?]|unique' "$progress" | head -c 1000). No forced import or extra grab."
@@ -1646,12 +1688,13 @@ recovery_followup() {
         return 0
     fi
     recovery_update '.actions[$id].replacementPaths=[$rows[].path] | .actions[$id].replacementFiles=$rows | .actions[$id].importedAt=([$rows[].importedAt]|min)' --arg id "$id" --slurpfile rows "$rows" || return 1
+    if recovery_rebase_bad_import "$id" "$job" "$rows";then return 0;fi
     recovery_retention "$id" "$job" || return 1
     if jq -e --slurpfile rows "$rows" --slurpfile j "$job" 'all($rows[];. as $r|$r.path as $p| .identity as $i|
        $state[0].files[$p] as $f|$f!=null and $f.identity==$i and $f.issue==null and $f.auditIssue==null and $f.verificationPolicy==2 and $f.coverage=="all_planned_segments_decoded" and ($f.verifiedAt // 0)>=$j[0].startedAt)' \
        --slurpfile state "$TMP_DIR/state.json" -n >/dev/null;then
         recovery_update '.actions[$id].replacementVerifiedAt=$now | .actions[$id].resolutionSource="native" | .actions[$id].lastError=null' --arg id "$id" --argjson now "$(date +%s)" || return 1
-        recovery_set "$id" recovered 'Replacement completed: exact native download/import/file IDs and current filesystem version passed all planned decode ranges. Arr performed replacement and owns original recycling; script performed no media move/delete.'
+        recovery_set "$id" recovered 'Replacement completed: exact native download/import/file IDs and current filesystem version passed all-stream decode ranges and required software checks. Arr performed replacement and owns original recycling; script performed no media move/delete.'
     else
         recovery_update '.actions[$id].importedAt=(.actions[$id].importedAt // $now)' --arg id "$id" --argjson now "$(date +%s)" || return 1
         recovery_set "$id" verifying 'Arr imported the exact replacement. Priority resumable integrity verification pending; original recycling is owned by Arr. Native bin retention continues during verification.'
@@ -1681,6 +1724,32 @@ recovery_capacity_ready() {
         ((free[$device]>=required[$device]+required[$device]/10+reserve)) || return 1
     done
 }
+# An imported replacement can itself be defective. Rebase only after fresh,
+# independent software confirmation and exact native ownership; never delete it.
+recovery_rebase_bad_import() {
+    local id="$1" job="$2" rows="$3" candidate="$TMP_DIR/bad-import-candidate.json" fresh="$TMP_DIR/bad-import-plan.json" now
+    jq -e --argjson max "$RECOVERY_MAX_ATTEMPTS" '(.attempts // []|length)<$max' "$job" >/dev/null || return 1
+    # Multi-file episodes must not be split into ambiguous second recovery jobs.
+    jq -e 'length==1' "$rows" >/dev/null || return 1
+    now=$(date +%s)
+    jq -n --slurpfile rows "$rows" --slurpfile state "$TMP_DIR/state.json" --argjson cutoff "$((now-48*3600))" '
+      $rows[0][0] as $r|$state[0].files[$r.path] as $f|
+      select($f.identity==$r.identity and $f.issue.identity==$f.identity and $f.issue.kind=="decode_error" and
+       $f.issue.proofVersion==4 and $f.issue.confirmationMethod=="normal-isolated-streams-v1" and
+       $f.issue.origin=="decode" and $f.issue.confirmed==true and $f.issue.confirmedRuns>=2 and $f.issue.lastSeen>=$cutoff and
+       any($f.issue.streamEvidence[]?;.primary==true and .kind=="decode_error" and .exit>0))|
+      {key:$r.path,value:$f}' >"$candidate" || return 1
+    [[ -s "$candidate" ]] || return 1
+    recovery_plan "$candidate" "$fresh" || return 1
+    jq -e --slurpfile rows "$rows" --slurpfile old "$job" 'select(.fileId==$rows[0][0].fileId and .identity==$rows[0][0].identity)|{app,parentId,targets,externalId,profile}==($old[0]|{app,parentId,targets,externalId,profile})' "$fresh" >/dev/null || return 1
+    recovery_update '.actions[$id] as $old |
+      .actions[$id]=($new[0]+{attempts:$old.attempts,
+       failedReleases:(($old.failedReleases // [])+[{guid:$old.selected.guid,title:$old.selected.title}]),
+       priorVersions:((($old.priorVersions // [])+[{fileId:$old.fileId,identity:$old.identity,path:$old.path,selected:$old.selected,downloadId:$old.downloadId}])|.[-2:]),
+       events:$old.events,retryAt:$retry,status:"retry_wait",selected:null,downloadId:null,selectionAt:0})' --arg id "$id" --slurpfile new "$fresh" --argjson retry "$((now+RECOVERY_RETRY_SECONDS))" || return 1
+    recovery_set "$id" retry_wait 'Imported replacement independently failed two software confirmation runs. Exact current ownership/profile reconfirmed; one alternative may be selected after the four-hour cooldown. Failed release excluded; current library media retained for Arr-native replacement.'
+}
+
 recovery_retention() {
     local id="$1" job="$2" cfg="$TMP_DIR/native-retention.json" endpoint=/config/mediamanagement now days imported deadline attention
     now=$(date +%s)
@@ -1695,7 +1764,10 @@ recovery_retention() {
     if ((imported>0 && days>0));then
         deadline=$((imported+days*86400));attention=$((deadline-(days*86400/2<43200 ? days*86400/2 : 43200)))
     else deadline=0;attention=$(( (imported>0 ? imported : now)+86400 ));fi
-    recovery_update '.actions[$id].verificationDeadlineAt=$deadline | .actions[$id].verificationAttentionAt=$attention' --arg id "$id" --argjson deadline "$deadline" --argjson attention "$attention"
+    local goal=$(( (imported>0 ? imported : now)+21600 ))
+    ((deadline==0 || goal<deadline)) || goal=$((imported+(deadline-imported)/4))
+    attention=$goal
+    recovery_update '.actions[$id].verificationTargetAt=$goal | .actions[$id].verificationDeadlineAt=$deadline | .actions[$id].verificationAttentionAt=$attention' --argjson goal "$goal" --arg id "$id" --argjson deadline "$deadline" --argjson attention "$attention"
 }
 # Read current native/physical identities independently of the selected download.
 # Full audit proof can close externally fixed media without claiming our grab
@@ -1766,15 +1838,19 @@ recovery_prepare_retry() {
 # Fair, deadline-aware targeted work. Three replacement slots plus one stale
 # evidence slot when needed; timestamps come from actual decoder work, not polls.
 recovery_schedule() {
-    jq -n --slurpfile j "$RECOVERY_FILE" --slurpfile state "$TMP_DIR/state.json" --argjson now "$(date +%s)" '
+    jq -n --slurpfile j "$RECOVERY_FILE" --slurpfile state "$TMP_DIR/state.json" --argjson now "$(date +%s)" --argjson delay "$CONFIRMATION_DELAY_SECONDS" '
       [$j[0].actions|to_entries[]|select(.value.status=="verifying")|. as $job|
-       .value.replacementPaths[]? as $path|{path:$path,deadline:($job.value.verificationDeadlineAt // 0),attempt:($state[0].files[$path].lastAttemptAt // 0)}]|
-      unique_by(.path)|sort_by(.attempt,(if .deadline>0 then .deadline else 9999999999 end)) as $replacements|
-      [$j[0].actions[]|select(.status=="required" or .status=="blocked" or .status=="retry_wait")|. as $job|
-       $state[0].files[.path] as $f|select($f.identity==$job.identity and $f.issue.kind=="decode_error" and $f.issue.proofVersion==4 and $f.issue.origin=="decode" and $f.issue.confirmationMethod=="normal-isolated-streams-v1" and any($f.issue.streamEvidence[]?; .primary==true and .kind=="decode_error" and .exit>0) and ($f.issue.confirmationKey|type)=="string" and $f.issue.confirmed==true and
-       ($f.issue.lastSeen // 0)<$now-48*3600 and ($f.lastAttemptAt // 0)<$now-86400)|{path:.path,attempt:($f.lastAttemptAt // 0)}]|
-      unique_by(.path)|sort_by(.attempt) as $evidence|
-      {recheckAfter:([$j[0].actions[]|select(.status=="verifying" and .resolutionSource=="recheck")|. as $job|.replacementPaths[]?|{key:.,value:$job.startedAt}]|from_entries),evidencePaths:[$evidence[:1][].path],paths:([$replacements[:(if ($evidence|length)>0 then 3 else 4 end)][].path]+[$evidence[:1][].path])}' >"$TMP_DIR/recovery-schedule.json"
+       .value.replacementPaths[]? as $path|{path:$path,deadline:($job.value.verificationTargetAt // $job.value.verificationDeadlineAt // 0),attempt:($state[0].files[$path].lastAttemptAt // 0)}]|
+      unique_by(.path)|sort_by((if .deadline>0 then .deadline else 9999999999 end),.attempt) as $replacements |
+      [$state[0].files|to_entries[]|select(.value.issue.kind=="decode_error" and .value.issue.identity==.value.identity and
+        (.value.issue.lastSeen // 0)<=$now-$delay and
+        ((.value.issue.confirmedRuns // 0)<2 or (.value.issue.lastSeen // 0)<$now-86400))|
+        {path:.key,attempt:(.value.lastAttemptAt // 0),range:.value.issue.failedRange}]|sort_by(.attempt) as $evidence |
+      {recheckAfter:([$j[0].actions[]|select(.status=="verifying" and .resolutionSource=="recheck")|. as $job|.replacementPaths[]?|{key:.,value:$job.startedAt}]|from_entries),
+       evidencePaths:[$evidence[:4][].path],confirmationRanges:([$evidence[:4][]|{key:.path,value:.range}]|from_entries),
+       witnessOffsets:([$j[0].actions[]|select(.status=="verifying")|. as $job|.replacementPaths[]?|{key:.,value:[($job.finding.failedRange.start // $job.finding.offset // 0)]}]|from_entries),
+       priorityDeadlines:([$replacements[]|{key:.path,value:.deadline}]|from_entries),
+       paths:([$replacements[:8][].path]+[$evidence[:4][].path]|unique)}' >"$TMP_DIR/recovery-schedule.json"
 }
 
 recovery_resume() (
@@ -1787,6 +1863,12 @@ recovery_resume() (
     recovery_resume_core "$@"
 )
 
+recovery_admission_ready() {
+    jq -e --argjson now "$(date +%s)" --argjson active "$RECOVERY_MAX_ACTIVE" --argjson daily "$RECOVERY_MAX_NEW_PER_DAY" '
+      ([.actions[]|select(.status=="grab_intent" or .status=="downloading" or .status=="imported" or .status=="verifying" or (.status=="review" and (.downloadId // "")!=""))]|length)<$active and
+      ([.actions[]|if (.attempts // []|length)>0 then .attempts[]|select(.at>=$now-86400) else select((.grabSentAt // 0)>=$now-86400) end]|length)<$daily and
+      all(.actions[]; .status!="verifying" or (.verificationTargetAt // ($now+1))>$now)' "$RECOVERY_FILE" >/dev/null
+}
 recovery_resume_core() {
     local id="$1" job="$TMP_DIR/native-job.json" status response="$TMP_DIR/native-response.json" query selected="$TMP_DIR/native-selected.json" fresh="$TMP_DIR/native-fresh.json" candidate="$TMP_DIR/native-candidate.json" history="$TMP_DIR/native-baseline.json" ready
     jq --arg id "$id" '.actions[$id]' "$RECOVERY_FILE" >"$job" || return 1
@@ -1808,24 +1890,24 @@ recovery_resume_core() {
     [[ "$RECOVERY_ALLOW_GRAB" == true ]] && recovery_new_window_open || return 0
     jq -e --slurpfile j "$job" --argjson cutoff "$(( $(date +%s)-48*3600 ))" '.files[$j[0].path] as $f|$f.identity==$j[0].identity and $f.issue.identity==$f.identity and $f.issue.kind=="decode_error" and $f.issue.proofVersion==4 and $f.issue.origin=="decode" and $f.issue.confirmationMethod=="normal-isolated-streams-v1" and any($f.issue.streamEvidence[]?; .primary==true and .kind=="decode_error" and .exit>0) and ($f.issue.confirmationKey|type)=="string" and $f.issue.confirmed==true and $f.issue.confirmedRuns>=2 and $f.issue.lastSeen>=$cutoff' "$TMP_DIR/state.json" >/dev/null || { recovery_set "$id" blocked 'Fresh unchanged-file corruption evidence required before release selection; original retained';return 0; }
     local last
-    last=$(jq -r '.selectionAt // 0' "$job");(( $(date +%s)-last>=86400 )) || return 0
+    last=$(jq -r '.selectionAt // 0' "$job");(( $(date +%s)-last>=RECOVERY_RETRY_SECONDS )) || return 0
     jq '{key:.path,value:{identity,issue:.finding}}' "$job" >"$candidate"
     recovery_plan "$candidate" "$fresh" || { recovery_set "$id" blocked 'Original ownership/identity/monitoring/profile/health no longer qualifies. Original unchanged; no grab.';return 0; }
     jq -e --slurpfile j "$job" '{app,parentId,fileId,identity,targets,externalId,profile}==($j[0]|{app,parentId,fileId,identity,targets,externalId,profile})' "$fresh" >/dev/null || { recovery_set "$id" blocked 'Profile or exact original identity changed; no grab. Reconfirm evidence under current rules.';return 0; }
     query="movieId=$(jq -r .parentId "$job")";[[ $(jq -r .app "$job") != Sonarr ]] || query="episodeId=$(jq -r '.targets[0]' "$job")"
     recovery_update '.actions[$id].selectionAt=$now' --arg id "$id" --argjson now "$(date +%s)" || return 1
-    recovery_api GET "/release?$query" "$response" && [[ "$RECOVERY_HTTP" == 200 ]] && jq -e 'type=="array"' "$response" >/dev/null || { recovery_set "$id" blocked 'Native interactive release search unavailable; original retained; selection retries at most daily inside approved windows.';return 0; }
+    recovery_api GET "/release?$query" "$response" && [[ "$RECOVERY_HTTP" == 200 ]] && jq -e 'type=="array"' "$response" >/dev/null || { recovery_set "$id" blocked 'Native interactive release search unavailable; original retained; selection retries in later approved four-hour windows.';return 0; }
     jq -n --slurpfile job "$job" --slurpfile releases "$response" '{job:$job[0],releases:$releases[0]}' | recovery_select_release >"$selected" || return 1
-    jq -e 'type=="object"' "$selected" >/dev/null || { recovery_set "$id" blocked 'No exact alternative release satisfies profile, language, quality/revision, score and identity safeguards. Original retained; no fallback deletion or forced import.';return 0; }
+    jq -e 'type=="object"' "$selected" >/dev/null || { recovery_set "$id" blocked 'No native-approved, automatically importable alternative satisfies profile/language/identity safeguards; equivalent-quality repair needs a separate approved import exception. Original retained; no fallback deletion or forced import.';return 0; }
     recovery_capacity_ready "$(jq -r .size "$selected")" true || { recovery_set "$id" blocked 'Selected replacement exceeds download/destination filesystem budget or a configured download mount is unavailable. Original retained; no grab.';return 0; }
     recovery_retention "$id" "$job" || { recovery_api_diagnostic "$id" 'Native recycling retention could not be validated';return 1; }
     recovery_update '.actions[$id].selected=$selected[0]' --arg id "$id" --slurpfile selected "$selected" || return 1
-    recovery_set "$id" selected 'Exact alternative selected; only existing-file upgrade/cutoff rejections may be bypassed. Profile minimums and identity remain enforced.' || return 1
+    recovery_set "$id" selected 'Native-approved importable alternative selected; no rejection or profile/identity rule is bypassed.' || return 1
     # Search may take time. Re-read quiet native state and exact original again
     # before the sole mutation. No app-wide configuration/monitoring override.
     recovery_runtime_matches && recovery_new_window_open && workload_guard && recovery_plan "$candidate" "$fresh" || return 0
     jq -e --slurpfile j "$job" '{parentId,fileId,identity,targets,externalId,profile}==($j[0]|{parentId,fileId,identity,targets,externalId,profile})' "$fresh" >/dev/null || return 1
-    ((RECOVERY_NEW_GRABS<RECOVERY_MAX_NEW_PER_RUN)) || return 0
+    ((RECOVERY_NEW_GRABS<RECOVERY_MAX_NEW_PER_RUN)) && recovery_admission_ready || { recovery_set "$id" blocked 'Recovery admission held: active jobs, rolling daily budget or overdue verification; original retained';return 0; }
     jq -e --argjson cutoff "$(( $(date +%s)-7*86400 ))" --argjson limit "$RECOVERY_MAX_NEW_PER_WEEK" '[.actions[]|if (.attempts // []|length)>0 then .attempts[]|select(.at>=$cutoff) else select((.grabSentAt // 0)>=$cutoff) end]|length<$limit' "$RECOVERY_FILE" >/dev/null || return 0
     recovery_history "$job" "$history" || return 1
     usr_ops_arr_reserve "integrity:$id:$(jq -r '.attempts // []|length' "$job")" "$(jq -r '.app' "$job")" "$(jq -r '.targets[0]' "$job")" || { RECOVERY_NOTE='Shared media action budget reached or unavailable; replacement deferred; original retained';return 0; }
@@ -1864,6 +1946,56 @@ app_update_requested() {
     return 1
 }
 
+# BEGIN INTEGRITY PRIORITY DISPATCH
+# A cheap dispatcher invoked by the existing five-minute monitor. No cron entry.
+priority_dispatch() (
+    [[ "$AUTO_RECOVERY_ENABLED" == true ]] || return 0
+    [[ -d "$STATE_DIR" && ! -L "$STATE_DIR" && -f "$STATE_FILE" && ! -L "$STATE_FILE" ]] || return 0
+    [[ "$STATE_DIR" != /mnt/vault/* ]] || mountpoint -q "$VAULT_MOUNT" || return 0
+    recovery_valid || return 1
+    local script="${BASH_SOURCE[0]}" now work allow="${PRIORITY_DISPATCH_ALLOW_GRAB:-$RECOVERY_ALLOW_GRAB}" fd last=0
+    [[ -f "$script" && ! -L "$script" ]] || return 1
+    now=$(date +%s)
+    exec {fd}>"${PRIORITY_DISPATCH_LOCK:-/run/media-integrity-priority-dispatch.lock}" || return 1
+    flock -n "$fd" || return 0
+    if [[ "${1:-}" != owned ]] && ! flock -n "$LOCK_FILE" true;then return 0;fi
+    [[ ! -L "$STATE_DIR/priority-dispatch.json" && ! -L "$STATE_DIR/priority-worker.log" ]] || return 1
+    if [[ -f "$STATE_DIR/priority-dispatch.json" ]];then
+      last=$(jq -er '.launchedAt|select(type=="number")' "$STATE_DIR/priority-dispatch.json") || return 1
+      ((now-last>=300)) || return 0
+    fi
+    work=$(mktemp -d /tmp/integrity-priority-plan.XXXXXX) || return 1
+    trap 'rm -rf -- "$work"' EXIT
+    ( TMP_DIR="$work";unpack_state "$STATE_FILE" ) || return 1
+    jq -e -n --slurpfile state "$work/state.json" --slurpfile jobs "$RECOVERY_FILE" --argjson now "$now" --argjson delay "$CONFIRMATION_DELAY_SECONDS" --argjson grab "$( [[ "$allow" == true ]] && recovery_new_window_open && printf true || printf false )" '
+      any($jobs[0].actions[];.status=="verifying") or
+      any($state[0].files[];.issue.kind=="decode_error" and .issue.identity==.identity and
+        (.issue.lastSeen // 0)<=$now-$delay and ((.issue.confirmedRuns // 0)<2 or (.issue.lastSeen // 0)<$now-86400)) or
+      ($grab and (any($jobs[0].actions[];.status=="required" or .status=="selected" or .status=="blocked" or .status=="retry_wait") or
+        any($state[0].files[];.issue.kind=="decode_error" and .issue.confirmed==true and (.issue.confirmedRuns // 0)>=2 and (.issue.lastSeen // 0)>=$now-48*3600)))' >/dev/null || return 0
+    if [[ -f "$STATE_DIR/priority-worker.log" ]] && (( $(stat -c %s "$STATE_DIR/priority-worker.log")>=1048576 ));then
+      mv -f "$STATE_DIR/priority-worker.log" "$STATE_DIR/priority-worker.log.1" || return 1
+    fi
+    jq -n --argjson now "$now" '{schema:1,launchedAt:$now,reason:"Confirmation or retention-priority recovery work; no extra cron"}' >"$work/dispatch"
+    mv -f "$work/dispatch" "$STATE_DIR/priority-dispatch.json" || return 1
+    # Do not inherit the API monitor's locks/export descriptors into a long job.
+    # Wait for this short tick to release its own integrity lock before entry.
+    (
+      local item number
+      for item in /proc/"$BASHPID"/fd/*;do
+        number=${item##*/};[[ "$number" =~ ^[0-9]+$ ]] || continue
+        ((number<=2)) || eval "exec ${number}>&-"
+      done
+      export RECOVERY_ALLOW_GRAB="$allow"
+      exec nohup setsid /bin/bash -c '
+        exec {gate}>"$2";flock -w 15 "$gate" || exit 0
+        exec {gate}>&-
+        exec /bin/bash "$1" --priority-work
+      ' integrity-priority "$script" "$LOCK_FILE"
+    ) </dev/null >>"$STATE_DIR/priority-worker.log" 2>&1 &
+)
+# END INTEGRITY PRIORITY DISPATCH
+
 recovery_process() {
     [[ "$AUTO_RECOVERY_ENABLED" == true ]] || return 0
     recovery_platform_ready && recovery_valid || { RECOVERY_NOTE='Recovery platform/journal unavailable; no mutation allowed';return 1; }
@@ -1877,16 +2009,16 @@ recovery_process() {
     while read -r id;do (( $(date +%s)<RECOVERY_DEADLINE )) || break;recovery_update ' if $now-(.actions[$id].checkedAt // 0)>=900 then .actions[$id].checkedAt=$now else . end ' --arg id "$id" --argjson now "$(date +%s)" || break;if ! recovery_resume "$id";then
         if ! jq -e --arg id "$id" --argjson cutoff "$(( $(date +%s)-120 ))" '(.actions[$id].lastError.at // 0)>=$cutoff' "$RECOVERY_FILE" >/dev/null;then recovery_api_diagnostic "$id" 'Bounded native API or identity/history evidence step incomplete' || true;fi
         rc=1
-    fi;done < <(jq -r '.actions|to_entries|sort_by(.value.checkedAt // 0)|.[]|select(.value.status!="recovered" and .value.status!="resolved" and .value.status!="cancelled")|.key' "$RECOVERY_FILE"|sed -n '1,4p')
+    fi;done < <(jq -r '.actions|to_entries|sort_by(.value.checkedAt // 0)|.[]|select(.value.status!="recovered" and .value.status!="resolved" and .value.status!="cancelled")|.key' "$RECOVERY_FILE"|sed -n '1,12p')
     now=$(date +%s)
     if [[ "$RECOVERY_ALLOW_GRAB" == true ]] && recovery_new_window_open && recovery_runtime_matches;then
       while IFS= read -r row;do
-        ((count<RECOVERY_MAX_NEW_PER_RUN && $(date +%s)<RECOVERY_DEADLINE)) || break
+        ((count<RECOVERY_MAX_NEW_PER_RUN && $(date +%s)<RECOVERY_DEADLINE)) && recovery_admission_ready || break
         jq -e --argjson cutoff "$((now-7*86400))" --argjson limit "$RECOVERY_MAX_NEW_PER_WEEK" '[.actions[]|if (.attempts // []|length)>0 then .attempts[]|select(.at>=$cutoff) else select((.grabSentAt // 0)>=$cutoff) end]|length<$limit' "$RECOVERY_FILE" >/dev/null || break
         printf '%s\n' "$row" >"$candidate";id=$(jq -c '[.key,.value.identity]' "$candidate"|sha256sum|awk '{print $1}')
         jq -e --arg id "$id" '.actions[$id]!=null' "$RECOVERY_FILE" >/dev/null && continue
         recovery_plan "$candidate" "$plan" || continue
-        jq -e --slurpfile p "$plan" --argjson cutoff "$((now-30*86400))" 'all(.actions[];.app!=$p[0].app or .parentId!=$p[0].parentId or .startedAt<$cutoff)' "$RECOVERY_FILE" >/dev/null || continue
+        jq -e --slurpfile p "$plan" --argjson cutoff "$((now-30*86400))" 'all(.actions[];. as $a|.app!=$p[0].app or .parentId!=$p[0].parentId or .startedAt<$cutoff or all(.targets[];. as $t|($p[0].targets|index($t))==null))' "$RECOVERY_FILE" >/dev/null || continue
         recovery_update '.actions[$id]=$p[0]' --arg id "$id" --slurpfile p "$plan" || { rc=1;break; }
         count=$((count+1));recovery_resume "$id" || rc=1
       done < <(jq -c --argjson cutoff "$((now-48*3600))" '.files|to_entries[]|select((.value.issue.lastSeen // 0)>=$cutoff and .value.issue.kind=="decode_error" and .value.issue.proofVersion==4 and .value.issue.origin=="decode" and .value.issue.confirmationMethod=="normal-isolated-streams-v1" and any(.value.issue.streamEvidence[]?; .primary==true and .kind=="decode_error" and .exit>0) and (.value.issue.confirmationKey|type)=="string" and .value.issue.confirmed==true and (.value.issue.confirmedRuns // 0)>=2 and .value.issue.identity==.value.identity and (.value.replacementPending // false)==false)' "$TMP_DIR/state.json")
@@ -2035,7 +2167,7 @@ def validate_state(state,cfg):
 class Audit:
     def __init__(self,cfg,state):
         self.cfg=cfg;self.state=validate_state(state,cfg);self.start=time.monotonic();self.deadline=self.start+cfg['budgetSeconds']
-        self.active_range=None;self.active_stage=None;self.sample_active=False;self.sample_range=None;self.file_deadline=None;self.control_checked=-math.inf;self.control_threads=cfg['threads'];self.gpu_checked=False;self.gpu_device=None;self.gpu_rejected=set();self.gpu_failure_streak=0;self.sample_backend='software'
+        self.active_range=None;self.active_stage=None;self.sample_active=False;self.sample_range=None;self.file_deadline=None;self.control_checked=-math.inf;self.control_threads=cfg['threads'];self.gpu_checked=False;self.gpu_device=None;self.gpu_rejected=set();self.gpu_failure_streak=0;self.sample_backend='software';self.deep_backend='software'
         self.runEpoch=int(cfg.get('invocationEpoch',time.time()));self.last_heartbeat=0;self.last_checkpoint=0;self.dirty=True
         self.state.update(hostRoot=cfg['hostRoot'],libraries=cfg['libraries'])
         self.state.setdefault('resolved',[]);self.state.setdefault('runs',[])
@@ -2058,7 +2190,7 @@ class Audit:
                 entry.pop('coverage',None)
         self.stats={'startedAt':int(time.time()),'inventoryComplete':False,'inventoryFiles':0,'inventoryErrors':0,'symlinksSkipped':0,
                     'unsupportedImages':0,'newChanged':0,'quickPassed':0,'segmentsPassed':0,'cyclesCompleted':0,
-                    'decodeWallSeconds':0.0,'mediaSecondsDecoded':0.0,'pauseWallSeconds':0.0,'sampleRangesPassed':0,'sampleFilesPassed':0,'throttledChecks':0,'gpuSamplesPassed':0,'cpuSamplesPassed':0,'gpuFallbacks':0,'gpuYields':0,'gpuUnsupported':0,'gpuProbeSeconds':0.0,'gpuStatus':'not_checked' if cfg.get('gpuEnabled') else 'disabled','gpuReason':'','reason':'','mode':cfg['mode'],'invocationId':cfg.get('invocationId')}
+                    'decodeWallSeconds':0.0,'mediaSecondsDecoded':0.0,'pauseWallSeconds':0.0,'sampleRangesPassed':0,'sampleFilesPassed':0,'throttledChecks':0,'gpuSamplesPassed':0,'cpuSamplesPassed':0,'gpuDeepRangesPassed':0,'cpuDeepRangesPassed':0,'gpuFallbacks':0,'gpuYields':0,'gpuUnsupported':0,'gpuProbeSeconds':0.0,'gpuStatus':'not_checked' if cfg.get('gpuEnabled') else 'disabled','gpuReason':'','reason':'','mode':cfg['mode'],'invocationId':cfg.get('invocationId')}
         self.found=set();self.seen=set()
         self.initial_progress={p:(float(e.get('duration',0)) if e.get('verifiedAt',0)>0 and self.runEpoch-e['verifiedAt']<cfg['recheckDays']*86400 else float(e.get('offset',0))) for p,e in self.state['files'].items()}
         self.run_paths={name:set() for name in ('attempted','opened','probed','ranges','completed','sampled')}
@@ -2155,7 +2287,7 @@ class Audit:
                         'offset':offset,'evidence':evidence[-3000:],'identity':entry['identity'],'cleanRechecks':0}
         if old.get('identity')==entry['identity'] and old.get('failedRange') and entry[slot].get('failedRange'):
             entry[slot]['failedRange']={'start':min(old['failedRange']['start'],entry[slot]['failedRange']['start']),'end':max(old['failedRange']['end'],entry[slot]['failedRange']['end'])}
-        entry['notBefore']=now+(7*86400 if kind in ('decode_error','read_error','intermittent_error') else 86400)
+        entry['notBefore']=now+(1800 if kind=='decode_error' else 7*86400 if kind in ('read_error','intermittent_error') else 86400)
         self.dirty=True
     def resolve(self,path,entry,reason,slot='issue'):
         if entry.get(slot):
@@ -2164,7 +2296,7 @@ class Audit:
     def inventory(self):
         root=self.cfg['root'];complete=True
         if self.cfg.get('targeted'):
-            for rel in self.cfg.get('recoveryPriority',[])[:4]:
+            for rel in self.cfg.get('recoveryPriority',[])[:12]:
                 if os.path.normpath(rel)!=rel or rel.startswith('/') or rel.split('/')[0] not in self.cfg['libraries']:raise ValueError('unsafe replacement path')
                 p=os.path.join(root,rel)
                 try:
@@ -2184,7 +2316,8 @@ class Audit:
                 e=self.state['files'].get(rel)
                 if rel in self.found and e and e.get('issue') and e['issue'].get('identity')==e['identity']:
                     e['notBefore']=0
-                    if e['issue'].get('offset') is not None:e['offset']=e['issue']['offset']
+                    # segment() redirects to the failed interval while retaining
+                    # the prior continuous prefix; never forge a decoded prefix.
             for library in self.cfg['libraries']:
                 count=sum(p.split('/')[0]==library for p in self.found)
                 self.stats['inventoryByLibrary'][library]={'status':'targeted' if count else 'not_in_targeted_scope','files':count}
@@ -2351,8 +2484,69 @@ class Audit:
             self.gpu_failure_streak+=1
             if self.gpu_failure_streak>=3:
                 self.gpu_device=None;self.gpu_checked=True
-                self.stats.update(gpuStatus='unavailable',gpuReason='Three GPU checks were unverified while software passed; CPU sampling selected for the remaining run. Review GPU fallback evidence.')
+                self.stats.update(gpuStatus='unavailable',gpuReason='Three GPU checks were unverified while software passed; CPU decoding selected for the remaining run. Review GPU fallback evidence.')
         return r
+    def decode_args(self,fd,seek,length,streams):
+        args=['ffmpeg','-hide_banner','-nostdin','-v','error','-xerror','-max_error_rate','0','-nostats','-stats_period','5','-protocol_whitelist','file','-threads:v',str(self.control_threads),'-threads:a','1','-ss',str(seek),'-i',f'/proc/self/fd/{fd}','-t',str(length)]
+        for stream in streams:args+=['-map','0:'+str(stream['index'])]
+        return args+['-sn','-dn','-fps_mode:v','passthrough','-enc_time_base:v','demux','-filter_threads','1','-filter_complex_threads','1','-threads',str(self.control_threads),'-progress','pipe:1','-f','null','/dev/null']
+    def deep_decode(self,path,entry,fd,args,length):
+        # Hardware acceleration is independently proved for each video stream.
+        # Every audio stream is decoded in software; no primary-only full claim.
+        wall=0;video_result=None;video_expected=-1;gpu=False
+        for stream in entry.get('streamDetails',[]):
+            expected=length;seek=float(args[args.index('-ss')+1])
+            try:
+                duration=float(stream.get('duration'));start=float(stream.get('start') or 0)-float(entry.get('formatStart') or 0)
+                if math.isfinite(duration) and duration>0 and math.isfinite(start):expected=max(0,min(seek+length,start+duration)-max(seek,start))
+            except (ValueError,TypeError):pass
+            if expected==0:continue
+            selected=self.select_decode_maps(args,[stream['index']],stream['type']=='audio')
+            if stream['type']=='video':
+                isolated=dict(entry,streamDetails=[stream])
+                result=self.sample_decode(path,isolated,fd,selected,expected)
+                gpu=gpu or self.sample_backend=='intel-vaapi'
+                if expected>video_expected:video_result=result;video_expected=expected
+            else:result=self.run_tool(selected,fd,self.cfg['segmentWallSeconds'])
+            wall+=result['wall']
+            if classify(result,codecs=[stream.get('codec')])!='passed' or not complete_progress(result,expected,video=stream['type']=='video'):
+                # Retry the entire range on CPU; only CPU evidence can accuse it.
+                retry=self.run_tool(args,fd,self.cfg['segmentWallSeconds']);retry['wall']+=wall
+                return retry
+        if video_result is None:return self.run_tool(args,fd,self.cfg['segmentWallSeconds'])
+        if gpu:entry['gpuDeepUsed']=True;self.deep_backend='intel-vaapi'
+        return dict(video_result,wall=wall)
+    def finish_deep(self,path,entry,fd):
+        if entry.get('auditIssue') or (entry.get('issue') and not entry.get('replacementPending')):return 'issue'
+        if entry.get('gpuDeepUsed'):
+            # Full hardware coverage additionally requires independent software
+            # witnesses, including the original damage location after replacement.
+            duration=entry['duration'];span=min(30,duration)
+            plan=sorted(set([0,max(0,(duration-span)/2),max(0,duration-span)]+[min(max(0,float(v)),max(0,duration-span)) for v in self.cfg.get('witnessOffsets',{}).get(path,[])]))
+            checked=entry.setdefault('deepCpuChecks',[])
+            for offset in plan:
+                if offset in checked:continue
+                if self.remaining()<10:return 'verification_pending'
+                self.active_range={'start':offset,'end':offset+span}
+                args=self.decode_args(fd,offset,span,entry['streamDetails'])
+                result=self.run_tool(args,fd,self.cfg['segmentWallSeconds'])
+                self.stats['decodeWallSeconds']+=result['wall']
+                if not self.unchanged(path,entry,fd):return 'changed'
+                kind=classify(result,codecs=[v.get('codec') for v in entry['streamDetails']])
+                if kind!='passed' or not complete_progress(result,span):
+                    if kind in ('paused','cancelled','timeout'):return kind
+                    outcome,details,key=self.normal_confirmation(path,entry,fd,args,offset,span)
+                    self.issue(path,entry,outcome,result['err'],offset,outcome=='decode_error',key)
+                    entry[self.last_issue_slot]['streamEvidence']=details
+                    entry[self.last_issue_slot]['confirmationMethod']='normal-isolated-streams-v1'
+                    return 'issue'
+                checked.append(offset);self.dirty=True
+        entry.update(verificationPolicy=2,verifiedAt=int(time.time()),offset=0,probeAt=int(time.time()),coverage='all_planned_segments_decoded',fullVerificationMethod='gpu-assisted-all-streams-with-cpu-checks' if entry.get('gpuDeepUsed') else 'software-all-streams')
+        if entry.pop('replacementPending',False):self.resolve(path,entry,'Replacement completed all-stream full decoding and required software checks; source version changed')
+        entry.pop('cycleLane',None);entry.pop('gpuDeepUsed',None);entry.pop('deepCpuChecks',None)
+        self.run_paths['completed'].add(path);self.activity(path,entry,'full_cycle_passed')
+        self.stats['cyclesCompleted']+=1;self.dirty=True
+        return 'complete'
     def probe(self,path,entry,fd):
         self.active_stage='probe'
         args=['ffprobe','-v','error','-protocol_whitelist','file','-show_entries',
@@ -2466,7 +2660,9 @@ class Audit:
                 if offset<failed['start'] or offset>=failed['end']:offset=failed['start'];entry['offset']=offset
 
         span=min(float(self.sample_range[1] if self.sample_active else entry.get('chunkSeconds',self.cfg['segmentSeconds'])),duration-offset)
-        if span<=0:return 'complete'
+        if self.cfg.get('confirmationRanges',{}).get(path) and not self.sample_active:
+            span=min(span,max(0,self.cfg['confirmationRanges'][path]['end']-offset))
+        if span<=0:return self.finish_deep(path,entry,fd)
         self.active_range={'start':offset,'end':offset+span}
         seek=max(0,offset-max(2,min(30,float(entry.get("seekWarmupSeconds",2)))));length=span+offset-seek
         args=['ffmpeg','-hide_banner','-nostdin','-v','error','-xerror','-max_error_rate','0','-nostats','-stats_period','5',
@@ -2481,7 +2677,8 @@ class Audit:
         for index in selected:args+=['-map',f'0:{index}']
         args+=['-sn','-dn','-fps_mode:v','passthrough','-enc_time_base:v','demux','-filter_threads','1','-filter_complex_threads','1','-threads',str(self.control_threads),
                '-progress','pipe:1','-f','null','/dev/null']
-        result=(self.sample_decode(path,entry,fd,args,length) if self.sample_active else self.run_tool(args,fd,self.cfg['segmentWallSeconds']));kind=classify(result,codecs=[v.get('codec') for v in entry.get('streamDetails',[])])
+        self.deep_backend='software'
+        result=(self.sample_decode(path,entry,fd,args,length) if self.sample_active else (self.deep_decode(path,entry,fd,args,length) if self.cfg.get('gpuEnabled') and (not entry.get('issue') or entry.get('replacementPending')) else self.run_tool(args,fd,self.cfg['segmentWallSeconds'])));kind=classify(result,codecs=[v.get('codec') for v in entry.get('streamDetails',[])])
         if kind=='unverified_tool_error' and not entry.get('streamDetails') and self.remaining()>25:
             if self.probe(path,entry,fd):kind=classify(result,codecs=[v.get('codec') for v in entry.get('streamDetails',[])])
         self.active_stage='decode'
@@ -2509,7 +2706,7 @@ class Audit:
                 # incident, and use that context on subsequent range rechecks.
                 entry['seekWarmupSeconds']=30
                 entry['advisory']={'kind':'seek_context_recovered','evidence':result['err'][-3000:],'observedAt':int(time.time())}
-                result=again;kind='passed';length=span+offset-retry_seek
+                result=again;kind='passed';length=span+offset-retry_seek;self.deep_backend='software'
             else:
                 if consistent:
                     outcome,details,key=self.normal_confirmation(path,entry,fd,retry,offset,span)
@@ -2542,6 +2739,7 @@ class Audit:
             self.stats['mediaSecondsDecoded']+=span
             self.activity(path,entry,'sample_range_passed');self.dirty=True
             return 'sample_passed'
+        self.stats['gpuDeepRangesPassed' if self.deep_backend=='intel-vaapi' else 'cpuDeepRangesPassed']+=1
         rewind=None
         for slot in ('issue','auditIssue'):
             old=entry.get(slot)
@@ -2571,11 +2769,7 @@ class Audit:
         self.run_paths['ranges'].add(path);self.activity(path,entry,'decode_range_passed')
         self.stats['segmentsPassed']+=1;self.stats['mediaSecondsDecoded']+=span;self.dirty=True
         if expected_end>=duration-0.05 and not entry.get('auditIssue') and (not entry.get('issue') or entry.get('replacementPending')):
-            entry.update(verificationPolicy=2,verifiedAt=int(time.time()),offset=0,probeAt=int(time.time()),coverage='all_planned_segments_decoded')
-            if entry.pop('replacementPending',False):self.resolve(path,entry,'Replacement file completed all planned decode ranges; source version changed')
-            entry.pop('cycleLane',None)
-            self.run_paths['completed'].add(path);self.activity(path,entry,'full_cycle_passed')
-            self.stats['cyclesCompleted']+=1;return 'complete'
+            return self.finish_deep(path,entry,fd)
         return 'recheck' if rewind is not None else 'next'
     def sample_work(self,path,entry,fd):
         # These are decoder observations, never continuous/full-file coverage.
@@ -2623,7 +2817,7 @@ class Audit:
             if not entry.get('probeAt') and not self.probe(path,entry,fd):
                 if not self.retry_transient(entry) or not self.probe(path,entry,fd):return
             if probe_only:outcome='metadata_probe_passed';return
-            if sampling and self.cfg.get('gpuEnabled') and entry.get('gpuMetadataVersion')!=1:
+            if self.cfg.get('gpuEnabled') and entry.get('gpuMetadataVersion')!=1:
                 if not self.probe(path,entry,fd):return
             if sampling:outcome=self.sample_work(path,entry,fd);return
             while not self.stopped() and time.monotonic()<self.file_deadline:
@@ -2720,7 +2914,7 @@ class Audit:
             if not new and not old:break
             def order(path):
                 f=self.state['files'][path]
-                return (path not in self.cfg.get('recoveryPriority',[]),not bool(f.get('issue') or f.get('auditIssue')),not bool(f.get('offset',0)),f.get('lastAttemptAt',0),f.get('verifiedAt',0),path)
+                return (path not in self.cfg.get('recoveryPriority',[]),self.cfg.get('priorityDeadlines',{}).get(path,0),not bool(f.get('issue') or f.get('auditIssue')),not bool(f.get('offset',0)),f.get('lastAttemptAt',0),f.get('verifiedAt',0),path)
             new.sort(key=order);old.sort(key=order)
             lane='new' if new and (not old or spent['new']<=0.6*sum(spent.values())) else 'old'
             eligible=new if lane=='new' else old
@@ -2812,10 +3006,11 @@ main() {
         'Plex playback/remote backups reduce threads; CPU, memory or storage pressure pauses/resumes inside the same deadline. Mount, Mover/parity and decoder-maintenance safeguards remain.' \
         '--evidence-status summarises normal-scan/decoding evidence separately from report generation; no media reads.' \
         '--status reads only saved receipts. --inventory-only stats library paths and saves inventory; no decoding or normal email.' \
-        'AUTO_RECOVERY_ENABLED=false: observe for several weeks before changing it. No CLI option bypasses the switch.' \
+        'AUTO_RECOVERY_ENABLED controls native recovery; no CLI option bypasses the switch.' \
         '--recovery-tick performs bounded API follow-up only; no media decoding and no scan-freshness advance.' \
-        '--recovery-status reads the journal only. --recover-only handles bounded Arr recovery; the existing Arr monitor invokes it in four-hour action windows.' \
-        'When enabled: two distinct confirming audit runs, exact monitored Arr file/target IDs, no active work, original retained in place, durable intents, one exact release grab, full replacement verification.' \
+        '--recovery-status reads the journal only. --recover-only handles bounded Arr recovery; the existing Arr monitor dispatches priority work separately in approved action windows.' \
+        'Recovery: two independent CPU confirmations; exact monitored IDs; native-approved importable release; original retained; four grabs/run, twelve/day, thirty-six/week, three active jobs.' \
+        'Internal: --dispatch-priority queues bounded work; --priority-work checks confirmations/replacements for up to 30 minutes without extra cron. Six-hour verification goal; native retention remains independent.' \
         'Originals remain in their library locations until Arr replaces/recycles them. No repair_hold, file deletion or forced import. Required/blocked/completed replacement updates are grouped.' \
         'Timeouts, read errors, unsupported codecs, unmonitored/ambiguous/unmanaged media never authorize recovery.';return 0;;
       --evidence-status)
@@ -2829,8 +3024,10 @@ main() {
          recoveryEnabled,action:"Run/report success does not certify pending media. Scheduled scans retain guards; native replacement remains opt-in."}' "$receipt";return $?;;
       --status) [[ ! -f "$STATUS_DIR/media_integrity_audit.json" ]] || jq . "$STATUS_DIR/media_integrity_audit.json";return 0;;
       --inventory-only) MODE=inventory;;
-      --recovery-status) recovery_valid || return 1; jq '{schema,workflow,actions:[.actions|to_entries[]|{id:.key,app:.value.app,path:.value.path,status:.value.status,reason:.value.reason,parentId:.value.parentId,fileId:.value.fileId,targets:.value.targets,selected:.value.selected.title,downloadId:.value.downloadId,replacementFiles:.value.replacementFiles,replacementVerifiedAt:.value.replacementVerifiedAt,events:.value.events}]}' "$RECOVERY_FILE";return 0;;
-      --recovery-tick) MAX_RUNTIME_SECONDS=60;RECOVERY_MAX_SECONDS=20;[[ "$AUTO_RECOVERY_ENABLED" == true ]] || { printf 'Automatic recovery disabled; no API action.\n';return 0; };MODE=tick;;
+      --recovery-status) recovery_valid || return 1; jq --argjson enabled "$AUTO_RECOVERY_ENABLED" '{schema,workflow,recoveryEnabled:$enabled,actions:[.actions|to_entries[]|{id:.key,app:.value.app,path:.value.path,status:.value.status,reason:.value.reason,parentId:.value.parentId,fileId:.value.fileId,targets:.value.targets,selected:.value.selected.title,downloadId:.value.downloadId,replacementFiles:.value.replacementFiles,replacementVerifiedAt:.value.replacementVerifiedAt,verificationTargetAt:.value.verificationTargetAt,verificationDeadlineAt:.value.verificationDeadlineAt,attempts:.value.attempts,events:.value.events}]}' "$RECOVERY_FILE";return 0;;
+      --dispatch-priority) priority_dispatch;return $?;;
+      --priority-work) [[ "$AUTO_RECOVERY_ENABLED" == true ]] || return 0;MAX_RUNTIME_SECONDS=$PRIORITY_RUNTIME_SECONDS;RECOVERY_MAX_SECONDS=120;MODE=priority;;
+      --recovery-tick) PRIORITY_DISPATCH_ALLOW_GRAB=$RECOVERY_ALLOW_GRAB;RECOVERY_ALLOW_GRAB=false;MAX_RUNTIME_SECONDS=60;RECOVERY_MAX_SECONDS=20;[[ "$AUTO_RECOVERY_ENABLED" == true ]] || { printf 'Automatic recovery disabled; no API action.\n';return 0; };MODE=tick;;
       --recover-only) MAX_RUNTIME_SECONDS=210;[[ "$AUTO_RECOVERY_ENABLED" == true ]] || { printf 'Automatic media recovery disabled; observation only.\n'; return 0; };MODE=recover;;
       '') ;;
       *) printf 'Unknown option; use --help.\n' >&2;return 2;;
@@ -2847,7 +3044,7 @@ main() {
     [[ "$AUTO_RECOVERY_ENABLED" == true || "$AUTO_RECOVERY_ENABLED" == false ]] || return 2
     [[ "$GPU_SAMPLING_ENABLED" == true || "$GPU_SAMPLING_ENABLED" == false ]] || return 2
     for flag in "$RECOVERY_MAX_NEW_PER_RUN" "$RECOVERY_MAX_NEW_PER_WEEK" "$RECOVERY_WAIT_DAYS" "$RECOVERY_MAX_SECONDS"; do [[ "$flag" =~ ^[1-9][0-9]*$ ]] || return 2;done
-    (( RECOVERY_MAX_NEW_PER_RUN<=3 && RECOVERY_MAX_NEW_PER_WEEK<=10 && RECOVERY_WAIT_DAYS<=90 && RECOVERY_MAX_SECONDS<=180 )) || return 2
+    (( RECOVERY_MAX_NEW_PER_RUN<=8 && RECOVERY_MAX_NEW_PER_WEEK<=100 && RECOVERY_WAIT_DAYS<=90 && RECOVERY_MAX_SECONDS<=180 )) || return 2
     (( MAX_RUNTIME_SECONDS>=60 && MAX_RUNTIME_SECONDS<=14400 && VIDEO_THREADS<=8 && DECODER_MEMORY_MIB>=256 )) || return 2
     mountpoint -q "$VAULT_MOUNT" || {
         RUN_REPORT_WRITTEN=true
@@ -2891,11 +3088,13 @@ main() {
     fi
     if [[ "$MODE" == tick ]];then
         printf '{"mode":"recovery_tick","inventoryComplete":false,"reason":"API-only recovery reconciliation; no inventory or decode was performed"}' >"$TMP_DIR/stats.json"
-        if [[ "$recovery_tick_status" == OK ]];then write_report OK 'API-only recovery follow-up completed; heavy verification remains in the scheduled audit'
-        else write_report DEFERRED "$RECOVERY_NOTE";fi;return $?
+        if [[ "$recovery_tick_status" == OK ]];then write_report OK 'API-only recovery follow-up completed; priority verification dispatched independently when needed'
+        else write_report DEFERRED "$RECOVERY_NOTE";fi
+        priority_dispatch owned || log WARNING 'Priority recovery dispatch unavailable; pending work retained'
+        return 0
     fi
     recovery_schedule || return 1
-    if [[ "$MODE" == recover ]] && ! jq -e '.paths|length>0' "$TMP_DIR/recovery-schedule.json" >/dev/null;then
+    if [[ "$MODE" == recover || "$MODE" == priority ]] && ! jq -e '.paths|length>0' "$TMP_DIR/recovery-schedule.json" >/dev/null;then
         write_report OK 'Bounded native recovery follow-up; no imported replacement awaiting decoder work';return $?
     fi
     while :;do
@@ -2914,12 +3113,12 @@ main() {
     jq -n --slurpfile state "$TMP_DIR/state.json" --slurpfile recovery "$TMP_DIR/recovery-input.json" --slurpfile schedule "$TMP_DIR/recovery-schedule.json" --arg root "$MEDIA_CONTAINER_ROOT" --arg hostRoot "$MEDIA_HOST_ROOT" \
       --argjson libraries "$libraries" --arg toolset "$toolset" --arg mode "$MODE" \
       --argjson gpuEnabled "$GPU_SAMPLING_ENABLED" --argjson invocationBudget "$MAX_RUNTIME_SECONDS" --arg invocation "${OPS_RUN_ID:-${invocation_started}_$$}" --argjson invocationEpoch "$invocation_started" --arg token "$WORKER_TOKEN" --argjson sample "$SAMPLE_MEDIA_SECONDS" --argjson sampleWall "$SAMPLE_FILE_WALL_SECONDS" \
-      --argjson targeted "$( [[ "$MODE" == recover ]] && printf true || printf false )" --argjson budget "$worker_budget" --argjson quick "$QUICK_PASS_MAX_SECONDS" --argjson threads "$VIDEO_THREADS" --argjson memory "$DECODER_MEMORY_MIB" \
+      --argjson targeted "$( [[ "$MODE" == recover || "$MODE" == priority ]] && printf true || printf false )" --argjson budget "$worker_budget" --argjson quick "$QUICK_PASS_MAX_SECONDS" --argjson threads "$VIDEO_THREADS" --argjson memory "$DECODER_MEMORY_MIB" \
       --argjson segment "$SEGMENT_MEDIA_SECONDS" --argjson wall "$SEGMENT_WALL_SECONDS" --argjson slice "$FILE_SLICE_SECONDS" \
       --argjson recheck "$RECHECK_DAYS" --argjson settle "$SETTLE_SECONDS" --argjson max "$MAX_STATE_BYTES" \
       '{state:$state[0],config:{root:$root,hostRoot:$hostRoot,libraries:$libraries,toolset:$toolset,mode:$mode,
        gpuEnabled:$gpuEnabled,invocationBudgetSeconds:$invocationBudget,invocationId:$invocation,invocationEpoch:$invocationEpoch,sampling:true,sampleSeconds:$sample,sampleFileWallSeconds:$sampleWall,controlToken:$token,targeted:$targeted,budgetSeconds:$budget,quickBudgetSeconds:$quick,threads:$threads,memoryMiB:$memory,segmentSeconds:$segment,segmentWallSeconds:$wall,
-       fileSliceSeconds:$slice,recheckDays:$recheck,settleSeconds:$settle,maxStateBytes:$max,recoveryPriority:$schedule[0].paths,evidencePaths:$schedule[0].evidencePaths,recheckAfter:($schedule[0].recheckAfter // {})}}' >"$input" || return 1
+       fileSliceSeconds:$slice,recheckDays:$recheck,settleSeconds:$settle,maxStateBytes:$max,recoveryPriority:$schedule[0].paths,evidencePaths:$schedule[0].evidencePaths,confirmationRanges:($schedule[0].confirmationRanges // {}),witnessOffsets:($schedule[0].witnessOffsets // {}),priorityDeadlines:($schedule[0].priorityDeadlines // {}),recheckAfter:($schedule[0].recheckAfter // {})}}' >"$input" || return 1
     program=$(worker_program) || return 1
     mkfifo "$TMP_DIR/events" || return 1
     (
@@ -3018,7 +3217,7 @@ main() {
     fi
     break
     done
-    if [[ "$MODE" == recover && "$status" != FAILED ]];then
+    if [[ ( "$MODE" == recover || "$MODE" == priority ) && "$status" != FAILED ]];then
         RECOVERY_ALLOW_GRAB=false;RECOVERY_MAX_SECONDS=20;recovery_process || RECOVERY_NOTE='Replacement verification follow-up incomplete; exact job remains protected'
     fi
     write_report "$status" "$reason" || return 1
