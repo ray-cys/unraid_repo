@@ -178,3 +178,25 @@ health receipts. The daily monitor consumes that coordinated context; it does no
 repeat GPU probing or deliver a second copy of the same fault. Current GPU device
 faults tell the integrity worker to use CPU; decoder control tests remain owned
 by the integrity audit. Healthy probes stay silent in email.
+
+## Email presentation
+
+Host notifications use concise outcome groups. Watchdog changes sharing a title
+are delivered together; raw lifecycle labels remain in state, while email says
+needs attention or recovered. Next steps are recommendations, separate from
+checks actually performed. Recovered groups do not repeat remediation advice.
+Ordinary healthy observations never generate a pending message. The selection
+limit, delivery acknowledgements, retries and recovery confirmation are unchanged.
+
+Repeated syslog timestamp/PID variants share a presentation group with occurrence
+counts and one representative line, critical groups first. The incident journal
+still retains the independent original evidence and delivery semantics. Quiet
+logs never prove resolution. Console/status retain full peer diagnostics; email
+includes only a compact peer coverage/ownership note when relevant.
+
+Daily monitor email prioritizes grouped current findings and confirmed recovery,
+then actual collection and native-test starts (starts are not completions).
+Routine capacity totals and sleeping-device lists remain available in detailed
+evidence rather than filling recovery emails. A short coverage summary and up
+to three unverified device gaps remain visible. The deployment-owned Unraid UI
+descriptions are preserved.

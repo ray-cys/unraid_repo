@@ -264,7 +264,15 @@ hh_lifecycle() {
       .conditions |= with_entries(select(.value.active==true or (.value.pending//"")!="" or .value.lastSeen >= $now-604800)) |
       .baselines.network |= with_entries(select(.value.at >= $now-604800)) |
       .lastSampleAt=$now' <<< "$HH_STATE") || return 1
-    HH_PENDING_BODY=$(jq -r '.conditions|to_entries|map(select((.value.pending//"")!=""))|sort_by(if .value.severity=="critical" then 0 else 1 end,.key)|.[0:24][]|"- [\(.value.pending)] \(.value.title) [\(.value.severity//"info")]\n  \(.value.detail)\n  Action: \(.value.action//"Review reported evidence; no automatic repair was attempted.")"' <<< "$HH_STATE")
+    HH_PENDING_BODY=$(jq -r '
+      [.conditions|to_entries[]|select((.value.pending//"")!="")]|sort_by(if .value.severity=="critical" then 0 else 1 end,.key)|.[0:24] as $events | if ($events|length)==0 then empty else
+      "Needs attention: "+([$events[]|select(.value.active==true)]|length|tostring)+" | Recovered: "+([$events[]|select(.value.pending=="RECOVERED")]|length|tostring)+"\n\n"+
+      ($events|group_by(.value.title)|sort_by([if any(.[];.value.active==true and .value.severity=="critical") then 0 elif any(.[];.value.active==true) then 1 else 2 end,.[0].value.title])|
+       map("- "+.[0].value.title+(if any(.[];.value.active==true) then " — NEEDS ATTENTION" else " — RECOVERED" end)+
+         "\n  Finding: "+([.[].value.detail|if length>600 then .[:600]+"…" else . end]|unique|join("; "))+
+         "\n  Action taken: "+(if all(.[];.value.pending=="RECOVERED") then "Recovery confirmed on two fresh observations." else "Condition checked and recorded; notification delivery tracked." end)+
+         (if any(.[];.value.active==true) then "\n  Next step: "+([.[]|select(.value.active==true)|.value.action // "Review the reported device or service"|split(". No ")[0]|split("; no ")[0]]|unique|join("; ")) else "" end))|join("\n\n")) end' <<< "$HH_STATE")
+
     HH_PENDING_IMPORTANCE=$(jq -r 'if any(.conditions[];(.pending//"")!="" and .active==true and .severity=="critical") then "alert" elif any(.conditions[];(.pending//"")!="" and .active==true) then "warning" else "normal" end' <<< "$HH_STATE")
 }
 hh_save() {
@@ -343,5 +351,5 @@ hh_delivered() {
 }
 hh_flush() {
     [[ "$HH_PREPARED" == 1 && -n "$HH_PENDING_BODY" ]] || return 0
-    notify_unraid "$HH_PENDING_IMPORTANCE" 'Host health conditions changed' 'Read-only host checks; no repair, restart or configuration change was performed.'
+    notify_unraid "$HH_PENDING_IMPORTANCE" 'Host health conditions changed' ''
 }

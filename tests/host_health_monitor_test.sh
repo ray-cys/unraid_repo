@@ -203,7 +203,7 @@ run_regression_tests() (
     if (
         local HEALTH_ALERTS_SECTION="" NOTIFICATION_RECOVERY_SECTION="Recovered: cache temperature"
         local STORAGE_TOP_LINES="Pool usage context"
-        compose_notification && [[ "$NOTIFY_BODY" == "$NOTIFICATION_RECOVERY_SECTION" ]]
+        compose_notification && [[ "$NOTIFY_BODY" == *"$NOTIFICATION_RECOVERY_SECTION"* && "$NOTIFY_BODY" != *"Pool usage context"* ]]
     ); then
         self_test_result 1 "Recovery-only emails omit routine storage totals"
     else
@@ -1228,7 +1228,7 @@ run_regression_tests() (
     ENABLE_MODEL_IN_ALERTS=0
     finalize_finding_counts
     build_health_alerts
-    count=$(printf '%s\n' "$HEALTH_ALERTS_SECTION" | grep -F -c 'Action: Inspect now.' || true)
+    count=$(printf '%s\n' "$HEALTH_ALERTS_SECTION" | grep -F -c 'Next step: Inspect now.' || true)
     if (( FINDING_CRITICAL_COUNT == 3 && FINDING_WARNING_COUNT == 2 )) &&
        [[ "$count" == "1" ]] &&
        printf '%s\n' "$HEALTH_ALERTS_SECTION" |
@@ -1256,7 +1256,7 @@ run_regression_tests() (
         "Review the fixture log." "fixture_timeout"
     finalize_finding_counts
     build_health_alerts
-    local golden_health_alerts=$'Health Alerts:\n - [WARNING] Monitoring - 1 finding\n   - Collector timeout: Fixture collector exceeded deadline.\n     Action: Review the fixture log.'
+    local golden_health_alerts=$'NEEDS ATTENTION\n - [WARNING] Monitoring - 1 finding\n   - Collector timeout: Fixture collector exceeded deadline.\n     Next step: Review the fixture log.'
     if [[ "$HEALTH_ALERTS_SECTION" == "$golden_health_alerts" &&
           "$FINDING_WARNING_COUNT" == "1" && "$FINDING_CRITICAL_COUNT" == "0" ]]
     then
@@ -1272,7 +1272,7 @@ run_regression_tests() (
     NOTIFY_MAX_BODY_CHARS=12000
     NOTIFY_MAX_BODY_LINES=180
     compose_notification
-    if [[ "$NOTIFY_BODY" == "$golden_health_alerts"$'\n\n'"$NOTIFICATION_RECOVERY_SECTION"$'\n\n'"$STORAGE_TOP_LINES" &&
+    if [[ "$NOTIFY_BODY" == *"$golden_health_alerts"* && "$NOTIFY_BODY" == *"$NOTIFICATION_RECOVERY_SECTION"* && "$NOTIFY_BODY" != *"$STORAGE_TOP_LINES"* &&
           "$NOTIFICATION_DESCRIPTION" == 'Monitoring - Collector timeout' ]]; then
         self_test_result 1 "Notification prioritizes findings and recovery over capacity"
     else

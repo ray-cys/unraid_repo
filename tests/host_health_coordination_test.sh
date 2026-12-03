@@ -38,7 +38,7 @@ write_temp(){ printf '["disk1"]\ndevice="sda"\nid="fixture-drive"\ntemp="%s"\n' 
 write_temp 65
 hc_disk_temperatures;hh_lifecycle
 assert 'any(.conditions[];.active==true and .severity=="critical")' "$HH_STATE" 'Critical native disk temperature raises promptly'
-assert 'contains("Action:")' "$(jq -Rn --arg text "$HH_PENDING_BODY" '$text')" 'Temperature email includes an action'
+assert 'contains("Action taken:") and contains("Next step:")' "$(jq -Rn --arg text "$HH_PENDING_BODY" '$text')" 'Temperature email includes an action'
 hot_id=$(jq -r '.[]|select(.id|startswith("disk-temperature:"))|.id' <<< "$HH_OBSERVATIONS")
 write_temp '*';HH_NOW=$((HH_NOW+300));HH_OBSERVATIONS='[]';hc_disk_temperatures;hh_lifecycle
 assert 'any(.conditions[];.active==true and .severity=="critical")' "$HH_STATE" 'Sleeping/unavailable temperature does not resolve overheating'

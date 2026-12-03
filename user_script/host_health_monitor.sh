@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.5.6"
+readonly SCRIPT_VERSION="3.6.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -6828,7 +6828,7 @@ set_finding_target_label() {
 # per group, eliminating legacy text matching and duplicate priority formulas.
 build_health_alerts() {
     local id scope category group_key severity target count evidence action action_key finding_severity marker
-    local group_ids rec="Health Alerts:"
+    local group_ids rec="NEEDS ATTENTION"
     NOTIFICATION_DESCRIPTION=""
     declare -a group_keys=()
     declare -A group_seen=() group_findings=() group_count=() group_severity=()
@@ -6898,7 +6898,7 @@ build_health_alerts() {
             fi
             action_seen[$action_key]=1
             rec+=$'\n'
-            rec+="     Action: $action"
+            rec+="     Next step: $action"
         done <<< "$group_ids"
     done
 
@@ -7296,7 +7296,7 @@ prepare_notification_lifecycle() {
         fi
     done
     if (( NOTIFICATION_RESOLVED_COUNT > 0 )); then
-        NOTIFICATION_RECOVERY_SECTION="Resolved Since Last Successful Notification:
+        NOTIFICATION_RECOVERY_SECTION="RECOVERED
 ${recovery_rows%$'\n'}"
     fi
 
@@ -8266,17 +8266,16 @@ compose_notification() {
     local index
 
     NOTIFY_SECTIONS=()
+    add_notification_section "HOST HEALTH REPORT"$'\n'"Needs attention: $(( ${FINDING_CRITICAL_COUNT:-0}+${FINDING_WARNING_COUNT:-0} )) | Recovered: ${NOTIFICATION_RESOLVED_COUNT:-0}"
     add_notification_section "${HEALTH_ALERTS_SECTION:-}"
     add_notification_section "${NOTIFICATION_RECOVERY_SECTION:-}"
+    local action="Action taken: Available health evidence collected; findings and recovery evidence recorded."
+    if (( ${SMART_TEST_STARTED_THIS_RUN:-0}>0 ));then action+=" SMART self-tests started: $SMART_TEST_STARTED_THIS_RUN; completion remains pending.";fi
+    if (( ${DOCKER_SCRUB_STARTED:-0}>0 ));then action+=" Docker filesystem scrub started; completion remains pending.";fi
+    add_notification_section "$action"
     add_notification_section "${HOST_HEALTH_COVERAGE_LINE:-}"
     if [[ "${HOST_HEALTH_COVERAGE:-null}" != null ]];then
-        add_notification_section "$(jq -r '.devices[]?|select(.status!="observed")|"- \(.label//.device): \(.reason) Last read: \(if .lastSuccessfulReadEpoch>0 then (.ageSeconds/86400|floor|tostring)+" day(s) ago" else "never sampled" end). Next: \(.nextEligibleAttempt)"' <<< "$HOST_HEALTH_COVERAGE")"
-    fi
-    if [[ -n "${HEALTH_ALERTS_SECTION:-}" || -z "${NOTIFICATION_RECOVERY_SECTION:-}" ]]; then
-        add_notification_section "${STORAGE_TOP_LINES:-}"
-    fi
-    if (( ${#NOTIFY_SECTIONS[@]} == 0 )); then
-        add_notification_section "No actionable findings in the data collected."
+        add_notification_section "$(jq -r '[.devices[]?|select(.status=="unverified")]|.[0:3][]|"Coverage gap: \(.label//.device): \(.reason) Next step: \(.nextEligibleAttempt)"' <<< "$HOST_HEALTH_COVERAGE")"
     fi
 
     NOTIFY_BODY=""

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.13.0"
+readonly SCRIPT_VERSION="1.14.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -339,13 +339,14 @@ notify_unraid() {
     local message="$3"
 
     local host_attached=0 peer_context
-    peer_context=$(hc_peer_context watchdog "$(date +%s)") || peer_context="Daily disk context unavailable; no healthy state assumed."
-    message+=$'\n\n'"$peer_context"
+    peer_context=$(hc_notification_context "$(date +%s)") || peer_context="Coverage: daily disk evidence unavailable; check its last completion."
     if [[ "${HH_PREPARED:-0}" == 1 && -n "${HH_PENDING_BODY:-}" ]];then
-        message+=$'\n\nHost conditions:\n'"$HH_PENDING_BODY"
+        message+=${message:+$'\n\n'}"$HH_PENDING_BODY"
         host_attached=1
         case "$HH_PENDING_IMPORTANCE" in alert) importance=alert;; warning) [[ "$importance" == alert ]] || importance=warning;;esac
     fi
+    [[ -z "$peer_context" ]] || message+=$'\n\n'"$peer_context"
+    message="HOST HEALTH WATCHDOG"$'\n\n'"$message"
     if [ ! -x "$NOTIFY_BIN" ]; then
         log "NOTIFY" "ERROR" \
             "Unraid notification helper unavailable: $NOTIFY_BIN"
@@ -965,7 +966,6 @@ check_syslog_errors() {
     local match_file=""
 
     local match_count=0
-    local omitted_count=0
 
     local keyword_summary=""
     local body="" importance=warning critical=0
@@ -1039,21 +1039,17 @@ check_syslog_errors() {
 
     critical=$(grep -Eic "${CRITICAL_REGEX}|${STORAGE_MATCH_REGEX}" "$match_file" || true)
     (( critical==0 )) || importance=alert
-    body+="Host events: ${match_count}; critical matches: ${critical}."$'\n'
-    body+="Observed syslog evidence:"$'\n'
-    body+="$(head -n "$MAX_NOTIFY_LINES" "$match_file")"
-    body+=$'\n\n'
-    if [ "$match_count" -gt "$MAX_NOTIFY_LINES" ];then
-        omitted_count=$((match_count-MAX_NOTIFY_LINES))
-        body+="Additional events retained in incident JSON: $omitted_count"$'\n'
-    fi
-    body+="Action: events recorded and grouped; review the evidence above. No automatic repair was performed."$'\n'
-    body+="Identical events remind at most once per 24 hours; silence is not proof of recovery."$'\n'
-    body+="Incident JSON: ${SYSLOG_INCIDENT_ROOT:-/mnt/vault/cloud/logs/script/host_health_watchdog}/incidents.json"$'\n'
+    body=$(jq -nr --rawfile lines "$match_file" --arg critical "$CRITICAL_REGEX" --argjson limit "$MAX_NOTIFY_LINES" '
+      ($lines|split("\n")|map(select(length>0)|{sample:.,key:(sub("^[A-Z][a-z]{2} +[0-9]+ [0-9:]+ [^ ]+ ";"")|gsub("\\[[0-9]+\\]";"[pid]"))})|group_by(.key)) as $groups |
+      "SYSLOG FINDINGS\nEvents: "+($groups|map(length)|add|tostring)+" | Related groups: "+($groups|length|tostring)+"\n\n"+
+      ($groups|sort_by(if any(.[];.sample|test($critical;"i")) then 0 else 1 end)|.[:$limit]|
+       map("- "+(if any(.[];.sample|test($critical;"i")) then "CRITICAL" else "WARNING" end)+" — "+(length|tostring)+" occurrence(s)\n  Finding: "+(.[-1].sample|if length>600 then .[:600]+"…" else . end))|join("\n\n"))+
+      "\n\nAction taken: Events recorded and grouped.\nNext step: Check the named device/service and its current status; a quiet log alone does not prove recovery.\nIdentical events remind at most once per 24 hours."+
+      (if ($groups|length)>$limit then "\nAdditional groups retained: "+(($groups|length)-$limit|tostring) else "" end)') || return 1
 
     if ! notify_unraid \
         "$importance" \
-        "${match_count} new/reminder syslog event(s): ${keyword_summary}" \
+        "Host watchdog: ${match_count} new/reminder event(s) need review" \
         "$body"
     then
         # Do NOT advance the cursor if notification delivery failed.
@@ -1149,12 +1145,12 @@ check_log_usage() {
             return 0
         fi
 
-        body+="Current /var/log usage: ${usage}%"$'\n'
+        body+="NEEDS ATTENTION"$'\n'"- /var/log capacity"$'\n'"Current /var/log usage: ${usage}%"$'\n'
         body+="Alert threshold: ${SYSLOG_USAGE_ALERT_PERCENT}%"$'\n'
         body+="Recovery threshold: ${SYSLOG_USAGE_RECOVER_PERCENT}%"$'\n'
         body+=$'\n'
         body+="Largest log entries:"$'\n'
-        body+="$(build_log_usage_detail)"
+        body+="$(build_log_usage_detail)"$'\n\n'"Action taken: Log capacity and largest entries checked."$'\n'"Next step: Review the growing log/service and its native retention settings."
 
         if ! notify_unraid \
             "alert" \
@@ -1186,7 +1182,7 @@ check_log_usage() {
        [ "$usage" -le "$SYSLOG_USAGE_RECOVER_PERCENT" ]
     then
         if ! notify_unraid normal "/var/log utilization recovered (${usage}%)" \
-          "Current /var/log usage: ${usage}%. Recovery threshold: ${SYSLOG_USAGE_RECOVER_PERCENT}%. The utilization incident is cleared; no files were deleted by this monitor."; then return 1; fi
+          "RECOVERED"$'\n'"- /var/log capacity: ${usage}%; recovery threshold ${SYSLOG_USAGE_RECOVER_PERCENT}%."$'\n'"Action taken: Recovery confirmed by the current utilization reading."; then return 1; fi
         rm -f -- "$USAGE_ALERT_FILE"
 
         log "SPACE" "INFO" \
@@ -1538,7 +1534,15 @@ hh_lifecycle() {
       .conditions |= with_entries(select(.value.active==true or (.value.pending//"")!="" or .value.lastSeen >= $now-604800)) |
       .baselines.network |= with_entries(select(.value.at >= $now-604800)) |
       .lastSampleAt=$now' <<< "$HH_STATE") || return 1
-    HH_PENDING_BODY=$(jq -r '.conditions|to_entries|map(select((.value.pending//"")!=""))|sort_by(if .value.severity=="critical" then 0 else 1 end,.key)|.[0:24][]|"- [\(.value.pending)] \(.value.title) [\(.value.severity//"info")]\n  \(.value.detail)\n  Action: \(.value.action//"Review reported evidence; no automatic repair was attempted.")"' <<< "$HH_STATE")
+    HH_PENDING_BODY=$(jq -r '
+      [.conditions|to_entries[]|select((.value.pending//"")!="")]|sort_by(if .value.severity=="critical" then 0 else 1 end,.key)|.[0:24] as $events | if ($events|length)==0 then empty else
+      "Needs attention: "+([$events[]|select(.value.active==true)]|length|tostring)+" | Recovered: "+([$events[]|select(.value.pending=="RECOVERED")]|length|tostring)+"\n\n"+
+      ($events|group_by(.value.title)|sort_by([if any(.[];.value.active==true and .value.severity=="critical") then 0 elif any(.[];.value.active==true) then 1 else 2 end,.[0].value.title])|
+       map("- "+.[0].value.title+(if any(.[];.value.active==true) then " — NEEDS ATTENTION" else " — RECOVERED" end)+
+         "\n  Finding: "+([.[].value.detail|if length>600 then .[:600]+"…" else . end]|unique|join("; "))+
+         "\n  Action taken: "+(if all(.[];.value.pending=="RECOVERED") then "Recovery confirmed on two fresh observations." else "Condition checked and recorded; notification delivery tracked." end)+
+         (if any(.[];.value.active==true) then "\n  Next step: "+([.[]|select(.value.active==true)|.value.action // "Review the reported device or service"|split(". No ")[0]|split("; no ")[0]]|unique|join("; ")) else "" end))|join("\n\n")) end' <<< "$HH_STATE")
+
     HH_PENDING_IMPORTANCE=$(jq -r 'if any(.conditions[];(.pending//"")!="" and .active==true and .severity=="critical") then "alert" elif any(.conditions[];(.pending//"")!="" and .active==true) then "warning" else "normal" end' <<< "$HH_STATE")
 }
 hh_save() {
@@ -1617,7 +1621,7 @@ hh_delivered() {
 }
 hh_flush() {
     [[ "$HH_PREPARED" == 1 && -n "$HH_PENDING_BODY" ]] || return 0
-    notify_unraid "$HH_PENDING_IMPORTANCE" 'Host health conditions changed' 'Read-only host checks; no repair, restart or configuration change was performed.'
+    notify_unraid "$HH_PENDING_IMPORTANCE" 'Host health conditions changed' ''
 }
 # END HOST HEALTH PROBES
 
@@ -1803,16 +1807,13 @@ hc_combined_health() {
        coverage:{partial:(any($observations[];.severity|IN("unknown","deferred","unsupported")) or (($daily.coverage.smart.deferred//0)>0) or (($daily.coverage.smart.unverified//0)>0) or (($daily.coverage.smart.neverSampled//0)>0)),observations:($observations|length),unverified:([$observations[]|select(.severity=="unknown")]|length),deferred:([$observations[]|select(.severity=="deferred")]|length),unsupported:([$observations[]|select(.severity=="unsupported")]|length)}}'
 }
 
-hc_peer_context() {
-    local role="$1" now="$2" daily fast='{}' file="${HC_FAST_RECEIPT:-/run/host-health-receipt.json}"
-    if [[ "$role" == watchdog ]];then
-        daily=${HC_DAILY_SNAPSHOT:-};[[ -n "$daily" ]] || daily=$(hc_daily_snapshot "$now") || return 1
-        jq -r '"Daily disk context (existing findings; not additional notification events): freshness=\(.freshness); execution=\(.executionStatus).", (.findings|sort_by(if .severity=="critical" then 0 else 1 end)|.[0:24][]|"- [\(.severity|ascii_upcase)] \(.title): \(.detail|.[0:1200])\n  Action: \(.action|.[0:500])"), (if (.findings|length)>24 then "Additional existing disk findings: \((.findings|length)-24); retained in daily findings and their original notifications. Peer context does not acknowledge them." else empty end)' <<< "$daily"
-    else
-        if hc_owned_json "$file" && jq -e --argjson now "$now" --arg boot "$(cat /proc/sys/kernel/random/boot_id)" '.schema==1 and .bootId==$boot and .observedAt<=$now+60 and .observedAt>=$now-900' "$file" >/dev/null;then
-            jq -r '"Fast host context (existing findings; watchdog owns notification/recovery): active incidents=\(.health.fastFindings//[]|length); observed epoch=\(.observedAt).",(.health.fastFindings[]?|"- [\(.severity|ascii_upcase)] \(.title): \(.detail)")' "$file"
-        else printf 'Fast host context: UNVERIFIED; recent same-boot watchdog evidence unavailable. Daily disk findings remain independently reported.\n';fi
-    fi
+hc_notification_context() {
+    local now="$1" daily="${HC_DAILY_SNAPSHOT:-}"
+    [[ -n "$daily" ]] || daily=$(hc_daily_snapshot "$now") || daily='{"freshness":"UNVERIFIED","findings":[]}'
+    jq -r 'if .freshness=="NOT_SCHEDULED" then empty elif (.freshness // "UNVERIFIED")!="CURRENT" then
+      "Coverage: daily disk evidence "+(.freshness // "UNVERIFIED")+"; check its schedule and last completion."
+      elif (.findings|length)>0 then "Related disk findings: "+(.findings|length|tostring)+"; the daily monitor owns their alerts and recovery."
+      else empty end' <<<"$daily"
 }
 
 hc_storage_snapshot() {

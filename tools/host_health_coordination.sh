@@ -160,6 +160,16 @@ hc_combined_health() {
         elif ($storage.evidenceVerified|not) or $storage.executionStatus=="FAILED" or ($storage.fresh|not) or ($daily.freshness|IN("STALE","UNVERIFIED")) or any($observations[];.severity=="unknown") then "UNVERIFIED" elif any($observations[];(.severity|IN("warning","critical")) and (.delegated//false|not)) then "CONFIRMING" else "OK" end),
        coverage:{partial:(any($observations[];.severity|IN("unknown","deferred","unsupported")) or (($daily.coverage.smart.deferred//0)>0) or (($daily.coverage.smart.unverified//0)>0) or (($daily.coverage.smart.neverSampled//0)>0)),observations:($observations|length),unverified:([$observations[]|select(.severity=="unknown")]|length),deferred:([$observations[]|select(.severity=="deferred")]|length),unsupported:([$observations[]|select(.severity=="unsupported")]|length)}}'
 }
+# Email context is intentionally shorter than console/status peer diagnostics.
+hc_notification_context() {
+    local now="$1" daily="${HC_DAILY_SNAPSHOT:-}"
+    [[ -n "$daily" ]] || daily=$(hc_daily_snapshot "$now") || daily='{"freshness":"UNVERIFIED","findings":[]}'
+    jq -r 'if .freshness=="NOT_SCHEDULED" then empty elif (.freshness // "UNVERIFIED")!="CURRENT" then
+      "Coverage: daily disk evidence "+(.freshness // "UNVERIFIED")+"; check its schedule and last completion."
+      elif (.findings|length)>0 then "Related disk findings: "+(.findings|length|tostring)+"; the daily monitor owns their alerts and recovery."
+      else empty end' <<<"$daily"
+}
+
 hc_peer_context() {
     local role="$1" now="$2" daily fast='{}' file="${HC_FAST_RECEIPT:-/run/host-health-receipt.json}"
     if [[ "$role" == watchdog ]];then

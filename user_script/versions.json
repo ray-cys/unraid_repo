@@ -34,12 +34,12 @@
       "sha256": "6115b300e933197c6d1556da891f55113eef2c9787a031b2d21be65e8c19f0c6"
     },
     "host_health_monitor": {
-      "version": "3.5.6",
-      "sha256": "812c878a3f7585ca10bf3784cf47ea4a1121a75ba914192707c78acff43e9c43"
+      "version": "3.6.0",
+      "sha256": "614e632c7cfeaa12cec40c3523a0f29aeeb9dbfd1545385eed813c295b3fa2b3"
     },
     "host_health_watchdog": {
-      "version": "1.13.0",
-      "sha256": "c3c428989c0073c7efa5b45108d3fc8d053ad7919ecb609d1299a1e9c3715294"
+      "version": "1.14.0",
+      "sha256": "cdc3c7727546044897ffb8accf077c686ce73c6635d4d1f56aa53249b0daedff"
     },
     "host_startup_audit": {
       "version": "1.0.2",

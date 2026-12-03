@@ -83,3 +83,37 @@ consecutive completed scans without progress. An incomplete or deferred scan is
 not a clean result. Backup health checks for stale metadata receipts, failed weekly
 reporting and three completed integrity scans without measurable progress. These
 checks do not add a schedule or enable integrity replacement.
+
+### Notification presentation review — 3 December 2026
+
+The deployed inventory contains 19 scripts, including the startup audit. This
+review concerns email presentation, not a requirement that every producer use
+identical sections or issue a daily email. Monitoring findings, actions actually
+taken, recommendations, recovery and verification coverage remain distinct.
+
+| Script | Presentation assessment | Remaining refinement |
+| --- | --- | --- |
+| backup_boot_disk | Clear single-backup outcome; adapted to backup use | Optional: move full SHA-256, backend and destination references out of the main email |
+| backup_cache_appdata | Aligned: concise outcome, failures, retained protection and restart/readiness results | None required for this concept |
+| backup_health_audit | Mostly aligned: attention first, ownership and verification scope explicit | Optional: shorten routine successful evidence when an unrelated finding triggered delivery |
+| backup_media_remote | Aligned: failed jobs first, transfer/verification/restore/shutdown distinguished | None required for this concept |
+| backup_vault_remote | Aligned: verified copy separated from drill, retention and shutdown outcomes | None required for this concept |
+| backup_restore_drill | Needs refinement: result paragraph mixes checked items, failures and coverage limitations; some failure paths are only one line plus references | Group passed/failed/unverified checks, state temporary extraction/cleanup actions and give a specific next step |
+| dns_redundancy_watchdog | Needs refinement: raw booleans, transport timings and both resolver inventories lead the email | Lead with resolver impact, recovery actions, unresolved findings and next step; retain detailed probes in reports |
+| docker_service_watchdog | Aligned: exact-container groups, current attention, recovery verification and bounded unchanged summaries | None required for this concept |
+| host_health_monitor | Updated: grouped findings/next steps, actual collection/test-start actions, confirmed recovery and bounded coverage footer | Preserve native evidence and lifecycle suppression |
+| host_health_watchdog | Updated: grouped host changes and repeated syslog lines, critical-first evidence, actions/next steps and compact peer context | Preserve delivery journals and event-history uncertainty |
+| host_startup_audit | Partially aligned: grouped failures and counts, but ready-container inventory and scope text remain prominent | Lead with failed/pending checks and readiness action; collapse healthy inventory into counts |
+| media_cleanup | Reference concept: exact-entity grouping and concise recorded actions/attention | Preserve module-specific file disposition |
+| media_health_monitor | Aligned: exact-media grouping, concise current workflow outcomes and next steps | None required for this concept |
+| media_integrity_audit | Aligned: media groups, actions/next steps, concise scan progress and proof limits | None required for this concept |
+| media_plex_dbrepair | Aligned: per-container finding/action/final state and concise diagnostic evidence | None required for this concept |
+| media_stack_report | Aligned for weekly reporting: grouped issue counts, bounded examples and producer-owned outcomes | Preserve the intentionally broader weekly scope |
+| media_torrent_management | Console-only by design | Keep email disabled |
+| ram_logs_watchdog | Needs refinement: condition transition and largest-directory diagnostics precede a generic action line | Lead with checkpoint/archive/capacity impact, protection action and a concrete next step; collapse healthy directory totals |
+| system_update_coordinator | Aligned: one outcome per app/plugin, attention/verification/update/waiting sections and version evidence | None required for this concept |
+
+All live copies were checked against the reviewed deployment registry before
+assessment. The four main follow-up candidates are DNS, RAM logs, restore drill
+and startup audit. They were reviewed, not reformatted as part of the host-health
+notification change. The two backup refinements are optional presentation work.
