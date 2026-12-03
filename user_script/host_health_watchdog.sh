@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.12.0"
+readonly SCRIPT_VERSION="1.12.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -773,6 +773,22 @@ syslog_expected_ramlogs_mount() {
     mountpoint -q /mnt/ramlogs && [[ $(findmnt -n -o FSTYPE --mountpoint /mnt/ramlogs 2>/dev/null) == tmpfs ]]
 }
 
+syslog_missing_cleanup_preview() {
+    # Unraid Browse can request a thumbnail after the cleanup artifact vanished.
+    # Require matching open/GET paths AND the same Browse directory. No broad
+    # nginx/ENOENT ignore; permissions, I/O and critical events stay visible.
+    local line="$1" path parent encoded
+    local pattern='nginx[^:]*:.*open\(\)[[:space:]]+"/usr/local/emhttp(/mnt/[^/"[:space:]]+/appdata/metafusion/quarantine/cleanup/[a-f0-9]{32}\.(jpg|jpeg|png|webp))"[[:space:]]+failed[[:space:]]+\(2:[[:space:]]+No[[:space:]]+such[[:space:]]+file[[:space:]]+or[[:space:]]+directory\)[[:space:]]+while[[:space:]]+sending[[:space:]]+to[[:space:]]+client,'
+    [[ "$line" =~ $pattern ]] || return 1
+    path="${BASH_REMATCH[1]}";parent="${path%/*}";encoded="${parent//\//%2F}"
+    local request='request:[[:space:]]+"GET[[:space:]]+([^"[:space:]]+)[[:space:]]+HTTP/(1\.[01]|2(\.0)?|3(\.0)?)"'
+    [[ "$line" =~ $request && "${BASH_REMATCH[1]}" == "$path" ]] || return 1
+    local referrer='referrer:[[:space:]]+"https?://[^/"[:space:]]+/Main/Browse\?dir='
+    [[ "$line" =~ $referrer ]] || return 1
+    [[ "${line,,}" == *'/main/browse?dir='"${encoded,,}"'"'* ]] || return 1
+    [[ "$(syslog_incident_severity "$line")" != CRITICAL ]]
+}
+
 syslog_reconcile_expected_incidents() {
     # Preserve the original observation; classify proven managed infrastructure,
     # never infer recovery merely because new lines stopped appearing.
@@ -789,16 +805,18 @@ syslog_reconcile_expected_incidents() {
                 disposition='ignored-by-fcp';reason='Fix Common Problems explicitly marked this ordinary event ignored; original observation retained'
             elif syslog_expected_ramlogs_mount "$example";then
                 disposition='expected-managed-mount';reason='Exact ignored FCP warning refers to the confirmed /mnt/ramlogs tmpfs mount; original observation retained'
+            elif syslog_missing_cleanup_preview "$example";then
+                disposition='ignored-browser-preview';reason='Missing MetaFusion cleanup image requested by the matching Unraid Browse page; alert suppressed, original observation retained; no filesystem recovery asserted'
             fi
             [[ -z "$disposition" ]] || jq -nc --arg id "$id" --arg disposition "$disposition" --arg reason "$reason" '{id:$id,disposition:$disposition,reason:$reason}' >>"$rows"
-        done < <(jq -r '.incidents|to_entries[]|select(.value.severity!="CRITICAL" and .value.disposition!="ignored-by-fcp" and .value.disposition!="expected-managed-mount")|[.key,.value.example]|@tsv' "$target")
+        done < <(jq -r '.incidents|to_entries[]|select(.value.severity!="CRITICAL" and .value.disposition!="ignored-by-fcp" and .value.disposition!="expected-managed-mount" and .value.disposition!="ignored-browser-preview")|[.key,.value.example]|@tsv' "$target")
         [[ -s "$rows" ]] || continue
         now=$(date +%s);next=$(mktemp "$root/.incidents-reclassified.XXXXXX") || return 1
         jq --slurpfile ids "$rows" --argjson now "$now" '
           reduce $ids[] as $row (.;.incidents[$row.id].disposition=$row.disposition|
             .incidents[$row.id].status="INFORMATIONAL"|.incidents[$row.id].requiresAttention=false|
             .incidents[$row.id].reclassifiedAt=$now|.incidents[$row.id].reason=$row.reason)' "$target" >"$next" && chmod 600 "$next" && mv "$next" "$target" || return 1
-        log SYSLOG INFO 'Reclassified explicitly ignored FCP/verified infrastructure warnings; original incidents retained; critical incidents unchanged.'
+        log SYSLOG INFO 'Reclassified ignored FCP, verified infrastructure and matching browser-preview warnings; original incidents retained; critical incidents unchanged.'
     done
 }
 
@@ -807,6 +825,7 @@ is_ignored_line() {
     local regex=""
     syslog_fcp_explicitly_ignored "$line" && return 0
     syslog_expected_ramlogs_mount "$line" && return 0
+    syslog_missing_cleanup_preview "$line" && return 0
 
     for regex in "${IGNORE_REGEX[@]}"; do
         if printf '%s\n' "$line" |

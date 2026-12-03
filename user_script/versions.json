@@ -38,8 +38,8 @@
       "sha256": "10afb8c0371d792892bcd664d249ae574ef9c2860e7dbeca55b2d1d39829c49e"
     },
     "host_health_watchdog": {
-      "version": "1.12.0",
-      "sha256": "3cc8b62b21a4ae2e418a23beb712e02757dabc7bb53283cf7437a75b7e13416c"
+      "version": "1.12.1",
+      "sha256": "d90bd869777ced166556d6c24e465aa39b9cd306f3d59ccd7a504cca647edeb4"
     },
     "host_startup_audit": {
       "version": "1.0.2",

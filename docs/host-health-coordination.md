@@ -146,3 +146,14 @@ status read does not relabel an old finding using a newly assigned device letter
 A missing or duplicate assignment leaves the slot/serial unverified rather than
 guessing. No SMART reads, disk wake, new state files, application changes or
 schedule changes are needed for these labels.
+
+## Missing MetaFusion cleanup previews
+
+The watchdog suppresses only nginx `ENOENT` responses for hashed image files in
+MetaFusion's `quarantine/cleanup` directory when the exact GET path matches the
+failed open and the referrer is Unraid Browse for that same directory. A stale
+browser preview does not establish a disk or application failure. Permission/I/O
+errors, other locations/applications, malformed requests and critical matches are
+not covered. Existing matching ordinary incidents become informational with their
+original observations retained; this is suppression, not a claim of recovery.
+Raw nginx/syslog entries remain unchanged.
