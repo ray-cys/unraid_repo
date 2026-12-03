@@ -11,7 +11,7 @@ source "$f/arr.sh"
 MC_ROOT="$f/state";RUNTIME_DIR="$f/arr";mkdir "$MC_ROOT" "$RUNTIME_DIR"
 STATE_EXPORT_LOCK="$f/export.lock";MC_NOTIFY_LOCK="$f/notify.lock";MC_LOG_LOCK="$f/log.lock";MC_LOCK="$f/run.lock"
 MC_RUN_ID=fixture;RUN_ID=fixture;MC_OUTCOMES='arr=COMPLETED';MC_MAIL_MAX_BYTES=12000
-mc_state_ready(){ return 0; }
+mc_state_ready(){ usr_ops_storage_prepare "$MC_ROOT"; }
 NOTIFICATION_BATCH="$f/arr/batch";: >"$NOTIFICATION_BATCH"
 NOTIFICATION_STATE_FILE="$f/arr/state.json"
 printf '{"version":1,"attention":{"retirement:radarr:12519:upcoming":{"signature":"pending"}}}' >"$NOTIFICATION_STATE_FILE"
@@ -20,8 +20,8 @@ queue_retirement_outcome Radarr 12519 'Ballad of a Small Player' completed 'The 
 [[ $(wc -l <"$NOTIFICATION_BATCH") == 1 ]]
 jq -e '.event=="resolved" and .key=="retirement:radarr:12519:upcoming" and .presentation.entity.id==12519 and .presentation.outcome=="completed" and .presentation.disposition.nativeArrBin=="not_used"' "$NOTIFICATION_BATCH" >/dev/null
 mc_handoff_arr "$NOTIFICATION_BATCH"
-jq -e '(.events|length)==1 and .events[0].presentation.entity.id==12519 and .topics["arr:retirement:radarr:12519:upcoming"].status=="healthy"' "$MC_ROOT/notification-outbox.json" >/dev/null
-mc_email_events <"$MC_ROOT/notification-outbox.json" >"$f/rendered"
+jq -e '(.events|length)==1 and .events[0].presentation.entity.id==12519 and .topics["arr:retirement:radarr:12519:upcoming"].status=="healthy"' "$MC_ROOT/state/notification-outbox.json" >/dev/null
+mc_email_events <"$MC_ROOT/state/notification-outbox.json" >"$f/rendered"
 jq -er '.[0].message' "$f/rendered" >"$f/email"
 grep -q '30-day retirement hold completed' "$f/email"
 grep -q 'Arr entry removed; import-list exclusion added' "$f/email"
@@ -30,8 +30,8 @@ jq -e '.[0].presentation.disposition.nativeArrBin=="not_used"' "$f/rendered" >/d
 MC_NOTIFY_BIN="$f/notify"
 printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>%q\n' "$f/mail" >"$MC_NOTIFY_BIN";chmod +x "$MC_NOTIFY_BIN"
 mc_flush
-jq -e '.events==[] and (.delivered|length)==1' "$MC_ROOT/notification-outbox.json" >/dev/null
-jq -e '(.events|length)==1 and .events[0].presentation.entity.id==12519 and (.events[0].originalMessage|contains("fully deleted"))' "$MC_ROOT/notification-latest.json" >/dev/null
+jq -e '.events==[] and (.delivered|length)==1' "$MC_ROOT/state/notification-outbox.json" >/dev/null
+jq -e '(.events|length)==1 and .events[0].presentation.entity.id==12519 and (.events[0].originalMessage|contains("fully deleted"))' "$MC_ROOT/reports/notification-latest.json" >/dev/null
 cp "$f/mail" "$f/mail-before"
 mc_flush;cmp "$f/mail" "$f/mail-before"
 
@@ -73,5 +73,5 @@ jq -e '.detail|length==180000' "$NOTIFICATION_BATCH" >/dev/null
 OPS_NOTIFICATION_STATE="$f/ops.json";QUARANTINE_DIR="$f/download-quarantine"
 printf '{"topics":{},"outbox":[{"id":"fixture","eventId":"fixture","queuedAt":"2026-12-01T00:00:00+08:00","kind":"action","topic":"download","importance":"normal","subject":"Download cleanup","description":"Action","message":"Quarantined 1 payload"}]}' >"$OPS_NOTIFICATION_STATE"
 mc_handoff_ops sab
-jq -e 'any(.events[];.module=="sab" and .fileDisposition.manager=="media_cleanup" and (.fileDisposition.text|contains("SABnzbd has no native recycle bin")))' "$MC_ROOT/notification-outbox.json" >/dev/null
+jq -e 'any(.events[];.module=="sab" and .fileDisposition.manager=="media_cleanup" and (.fileDisposition.text|contains("SABnzbd has no native recycle bin")))' "$MC_ROOT/state/notification-outbox.json" >/dev/null
 printf 'Single completion/cancellation, exact identity, blocker closure, truthful partial/preview outcomes, full evidence and SAB quarantine labels passed\n'

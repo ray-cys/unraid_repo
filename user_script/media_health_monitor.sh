@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.38.0"
+readonly SCRIPT_VERSION="3.39.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -187,8 +187,8 @@ monitor_discover_paths() {
         mount=$(findmnt -rn -T "$SAB_COMPLETE_ROOT" -o TARGET) || return 1
         [[ "$mount" == /mnt/* && "$mount" != /mnt/ ]] || return 1
         SAB_REQUIRED_MOUNT=$mount
-        pd_record "$STATE_DIR/path-discovery.json" sonarr_download "$sonarr" && pd_record "$STATE_DIR/path-discovery.json" radarr_download "$radarr" || return 1
-        pd_record "$STATE_DIR/path-discovery.json" sab "$paths" || return 1
+        pd_record "$STATE_DIR/state/path-discovery.json" sonarr_download "$sonarr" && pd_record "$STATE_DIR/state/path-discovery.json" radarr_download "$radarr" || return 1
+        pd_record "$STATE_DIR/state/path-discovery.json" sab "$paths" || return 1
         return 0
     fi
     pd_error "$paths";return 1
@@ -961,6 +961,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN EMBEDDED USER SCRIPTS CATALOG
 # Shared read-only installed User Scripts and native schedule catalogue.
 usr_scripts_catalog() {
@@ -1075,7 +1099,7 @@ fi
 # Shared new-action budget. Native outcomes remain in the producer's journal.
 usr_ops_arr_reserve() (
     [[ "${USR_OPS_SHARED_BUDGET_ACTIVE:-false}" == true ]] || return 0
-    local action="$1" app="$2" target="$3" root="${MEDIA_ACTION_BUDGET_ROOT:-/mnt/vault/cloud/logs/script/media_health_monitor}" now run fd export_fd temp file
+    local action="$1" app="$2" target="$3" root="${MEDIA_ACTION_BUDGET_ROOT:-/mnt/vault/cloud/logs/script/media_health_monitor/state}" now run fd export_fd temp file
     [[ "$app" == Sonarr || "$app" == Radarr ]] || return 1
     [[ "$target" =~ ^[1-9][0-9]*$ && -d "$root" && ! -L "$root" ]] || return 1
     [[ "$root" != /mnt/vault/* ]] || mountpoint -q /mnt/vault || return 75
@@ -1095,7 +1119,7 @@ usr_ops_arr_reserve() (
       # when the shared contract is first installed. Known local non-dispatch is excluded.
       printf '{"schema":1,"actions":{}}\n' >"$temp"
       local source prefix seed
-      for source in "$root/automation-actions.json" "$root/policy-actions.json" "$root/pack-actions.json" "${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}";do
+      for source in "$root/automation-actions.json" "$root/policy-actions.json" "$root/pack-actions.json" "${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}";do
         [[ -f "$source" && ! -L "$source" ]] || continue
         prefix="${source##*/}";seed="$temp.seed"
         if [[ "$prefix" == pack-actions.json ]];then
@@ -1126,7 +1150,7 @@ usr_ops_arr_reserve() (
 
 usr_ops_arr_release_undispatched() (
     [[ "${USR_OPS_SHARED_BUDGET_ACTIVE:-false}" == true ]] || return 0
-    local key="$1" root="${MEDIA_ACTION_BUDGET_ROOT:-/mnt/vault/cloud/logs/script/media_health_monitor}" fd export_fd temp run
+    local key="$1" root="${MEDIA_ACTION_BUDGET_ROOT:-/mnt/vault/cloud/logs/script/media_health_monitor/state}" fd export_fd temp run
     run="${MEDIA_AUTOMATION_RUN_ID:-$OPS_SCRIPT_ID:${START_TIME:-${START_EPOCH:-$$}}:$$}"
     [[ -f "$root/action-budget.json" && ! -L "$root/action-budget.json" ]] || return 1
     exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}";flock -s -n "$export_fd" || return 75
@@ -1520,14 +1544,14 @@ AUTOMATION_SONARR_COMPLETE_ROOT=""
 AUTOMATION_RADARR_COMPLETE_ROOT=""
 AUTOMATION_PROFILE_POLL_MINUTES=60
 
-STATE_FILE="${STATE_DIR}/state.json"
-STATE_BACKUP="${STATE_DIR}/state.json.bak"
+STATE_FILE="$STATE_DIR/state/state.json"
+STATE_BACKUP="$STATE_DIR/state/state.json.bak"
 STATE_BACKUP_GENERATIONS=3
-SAB_HISTORY_CACHE="${STATE_DIR}/sab_history_cache.json"
-ARR_HISTORY_CACHE_DIR="${STATE_DIR}/arr-history-cache"
+SAB_HISTORY_CACHE="$STATE_DIR/cache/sab_history_cache.json"
+ARR_HISTORY_CACHE_DIR="$STATE_DIR/cache/arr-history-cache"
 SONARR_HISTORY_CACHE="${ARR_HISTORY_CACHE_DIR}/sonarr.json"
 RADARR_HISTORY_CACHE="${ARR_HISTORY_CACHE_DIR}/radarr.json"
-BATCH_DISMISS_MANIFEST_DIR="${STATE_DIR}/batch-dismissals"
+BATCH_DISMISS_MANIFEST_DIR="$STATE_DIR/archive/batch-dismissals"
 BATCH_DISMISS_PREVIEW_DIR="${BATCH_DISMISS_MANIFEST_DIR}/previews"
 
 # Resolved historical issues older than this are removed from state.
@@ -1542,7 +1566,7 @@ BATCH_DISMISS_AUDIT_RETENTION_DAYS=30
 # Persistent operational log
 # ---------------------------------------------------------------------------
 
-LOG_FILE="${STATE_DIR}/media_health_monitor.log"
+LOG_FILE="$STATE_DIR/logs/media_health_monitor.log"
 
 # Routine runs stay compact. DEBUG temporarily restores phase, checkpoint,
 # pagination/cache, suppression, and other troubleshooting messages.
@@ -4688,6 +4712,7 @@ commit_state_transaction() {
 
 initialize_state() {
 
+    usr_ops_storage_prepare "$STATE_DIR" || return 1
     mkdir -p "$STATE_DIR" || {
         log "ERROR: Unable to create state directory: $STATE_DIR"
         exit 3
@@ -7609,7 +7634,7 @@ print_lifecycle_command_help() {
         '' \
         '  Use the generated ACK-only file as an exact saved selection:' \
         "    --batch-dismiss-downloads \\" \
-        "      --ack-file \"/mnt/vault/cloud/logs/script/media_health_monitor/batch-dismissals/previews/FILE-ack-ids.txt\" \\" \
+        "      --ack-file \"/mnt/vault/cloud/logs/script/media_health_monitor/archive/batch-dismissals/previews/FILE-ack-ids.txt\" \\" \
         "      --execute --confirm-count PREVIEW_COUNT \\" \
         '      --reason "Reviewed intentional removals"' \
         '' \
@@ -7981,7 +8006,7 @@ queue_group_notification() {
     ack_id=$(issue_ack_id "$issue_key")
     # Link the exact shared download without suppressing native API/import faults.
     # Integrity owns replacement results; health retains independent service evidence.
-    local recovery_file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}" incident_id='' download_id=''
+    local recovery_file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}" incident_id='' download_id=''
     [[ "$issue_key" != FLOW:DOWNLOAD:* ]] || download_id="${issue_key#FLOW:DOWNLOAD:}"
     if [[ -n "$download_id" && -r "$recovery_file" && ! -L "$recovery_file" ]];then
       incident_id=$(jq -r --arg id "$download_id" --arg app "$source" '.actions|to_entries[]|select(.value.app==$app and (.value.downloadId // "")!="" and ((.value.downloadId|ascii_downcase)==($id|ascii_downcase)))|.key' "$recovery_file" 2>/dev/null|head -n 1)
@@ -9058,7 +9083,7 @@ build_cf_group_detail() {
 # Presentation only: group native queue evidence by download ID. A pack hint
 # never supplies episode identity or authorizes rejection/import/deletion.
 arr_queue_presentation() {
-    local app="$1" item="$2" queue="$3" input="$TMP_DIR/queue-presentation-item.json" actions="${AUTOMATION_STATE_FILE:-$STATE_DIR/automation-actions.json}" empty="$TMP_DIR/queue-presentation-empty.json"
+    local app="$1" item="$2" queue="$3" input="$TMP_DIR/queue-presentation-item.json" actions="${AUTOMATION_STATE_FILE:-$STATE_DIR/state/automation-actions.json}" empty="$TMP_DIR/queue-presentation-empty.json"
     printf '%s' "$item" >"$input" || return 1
     [[ -f "$actions" && ! -L "$actions" ]] || { printf '{"actions":{}}' >"$empty";actions="$empty"; }
     jq -r --arg app "$app" --argjson maximum "$AUTOMATION_IMPORT_RETRY_MAX_ATTEMPTS" --slurpfile item "$input" --slurpfile automation "$actions" '
@@ -9600,7 +9625,7 @@ sab_category_root() {
 # Reconcile only this exact loader error against fresh native SAB snapshots.
 # No filesystem reads, title-only episode inference, deletion or queue mutation.
 sab_load_warning_cleanup_verified() {
-    local text="$1" epoch="$2" native name mapped receipt="${MEDIA_CLEANUP_SOURCE_RECEIPTS:-/mnt/vault/cloud/logs/script/media_cleanup/sab/source-removals.json}" mounts
+    local text="$1" epoch="$2" native name mapped receipt="${MEDIA_CLEANUP_SOURCE_RECEIPTS:-/mnt/vault/cloud/logs/script/media_cleanup/receipts/sab/source-removals.json}" mounts
     [[ "$epoch" =~ ^[1-9][0-9]*$ && "$text" == 'Loading '*'/__ADMIN__/SABnzbd_nzo_data failed' && -f "$receipt" && ! -L "$receipt" ]] || return 1
     [[ "$SAB_STATUS_OK" == true && "$SAB_QUEUE_OK" == true && "$SAB_HISTORY_OK" == true ]] || return 1
     native=${text#Loading };native=${native%/__ADMIN__/SABnzbd_nzo_data failed};name=${native##*/}
@@ -11622,11 +11647,11 @@ process_sab_orphans() {
         # cleanup deadline passes instead of suppressing a stuck cleanup forever.
         if policy_disposition_matches "$owner" "$nzo_id" "$item"; then
             mark_sab_filesystem_checked "$fs_last"
-            if jq -e --arg id "${nzo_id,,}" '.actions[$id].cleanup.status=="manual_restore" or .actions[$id].cleanup.status=="quarantined"' "${POLICY_STATE_FILE:-$STATE_DIR/policy-actions.json}" >/dev/null;then continue;fi
-            if (( now-$(jq -r --arg id "${nzo_id,,}" '.actions[$id].startedAt' "${POLICY_STATE_FILE:-$STATE_DIR/policy-actions.json}") >= POLICY_CLEANUP_EXPECTED_HOURS*3600 )); then
+            if jq -e --arg id "${nzo_id,,}" '.actions[$id].cleanup.status=="manual_restore" or .actions[$id].cleanup.status=="quarantined"' "${POLICY_STATE_FILE:-$STATE_DIR/state/policy-actions.json}" >/dev/null;then continue;fi
+            if (( now-$(jq -r --arg id "${nzo_id,,}" '.actions[$id].startedAt' "${POLICY_STATE_FILE:-$STATE_DIR/state/policy-actions.json}") >= POLICY_CLEANUP_EXPECTED_HOURS*3600 )); then
                 record_normalized_issue "SABnzbd:policy-cleanup:${nzo_id,,}" SABnzbd "$name" \
                   SAB_STRANDED_POLICY_CLEANUP WARNING waiting \
-                  "Verified rejected payload awaits guarded cleanup: $(jq -r --arg id "${nzo_id,,}" '.actions[$id].cleanup.reason // "Fresh exact retained-file verification is pending"' "${POLICY_STATE_FILE:-$STATE_DIR/policy-actions.json}")" "$age" \
+                  "Verified rejected payload awaits guarded cleanup: $(jq -r --arg id "${nzo_id,,}" '.actions[$id].cleanup.reason // "Fresh exact retained-file verification is pending"' "${POLICY_STATE_FILE:-$STATE_DIR/state/policy-actions.json}")" "$age" \
                   "Download ID: $nzo_id. Arr policy disposition verified; no import is expected for this rejected release. Payload remains at $completed_path after ${age}h. Check media_cleanup sab for queue/path/Mover/receipt blockers. No repeated download rejection or search was submitted."
             else
                 debug_log "Verified policy rejection awaiting guarded scheduled quarantine: $nzo_id"
@@ -14511,8 +14536,8 @@ review_current_targets_satisfied() {
     api_get "$root/qualityprofile" "$key" "$profiles" && api_get "$root/customformat" "$key" "$formats" || return 1
     REVIEW_TARGET_REASON='Current profile/custom-format signature is unverified, changed or inside its safety hold'
     signature=$(pack_profile_signature "$profiles" "$formats") || return 1
-    [[ -f "${AUTOMATION_STATE_FILE:-$STATE_DIR/automation-actions.json}" ]] || return 1
-    jq -e --arg app "$app" --arg signature "$signature" --argjson now "$START_TIME" '.profiles[$app].signature==$signature and .profiles[$app].holdUntil<=$now and $now-.profiles[$app].checkedAt<=5400' "${AUTOMATION_STATE_FILE:-$STATE_DIR/automation-actions.json}" >/dev/null || return 1
+    [[ -f "${AUTOMATION_STATE_FILE:-$STATE_DIR/state/automation-actions.json}" ]] || return 1
+    jq -e --arg app "$app" --arg signature "$signature" --argjson now "$START_TIME" '.profiles[$app].signature==$signature and .profiles[$app].holdUntil<=$now and $now-.profiles[$app].checkedAt<=5400' "${AUTOMATION_STATE_FILE:-$STATE_DIR/state/automation-actions.json}" >/dev/null || return 1
     jq -c '.targets[]' "$input" >"$rows";: >"$evidence"
     while IFS= read -r row;do
       runtime_budget_allows_optional_phase target-satisfaction || return 1
@@ -14625,7 +14650,7 @@ review_weekly_due_period() {
     printf '%s\t%s\n' "$(TZ=Asia/Singapore date -d "@$due" +%F)" "$due"
 }
 review_report_build() {
-    local json="$1" text="$2" empty="$TMP_DIR/review-empty-automation.json" automation="${AUTOMATION_STATE_FILE:-$STATE_DIR/automation-actions.json}"
+    local json="$1" text="$2" empty="$TMP_DIR/review-empty-automation.json" automation="${AUTOMATION_STATE_FILE:-$STATE_DIR/state/automation-actions.json}"
     printf '{"actions":{}}' >"$empty";[[ -r "$automation" && ! -L "$automation" ]] || automation="$empty"
     jq --argjson now "$START_TIME" --argjson archiveDays "$HISTORICAL_REVIEW_ARCHIVE_DAYS" --argjson keepReports "$WEEKLY_MEDIA_REVIEW_KEEP_REPORTS" --slurpfile automation "$automation" '
       def groupissues:sort_by([.app,.title,.classification])|group_by([.app,.title,.classification])|map({app:.[0].app,title:.[0].title,classification:.[0].classification,severity:(if any(.[];.severity=="ERROR") then "ERROR" elif any(.[];.severity=="WARNING") then "WARNING" else "INFO" end),attempts:.});
@@ -14686,7 +14711,7 @@ review_prune_weekly_reports() {
 }
 process_weekly_media_review() {
     [[ "${WEEKLY_MEDIA_REVIEW_ENABLED:-true}" == true ]] || return 0
-    local period due enrolled prepared file signature current delivered next="$TMP_DIR/weekly-review-state.next" dir="$STATE_DIR/weekly-reports" json="$TMP_DIR/weekly-review.json" text="$TMP_DIR/weekly-review.txt" pending
+    local period due enrolled prepared file signature current delivered next="$TMP_DIR/weekly-review-state.next" dir="$STATE_DIR/reports/weekly-reports" json="$TMP_DIR/weekly-review.json" text="$TMP_DIR/weekly-review.txt" pending
     pending=$(jq '[.monitor.notification.outbox[]?|select(.issueKey|startswith("REVIEW:WEEKLY:"))]|length' "$STATE_FILE")
     ((pending==0)) || return 0
     current=$(jq -r '.monitor.weeklyReview.current.period // ""' "$STATE_FILE");delivered=$(jq -r '.monitor.weeklyReview.lastDeliveredPeriod // ""' "$STATE_FILE")
@@ -15029,9 +15054,9 @@ download_ledger_needs_review() {
 }
 
 apply_policy_ledger_dispositions() {
-    if [ -r "${POLICY_STATE_FILE:-$STATE_DIR/policy-actions.json}" ] && policy_validate_journal "${POLICY_STATE_FILE:-$STATE_DIR/policy-actions.json}"; then
+    if [ -r "${POLICY_STATE_FILE:-$STATE_DIR/state/policy-actions.json}" ] && policy_validate_journal "${POLICY_STATE_FILE:-$STATE_DIR/state/policy-actions.json}"; then
         local policy_tmp="$TMP_DIR/state.policy-ledger.json"
-        jq --slurpfile p "${POLICY_STATE_FILE:-$STATE_DIR/policy-actions.json}" '
+        jq --slurpfile p "${POLICY_STATE_FILE:-$STATE_DIR/state/policy-actions.json}" '
           reduce ($p[0].actions[]? | select(.status=="done" and .queueVerified==true)) as $a (.;
             if .downloadLedger[$a.downloadId] then
               .downloadLedger[$a.downloadId].arrIgnoredAt=$a.startedAt |
@@ -16427,7 +16452,7 @@ prune_state() {
             -delete 2>/dev/null || true
     fi
 
-    find "$STATE_DIR" \
+    find "$STATE_DIR/state" \
         -maxdepth 1 \
         -type f \
         -name 'state.json.pre-batch-dismiss.*.bak' \
@@ -16509,7 +16534,7 @@ pack_profile_signature() {
     jq -nSc --slurpfile p "$1" --slurpfile f "$2" '{profiles:[$p[0]|sort_by(.id)[]|{id,cutoff,upgradeAllowed,minFormatScore,cutoffFormatScore,minUpgradeFormatScore,items,formatItems}],formats:[$f[0]|sort_by(.id)[]|{id,specifications,includeCustomFormatWhenRenaming}]}' |sha256sum|cut -d ' ' -f1
 }
 pack_repair_held() {
-    local parent="$1" file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}"
+    local parent="$1" file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}"
     [[ -f "$file" && ! -L "$file" ]] || return 0
     jq -e '.schema==1 and .workflow=="arr-native" and (.actions|type)=="object" and all(.actions[];(.app=="Sonarr" or .app=="Radarr") and (.parentId|type)=="number" and .parentId>0 and (.status as $s|["required","selected","grab_intent","downloading","imported","verifying","recovered","blocked","review","cancelled","resolved","retry_wait"]|index($s))!=null)' "$file" >/dev/null || return 0
     local rc=0
@@ -16659,7 +16684,7 @@ enrich_import_receipt_identities() {
 
 capture_durable_import_receipts() {
     [ "$IMPORT_RECEIPTS_ENABLED" = true ] || return 0
-    local file="$STATE_DIR/import-receipts.json" tmp="$TMP_DIR/import-receipts-working.json" events="$TMP_DIR/import-proof-events.jsonl"
+    local file="$STATE_DIR/receipts/import-receipts.json" tmp="$TMP_DIR/import-receipts-working.json" events="$TMP_DIR/import-proof-events.jsonl"
     local app history
     if [ -e "$file" ]; then
         if ! automation_document_valid "$file" receipts; then
@@ -16807,10 +16832,10 @@ automation_followup_imports() {
         file_epoch=$(date_to_epoch "$(jq -r '.dateAdded // ""' "$media")")
         ((file_epoch>=$(jq -r '.startedAt' "$action"))) || continue
         if [ "$(jq -r '.kind' "$action")" = import-retry ]; then
-            [ -f "$STATE_DIR/import-receipts.json" ] && automation_document_valid "$STATE_DIR/import-receipts.json" receipts || continue
+            [ -f "$STATE_DIR/receipts/import-receipts.json" ] && automation_document_valid "$STATE_DIR/receipts/import-receipts.json" receipts || continue
             jq -e --slurpfile a "$action" --argjson file "$file_id" '.receipts[$a[0].app+":"+$a[0].downloadId] |
               select(.conflict!=true) | any(.targets[]; .targetId==$a[0].targetId and .parentId==$a[0].parentId and .fileId==$file and .importedAt>=$a[0].startedAt)' \
-              "$STATE_DIR/import-receipts.json" >/dev/null || continue
+              "$STATE_DIR/receipts/import-receipts.json" >/dev/null || continue
         fi
         parent_kind=movie; [ "$kind" != episode ] || parent_kind=series
         api_get "$root/$parent_kind/$parent" "$key" "$owner" || continue
@@ -16899,7 +16924,7 @@ automation_profile_audit() {
 }
 
 automation_prepare() {
-    AUTOMATION_STATE_FILE="$STATE_DIR/automation-actions.json"
+    AUTOMATION_STATE_FILE="$STATE_DIR/state/automation-actions.json"
     AUTOMATION_CONTROLS_OK=false
     if [ ! -e "$AUTOMATION_STATE_FILE" ]; then
         printf '{"version":1,"actions":{},"observations":{},"profiles":{},"events":{},"missing":{}}\n' >"$TMP_DIR/automation-initial.json"
@@ -16945,7 +16970,7 @@ automation_observe_candidate() {
 }
 
 automation_action_budget() {
-    local policy="$STATE_DIR/policy-actions.json" counter="$TMP_DIR/automation-budget.jsonl" today run
+    local policy="$STATE_DIR/state/policy-actions.json" counter="$TMP_DIR/automation-budget.jsonl" today run
     jq -e 'all(.actions[]; .status!="intent")' "$AUTOMATION_STATE_FILE" >/dev/null || return 1
     jq -c '.actions[]|{startedAt}' "$AUTOMATION_STATE_FILE" >"$counter" || return 1
     if [ -f "$policy" ]; then
@@ -16954,12 +16979,12 @@ automation_action_budget() {
         # Do not race any unresolved policy mutation or replacement request.
         jq -e 'all(.actions[]; .status=="done")' "$policy" >/dev/null || return 1
     fi
-    local recovery_file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}"
+    local recovery_file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}"
     media_recovery_journal_valid || return 1
     jq -c '.actions[]|if (.attempts // []|length)>0 then .attempts[]|{startedAt:.at} else select((.grabSentAt // 0)>0)|{startedAt:.grabSentAt} end' "$recovery_file" >>"$counter" || return 1
-    if [[ -f "$STATE_DIR/pack-actions.json" ]];then
-      pack_document_valid "$STATE_DIR/pack-actions.json" || return 1
-      jq -c '.jobs[]|select((.queueIntentAt // 0)>0)|{startedAt:.queueIntentAt}' "$STATE_DIR/pack-actions.json" >>"$counter" || return 1
+    if [[ -f "$STATE_DIR/state/pack-actions.json" ]];then
+      pack_document_valid "$STATE_DIR/state/pack-actions.json" || return 1
+      jq -c '.jobs[]|select((.queueIntentAt // 0)>0)|{startedAt:.queueIntentAt}' "$STATE_DIR/state/pack-actions.json" >>"$counter" || return 1
     fi
     IFS=$'\t' read -r today run < <(jq -sr --argjson now "$START_TIME" '[([.[]|select(.startedAt>=$now-86400)]|length),([.[]|select(.startedAt>=$now)]|length)]|@tsv' "$counter")
     (( today<POLICY_MAX_ACTIONS_PER_DAY && run<POLICY_MAX_ACTIONS_PER_RUN ))
@@ -17042,9 +17067,9 @@ automation_build_missing_candidate() {
         (.eventType!="grabbed" or ((try (.date|sub("\\.[0-9]+Z$";"Z")|fromdateiso8601) catch 0)<$cutoff)))' "$history" >/dev/null || return 1
     # Durable import evidence remains a deletion-intent veto after native history
     # has expired. Never search missing media that the script knows once existed.
-    if [ -f "$STATE_DIR/import-receipts.json" ]; then
-        automation_document_valid "$STATE_DIR/import-receipts.json" receipts || return 1
-        jq -e --arg app "$app" --argjson id "$target" 'all(.receipts[] | select(.app==$app); all(.targets[]; .targetId!=$id))' "$STATE_DIR/import-receipts.json" >/dev/null || return 1
+    if [ -f "$STATE_DIR/receipts/import-receipts.json" ]; then
+        automation_document_valid "$STATE_DIR/receipts/import-receipts.json" receipts || return 1
+        jq -e --arg app "$app" --argjson id "$target" 'all(.receipts[] | select(.app==$app); all(.targets[]; .targetId!=$id))' "$STATE_DIR/receipts/import-receipts.json" >/dev/null || return 1
     fi
     jq -e --arg app "$app" --argjson id "$target" 'all(.downloadLedger[]? | select(.app==$app) | select((.arrImportedAt // 0)>0 or (.arrIgnoredAt // 0)>0 or (.manuallyDismissedAt // 0)>0 or .reconciliationKind=="target-satisfied" or ((.arrFailedAt // 0)==0 and (.sabFailedAt // 0)==0)); all(.targets[]?; (.episodeId // .movieId // 0)!=$id))' "$STATE_FILE" >/dev/null || return 1
     jq -n --arg app "$app" --arg kind "$kind" --argjson target "$target" --argjson parent "$parent" \
@@ -17079,14 +17104,14 @@ automation_fetch_missing() {
 # A persistent empty journal is installed with the audit. Missing/unreadable
 # state is uncertainty, never permission to process a temporarily missing title.
 media_recovery_journal_valid() {
-    local file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}"
+    local file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}"
     [[ -f "$file" && ! -L "$file" ]] || return 1
     jq -e '.schema==1 and .workflow=="arr-native" and (.actions|type)=="object" and all(.actions[];
       (.app=="Sonarr" or .app=="Radarr") and (.parentId|type)=="number" and .parentId>0 and
       (.status as $s|["required","selected","grab_intent","downloading","imported","verifying","recovered","blocked","review","cancelled","resolved","retry_wait"]|index($s))!=null)' "$file" >/dev/null 2>&1
 }
 media_recovery_app_held() {
-    local app="$1" parent="${2:-0}" file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}" rc=0
+    local app="$1" parent="${2:-0}" file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}" rc=0
     media_recovery_journal_valid || return 0
     jq -e --arg app "$app" --argjson parent "$parent" 'any(.actions[];.app==$app and ($parent==0 or .parentId==$parent) and (.status as $s|["recovered","resolved","cancelled"]|index($s))==null)' "$file" >/dev/null 2>&1 || rc=$?
     ((rc!=1))
@@ -17194,7 +17219,7 @@ automation_import_retries() {
             automation_action_budget || return 0
             id=$(jq -r '.downloadId // ""|ascii_downcase' <<<"$item")
             [[ "$id" =~ ^[a-z0-9-]+$ ]] || continue
-            if [[ -f "${PACK_STATE_FILE:-$STATE_DIR/pack-actions.json}" ]] && jq -e --arg id "$id" '.jobs[$id]!=null' "${PACK_STATE_FILE:-$STATE_DIR/pack-actions.json}" >/dev/null;then continue;fi
+            if [[ -f "${PACK_STATE_FILE:-$STATE_DIR/state/pack-actions.json}" ]] && jq -e --arg id "$id" '.jobs[$id]!=null' "${PACK_STATE_FILE:-$STATE_DIR/state/pack-actions.json}" >/dev/null;then continue;fi
             # Only explicit transient locks/busy conditions qualify. Mixed
             # policy, permission, disk-space, identity and unknown reasons hold.
             jq -e '(.protocol|ascii_downcase)=="usenet" and .status=="completed" and (.trackedDownloadState=="importPending" or .trackedDownloadState=="importBlocked") and
@@ -17366,7 +17391,7 @@ automation_retry_exhaustion() {
       runtime_budget_allows_optional_phase retry-exhaustion || break
       app=$(jq -r .app <<<"$record");id=$(jq -r .downloadId <<<"$record");key="$app:$id"
       # Pack lifecycle owns its one per-download assessment and per-file reasons.
-      if [[ -f "$STATE_DIR/pack-actions.json" ]] && pack_document_valid "$STATE_DIR/pack-actions.json" && jq -e --arg id "$id" '.jobs[$id]!=null' "$STATE_DIR/pack-actions.json" >/dev/null;then continue;fi
+      if [[ -f "$STATE_DIR/state/pack-actions.json" ]] && pack_document_valid "$STATE_DIR/state/pack-actions.json" && jq -e --arg id "$id" '.jobs[$id]!=null' "$STATE_DIR/state/pack-actions.json" >/dev/null;then continue;fi
       last=$(jq -r .lastStartedAt <<<"$record")
       ((START_TIME-last>=14400)) || continue
       case "$app" in Sonarr) queue="$SONARR_QUEUE";;Radarr) queue="$RADARR_QUEUE";;*) continue;;esac
@@ -17387,7 +17412,7 @@ automation_retry_exhaustion() {
             else cause=identity_or_unhandled_reason;reason='Fresh reasons do not authorize automatic rejection. Exact identity, mixed warnings or unsupported import conditions require review; payload retained.';fi;;
         esac
       elif ((rows>1));then cause=pack_or_duplicate_tracking;reason='Multiple current queue rows share this download. Pack/duplicate tracking remains protected; no fourth retry or automatic rejection was submitted.';fi
-      local disposition=review_required policy="${POLICY_STATE_FILE:-$STATE_DIR/policy-actions.json}"
+      local disposition=review_required policy="${POLICY_STATE_FILE:-$STATE_DIR/state/policy-actions.json}"
       if [[ "$cause" == policy_reassessment && -f "$policy" ]] && policy_validate_journal "$policy" && jq -e --arg id "$id" --arg app "$app" '.actions[$id].app==$app' "$policy" >/dev/null;then disposition=handed_to_policy;fi
       patch=$(jq -nc --arg disposition "$disposition" --arg cause "$cause" --arg reason "$reason" --arg app "$app" --arg id "$id" --argjson at "$START_TIME" '{app:$app,downloadId:$id,status:$disposition,cause:$cause,reason:$reason,checkedAt:$at}')
       automation_state_update '.retryExhaustions //= {}|.retryExhaustions[$key]=$patch|.retryExhaustions|=with_entries(select(.value.checkedAt>=$cutoff))' --arg key "$key" --argjson patch "$patch" --argjson cutoff "$((START_TIME-90*86400))" || return 1
@@ -17472,9 +17497,9 @@ pack_snapshot() {
       elif jq -e '.hasFile==false and (.episodeFileId // 0)==0' "$ep" >/dev/null;then
         automation_target_history episode "$target" "$root" "$key" "$prior" || return 1
         jq -e 'all(.records[];.eventType!="episodeFileDeleted" and .eventType!="downloadFolderImported")' "$prior" >/dev/null || return 1
-        if [[ -f "$STATE_DIR/import-receipts.json" ]];then
-          automation_document_valid "$STATE_DIR/import-receipts.json" receipts || return 1
-          jq -e --argjson id "$target" 'all(.receipts[]|select(.app=="Sonarr");all(.targets[];.targetId!=$id))' "$STATE_DIR/import-receipts.json" >/dev/null || return 1
+        if [[ -f "$STATE_DIR/receipts/import-receipts.json" ]];then
+          automation_document_valid "$STATE_DIR/receipts/import-receipts.json" receipts || return 1
+          jq -e --argjson id "$target" 'all(.receipts[]|select(.app=="Sonarr");all(.targets[];.targetId!=$id))' "$STATE_DIR/receipts/import-receipts.json" >/dev/null || return 1
         fi
         jq -e --argjson id "$target" 'all(.downloadLedger[]?|select(.app=="Sonarr" and ((.arrImportedAt // 0)>0 or (.manuallyDismissedAt // 0)>0 or .reconciliationKind=="target-satisfied"));all(.targets[]?;(.episodeId // 0)!=$id))' "$STATE_FILE" >/dev/null || return 1
       else return 1;fi
@@ -17517,9 +17542,9 @@ pack_missing_guard() {
     jq -e --arg category "${SAB_TV_CATEGORY,,}" --slurpfile q "$queue" '[$q[0].records[].downloadId|ascii_downcase] as $known|all(.queue.slots[]?|select((.cat // .category // ""|ascii_downcase)==$category);(.nzo_id|ascii_downcase) as $id|($known|index($id))!=null)' "$TMP_DIR/pack-search-sab.json" >/dev/null || return 1
     automation_target_history episode "$target" "$root" "$key" "$history" || return 1
     jq -e --arg id "$id" --argjson since "$((START_TIME-7*86400))" 'all(.records[];.eventType!="episodeFileDeleted" and .eventType!="downloadFolderImported" and (.eventType!="grabbed" or (.downloadId|ascii_downcase)==$id or ((try (.date|sub("\\.[0-9]+Z$";"Z")|fromdateiso8601) catch 9999999999)<$since)))' "$history" >/dev/null || return 1
-    if [[ -f "$STATE_DIR/import-receipts.json" ]];then
-      automation_document_valid "$STATE_DIR/import-receipts.json" receipts || return 1
-      jq -e --argjson target "$target" 'all(.receipts[]|select(.app=="Sonarr");all(.targets[];.targetId!=$target))' "$STATE_DIR/import-receipts.json" >/dev/null || return 1
+    if [[ -f "$STATE_DIR/receipts/import-receipts.json" ]];then
+      automation_document_valid "$STATE_DIR/receipts/import-receipts.json" receipts || return 1
+      jq -e --argjson target "$target" 'all(.receipts[]|select(.app=="Sonarr");all(.targets[];.targetId!=$target))' "$STATE_DIR/receipts/import-receipts.json" >/dev/null || return 1
     fi
     jq -e --argjson target "$target" 'all(.downloadLedger[]?|select(.app=="Sonarr" and ((.arrImportedAt // 0)>0 or (.manuallyDismissedAt // 0)>0 or .reconciliationKind=="target-satisfied"));all(.targets[]?;(.episodeId // 0)!=$target))' "$STATE_FILE" >/dev/null || return 1
     api_get "$root/qualityprofile" "$key" "$profile" && api_get "$root/customformat" "$key" "$formats" || return 1
@@ -17593,7 +17618,7 @@ pack_submit_searches() {
       # One search per target, with the existing weekly bound across producers.
       recent=$(jq --argjson target "$target" --argjson cutoff "$((START_TIME-7*86400))" '[.actions[]|select(.app=="Sonarr" and .targetId==$target and .kind=="missing-search" and .startedAt>=$cutoff)]|length' "$AUTOMATION_STATE_FILE")
       ((recent==0)) || continue
-      if [[ -f "$STATE_DIR/policy-actions.json" ]] && ! jq -e --argjson target "$target" --argjson cutoff "$((START_TIME-7*86400))" 'all(.actions[];.app!="Sonarr" or .targetId!=$target or .mode!="replace" or .startedAt<$cutoff)' "$STATE_DIR/policy-actions.json" >/dev/null;then continue;fi
+      if [[ -f "$STATE_DIR/state/policy-actions.json" ]] && ! jq -e --argjson target "$target" --argjson cutoff "$((START_TIME-7*86400))" 'all(.actions[];.app!="Sonarr" or .targetId!=$target or .mode!="replace" or .startedAt<$cutoff)' "$STATE_DIR/state/policy-actions.json" >/dev/null;then continue;fi
       pack_missing_guard "$id" "$target" || continue
       jq --arg id "$id" --arg target "$target" '.disposalPlan as $p|{key:("Sonarr:pack-search:"+$id+":"+$target),app:"Sonarr",kind:"missing-search",packId:$id,mediaKind:"episode",targetId:($target|tonumber),parentId:$p.seriesId,title:$p.title,identity:($p.targets[$target]+{episodeFileId:$p.targets[$target].fileId}),parentExternalId:$p.tvdbId,command:{name:"EpisodeSearch",episodeIds:[($target|tonumber)]}}' "$job" >"$candidate" || return 1
       automation_submit_command "$candidate" "$SONARR_API_ROOT" "$SONARR_API_KEY" || return 1
@@ -17624,7 +17649,7 @@ pack_followup() {
     done < <(jq -r '[.disposalPlan.files[]|select(.disposition=="rejected")|.episodeIds[]]|unique|.[]' "$job")
 }
 pack_reconcile_receipts() {
-    local file="${MEDIA_PACK_CLEANUP_RECEIPT:-/mnt/vault/cloud/logs/script/media_cleanup/sab/pack-cleanup.json}" empty="$TMP_DIR/pack-empty-receipts.json"
+    local file="${MEDIA_PACK_CLEANUP_RECEIPT:-/mnt/vault/cloud/logs/script/media_cleanup/receipts/sab/pack-cleanup.json}" empty="$TMP_DIR/pack-empty-receipts.json"
     printf '{"schema":1,"jobs":{}}' >"$empty"
     if [[ -e "$file" ]];then [[ ! -L "$file" ]] && jq -e '.schema==1 and (.jobs|type)=="object"' "$file" >/dev/null || return 1;else file="$empty";fi
     pack_update ' .jobs|=with_entries(.value as $j|if $receipt[0].jobs[.key] as $c|$c!=null and $c.createdAt==$j.createdAt and $c.planFingerprint==$j.planFingerprint then .value.cleanup=$receipt[0].jobs[.key] else . end |
@@ -17682,7 +17707,7 @@ pack_report() {
     done < <(jq -c '.jobs|to_entries[]' "$PACK_STATE_FILE")
 }
 process_media_packs() {
-    PACK_STATE_FILE="$STATE_DIR/pack-actions.json"
+    PACK_STATE_FILE="$STATE_DIR/state/pack-actions.json"
     [[ ! -L "$PACK_STATE_FILE" ]] || return 1
     [[ -f "$PACK_STATE_FILE" ]] || { printf '{"schema":1,"jobs":{}}' >"$TMP_DIR/pack-initial";pack_publish "$TMP_DIR/pack-initial"; } || return 1
     pack_document_valid "$PACK_STATE_FILE" || return 1
@@ -17740,7 +17765,7 @@ process_arr_automation() {
 }
 
 policy_disposition_matches() {
-    local app="$1" id="${2,,}" item="$3" file="${POLICY_STATE_FILE:-$STATE_DIR/policy-actions.json}"
+    local app="$1" id="${2,,}" item="$3" file="${POLICY_STATE_FILE:-$STATE_DIR/state/policy-actions.json}"
     [ -r "$file" ] || return 1
     if [ "${POLICY_JOURNAL_TRUSTED:-false}" != true ]; then
         policy_validate_journal "$file" || return 1
@@ -18105,7 +18130,7 @@ policy_check_replacement() {
 # A missing source, a completed search or an HTTP 2xx alone cannot resolve work.
 policy_reconcile_cleanup() {
     POLICY_CLEANUP_RECEIPT_OK=false
-    local file="${MEDIA_POLICY_CLEANUP_RECEIPT:-/mnt/vault/cloud/logs/script/media_cleanup/sab/policy-cleanup.json}" sources="${MEDIA_CLEANUP_SOURCE_RECEIPTS:-/mnt/vault/cloud/logs/script/media_cleanup/sab/source-removals.json}" empty="$TMP_DIR/policy-cleanup-empty.json" next="$TMP_DIR/policy-cleanup-merged.json"
+    local file="${MEDIA_POLICY_CLEANUP_RECEIPT:-/mnt/vault/cloud/logs/script/media_cleanup/receipts/sab/policy-cleanup.json}" sources="${MEDIA_CLEANUP_SOURCE_RECEIPTS:-/mnt/vault/cloud/logs/script/media_cleanup/receipts/sab/source-removals.json}" empty="$TMP_DIR/policy-cleanup-empty.json" next="$TMP_DIR/policy-cleanup-merged.json"
     printf '{"schema":1,"actions":{},"records":{}}' >"$empty"
     if [[ -e "$file" ]];then [[ ! -L "$file" ]] && jq -e '.schema==1 and (.actions|type)=="object"' "$file" >/dev/null || return 1;else file="$empty";fi
     if [[ -e "$sources" ]];then [[ ! -L "$sources" ]] && jq -e '.schema==1 and (.records|type)=="object"' "$sources" >/dev/null || return 1;else sources="$empty";fi
@@ -18199,7 +18224,7 @@ policy_report_actions() {
 }
 
 process_policy_remediation() {
-    POLICY_STATE_FILE="$STATE_DIR/policy-actions.json"
+    POLICY_STATE_FILE="$STATE_DIR/state/policy-actions.json"
     if [ "$POLICY_AUTOMATION_ENABLED" != true ]; then
         if [ -f "$POLICY_STATE_FILE" ] && policy_validate_journal "$POLICY_STATE_FILE"; then
             policy_report_actions
@@ -18337,18 +18362,18 @@ process_policy_remediation() {
 
 # Saved-state grouping only: no APIs, email, acknowledgement or dismissal.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --review-status ]];then
-    review_print_status "$STATE_DIR/state.json"
+    review_print_status "$STATE_DIR/state/state.json"
     exit $?
 fi
 
 # /bin/bash SCRIPT --automation-status: read-only action/hold/search baseline summary.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --automation-status ]]; then
-    if [ -f "$STATE_DIR/automation-actions.json" ]; then
+    if [ -f "$STATE_DIR/state/automation-actions.json" ]; then
         jq '{profiles,missing:(.missing|with_entries(.value |= {baselineAt,baselineCount:(.baselineIds|length),surveyedAt,window,cursor,selectedIds:[.selected[]?.id]})),
           retryExhaustions:([(.retryExhaustions // {})[]]|sort_by(.checkedAt)|reverse|.[:50]),
-          actionCount:(.actions|length),recentActions:([.actions[]|{app,kind,packId,targetId,downloadId,status,outcome,commandId,startedAt}]|sort_by(.startedAt)|reverse|.[:50])}' "$STATE_DIR/automation-actions.json"
+          actionCount:(.actions|length),recentActions:([.actions[]|{app,kind,packId,targetId,downloadId,status,outcome,commandId,startedAt}]|sort_by(.startedAt)|reverse|.[:50])}' "$STATE_DIR/state/automation-actions.json"
     else printf 'No automation state recorded.\n'; fi
-    if [[ -f "$STATE_DIR/pack-actions.json" ]];then jq '{packs:[.jobs[]|{downloadId,title,status,reason,createdAt,queueIntentAt,queueVerifiedAt,proofs,cleanup}]}' "$STATE_DIR/pack-actions.json";fi
+    if [[ -f "$STATE_DIR/state/pack-actions.json" ]];then jq '{packs:[.jobs[]|{downloadId,title,status,reason,createdAt,queueIntentAt,queueVerifiedAt,proofs,cleanup}]}' "$STATE_DIR/state/pack-actions.json";fi
     exit $?
 fi
 
@@ -18362,8 +18387,8 @@ fi
 # Scheduled scans re-read native outcomes and resume verified next steps only.
 # POLICY_AUTOMATION_ENABLED=false pauses new actions and keeps monitoring.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --policy-actions ]]; then
-    if [ -f "$STATE_DIR/policy-actions.json" ]; then
-        jq -r '.actions[] | [.app,.downloadId,.mode,.status,.targetId,(.replacementState // "not verified"),(.workflow // "pending"),(.cleanup.status // "pending"),(.cleanup.reason // "Awaiting cleanup acknowledgement"),(.cleanup.sourcePath // ""),(.cleanup.quarantinePath // "")] | @tsv' "$STATE_DIR/policy-actions.json"
+    if [ -f "$STATE_DIR/state/policy-actions.json" ]; then
+        jq -r '.actions[] | [.app,.downloadId,.mode,.status,.targetId,(.replacementState // "not verified"),(.workflow // "pending"),(.cleanup.status // "pending"),(.cleanup.reason // "Awaiting cleanup acknowledgement"),(.cleanup.sourcePath // ""),(.cleanup.quarantinePath // "")] | @tsv' "$STATE_DIR/state/policy-actions.json"
     else
         printf 'No policy actions recorded.\n'
     fi
@@ -18462,7 +18487,7 @@ monitor_maintenance_availability() {
         data=$(jq -nc --argjson data "$data" --arg app "$app" --argjson ready "$ready" --argjson expected "$expected" '$data+[{app:$app,ready:$ready,expectedMaintenance:$expected}]')
     done
     tmp=$(mktemp "$STATE_DIR/.maintenance-availability.XXXXXX") || return 1
-    jq -n --argjson at "$now" --argjson services "$data" --argjson since "$(cat "${ARR_BACKUP_DEFERRED_AT:-/run/media-health-monitor-backup-deferred-at}" 2>/dev/null || printf '%s' "$now")" '{schema:2,epoch:$at,deferredSince:$since,deferredSeconds:($at-$since),mode:"read_only_maintenance",actions:"Pipeline mutations and issue resolution deferred; service availability checked independently",services:$services}' >"$tmp" && mv "$tmp" "$STATE_DIR/maintenance-availability.json"
+    jq -n --argjson at "$now" --argjson services "$data" --argjson since "$(cat "${ARR_BACKUP_DEFERRED_AT:-/run/media-health-monitor-backup-deferred-at}" 2>/dev/null || printf '%s' "$now")" '{schema:2,epoch:$at,deferredSince:$since,deferredSeconds:($at-$since),mode:"read_only_maintenance",actions:"Pipeline mutations and issue resolution deferred; service availability checked independently",services:$services}' >"$tmp" && mv "$tmp" "$STATE_DIR/state/maintenance-availability.json"
 }
 
 # BEGIN APPDATA BACKUP DEFERRAL
@@ -18507,7 +18532,7 @@ if [[ $# == 0 ]]; then
         backup_deferral_tmp=$(mktemp "$STATE_DIR/.maintenance-availability.XXXXXX") || exit 3
         jq -n --argjson at "$(date +%s)" --arg reason "$APPDATA_BACKUP_REASON" \
           '{schema:2,epoch:$at,mode:"blanket_backup_deferral",actions:$reason,services:[],availability:"UNVERIFIED"}' > "$backup_deferral_tmp" &&
-          mv "$backup_deferral_tmp" "$STATE_DIR/maintenance-availability.json" || { rm -f "$backup_deferral_tmp";exit 3; }
+          mv "$backup_deferral_tmp" "$STATE_DIR/state/maintenance-availability.json" || { rm -f "$backup_deferral_tmp";exit 3; }
         log "MAINTENANCE: $APPDATA_BACKUP_REASON; existing issues and pending notifications preserved; no service probes performed"
         exit 0
     fi
@@ -19229,7 +19254,7 @@ assess_activity_flow
 end_monitor_phase "activity-flow"
 
 start_monitor_phase "monitor-self-health"
-if [[ -e "$STATE_DIR/action-budget.json" ]] && { [[ -L "$STATE_DIR/action-budget.json" ]] || ! jq -e '.schema==1 and (.actions|type)=="object"' "$STATE_DIR/action-budget.json" >/dev/null 2>&1; };then
+if [[ -e "$STATE_DIR/state/action-budget.json" ]] && { [[ -L "$STATE_DIR/state/action-budget.json" ]] || ! jq -e '.schema==1 and (.actions|type)=="object"' "$STATE_DIR/state/action-budget.json" >/dev/null 2>&1; };then
     record_normalized_issue 'Monitor:shared-media-budget' Monitor 'Shared media action budget invalid' MONITOR_STATE_INVALID ERROR control-plane \
       'New automated actions deferred because the shared action ledger is invalid' 0 \
       'Existing intent journals and media were preserved. Restore a verified action-budget.json or repair its structure; do not clear uncertain native actions.'
@@ -19321,13 +19346,13 @@ assess_pipeline_health
 # Presentation separates retained historical evidence from current workflow errors.
 # Historical records keep their IDs/lifecycle and are not silently resolved here.
 health_presentation=$(mktemp "$STATE_DIR/.health-presentation.XXXXXX") || exit 3
-jq -n --arg status "$PIPELINE_STATUS" --arg reason "$PIPELINE_REASON" --argjson at "$(date +%s)" --argjson live "$PIPELINE_LIVE_ERROR_COUNT" --argjson history "$EVENT_ONLY_ERROR_COUNT" --argjson warnings "$WARNING_COUNT" '{schema:1,epoch:$at,status:$status,reason:$reason,currentWorkflowErrors:$live,historicalEventErrors:$history,warningsAndReview:$warnings,scope:"Historical events remain review evidence; currentWorkflowErrors excludes event-only errors"}' >"$health_presentation" && mv "$health_presentation" "$STATE_DIR/health-presentation.json" || exit 3
+jq -n --arg status "$PIPELINE_STATUS" --arg reason "$PIPELINE_REASON" --argjson at "$(date +%s)" --argjson live "$PIPELINE_LIVE_ERROR_COUNT" --argjson history "$EVENT_ONLY_ERROR_COUNT" --argjson warnings "$WARNING_COUNT" '{schema:1,epoch:$at,status:$status,reason:$reason,currentWorkflowErrors:$live,historicalEventErrors:$history,warningsAndReview:$warnings,scope:"Historical events remain review evidence; currentWorkflowErrors excludes event-only errors"}' >"$health_presentation" && mv "$health_presentation" "$STATE_DIR/receipts/health-presentation.json" || exit 3
 if [[ -s "$ARR_BACKUP_DEFERRED_AT" ]];then
     deferred_since=$(cat "$ARR_BACKUP_DEFERRED_AT")
     if [[ "$deferred_since" =~ ^[0-9]+$ ]];then
         log "MAINTENANCE: Full monitoring resumed after $((START_TIME-deferred_since))s; deferred issues were preserved and are now rechecked"
         maintenance_resume=$(mktemp "$STATE_DIR/.maintenance-resume.XXXXXX") || exit 3
-        jq -n --argjson since "$deferred_since" --argjson resumed "$START_TIME" '{schema:1,deferredSince:$since,resumedAt:$resumed,deferredSeconds:($resumed-$since),mode:"full_monitoring_resumed"}' >"$maintenance_resume" && mv "$maintenance_resume" "$STATE_DIR/maintenance-resume.json" || exit 3
+        jq -n --argjson since "$deferred_since" --argjson resumed "$START_TIME" '{schema:1,deferredSince:$since,resumedAt:$resumed,deferredSeconds:($resumed-$since),mode:"full_monitoring_resumed"}' >"$maintenance_resume" && mv "$maintenance_resume" "$STATE_DIR/state/maintenance-resume.json" || exit 3
         rm -f "$ARR_BACKUP_DEFERRED_AT"
     fi
 fi

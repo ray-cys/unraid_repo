@@ -43,7 +43,7 @@ BACKUP_MAX_AGE_HOURS=192
 # Check monitor execution, not the active Sonarr/Radarr/SAB issue inventory.
 # Those applications' health findings remain owned by media_health_monitor.sh.
 # A recent start alone is insufficient: successful completion must be recent.
-ARR_STATE_FILE="/mnt/vault/cloud/logs/script/media_health_monitor/state.json"
+ARR_STATE_FILE="/mnt/vault/cloud/logs/script/media_health_monitor/state/state.json"
 ARR_MAX_AGE_MINUTES=15
 
 # Disk-health logs and backup_media_remote.sh have no compatible completion receipt;

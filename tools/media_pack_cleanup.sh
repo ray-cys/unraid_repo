@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Pack producer receipts are immutable move evidence; the monitor owns plans.
 pack_cleanup_record() {
-    local id="$1" relative="$2" status="$3" reason="$4" identity="${5:-}" source="${6:-}" destination="${7:-}" file="$LOG_DIR/pack-cleanup.json" temp
+    local id="$1" relative="$2" status="$3" reason="$4" identity="${5:-}" source="${6:-}" destination="${7:-}" file="$MC_ROOT/receipts/sab/pack-cleanup.json" temp
     is_true "$DRY_RUN" && return 0
     [[ ! -L "$file" ]] || return 1
     [[ -f "$file" ]] || printf '{"schema":1,"jobs":{}}' >"$file"
@@ -17,7 +17,7 @@ pack_cleanup_record() {
 # Rotate bounded consumers fairly, even when an early job is blocked indefinitely.
 pack_cleanup_touch() {
     is_true "$DRY_RUN" && return 0
-    local id="$1" file="$LOG_DIR/pack-cleanup.json" temp
+    local id="$1" file="$MC_ROOT/receipts/sab/pack-cleanup.json" temp
     [[ ! -L "$file" ]] || return 1
     [[ -f "$file" ]] || printf '{"schema":1,"jobs":{}}' >"$file"
     temp=$(mktemp "$LOG_DIR/.pack-scan.XXXXXX") || return 1
@@ -69,7 +69,7 @@ pack_cleanup_current_target() {
     jq -n --slurpfile j "$job" --slurpfile entry "$entry" --slurpfile paths "$paths" '{proofKind:"pack-file-disposition",packId:$j[0].downloadId,packCreatedAt:$j[0].createdAt,planFingerprint:$j[0].planFingerprint,packRelative:$entry[0].relative,sourceIdentity:$entry[0].identity,sourceEntry:$entry[0],targetIds:$entry[0].episodeIds,importedPaths:$paths,verifiedImportedPaths:($paths|length),remainingSourceMediaFiles:1}' >"$proof"
 }
 pack_cleanup_recover_receipts() {
-    local id="$1" file="$LOG_DIR/source-removals.json" row relative status
+    local id="$1" file="$MC_ROOT/receipts/sab/source-removals.json" row relative status
     [[ -f "$file" ]] || return 0
     while IFS= read -r row;do
       relative=$(jq -r .packRelative <<<"$row");status=quarantined
@@ -78,11 +78,11 @@ pack_cleanup_recover_receipts() {
     done < <(jq -c --arg id "$id" --slurpfile j "$PACK_JOB_FILE" '.records[]?|select(.proofKind=="pack-file-disposition" and .packId==$id and .packCreatedAt==$j[0].createdAt and .planFingerprint==$j[0].planFingerprint and (.action=="quarantined" or .action=="restored" or .action=="restore_requested"))' "$file")
 }
 process_pack_cleanup() {
-    local state="${MEDIA_PACK_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/pack-actions.json}" id item folder source entry="$TMP_DIR/pack-cleanup-entry.json" inventory="$TMP_DIR/pack-cleanup-inventory.json" proof="$TMP_DIR/pack-cleanup-proof.json" relative identity rc count=0 moved=0 path reason
+    local state="${MEDIA_PACK_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/state/pack-actions.json}" id item folder source entry="$TMP_DIR/pack-cleanup-entry.json" inventory="$TMP_DIR/pack-cleanup-inventory.json" proof="$TMP_DIR/pack-cleanup-proof.json" relative identity rc count=0 moved=0 path reason
     [[ ! -L "$state" ]] || { log ERROR 'Pack journal symlink refused; completed payloads preserved';return 1; }
     [[ -f "$state" ]] || { [[ ! -e "$state" ]] || return 1;return 0; }
     pack_document_valid "$state" || { log ERROR 'Pack journal invalid; pack payloads preserved';return 1; }
-    local scan_receipts="$LOG_DIR/pack-cleanup.json" scan_empty="$TMP_DIR/pack-scan-empty.json"
+    local scan_receipts="$MC_ROOT/receipts/sab/pack-cleanup.json" scan_empty="$TMP_DIR/pack-scan-empty.json"
     printf '{"schema":1,"jobs":{}}' >"$scan_empty"
     if [[ -e "$scan_receipts" || -L "$scan_receipts" ]];then
       [[ ! -L "$scan_receipts" ]] && jq -e '.schema==1 and (.jobs|type)=="object"' "$scan_receipts" >/dev/null || return 1
@@ -96,7 +96,7 @@ process_pack_cleanup() {
       item=$(jq -c --arg id "$id" --slurpfile j "$PACK_JOB_FILE" '[.[]|select((.nzo_id|ascii_downcase)==$id and .status=="Completed" and ({nzo_id,name,storage,completed,category})==$j[0].disposalPlan.sab)]|select(length==1)|.[0]' "$SAB_HISTORY_FILE")
       [[ -n "$item" ]] || continue
       pack_cleanup_recover_receipts "$id" || return 1
-      if [[ -f "$LOG_DIR/pack-cleanup.json" ]] && jq -e --arg id "$id" 'any(.jobs[$id].files[]?;.status=="manual_restore")' "$LOG_DIR/pack-cleanup.json" >/dev/null;then continue;fi
+      if [[ -f "$MC_ROOT/receipts/sab/pack-cleanup.json" ]] && jq -e --arg id "$id" 'any(.jobs[$id].files[]?;.status=="manual_restore")' "$MC_ROOT/receipts/sab/pack-cleanup.json" >/dev/null;then continue;fi
       folder=$(jq -r .disposalPlan.folder "$PACK_JOB_FILE");source=$(resolve_sab_path "$item" "$SAB_TV_DIR_REAL" || true)
       [[ -n "$source" && -d "$source" && ! -L "$source" ]] || continue
       # Never let generic completed/orphan cleanup interpret a pack as one movie.
@@ -104,14 +104,14 @@ process_pack_cleanup() {
         mc_work_allowed sab || return 21
         jq --arg relative "$relative" '.disposalPlan.files[]|select(.relative==$relative)' "$PACK_JOB_FILE" >"$entry" || return 1
         identity=$(jq -r .identity "$entry");path="$source/$relative"
-        if [[ -f "$LOG_DIR/pack-cleanup.json" ]] && jq -e --arg id "$id" --arg relative "$relative" '.jobs[$id].files[$relative].status=="manual_restore"' "$LOG_DIR/pack-cleanup.json" >/dev/null;then break;fi
-        if [[ -f "$LOG_DIR/pack-cleanup.json" ]] && jq -e --arg id "$id" --arg relative "$relative" --arg identity "$identity" '.jobs[$id].files[$relative].status=="quarantined" and .jobs[$id].files[$relative].identity==$identity' "$LOG_DIR/pack-cleanup.json" >/dev/null;then continue;fi
+        if [[ -f "$MC_ROOT/receipts/sab/pack-cleanup.json" ]] && jq -e --arg id "$id" --arg relative "$relative" '.jobs[$id].files[$relative].status=="manual_restore"' "$MC_ROOT/receipts/sab/pack-cleanup.json" >/dev/null;then break;fi
+        if [[ -f "$MC_ROOT/receipts/sab/pack-cleanup.json" ]] && jq -e --arg id "$id" --arg relative "$relative" --arg identity "$identity" '.jobs[$id].files[$relative].status=="quarantined" and .jobs[$id].files[$relative].identity==$identity' "$MC_ROOT/receipts/sab/pack-cleanup.json" >/dev/null;then continue;fi
         reason=''
         if ! refresh_active_state || download_is_active_anywhere "$id" || orphan_has_live_reference "$source" Sonarr;then reason='Active/unverified download or source reference; pack file preserved'
         elif ! path_is_stable "$source" || ! path_is_stable "$path";then reason='Pack source is changing; file preserved'
         elif ! pack_source_inventory "$folder" "$SAB_CONTAINER_COMPLETE_ROOT" "$inventory";then reason='Complete source inventory unavailable or unsafe'
         else
-          local receipts="$LOG_DIR/pack-cleanup.json" empty="$TMP_DIR/pack-cleanup-empty.json"
+          local receipts="$MC_ROOT/receipts/sab/pack-cleanup.json" empty="$TMP_DIR/pack-cleanup-empty.json"
           printf '{"jobs":{}}' >"$empty";[[ -f "$receipts" ]] || receipts="$empty"
           if ! jq -e --arg id "$id" --slurpfile j "$PACK_JOB_FILE" --slurpfile done "$receipts" '
             (.files|sort_by(.relative))==([$j[0].disposalPlan.source.files[]|. as $f|select($done[0].jobs[$id].files[$f.relative].status!="quarantined")]|sort_by(.relative)) and

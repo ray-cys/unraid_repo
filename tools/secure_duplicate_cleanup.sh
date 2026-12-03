@@ -208,7 +208,7 @@ if(isset($opt['help'])||!isset($opt['manifest'])){
     exit(isset($opt['help'])?0:2);
 }
 $root='/mnt/user/secure';
-$reportPath=$opt['report']??'/mnt/vault/cloud/logs/script/media_torrent_management/duplicate-cleanup-last.json';
+$reportPath=$opt['report']??'/mnt/vault/cloud/logs/script/media_torrent_management/receipts/duplicate-cleanup-last.json';
 $manifest=json_decode(file_get_contents($opt['manifest']),true,512,JSON_THROW_ON_ERROR);
 if(($manifest['schema']??0)!==1||($manifest['root']??'')!==$root||($manifest['excludedRoot']??'')!==$root.'/プライベート/ポルノコレクション'||time()-($manifest['generatedAt']??0)>3600||($manifest['generatedAt']??0)>time()+60||count($manifest['pairs']??[])>100)throw new RuntimeException('INVALID_OR_STALE_MANIFEST');
 $pairs=$manifest['pairs'];

@@ -27,13 +27,13 @@ chmod +x "$fixture/notify";NOTIFY_BIN="$fixture/notify"
 sa_store "$WORK/report.json" true
 sa_deliver;sa_deliver
 [[ $(wc -l <"$fixture/mail-count") == 1 ]]
-jq -e '.notification.status=="accepted"' "$STATE_DIR/report-latest.json" >/dev/null
+jq -e '.notification.status=="accepted"' "$STATE_DIR/receipts/report-latest.json" >/dev/null
 # A new boot preserves the previous report and queues unsuccessful delivery.
 BOOT=fixture-2;sa_report;sa_store "$WORK/report.json" true
 touch "$fixture/fail-notification"
 if sa_deliver;then exit 1;fi
 jq -e '.notification.status=="pending"' "$RAM_DIR/report-latest.json" >/dev/null
-jq -e '.bootId=="fixture-1"' "$STATE_DIR/report-previous.json" >/dev/null
+jq -e '.bootId=="fixture-1"' "$STATE_DIR/receipts/report-previous.json" >/dev/null
 rm "$fixture/fail-notification"
 jq '.notification.lastAttemptAt=0' "$RAM_DIR/report-latest.json" >"$fixture/reset"
 sa_store "$fixture/reset";sa_deliver
@@ -42,11 +42,11 @@ sa_store "$fixture/reset";sa_deliver
 exec {export_fd}>"$STATE_EXPORT_LOCK";flock -x "$export_fd"
 BOOT=fixture-3;sa_report;sa_store "$WORK/report.json" true
 jq -e '.bootId=="fixture-3"' "$RAM_DIR/report-latest.json" >/dev/null
-jq -e '.bootId=="fixture-2"' "$STATE_DIR/report-latest.json" >/dev/null
+jq -e '.bootId=="fixture-2"' "$STATE_DIR/receipts/report-latest.json" >/dev/null
 exec {export_fd}>&-
 sa_store "$RAM_DIR/report-latest.json"
-jq -e '.bootId=="fixture-3"' "$STATE_DIR/report-latest.json" >/dev/null
-[[ $(find "$STATE_DIR" -maxdepth 1 -name 'report-*.json'|wc -l) == 2 ]]
+jq -e '.bootId=="fixture-3"' "$STATE_DIR/receipts/report-latest.json" >/dev/null
+[[ $(find "$STATE_DIR/receipts" -maxdepth 1 -name 'report-*.json'|wc -l) == 2 ]]
 FIXTURE_MOUNTED=false;STATE_DIR="$fixture/absent-pool/state";sa_store "$RAM_DIR/report-latest.json"
 [[ ! -e "$STATE_DIR" ]];FIXTURE_MOUNTED=true
 # Missing collector inventory is uncertainty, not a proven broken RAM mount.
@@ -82,7 +82,7 @@ bash <<'FLOW'
  sa_round(){ printf '[]' >"$WORK/inventory.json";printf '[]' >"$WORK/expected.json";printf 'observed\n' >>"$fixture/rounds";printf '[{"id":"sample","status":"READY","detail":"verified","source":"fixture"}]' >"$WORK/checks.json"; }
  main
  [[ $(wc -l <"$fixture/rounds") == 2 ]]
- jq -e '.status=="READY" and .duration_seconds<10 and .notification.status=="accepted"' "$STATE_DIR/report-latest.json" >/dev/null
+ jq -e '.status=="READY" and .duration_seconds<10 and .notification.status=="accepted"' "$STATE_DIR/receipts/report-latest.json" >/dev/null
  main
  [[ $(wc -l <"$fixture/rounds") == 2 ]]
 FLOW

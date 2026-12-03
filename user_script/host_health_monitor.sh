@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.6.0"
+readonly SCRIPT_VERSION="3.7.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -92,6 +92,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -538,7 +562,7 @@ STATE_BACKUP_SNAPSHOT_RESULT=""
 
 # === Logs Paths ===
 STATE_DIR="${LOG_DIR:-}/state"
-MONITOR_RECEIPT_FILE="$STATE_DIR/monitor_receipt.json"
+MONITOR_RECEIPT_FILE="$LOG_DIR/receipts/monitor_receipt.json"
 SMART_COVERAGE_FILE="$STATE_DIR/devices/smart_coverage.tsv"
 SMART_TEST_TRACKING_FILE="$STATE_DIR/devices/smart_test_schedule.json"
 DOCKER_SCRUB_TRACKING_FILE="$STATE_DIR/filesystems/docker_scrub.json"
@@ -546,7 +570,7 @@ SMART_BASELINES_FILE="$STATE_DIR/devices/smart_baselines.json"
 ENDURANCE_INVENTORY_FILE="$STATE_DIR/devices/endurance.json"
 EXTERNAL_CONFIG_FILE="$STATE_DIR/host_health_monitor.conf"
 LEGACY_EXTERNAL_CONFIG_FILE="$LOG_DIR/host_health_monitor.conf"
-STATE_BACKUP_DIR="$STATE_DIR/backups"
+STATE_BACKUP_DIR="$LOG_DIR/archive/state"
 
 # === Categorized Timestamp Logging ===
 log() {
@@ -2304,7 +2328,7 @@ initialize_runtime() {
     local state_file
 
     hm_storage_guard || return 1
-    ensure_dir "$LOG_DIR" || { hm_emergency false 'Disk monitor log directory could not be initialized.'; return 1; }
+    usr_ops_storage_prepare "$LOG_DIR" || { hm_emergency false 'Disk monitor log directory could not be initialized.'; return 1; }
     ensure_private_dir "$STATE_DIR" || return 1
     # Inspect the root manifest before creating/rearranging structured state.
     # New child paths do not exist yet when migrating a legacy flat layout.
@@ -2326,7 +2350,7 @@ initialize_runtime() {
 
     RUN_EPOCH="$(date +%s)"
     RUN_STAMP="$(date '+%Y-%m-%d_%H%M%S')"
-    MASTER_LOG="$LOG_DIR/disk_health_${RUN_STAMP}_$$.log"
+    MASTER_LOG="$LOG_DIR/logs/disk_health_${RUN_STAMP}_$$.log"
     secure_create_file "$MASTER_LOG" || return 1
 
     RUN_DIR="$(mktemp -d /tmp/host_health_monitor.XXXXXX)" || {
@@ -2443,11 +2467,11 @@ prune_old_run_logs() {
                 [[ -f "$f" ]] || continue
                 ((examined++)) || true
                 rm -f -- "$f" && ((removed++)) && ((removed_age++)) || true
-            done < <(find "$LOG_DIR" -maxdepth 1 -type f -name "$pat" -mtime +$LOG_MAX_DAYS 2>/dev/null)
+            done < <(find "$LOG_DIR/logs" -maxdepth 1 -type f -name "$pat" -mtime +$LOG_MAX_DAYS 2>/dev/null)
         fi
         # Count-based pruning (oldest first until within limit)
         if (( LOG_MAX_COUNT > 0 )); then
-            mapfile -t files < <(find "$LOG_DIR" -maxdepth 1 -type f -name "$pat" -printf '%T@\t%p\n' 2>/dev/null | sort -n | awk -F'\t' '{print $2}')
+            mapfile -t files < <(find "$LOG_DIR/logs" -maxdepth 1 -type f -name "$pat" -printf '%T@\t%p\n' 2>/dev/null | sort -n | awk -F'\t' '{print $2}')
             while (( ${#files[@]} > LOG_MAX_COUNT )); do
                 local oldest="${files[0]}"
                 rm -f -- "$oldest" && ((removed++)) && ((removed_count++)) || true
@@ -9542,7 +9566,7 @@ hc_device_label() {
 }
 
 hc_daily_snapshot() {
-    local now="$1" file="${HC_DAILY_RECEIPT:-/mnt/vault/cloud/logs/script/host_health_monitor/state/monitor_receipt.json}" schedule="${HC_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}"
+    local now="$1" file="${HC_DAILY_RECEIPT:-/mnt/vault/cloud/logs/script/host_health_monitor/receipts/monitor_receipt.json}" schedule="${HC_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}"
     local old='{}' evidence='{}' plan=unknown cron='' due='{"valid":false}' boot
     boot=$(cat "${HH_PROC_ROOT:-/proc}/sys/kernel/random/boot_id") || return 1
     if hc_owned_json "$schedule";then

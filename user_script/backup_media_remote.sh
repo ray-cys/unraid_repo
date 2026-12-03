@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.17.0"
+readonly SCRIPT_VERSION="2.18.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_media_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -215,6 +215,30 @@ usr_ops_observe_shutdown() {
     return 1
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -259,7 +283,7 @@ ENABLE_WOL=true
 # ---------------------------------------------------------------------------
 
 LOG_DIR="/mnt/user/cloud/logs/script/backup_media_remote"
-RAW_LOG_DIR="${LOG_DIR}/rsync_raw"
+RAW_LOG_DIR="$LOG_DIR/logs/rsync_raw"
 
 MAX_LOGS=2
 MAX_RAW_LOGS=2
@@ -800,7 +824,7 @@ backup_destination() {
 ###############################################################################
 
 RUN_STAMP="$(date '+%Y%m%d_%H%M%S')"
-LOG_FILE="${LOG_DIR}/backup_media_remote_${RUN_STAMP}.log"
+LOG_FILE="$LOG_DIR/logs/backup_media_remote_${RUN_STAMP}.log"
 
 START_TIME=0
 
@@ -887,7 +911,7 @@ backup_start_prepare() {
     [[ -d "$work" && -d "$LOG_DIR" && "$BACKUP_START_NOTIFY_REMINDER_SECONDS" =~ ^[1-9][0-9]*$ ]] || return 0
     BACKUP_START_ID="$identity"
     BACKUP_START_MARKER="$work/start-notification.attempted"
-    BACKUP_START_STATE="$LOG_DIR/start-notification.json"
+    BACKUP_START_STATE="$LOG_DIR/state/start-notification.json"
     BACKUP_START_JOBS=''
     for descriptor in "${BACKUP_JOBS[@]}";do
         IFS='|' read -r label source destination rest <<<"$descriptor"
@@ -2496,7 +2520,7 @@ prune_main_logs() {
     local removed=0
 
     mapfile -t logs < <(
-        find "$LOG_DIR" \
+        find "$LOG_DIR/logs" \
             -maxdepth 1 \
             -type f \
             -name 'backup_media_remote_*.log' \
@@ -2575,7 +2599,7 @@ prune_raw_logs() {
 prune_old_artifacts() {
     local file
     prune_main_logs && prune_raw_logs || { RETENTION_RESULT=FAILED; return 1; }
-    while IFS= read -r -d '' file; do backup_bound_log "$file" "$MAX_MAIN_LOG_BYTES" || return 1; done < <(find "$LOG_DIR" -maxdepth 1 -type f -name 'backup_media_remote_*.log' -print0)
+    while IFS= read -r -d '' file; do backup_bound_log "$file" "$MAX_MAIN_LOG_BYTES" || return 1; done < <(find "$LOG_DIR/logs" -maxdepth 1 -type f -name 'backup_media_remote_*.log' -print0)
     while IFS= read -r -d '' file; do backup_bound_log "$file" "$MAX_RAW_LOG_BYTES" || return 1; done < <(find "$RAW_LOG_DIR" -maxdepth 1 -type f -name 'rsync_*.log' -print0)
     RETENTION_RESULT=OK
 }
@@ -3341,10 +3365,10 @@ mp_finish() {
         [[ ! -f "$BACKUP_TMP/job-timings.jsonl" ]] || jobs=$(jq -sc '.' "$BACKUP_TMP/job-timings.jsonl") || return 1
         jq --arg run "$RUN_STAMP" --arg version "$SCRIPT_VERSION" --argjson at "$(date +%s)" --argjson jobs "$jobs" \
           '.+{run:$run,epoch:$at,scriptVersion:$version,jobAttempts:$jobs}' "$temp" >"$temp.jobs" && mv "$temp.jobs" "$temp" || return 1
-        [[ ! -L "$LOG_DIR/performance-latest.json" && ! -L "$LOG_DIR/performance-latest.json.previous" ]] || return 1
-        [[ ! -f "$LOG_DIR/performance-latest.json" ]] || cp -p "$LOG_DIR/performance-latest.json" "$LOG_DIR/performance-latest.json.previous" || return 1
-        mv "$temp" "$LOG_DIR/performance-latest.json" || return 1
-        MP_SUMMARY=$(jq -r '"Performance measurements: "+([.hosts[]|.host+" samples="+(.samples|tostring)+", mean CPU="+((.meanCpuBusyPct|if .==null then "unavailable" else (floor|tostring)+"%" end))+", I/O wait="+((.meanIowaitPct|if .==null then "unavailable" else (floor|tostring)+"%" end))]|join("; "))+"; missing="+(.missingSamples|tostring)+"; sample cap="+(.sampleLimitReached|tostring)+". Whole-host activity; no tuning applied. "+([.jobAttempts[]|.label+" attempt "+(.attempt|tostring)+": "+(.seconds|tostring)+"s, "+((.bytesSent/([1,.seconds]|max)/1048576*10|floor)/10|tostring)+" MiB/s sent"]|join("; "))' "$LOG_DIR/performance-latest.json")
+        [[ ! -L "$LOG_DIR/receipts/performance-latest.json" && ! -L "$LOG_DIR/receipts/performance-latest.json.previous" ]] || return 1
+        [[ ! -f "$LOG_DIR/receipts/performance-latest.json" ]] || cp -p "$LOG_DIR/receipts/performance-latest.json" "$LOG_DIR/receipts/performance-latest.json.previous" || return 1
+        mv "$temp" "$LOG_DIR/receipts/performance-latest.json" || return 1
+        MP_SUMMARY=$(jq -r '"Performance measurements: "+([.hosts[]|.host+" samples="+(.samples|tostring)+", mean CPU="+((.meanCpuBusyPct|if .==null then "unavailable" else (floor|tostring)+"%" end))+", I/O wait="+((.meanIowaitPct|if .==null then "unavailable" else (floor|tostring)+"%" end))]|join("; "))+"; missing="+(.missingSamples|tostring)+"; sample cap="+(.sampleLimitReached|tostring)+". Whole-host activity; no tuning applied. "+([.jobAttempts[]|.label+" attempt "+(.attempt|tostring)+": "+(.seconds|tostring)+"s, "+((.bytesSent/([1,.seconds]|max)/1048576*10|floor)/10|tostring)+" MiB/s sent"]|join("; "))' "$LOG_DIR/receipts/performance-latest.json")
     else rm -f "$temp";MP_SUMMARY='Performance measurements: unavailable; transfer evidence is separate';return 1;fi
     log PERFORMANCE INFO "$MP_SUMMARY"
 }
@@ -3361,7 +3385,7 @@ media_mirror_drill() {
         jobs=$(jq -c --arg source "$source" --arg dest "$dest" '.+[{source:$source,destination:$dest}]' <<<"$jobs") || return 1
     done
     options=$(printf '%s\0' "${TRANSPORT_OPTIONS[@]}" | jq -Rsc 'split("\u0000")[:-1]') || return 1
-    plan="$BACKUP_TMP/media-drill-plan.json";result="$LOG_DIR/media-restore-latest.json"
+    plan="$BACKUP_TMP/media-drill-plan.json";result="$LOG_DIR/receipts/media-restore-latest.json"
     jq -n --argjson jobs "$jobs" --argjson sshOptions "$options" --arg remote "$REMOTE" --arg lease "$LEASE_TOKEN" --arg run "$RUN_STAMP" \
       --argjson maxBytes "$MEDIA_RESTORE_DRILL_MAX_BYTES" --argjson maxFiles "$MEDIA_RESTORE_DRILL_FILES" --argjson seconds "$MEDIA_RESTORE_DRILL_SECONDS" \
       '{schema:1,jobs:$jobs,sshOptions:$sshOptions,remote:$remote,lease:$lease,run:$run,maxBytes:$maxBytes,maxFiles:$maxFiles,seconds:$seconds}' >"$plan" || return 1
@@ -3422,7 +3446,7 @@ main() {
     # -----------------------------------------------------------------------
 
     mountpoint -q /mnt/user || { printf 'Local /mnt/user is not mounted\n' >&2; return 1; }
-    if ! ensure_dir "$LOG_DIR"; then
+    if ! usr_ops_storage_prepare "$LOG_DIR"; then
         printf '%s ERROR: Unable to create log directory: %s\n' \
             "$(date '+%Y-%m-%d %H:%M:%S')" \
             "$LOG_DIR"

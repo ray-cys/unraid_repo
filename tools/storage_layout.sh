@@ -1,0 +1,22 @@
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}

@@ -1,7 +1,7 @@
 # Shared new-action budget. Native outcomes remain in the producer's journal.
 usr_ops_arr_reserve() (
     [[ "${USR_OPS_SHARED_BUDGET_ACTIVE:-false}" == true ]] || return 0
-    local action="$1" app="$2" target="$3" root="${MEDIA_ACTION_BUDGET_ROOT:-/mnt/vault/cloud/logs/script/media_health_monitor}" now run fd export_fd temp file
+    local action="$1" app="$2" target="$3" root="${MEDIA_ACTION_BUDGET_ROOT:-/mnt/vault/cloud/logs/script/media_health_monitor/state}" now run fd export_fd temp file
     [[ "$app" == Sonarr || "$app" == Radarr ]] || return 1
     [[ "$target" =~ ^[1-9][0-9]*$ && -d "$root" && ! -L "$root" ]] || return 1
     [[ "$root" != /mnt/vault/* ]] || mountpoint -q /mnt/vault || return 75
@@ -21,7 +21,7 @@ usr_ops_arr_reserve() (
       # when the shared contract is first installed. Known local non-dispatch is excluded.
       printf '{"schema":1,"actions":{}}\n' >"$temp"
       local source prefix seed
-      for source in "$root/automation-actions.json" "$root/policy-actions.json" "$root/pack-actions.json" "${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}";do
+      for source in "$root/automation-actions.json" "$root/policy-actions.json" "$root/pack-actions.json" "${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}";do
         [[ -f "$source" && ! -L "$source" ]] || continue
         prefix="${source##*/}";seed="$temp.seed"
         if [[ "$prefix" == pack-actions.json ]];then
@@ -52,7 +52,7 @@ usr_ops_arr_reserve() (
 
 usr_ops_arr_release_undispatched() (
     [[ "${USR_OPS_SHARED_BUDGET_ACTIVE:-false}" == true ]] || return 0
-    local key="$1" root="${MEDIA_ACTION_BUDGET_ROOT:-/mnt/vault/cloud/logs/script/media_health_monitor}" fd export_fd temp run
+    local key="$1" root="${MEDIA_ACTION_BUDGET_ROOT:-/mnt/vault/cloud/logs/script/media_health_monitor/state}" fd export_fd temp run
     run="${MEDIA_AUTOMATION_RUN_ID:-$OPS_SCRIPT_ID:${START_TIME:-${START_EPOCH:-$$}}:$$}"
     [[ -f "$root/action-budget.json" && ! -L "$root/action-budget.json" ]] || return 1
     exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}";flock -s -n "$export_fd" || return 75

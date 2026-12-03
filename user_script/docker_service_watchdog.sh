@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.24.0"
+readonly SCRIPT_VERSION="3.25.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -176,6 +176,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -414,7 +438,7 @@ REQUIRE_VERIFIED_JOB_SUCCESS=true
 # evidence/deadline handoff is healthy. Availability/fatal/deadline alerts stay here.
 KOMETA_WEEKLY_REPORTING=true
 STACK_WEEKLY_REPORTING=true
-MEDIA_STACK_REPORT_STATE="/mnt/vault/cloud/logs/script/media_stack_report/weekly-report-state.json"
+MEDIA_STACK_REPORT_STATE="/mnt/vault/cloud/logs/script/media_stack_report/state/weekly-report-state.json"
 RECYCLARR_JOB_COMMAND="/cron.sh"
 RECYCLARR_JOB_POSITION=0
 # profile|container TCP port|readiness path|validation type|expected body
@@ -466,9 +490,9 @@ HEARTBEAT_FILE="/run/docker-service-watchdog/heartbeat.json"
 UPTIME_FILE="/proc/uptime"
 VAULT_MOUNT="/mnt/vault"
 STATE_DIR="/mnt/vault/cloud/logs/script/docker_service_watchdog"
-STATE_FILE="$STATE_DIR/state.json"
+STATE_FILE="$STATE_DIR/state/state.json"
 STATUS_DIR="/mnt/vault/cloud/logs/script/user_scripts_status"
-LOG_FILE="$STATE_DIR/docker-service-watchdog.log"
+LOG_FILE="$STATE_DIR/logs/docker-service-watchdog.log"
 LOG_MAX_BYTES=$((1024 * 1024))
 LOCK_FILE="/run/docker_service_watchdog.lock"
 NOTIFY_BIN="/usr/local/emhttp/webGui/scripts/notify"
@@ -747,12 +771,12 @@ watchdog_update_snapshot() {
 
 maintenance_active() {
     ACTIVE_MAINTENANCE_LEASE=""
-    local plex_journal="${PLEX_OPERATION_JOURNAL:-/mnt/vault/cloud/logs/script/media_plex_dbrepair/active-operation.json}"
+    local plex_journal="${PLEX_OPERATION_JOURNAL:-/mnt/vault/cloud/logs/script/media_plex_dbrepair/state/active-operation.json}"
     if [[ "$1" == plex-media || "$1" == plex-media-server ]] && [[ -e "$plex_journal" ]];then
         if [[ -L "$plex_journal" ]] || ! jq -e --arg name "$1" '.schema==1 and (.container|type)=="string" and .container!=$name' "$plex_journal" >/dev/null 2>&1;then return 0;fi
     fi
     local name="$1" lease expires pid boot active=1 wall_now process_start actual_start owner_alive=false
-    local update_journal="${UPDATE_COORDINATOR_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state.json}"
+    local update_journal="${UPDATE_COORDINATOR_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state/state.json}"
     if [[ -e "$update_journal" ]];then
       if ! watchdog_update_snapshot "$update_journal";then
         RECOVERY_BLOCKED["$name"]=1
@@ -828,17 +852,17 @@ record_job() {
     [[ "$found" == true ]] || return 2
     (( code <= 255 && started <= NOW )) || return 2
     mountpoint -q "$VAULT_MOUNT" || return 1
-    mkdir -p -- "$STATE_DIR/jobs" || return 1
-    exec {fd}>"$STATE_DIR/jobs/$name.lock" || return 1
+    mkdir -p -- "$STATE_DIR/receipts/jobs" || return 1
+    exec {fd}>"$STATE_DIR/receipts/jobs/$name.lock" || return 1
     flock -w 10 "$fd" || { exec {fd}>&-; return 1; }
-    if [[ -e "$STATE_DIR/jobs/$name.json" ]]; then
-        old="$(jq -ce 'select(type == "object")' "$STATE_DIR/jobs/$name.json")" || { exec {fd}>&-; return 1; }
+    if [[ -e "$STATE_DIR/receipts/jobs/$name.json" ]]; then
+        old="$(jq -ce 'select(type == "object")' "$STATE_DIR/receipts/jobs/$name.json")" || { exec {fd}>&-; return 1; }
     fi
-    temp="$(mktemp "$STATE_DIR/jobs/.receipt.XXXXXX")" || { exec {fd}>&-; return 1; }
+    temp="$(mktemp "$STATE_DIR/receipts/jobs/.receipt.XXXXXX")" || { exec {fd}>&-; return 1; }
     jq -n --argjson old "$old" --argjson now "$NOW" --argjson code "$code" --argjson started "$started" \
         '{startedAt:$started,finishedAt:$now,successfulAt:(if $code == 0 then $now else 0 end),exitCode:$code,
           successfulRuns:((($old.successfulRuns // []) + (if $code == 0 then [$now] else [] end)) | unique | map(select(. >= ($now-28*86400))))}' >"$temp" &&
-        mv -f -- "$temp" "$STATE_DIR/jobs/$name.json"
+        mv -f -- "$temp" "$STATE_DIR/receipts/jobs/$name.json"
     local rc=$?
     exec {fd}>&-
     return "$rc"
@@ -1598,7 +1622,7 @@ check_job() {
     scan="$(jq -r '.scanned // 0' <<<"$old")"
     file="$TMP_DIR/$name.job"
     # An explicit producer receipt takes precedence over inference from logs.
-    if [[ -f "$STATE_DIR/jobs/$profile.json" ]]; then source="$STATE_DIR/jobs/$profile.json"; fi
+    if [[ -f "$STATE_DIR/receipts/jobs/$profile.json" ]]; then source="$STATE_DIR/receipts/jobs/$profile.json"; fi
     case "$source" in
         runlog:*)
             if read_native_run_log "$name" "$profile" "${source#runlog:}" "$info" "$old" >"$file" 2>/dev/null &&
@@ -2123,7 +2147,7 @@ vpn_readiness_json() (
 readiness_json() {
     local name="$1" purpose="${2:-health}" info url='' spec health ready=false source=unverified detail='Application readiness unverified' result=unconfigured evidence=''
     valid_service_name "$name" || return 2
-    local plex_journal="${PLEX_OPERATION_JOURNAL:-/mnt/vault/cloud/logs/script/media_plex_dbrepair/active-operation.json}"
+    local plex_journal="${PLEX_OPERATION_JOURNAL:-/mnt/vault/cloud/logs/script/media_plex_dbrepair/state/active-operation.json}"
     if [[ "$purpose" == update && ( "$name" == plex-media || "$name" == plex-media-server ) && -e "$plex_journal" ]];then
       if ! jq -e --arg name "$name" '.schema==1 and .container!=$name' "$plex_journal" >/dev/null 2>&1;then jq -n --arg name "$name" '{schema:1,name:$name,ready:false,source:"pending-dbrepair",detail:"Unresolved native DBRepair operation; no update/restart until its final state is reconciled"}';return 0;fi
     fi
@@ -2199,7 +2223,7 @@ startup_readiness_json() (
       fi
       jq -nc --arg name "$name" '{schema:1,name:$name,ready:false,classification:"maintenance",source:"verified-maintenance",detail:"Verified current-boot maintenance active; readiness deferred"}';return
     done
-    local journal="${UPDATE_COORDINATOR_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state.json}"
+    local journal="${UPDATE_COORDINATOR_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state/state.json}"
     if [[ -f "$journal" && ! -L "$journal" ]] && jq -e --arg name "$name" 'any(.jobs[]?;.kind=="docker" and .name==$name and (.status|IN("INTENT","VERIFYING")))' "$journal" >/dev/null 2>&1;then
       jq -nc --arg name "$name" '{schema:1,name:$name,ready:false,classification:"maintenance",source:"update-verification",detail:"Update verification pending; startup readiness deferred, no successful update assumed"}';return
     fi
@@ -3177,6 +3201,7 @@ main() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
     mountpoint -q "$VAULT_MOUNT" || return 1
+    usr_ops_storage_prepare "$STATE_DIR" || return 1
     mkdir -p -- "$STATE_DIR" "$STATUS_DIR" "$DOCKER_MAINTENANCE_DIR" || return 1
     bound_existing_logs || return 1
     TMP_DIR="$(mktemp -d /tmp/docker-watchdog.XXXXXX)" || return 1

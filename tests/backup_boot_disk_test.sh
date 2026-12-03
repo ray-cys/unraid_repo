@@ -315,25 +315,25 @@ export MOCK_DIAGNOSTIC_BYTES=1048576
 expect_failure 6 native "$mock_helper" diagnostic_flood
 
 diagnostic_notice_count=$(
-    grep -h 'captured output is binary' "$log_dir"/backup_boot_disk.log* 2>/dev/null |
+    grep -h 'captured output is binary' "$log_dir/logs"/backup_boot_disk.log* 2>/dev/null |
         awk 'END {print NR+0}'
 )
 [[ "$diagnostic_notice_count" -eq 1 ]]
 
-for bounded_log in "$log_dir"/backup_boot_disk.log*; do
+for bounded_log in "$log_dir/logs"/backup_boot_disk.log*; do
     [[ -f "$bounded_log" ]] || continue
     [[ "$("$test_real_stat" -c '%s' "$bounded_log")" -le "$LOG_MAX_BYTES" ]]
 done
 
-head -c 200000 /dev/zero >"$log_dir/backup_boot_disk.log"
-cp "$log_dir/backup_boot_disk.log" "$log_dir/backup_boot_disk.log.1"
-cp "$log_dir/backup_boot_disk.log" "$log_dir/backup_boot_disk.log.2"
+head -c 200000 /dev/zero >"$log_dir/logs/backup_boot_disk.log"
+cp "$log_dir/logs/backup_boot_disk.log" "$log_dir/logs/backup_boot_disk.log.1"
+cp "$log_dir/logs/backup_boot_disk.log" "$log_dir/logs/backup_boot_disk.log.2"
 
 run_backup native "$mock_helper" valid
 
-[[ ! -e "$log_dir/backup_boot_disk.log.2" ]]
-[[ "$("$test_real_stat" -c '%s' "$log_dir/backup_boot_disk.log")" -le "$LOG_MAX_BYTES" ]]
+[[ ! -e "$log_dir/logs/backup_boot_disk.log.2" ]]
+[[ "$("$test_real_stat" -c '%s' "$log_dir/logs/backup_boot_disk.log")" -le "$LOG_MAX_BYTES" ]]
 grep -q 'oversized, expired, or obsolete log file' \
-    "$log_dir/backup_boot_disk.log"
+    "$log_dir/logs/backup_boot_disk.log"
 
 printf 'backup_boot_disk fixture tests passed\n'

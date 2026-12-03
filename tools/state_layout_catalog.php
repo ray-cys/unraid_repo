@@ -39,7 +39,7 @@ function layout_files(string $root): array {
     usort($files,fn($a,$b)=>strcmp($a['relativePath'],$b['relativePath']));return [$files,array_values(array_unique($warnings))];
 }
 function layout_markdown(array $entry): string {
-    $s="<!-- generated:user-script-state-layout:v1 -->\n# State and evidence files\n\nScript: `".$entry['name']."`\n\nThis is a navigation index, not a recovery checkpoint or proof of a successful run.\nExisting files keep their native schemas and paths. Do not delete workflow, notification or evidence files based on this list.\n\n";
+    $s="<!-- generated:user-script-state-layout:v1 -->\n# State and evidence files\n\nScript: `".$entry['name']."`\n\nThis is a navigation index, not a recovery checkpoint or proof of a successful run.\nDurable files use state/, receipts/, reports/, logs/, cache/ and archive/. JSON schemas remain purpose-specific. Do not delete workflow, notification or evidence files based on this list.\n\n";
     $s.="| File | Purpose |\n| --- | --- |\n";
     foreach($entry['files'] as $f){$rel=str_replace(['|','`'],['\\|','\\`'],$f['relativePath']);$s.='| `'.$rel.'` | '.$f['role']." |\n";}
     if(!$entry['files'])$s.="| No local JSON observed | See shared completion and execution receipts below; absence is not a fault or successful completion |\n";
@@ -67,7 +67,7 @@ function state_layout_build(string $catalog,string $root,string $status): array 
         else $warnings[]='No persistent script folder currently present; no folder created';
         $shared=[layout_reference($status.'/'.$role.'.json','completion-receipt'),layout_reference($status.'/execution/'.$role.'.json','execution-receipt')];
         $external=[];
-        if($role==='host_health_monitor')$external[]=layout_reference($dir.'/state/monitor_receipt.json','daily-health-receipt','persistent');
+        if($role==='host_health_monitor')$external[]=layout_reference($dir.'/receipts/monitor_receipt.json','daily-health-receipt','persistent');
         if($role==='host_health_watchdog')$external[]=layout_reference('/run/host-health-receipt.json','current-boot-health-receipt','runtime');
         if($role==='ram_logs_watchdog'){ $external[]=layout_reference('/run/ram_logs_watchdog/state.json','current-boot-notification-state','runtime');$external[]=layout_reference('/run/ram_logs_watchdog/checkpoint.json','current-boot-archive-checkpoint','runtime'); }
         if(in_array($role,['backup_cache_appdata','backup_boot_disk','backup_vault_remote'],true))$external[]=layout_reference($status.'/producer-paths.json','discovered-backup-roots');
@@ -76,7 +76,7 @@ function state_layout_build(string $catalog,string $root,string $status): array 
         $scripts[$name]=['name'=>$name,'role'=>$role,'root'=>$dir,'files'=>$files,'shared'=>$shared,'external'=>$external,'complete'=>!$warnings,'warnings'=>$warnings];
     }
     [$sharedFiles,$sharedWarnings]=layout_files($status);
-    ksort($scripts);return ['schema'=>1,'owner'=>LAYOUT_OWNER,'observedAt'=>time(),'scope'=>'Derived filename/size inventory only; producer state and cross-script contracts are unchanged; concurrent writes may change metadata immediately after collection','shared'=>['root'=>$status,'files'=>$sharedFiles,'complete'=>!$sharedWarnings,'warnings'=>$sharedWarnings],'scripts'=>(object)$scripts];
+    ksort($scripts);return ['schema'=>1,'owner'=>LAYOUT_OWNER,'layoutVersion'=>1,'observedAt'=>time(),'scope'=>'Derived filename/size inventory of canonical storage; it never authorizes replay, mutation or deletion; concurrent writes may change metadata immediately after collection','shared'=>['root'=>$status,'files'=>$sharedFiles,'complete'=>!$sharedWarnings,'warnings'=>$sharedWarnings],'scripts'=>(object)$scripts];
 }
 try{
     [$catalog,$root,$status]=array_slice($argv,1);
@@ -97,7 +97,7 @@ try{
         if(is_link($file)||(is_file($file)&&!str_starts_with((string)file_get_contents($file),'<!-- generated:user-script-state-layout:v1 -->')))throw new RuntimeException('Existing FILES.md is user-owned; preserved');
     }
     foreach($result['scripts'] as $entry)if(is_dir($entry['root'])&&!is_link($entry['root']))layout_atomic($entry['root'].'/FILES.md',layout_markdown($entry));
-    $md="<!-- generated:user-script-state-layout:v1 -->\n# User Script state navigation\n\nActive script folders only. Refreshed by backup_health_audit; no source state or JSON schemas are changed.\n\n| Script | Local JSON files | Inventory |\n| --- | ---: | --- |\n";
+    $md="<!-- generated:user-script-state-layout:v1 -->\n# User Script state navigation\n\nActive script folders only. Refreshed by backup_health_audit; Durable files use the common category folders; shared and runtime contracts remain separate.\n\n| Script | Local JSON files | Inventory |\n| --- | ---: | --- |\n";
     foreach($result['scripts'] as $e){$label=is_dir($e['root'])&&!is_link($e['root'])?'['.$e['name'].']('.rawurlencode($e['name']).'/FILES.md)':$e['name'].' (shared/runtime references only)';$md.='| '.$label.' | '.count($e['files']).' | '.($e['complete']?'observed':'see inventory notes')." |\n";}
     layout_atomic($sharedMd,layout_markdown($sharedEntry));
     $md.="\n[Shared receipts, execution tracking and deployment records](user_scripts_status/FILES.md).\n\nMachine-readable index: `user_scripts_status/state-layout.json`. Shared completion/execution receipts remain under `user_scripts_status/`.\n\nRoles: workflow-state, notification-state, discovery-contract, cached-evidence, result-evidence, configuration, recovery-history and specialized-state.\nNo file is safe to delete merely because it is a cache, old or absent from this view. Runtime files under /run and /tmp deliberately do not survive reboot.\n";

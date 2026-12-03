@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.11.0"
+readonly SCRIPT_VERSION="1.12.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
@@ -220,6 +220,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -349,7 +373,7 @@ LOCK_FILE="${LOCK_FILE:-/run/backup_restore_drill.lock}"
 RUN_STAMP="$(date '+%Y%m%d_%H%M%S')"
 WORK_DIR="${DRILL_ROOT}/drill_${RUN_STAMP}.partial"
 FINAL_DIR="${DRILL_ROOT}/drill_${RUN_STAMP}"
-LOG_FILE="${LOG_DIR}/restore-drill-${RUN_STAMP}.log"
+LOG_FILE="$LOG_DIR/logs/restore-drill-${RUN_STAMP}.log"
 
 START_EPOCH="$(date +%s)"
 RESULT_STATUS="FAILED"
@@ -593,7 +617,7 @@ file_bytes() {
 prune_logs() {
     local -a entries=()
     mapfile -t entries < <(
-        find "$LOG_DIR" -maxdepth 1 -type f -name 'restore-drill-*.log' \
+        find "$LOG_DIR/logs" -maxdepth 1 -type f -name 'restore-drill-*.log' \
             -printf '%T@|%p\n' 2>/dev/null | sort -rn | cut -d'|' -f2-
     )
     for ((i=MAX_LOGS; i<${#entries[@]}; i++)); do
@@ -741,7 +765,7 @@ select_appdata_archives() {
     count=${#names[@]}
     (( count == expected )) || return 1
     # Evidence-based ordering survives missed weeks and changing app inventories.
-    local ordering="$LOG_DIR/.archive-order.$$" coverage="$LOG_DIR/restore-coverage.json" rows="$LOG_DIR/.archive-rows.$$" rank
+    local ordering="$LOG_DIR/.archive-order.$$" coverage="$LOG_DIR/receipts/restore-coverage.json" rows="$LOG_DIR/.archive-rows.$$" rank
     [[ -f "$coverage" ]] || printf '{"schema":1,"archives":{}}' >"$coverage"
     : >"$rows"
     for ((i=0;i<count;i++));do jq -nc --arg name "${names[$i]}" --arg hash "${hashes[$i]}" --argjson index "$i" '{name:$name,hash:$hash,index:$index}' >>"$rows";done
@@ -851,7 +875,7 @@ drill_appdata() {
         local before_unverified=$DATABASES_UNVERIFIED before_warnings=$DRILL_WARNINGS
         check_sqlite_databases || return 1
         CHECKED_NAMES+=("$name")
-        local coverage="$LOG_DIR/restore-coverage.json" coverage_tmp="$WORK_DIR/restore-coverage.tmp"
+        local coverage="$LOG_DIR/receipts/restore-coverage.json" coverage_tmp="$WORK_DIR/restore-coverage.tmp"
         [[ -f "$coverage" ]] || printf '{"schema":1,"archives":{}}' >"$coverage"
         jq --arg name "$name" --arg hash "$hash" --arg scope "$( [[ "${PLEX_SELECTIVE[$name]:-false}" == true ]] && printf databases_and_preferences || printf full_archive )" --argjson dbComplete "$( [[ "$CHECK_SQLITE_DATABASES" == true && $DATABASES_UNVERIFIED == "$before_unverified" && $DRILL_WARNINGS == "$before_warnings" ]] && printf true || printf false )" --argjson at "$(date +%s)" '.archives[$name]=((.archives[$name] // {})+{extractedAt:$at,sha256:$hash,scope:$scope,databaseVerificationComplete:$dbComplete}|if $dbComplete then .verifiedAt=$at | if $scope=="full_archive" then .lastFullRestoreAt=$at else .lastCriticalFilesRestoreAt=$at end else . end)' "$coverage" >"$coverage_tmp" && mv "$coverage_tmp" "$coverage" || return 1
         printf '%s  %s.tar.gz\n' "$hash" "$name" >>"$WORK_DIR/archive-sha256.txt"
@@ -1201,8 +1225,8 @@ md_sample_worker() {
     mapfile -d '' -t options < <(jq -j '.sshOptions[]+"\u0000"' "$plan")
     printf -v rsh '%q ' ssh "${options[@]}"
     printf -v lease_q '%q' "$lease"
-    if [[ -f "$LOG_DIR/media-coverage.json" ]];then
-        coverage=$(jq -ce 'select(type=="object")' "$LOG_DIR/media-coverage.json") || return 1
+    if [[ -f "$LOG_DIR/receipts/media-coverage.json" ]];then
+        coverage=$(jq -ce 'select(type=="object")' "$LOG_DIR/receipts/media-coverage.json") || return 1
     fi
     while IFS= read -r row;do
         root=$(jq -r .source <<<"$row");dest=$(jq -r .destination <<<"$row")
@@ -1287,6 +1311,7 @@ md_sample_main() (
     mountpoint -q "$VAULT_MOUNT" || return 1
     [[ "$DRILL_ROOT" == "$VAULT_MOUNT/"* && $(realpath -m "$DRILL_ROOT") == "$DRILL_ROOT" && ! -L "$DRILL_ROOT" && ! -L "$LOG_DIR" ]] || return 1
     [[ "$result" == /* && ! -L "$result" && $(realpath -m "$result") == "$result" ]] || return 1
+    usr_ops_storage_prepare "$LOG_DIR" || return 1
     mkdir -p "$DRILL_ROOT" "$LOG_DIR" "${result%/*}" || return 1
     exec {fd}>"$LOCK_FILE";flock -n "$fd" || { printf 'Restore drill already active\n';return 75; }
     while IFS= read -r -d '' stale;do
@@ -1312,8 +1337,8 @@ md_sample_main() (
     tmp=$(mktemp "${result%/*}/.media-drill.XXXXXX") || return 1
     if ((rc==0)) && jq -e --arg run "$run" '.schema==1 and .run==$run' "$work/result.json" >/dev/null 2>&1;then
         cp "$work/result.json" "$tmp" || return 1
-        [[ ! -L "$LOG_DIR/media-coverage.json" ]] || return 1
-        mv "$work/coverage.json" "$LOG_DIR/media-coverage.json" || return 1
+        [[ ! -L "$LOG_DIR/receipts/media-coverage.json" ]] || return 1
+        mv "$work/coverage.json" "$LOG_DIR/receipts/media-coverage.json" || return 1
     else
         jq -n --arg run "$run" --argjson rc "$rc" --argjson at "$(date +%s)" \
           '{schema:1,run:$run,status:"UNVERIFIED",verified:0,bytes:0,epoch:$at,reason:("Bounded worker did not complete; exit="+($rc|tostring)+"; no corruption claim"),files:[]}' >"$tmp" || return 1
@@ -1349,6 +1374,7 @@ main() {
        ! -L "$DRILL_ROOT" && $(realpath -m -- "$DRILL_ROOT") == "$DRILL_ROOT" ]] || {
         printf 'Unsafe drill workspace: %s\n' "$DRILL_ROOT" >&2; return 1;
     }
+    usr_ops_storage_prepare "$LOG_DIR" || return 1
     mkdir -p -- "$LOG_DIR" "$DRILL_ROOT" || return 1
     exec 9>"$LOCK_FILE"
     if ! flock -n 9; then

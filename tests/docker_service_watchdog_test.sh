@@ -356,7 +356,7 @@ check_job recyclarr "$MOCK_INFO" || fail 'frequency audit failed'
 
 # Recyclarr's actual resident cron output is sufficient without a receipt.
 # Per-library completion alone is not. Preserve error/start context between scans.
-fresh; NOW="$(date +%s)"; rm "$STATE_DIR/jobs/recyclarr.json"
+fresh; NOW="$(date +%s)"; rm "$STATE_DIR/receipts/jobs/recyclarr.json"
 start_stamp="$(date -u -d "@$((NOW-10))" '+%Y-%m-%dT%H:%M:%SZ')"
 end_stamp="$(date -u -d "@$((NOW-1))" '+%Y-%m-%dT%H:%M:%SZ')"
 MOCK_LOGS="$start_stamp level=info msg=starting iteration=0 job.command=/cron.sh job.position=0 job.schedule=\"0 6 * * 3,7\"

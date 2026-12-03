@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.32.0"
+readonly SCRIPT_VERSION="1.33.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -300,6 +300,30 @@ usr_ops_observe_shutdown() {
     return 1
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -448,17 +472,17 @@ OPERATIONS_EXPORT_TEMP=""
 # Required state for this personal installation; missing/renamed state must not
 # become a silently empty "successful" export after an OS/path change.
 OPERATIONS_REQUIRED_STATE_FILES=(
-    media_health_monitor/state.json
-    media_cleanup/arr/sonarr-state.json
-    media_cleanup/arr/radarr-state.json
-    media_cleanup/arr/pending-actions.json
-    media_cleanup/sab/pending-operations.json
-    media_cleanup/quarantine/pending-operations.json
-    media_cleanup/notification-outbox.json
-    docker_service_watchdog/state.json
-    system_update_coordinator/state.json
-    system_update_coordinator/policy.json
-    dns_redundancy_watchdog/state.json
+    media_health_monitor/state/state.json
+    media_cleanup/state/arr/sonarr-state.json
+    media_cleanup/state/arr/radarr-state.json
+    media_cleanup/state/arr/pending-actions.json
+    media_cleanup/state/sab/pending-operations.json
+    media_cleanup/state/quarantine/pending-operations.json
+    media_cleanup/state/notification-outbox.json
+    docker_service_watchdog/state/state.json
+    system_update_coordinator/state/state.json
+    system_update_coordinator/state/policy.json
+    dns_redundancy_watchdog/state/state.json
 )
 RESTORE_DRILL_RESULT="not_due"
 RESTORE_DRILL_EPOCH=0
@@ -791,7 +815,7 @@ RUN_STAMP="$(date '+%Y%m%d_%H%M%S')"
 GENERATION_NAME="hubble-${RUN_STAMP}"
 REMOTE_PARTIAL="${REMOTE_VERSION_ROOT}/.${GENERATION_NAME}.partial"
 REMOTE_FINAL="${REMOTE_VERSION_ROOT}/${GENERATION_NAME}"
-LOG_FILE="${LOG_DIR}/backup_vault_remote-${RUN_STAMP}.log"
+LOG_FILE="$LOG_DIR/logs/backup_vault_remote-${RUN_STAMP}.log"
 
 TMP_DIR=""
 
@@ -837,7 +861,7 @@ log() {
 # only accepted notifications advance its clock. No log or request-age counter is
 # used as an incident identity, so an unchanged failure cannot become new hourly.
 vault_notification_state_ready() {
-    [[ -n "${VAULT_NOTIFICATION_STATE:-}" ]] || VAULT_NOTIFICATION_STATE="$LOG_DIR/notification-state.json"
+    [[ -n "${VAULT_NOTIFICATION_STATE:-}" ]] || VAULT_NOTIFICATION_STATE="$LOG_DIR/state/notification-state.json"
     [[ "$VAULT_NOTIFICATION_STATE" != /mnt/vault/* ]] || mountpoint -q /mnt/vault || return 1
     [[ ! -L "$VAULT_NOTIFICATION_STATE" && ! -L "${VAULT_NOTIFICATION_STATE%/*}" ]] || return 1
     mkdir -p -- "${VAULT_NOTIFICATION_STATE%/*}" || return 1
@@ -871,7 +895,7 @@ backup_start_prepare() {
     [[ -d "$work" && -d "$LOG_DIR" && "$BACKUP_START_NOTIFY_REMINDER_SECONDS" =~ ^[1-9][0-9]*$ ]] || return 0
     BACKUP_START_ID="$identity"
     BACKUP_START_MARKER="$work/start-notification.attempted"
-    BACKUP_START_STATE="$LOG_DIR/start-notification.json"
+    BACKUP_START_STATE="$LOG_DIR/state/start-notification.json"
     BACKUP_START_JOBS=''
     for descriptor in "${BACKUP_JOBS[@]}";do
         IFS='|' read -r label source destination rest <<<"$descriptor"
@@ -1024,7 +1048,7 @@ prune_local_logs() {
     local -a logs=()
     local file
     mapfile -t logs < <(
-        find "$LOG_DIR" -maxdepth 1 -type f -name 'backup_vault_remote-*.log' \
+        find "$LOG_DIR/logs" -maxdepth 1 -type f -name 'backup_vault_remote-*.log' \
             -printf '%T@|%p\n' 2>/dev/null | sort -rn | cut -d'|' -f2-
     )
     for ((i=MAX_LOGS; i<${#logs[@]}; i++)); do
@@ -1424,7 +1448,7 @@ PLEX_RUNTIME_RETENTION
     invocation="${RUN_STAMP}-$$-$RANDOM"
     # No second email from ISS: its detailed receipt joins the vault notification.
     # A timeout is a drill failure, not permission to invalidate/delete a backup.
-    BACKUP_SSH_COMMAND_TIMEOUT=7230 ssh_exec "test \"\$(sha256sum $(shell_quote "$remote_script") | awk '{print \$1}')\" = '$digest' && PLEX_SQLITE_BUNDLE=$(shell_quote "$plex_remote") DRILL_INVOCATION_ID=$(shell_quote "$invocation") VAULT_MOUNT=/mnt/user DRILL_ROOT=$(shell_quote "$root") LOG_DIR=$(shell_quote "$root/logs") STATUS_DIR=$(shell_quote "$root/status") NOTIFY_BIN=/nonexistent timeout --signal=TERM --kill-after=15 7200 bash $(shell_quote "$remote_script") --generation-root $(shell_quote "$REMOTE_FINAL")" >"$output" 2>&1 || rc=$?
+    BACKUP_SSH_COMMAND_TIMEOUT=7230 ssh_exec "test \"\$(sha256sum $(shell_quote "$remote_script") | awk '{print \$1}')\" = '$digest' && PLEX_SQLITE_BUNDLE=$(shell_quote "$plex_remote") DRILL_INVOCATION_ID=$(shell_quote "$invocation") VAULT_MOUNT=/mnt/user DRILL_ROOT=$(shell_quote "$root") LOG_DIR=$(shell_quote "$root") STATUS_DIR=$(shell_quote "$root/status") NOTIFY_BIN=/nonexistent timeout --signal=TERM --kill-after=15 7200 bash $(shell_quote "$remote_script") --generation-root $(shell_quote "$REMOTE_FINAL")" >"$output" 2>&1 || rc=$?
     tail -n 20 "$output" >>"$LOG_FILE"
     # Fetch even on nonzero exit: remote diagnostics must survive payload cleanup.
     # Match this invocation and generation so an old successful receipt cannot pass.
@@ -1435,9 +1459,10 @@ PLEX_RUNTIME_RETENTION
         RESTORE_DRILL_SUMMARY="ISS drill receipt missing/stale (exit=$rc); verified backup retained. Evidence: $root/logs"
         return 1
     fi
+    usr_ops_storage_prepare "$LOG_DIR" || return 1
     mkdir -p -- "$LOG_DIR" || return 1
-    [[ ! -f "$LOG_DIR/restore-drill-latest.json" ]] || cp -p -- "$LOG_DIR/restore-drill-latest.json" "$LOG_DIR/restore-drill-previous.json" || return 1
-    cp -- "$receipt" "$LOG_DIR/.restore-drill-next.json" && mv -f -- "$LOG_DIR/.restore-drill-next.json" "$LOG_DIR/restore-drill-latest.json" || return 1
+    [[ ! -f "$LOG_DIR/receipts/restore-drill-latest.json" ]] || cp -p -- "$LOG_DIR/receipts/restore-drill-latest.json" "$LOG_DIR/receipts/restore-drill-previous.json" || return 1
+    cp -- "$receipt" "$LOG_DIR/.restore-drill-next.json" && mv -f -- "$LOG_DIR/.restore-drill-next.json" "$LOG_DIR/receipts/restore-drill-latest.json" || return 1
     RESTORE_DRILL_EPOCH=$(jq -r '.epoch' "$receipt")
     RESTORE_DRILL_SUMMARY=$(jq -r '.summary' "$receipt")
     RESTORE_DRILL_RESULT=$(jq -r '.status' "$receipt")
@@ -1600,32 +1625,30 @@ RUNBOOK
 }
 
 vault_export_operations_state() {
-    local fd spec name source file base size total=0 temp previous current_hash copied_hash optional_media_bytes=0
+    local fd spec name source file base relative destination size total=0 temp previous current_hash copied_hash optional_media_bytes=0
     local scripts="$OPERATIONS_SCRIPT_ROOT"
     local -a sources=(
         "execution|$STATUS_DIR/execution"
         "deployment|$STATUS_DIR"
-        "host_health_watchdog|$scripts/host_health_watchdog"
         "notification-outbox|$STATUS_DIR/notification-outbox"
+        "backup_boot_disk|$scripts/backup_boot_disk"
+        "backup_cache_appdata|$scripts/backup_cache_appdata"
+        "backup_health_audit|$scripts/backup_health_audit"
+        "backup_media_remote|$scripts/backup_media_remote"
         "backup_restore_drill|$scripts/backup_restore_drill"
         "backup_vault_remote|$scripts/backup_vault_remote"
-        "backup_cache_appdata|$scripts/backup_cache_appdata"
-        "media_health_monitor|$scripts/media_health_monitor"
-        "media_cleanup|$scripts/media_cleanup"
-        "media_cleanup/arr|$scripts/media_cleanup/arr"
-        "media_cleanup/sab|$scripts/media_cleanup/sab"
-        "media_cleanup/quarantine|$scripts/media_cleanup/quarantine"
-        "media_cleanup/sab/purge-receipts|$scripts/media_cleanup/sab/purge-receipts"
-        "media_cleanup/quarantine/purge-receipts|$scripts/media_cleanup/quarantine/purge-receipts"
-        "docker_service_watchdog|$scripts/docker_service_watchdog"
-        "system_update_coordinator|$scripts/system_update_coordinator"
         "dns_redundancy_watchdog|$scripts/dns_redundancy_watchdog"
+        "docker_service_watchdog|$scripts/docker_service_watchdog"
+        "host_health_monitor|$scripts/host_health_monitor"
+        "host_health_watchdog|$scripts/host_health_watchdog"
+        "host_startup_audit|$scripts/host_startup_audit"
+        "media_cleanup|$scripts/media_cleanup"
+        "media_health_monitor|$scripts/media_health_monitor"
+        "media_integrity_audit|$scripts/media_integrity_audit"
         "media_plex_dbrepair|$scripts/media_plex_dbrepair"
         "media_stack_report|$scripts/media_stack_report"
-        "imagemaid_restore_archive|$scripts/imagemaid_restore_archive"
-        "backup_health_audit|$scripts/backup_health_audit"
-        "media_torrent_management|$scripts/media_torrent_management/state"
-        "media_integrity_audit|$scripts/media_integrity_audit"
+        "media_torrent_management|$scripts/media_torrent_management"
+        "system_update_coordinator|$scripts/system_update_coordinator"
     )
     [[ "$OPERATIONS_STATE_ROOT" == "$OPERATIONS_STATE_MOUNT_ROOT"/backup/* && ! -L "$OPERATIONS_STATE_ROOT" &&
        $(realpath -m "$OPERATIONS_STATE_ROOT") == "$OPERATIONS_STATE_ROOT" ]] || return 1
@@ -1645,10 +1668,14 @@ vault_export_operations_state() {
         [[ -d "$source" && ! -L "$source" ]] || continue
         mkdir -p "$temp/$name" || { exec {fd}>&-; return 1; }
         while IFS= read -r -d '' file; do
-            base=${file##*/}
+            base="${file##*/}";relative="${file#"$source"/}";destination="$temp/$name/$relative"
+            case "$relative" in archive/*|cache/*|logs/*|reports/*|state/backups/*) continue;;esac
             # Explicit current files, never dated backup snapshots or generic logs.
             if [[ "$name" == execution || "$name" == notification-outbox ]];then
                 [[ "$base" == *.json ]] || continue
+            else
+            if [[ "$name" == host_health_monitor && "$relative" == state/* ]];then
+                : # Native daily device/configuration state; no application database.
             else
             case "$base" in
                 active-operation.json) [[ "$name" == media_plex_dbrepair ]] || continue;;
@@ -1666,9 +1693,9 @@ vault_export_operations_state() {
                         if ! gzip -t "$file" 2>/dev/null; then log WARNING 'Optional media integrity queue invalid; excluded from state export';continue;fi
                     elif ! jq -e . "$file" >/dev/null 2>&1; then log WARNING 'Optional media integrity delivery state invalid; excluded from export';continue;fi;;
                 *.jsonl|*.tsv)
-                    [[ "$name" == media_cleanup/*/purge-receipts || "$base" == action-receipts.jsonl || "$base" == pending-notifications.jsonl || "$base" == operation-recovery.jsonl || "$base" == quarantine-index.tsv || "$base" == transfer-manifest.tsv ]] || continue;;
+                    [[ "$name/$relative" == media_cleanup/receipts/*/purge-receipts/* || "$base" == action-receipts.jsonl || "$base" == pending-notifications.jsonl || "$base" == operation-recovery.jsonl || "$base" == quarantine-index.tsv || "$base" == transfer-manifest.tsv ]] || continue;;
                 notification-outbox.json|latest-run.json)
-                    [[ "$name" == media_cleanup || "$name" == media_cleanup/quarantine ]] || continue;;
+                    [[ "$name" == media_cleanup ]] || continue;;
                 deployments.json|.deployment-enrolled) [[ "$name" == deployment ]] || continue;;
                 incidents.json) [[ "$name" == host_health_watchdog ]] || continue;;
                 host-health.json)
@@ -1679,6 +1706,7 @@ vault_export_operations_state() {
                 *) continue;;
             esac
             fi
+            fi
             size=$(stat -c %s "$file") || { exec {fd}>&-; return 1; }
             if [[ "$name" == media_integrity_audit && "$base" != recovery.json && "$base" != recovery.previous.json ]] && (( total+size>OPERATIONS_STATE_MAX_BYTES )); then
                 log WARNING 'Optional media integrity queue exceeds export budget; omitted without blocking data backup';continue
@@ -1686,18 +1714,19 @@ vault_export_operations_state() {
             total=$((total+size))
             [[ "$name" != media_integrity_audit || ( "$base" == recovery.json || "$base" == recovery.previous.json ) ]] || optional_media_bytes=$((optional_media_bytes+size))
             if [[ "$name" == media_integrity_audit && ( "$base" == recovery.json || "$base" == recovery.previous.json ) ]] && ((total>OPERATIONS_STATE_MAX_BYTES && optional_media_bytes>0)); then
-                rm -f -- "$temp/media_integrity_audit/state.json.gz" "$temp/media_integrity_audit/notified.json" "$temp/media_integrity_audit/pending-notification.json"
+                rm -f -- "$temp/media_integrity_audit/state/state.json.gz" "$temp/media_integrity_audit/state/notified.json" "$temp/media_integrity_audit/state/pending-notification.json"
                 total=$((total-optional_media_bytes));optional_media_bytes=0
                 log WARNING 'Optional integrity progress omitted to retain required media recovery journal'
             fi
             (( total<=OPERATIONS_STATE_MAX_BYTES )) || { exec {fd}>&-; log ERROR 'Operational state exceeds export budget; previous snapshot retained'; return 1; }
             [[ "$base" != *.json ]] || jq -e . "$file" >/dev/null || { exec {fd}>&-; return 1; }
-            cp -p -- "$file" "$temp/$name/$base" || { exec {fd}>&-; return 1; }
-            chmod 600 "$temp/$name/$base"
+            mkdir -p -- "${destination%/*}" || { exec {fd}>&-;return 1; }
+            cp -p -- "$file" "$destination" || { exec {fd}>&-; return 1; }
+            chmod 600 "$destination"
             current_hash=$(sha256sum "$file" | awk '{print $1}')
-            copied_hash=$(sha256sum "$temp/$name/$base" | awk '{print $1}')
+            copied_hash=$(sha256sum "$destination" | awk '{print $1}')
             [[ "$current_hash" == "$copied_hash" ]] || { exec {fd}>&-; return 1; }
-        done < <(find "$source" -maxdepth 1 -type f -print0)
+        done < <(find "$source" -maxdepth 7 -type f -print0)
     done
     local required
     for required in "${OPERATIONS_REQUIRED_STATE_FILES[@]}"; do
@@ -1708,15 +1737,6 @@ vault_export_operations_state() {
         fi
     done
     (( total>0 )) || { exec {fd}>&-; log ERROR 'No current operational state found; empty export refused'; return 1; }
-    # Point 7 remains excluded: do not change disk-health scheduling/code. Its
-    # private config is copied under its existing lock, independently of logs.
-    local health_source="$scripts/host_health_monitor/state/host_health_monitor.conf" health_fd
-    if [[ -f "$health_source" && ! -L "$health_source" ]]; then
-        exec {health_fd}>/run/host_health_monitor.lock || { exec {fd}>&-; return 1; }
-        if ! flock -n "$health_fd"; then exec {health_fd}>&-; exec {fd}>&-; return 1; fi
-        mkdir "$temp/host_health_monitor" && cp -p "$health_source" "$temp/host_health_monitor/host_health_monitor.conf" || { exec {health_fd}>&-; exec {fd}>&-; return 1; }
-        exec {health_fd}>&-
-    fi
     cat >"$temp/RESTORE.txt" <<'RESTORE'
 Operational state export; bulk logs and volatile locks/leases are excluded.
 Stop the corresponding User Script before restoring its matching state files.
@@ -1734,8 +1754,8 @@ RESTORE
         recovery_bytes=$((recovery_bytes+size))
     done < <(find "$temp/recovery" -type f -print0)
     if (( total+recovery_bytes>OPERATIONS_STATE_MAX_BYTES && optional_media_bytes>0 )); then
-        rm -f -- "$temp/media_integrity_audit/state.json.gz" "$temp/media_integrity_audit/notified.json" "$temp/media_integrity_audit/pending-notification.json"
-        rmdir -- "$temp/media_integrity_audit" 2>/dev/null || true
+        rm -f -- "$temp/media_integrity_audit/state/state.json.gz" "$temp/media_integrity_audit/state/notified.json" "$temp/media_integrity_audit/state/pending-notification.json"
+        rmdir -- "$temp/media_integrity_audit/state" "$temp/media_integrity_audit" 2>/dev/null || true
         total=$((total-optional_media_bytes))
         log WARNING 'Optional media integrity queue omitted to preserve recovery-bundle export capacity'
     fi
@@ -2570,6 +2590,7 @@ Reason: $VAULT_NOTIFICATION_REASON. No ISS wake or transfer was attempted; previ
         printf 'Required local mounts are unavailable: /mnt/vault and/or /boot\n' >&2
         return 1
     fi
+    usr_ops_storage_prepare "$LOG_DIR" || return 1
     mkdir -p -- "$LOG_DIR" || return 1
     : >"$LOG_FILE" || return 1
     prune_local_logs

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.15.0"
+readonly SCRIPT_VERSION="3.16.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
@@ -247,6 +247,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -578,7 +602,7 @@ ISS_HANDOFF_RESULT="not_requested"
 SRC_NAME="$(basename "${SRC_DIR%/}")"
 RUN_STAMP="$(date '+%Y%m%d_%H%M%S')"
 
-LOG_FILE="${LOG_DIR}/backup_cache_appdata-${RUN_STAMP}.log"
+LOG_FILE="$LOG_DIR/logs/backup_cache_appdata-${RUN_STAMP}.log"
 
 WORK_ROOT=""
 WORK_DIR=""
@@ -1522,7 +1546,7 @@ discover_plex_backup_sources() {
     local inventory ids verified_ids result row owner path archive relative previous next
     local -a installed=()
     APPDATA_SOURCE_ERROR=""
-    previous="$LOG_DIR/source-discovery.json"
+    previous="$LOG_DIR/state/source-discovery.json"
     if ! ids=$(docker ps -aq 2>/dev/null); then
         APPDATA_SOURCE_ERROR="Cannot discover backup sources: installed Docker inventory unavailable"
         log PREFLIGHT ERROR "$APPDATA_SOURCE_ERROR"; return 1
@@ -2011,11 +2035,11 @@ prune_logs() {
     local -a logs=()
     local removed=0
 
-    [ -d "$LOG_DIR" ] || return 0
+    [ -d "$LOG_DIR/logs" ] || return 0
 
     mapfile -t logs < <(
         list_paths_by_mtime \
-            "$LOG_DIR" \
+            "$LOG_DIR/logs" \
             f \
             "backup_cache_appdata-*.log"
     )
@@ -3978,7 +4002,7 @@ main() {
     # Logging initialization
     # -----------------------------------------------------------------------
 
-    if ! ensure_dir "$LOG_DIR"; then
+    if ! usr_ops_storage_prepare "$LOG_DIR"; then
         printf '%s ERROR: Unable to create log directory: %s\n' \
             "$(date '+%Y-%m-%d %H:%M:%S')" \
             "$LOG_DIR"
@@ -4119,7 +4143,7 @@ ${LOG_FILE}"
         return 1
     fi
 
-    if [[ -e "${PLEX_OPERATION_JOURNAL:-/mnt/vault/cloud/logs/script/media_plex_dbrepair/active-operation.json}" ]];then
+    if [[ -e "${PLEX_OPERATION_JOURNAL:-/mnt/vault/cloud/logs/script/media_plex_dbrepair/state/active-operation.json}" ]];then
         notify_unraid alert "Backup deferred - Plex operation unresolved" "An interrupted or active Plex DBRepair operation remains recorded. Existing successful backups are retained; reconcile the native process/database outcome before starting another appdata capture."
         return 1
     fi

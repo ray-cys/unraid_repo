@@ -23,10 +23,11 @@ jq -e --arg p "$f/external/new" '.sources[0]|.hostPath==$p and .archiveName=="se
 docker(){ case "$1" in ps) [[ "$2" == -aq ]];printf 'fixture1\nfixture2\n';;inspect) cat "$f/inventory";;*) return 99;;esac; }
 log(){ :; }
 APPDATA_PATH_ALIASES=();SKIP_APPDATA_DIRS=();EXTRA_ARCHIVE_SOURCES=();PLEX_BACKUP_SOURCE_OVERRIDES=()
+usr_ops_storage_prepare "$LOG_DIR"
 discover_plex_backup_sources
 collect_appdata_directories
 [[ "$APPDATA_TOTAL" == 2 && "${EXTRA_ARCHIVE_OWNER[server-database-backups]}" == server ]]
-[[ -s "$LOG_DIR/source-discovery.json" ]]
+[[ -s "$LOG_DIR/state/source-discovery.json" ]]
 # Most-specific mount wins; unbound/named-volume paths cannot fall back to a parent.
 jq '.[]|select(.Name=="/plex-instance")|.Mounts += [{Type:"volume",Source:"ignored",Destination:"/backup"}]' "$f/inventory" | jq -s '.' >"$f/invalid";cp "$f/inventory" "$f/good";mv "$f/invalid" "$f/inventory"
 reject 'Ambiguous overlapping Docker mount'

@@ -1,0 +1,177 @@
+{
+  "schema": 1,
+  "scripts": {
+    "backup_boot_disk": {
+      "backup_boot_disk.log": "logs/backup_boot_disk.log"
+    },
+    "backup_cache_appdata": {
+      "backup_cache_appdata-": "logs/backup_cache_appdata-",
+      "source-discovery.json": "state/source-discovery.json"
+    },
+    "backup_health_audit": {
+      "audit.log": "logs/audit.log",
+      "latest-report.txt.next": "reports/latest-report.txt.next",
+      "latest-report.txt": "reports/latest-report.txt",
+      "execution-inventory.json": "receipts/execution-inventory.json",
+      "ram-payload-verification.json": "state/ram-payload-verification.json",
+      "overdue-work.json": "reports/overdue-work.json",
+      "overdue-work.txt.next": "reports/overdue-work.txt.next",
+      "overdue-work.txt": "reports/overdue-work.txt",
+      "state.json": "state/state.json"
+    },
+    "backup_media_remote": {
+      "rsync_raw": "logs/rsync_raw",
+      "backup_media_remote_": "logs/backup_media_remote_",
+      "start-notification.json": "state/start-notification.json",
+      "performance-latest.json": "receipts/performance-latest.json",
+      "performance-latest.json.previous": "receipts/performance-latest.json.previous",
+      "media-restore-latest.json": "receipts/media-restore-latest.json"
+    },
+    "backup_restore_drill": {
+      "restore-drill-": "logs/restore-drill-",
+      "restore-coverage.json": "receipts/restore-coverage.json",
+      "media-coverage.json": "receipts/media-coverage.json"
+    },
+    "backup_vault_remote": {
+      "backup_vault_remote-": "logs/backup_vault_remote-",
+      "notification-state.json": "state/notification-state.json",
+      "start-notification.json": "state/start-notification.json",
+      "restore-drill-latest.json": "receipts/restore-drill-latest.json",
+      "restore-drill-previous.json": "receipts/restore-drill-previous.json"
+    },
+    "dns_redundancy_watchdog": {
+      "state.json": "state/state.json",
+      "maintenance": "state/maintenance",
+      "dns-redundancy-watchdog.log": "logs/dns-redundancy-watchdog.log",
+      "latency.json": "receipts/latency.json"
+    },
+    "docker_service_watchdog": {
+      "state.json": "state/state.json",
+      "docker-service-watchdog.log": "logs/docker-service-watchdog.log",
+      "jobs": "receipts/jobs"
+    },
+    "host_health_monitor": {
+      "disk_health_": "logs/disk_health_",
+      "state/monitor_receipt.json": "receipts/monitor_receipt.json",
+      "state/backups": "archive/state"
+    },
+    "host_health_watchdog": {
+      "host-health.json": "state/host-health.json",
+      "incidents.json": "state/incidents.json"
+    },
+    "host_startup_audit": {
+      "report-latest.json": "receipts/report-latest.json",
+      "report-previous.json": "receipts/report-previous.json",
+      "host-startup-audit.log": "logs/host-startup-audit.log"
+    },
+    "media_cleanup": {
+      "path-discovery.json": "state/path-discovery.json",
+      "arr": "state/arr",
+      "sab": "state/sab",
+      "quarantine": "state/quarantine",
+      "media-cleanup.log": "logs/media-cleanup.log",
+      "notification-outbox.json": "state/notification-outbox.json",
+      "notification-latest.json": "reports/notification-latest.json",
+      "notification-previous.json": "reports/notification-previous.json",
+      "latest-module-results.json": "receipts/latest-module-results.json",
+      "latest-full-run.json": "receipts/latest-full-run.json",
+      "latest-run.json": "receipts/latest-run.json",
+      "arr-api-capabilities.json": "state/arr-api-capabilities.json",
+      "arr/sonarr-state.json": "state/arr/sonarr-state.json",
+      "arr/sonarr-state.json.bak": "state/arr/sonarr-state.json.bak",
+      "arr/radarr-state.json": "state/arr/radarr-state.json",
+      "arr/radarr-state.json.bak": "state/arr/radarr-state.json.bak",
+      "arr/notification-state.json": "state/arr/notification-state.json",
+      "arr/pending-actions.json": "state/arr/pending-actions.json",
+      "arr/action-receipts.jsonl": "receipts/arr/action-receipts.jsonl",
+      "arr/pending-notifications.jsonl": "state/arr/pending-notifications.jsonl",
+      "arr/pending-operations.json": "state/arr/pending-operations.json",
+      "arr/operation-recovery.jsonl": "state/arr/operation-recovery.jsonl",
+      "sab/notification-state.json": "state/sab/notification-state.json",
+      "sab/source-removals.json": "receipts/sab/source-removals.json",
+      "sab/orphan-folders.json": "state/sab/orphan-folders.json",
+      "sab/policy-cleanup.json": "receipts/sab/policy-cleanup.json",
+      "sab/pack-cleanup.json": "receipts/sab/pack-cleanup.json",
+      "arr/audit-runs.list": "state/arr/audit-runs.list",
+      "arr/audit-sizes.txt": "reports/arr/audit-sizes.txt",
+      "arr/chunk-files.list": "state/arr/chunk-files.list",
+      "arr/chunk-selected.list": "state/arr/chunk-selected.list",
+      "arr/chunk-receipt.tsv": "receipts/arr/chunk-receipt.tsv",
+      "arr/idle-check.list": "state/arr/idle-check.list",
+      "arr/recent-changes.list": "state/arr/recent-changes.list",
+      "arr/purge-candidates.tsv": "state/arr/purge-candidates.tsv",
+      "quarantine/quarantine-index.tsv": "receipts/quarantine/quarantine-index.tsv",
+      "quarantine/notification-state.json": "state/quarantine/notification-state.json",
+      "quarantine/purge-receipts": "receipts/quarantine/purge-receipts",
+      "quarantine/pending-operations.json": "state/quarantine/pending-operations.json",
+      "migration.json": "archive/migration.json",
+      "sab/purge-receipts": "receipts/sab/purge-receipts",
+      "quarantine/latest-run.json": "receipts/quarantine/latest-run.json"
+    },
+    "media_health_monitor": {
+      "path-discovery.json": "state/path-discovery.json",
+      "state.json": "state/state.json",
+      "state.json.bak": "state/state.json.bak",
+      "sab_history_cache.json": "cache/sab_history_cache.json",
+      "arr-history-cache": "cache/arr-history-cache",
+      "batch-dismissals": "archive/batch-dismissals",
+      "media_health_monitor.log": "logs/media_health_monitor.log",
+      "automation-actions.json": "state/automation-actions.json",
+      "policy-actions.json": "state/policy-actions.json",
+      "weekly-reports": "reports/weekly-reports",
+      "import-receipts.json": "receipts/import-receipts.json",
+      "pack-actions.json": "state/pack-actions.json",
+      "maintenance-availability.json": "state/maintenance-availability.json",
+      "action-budget.json": "state/action-budget.json",
+      "health-presentation.json": "receipts/health-presentation.json",
+      "maintenance-resume.json": "state/maintenance-resume.json"
+    },
+    "media_integrity_audit": {
+      "path-discovery.json": "state/path-discovery.json",
+      "state.json.gz": "state/state.json.gz",
+      "state.previous.json.gz": "state/state.previous.json.gz",
+      "media-integrity-audit.log": "logs/media-integrity-audit.log",
+      "recovery.json": "state/recovery.json",
+      "recovery.previous.json": "state/recovery.previous.json",
+      "notified.json": "state/notified.json",
+      "latest-report.txt.new": "reports/latest-report.txt.new",
+      "latest-report.txt": "reports/latest-report.txt",
+      "pending-notification.json.new": "state/pending-notification.json.new",
+      "pending-notification.json": "state/pending-notification.json",
+      "notified.json.new": "state/notified.json.new",
+      "arr-api-capabilities.json": "state/arr-api-capabilities.json",
+      "priority-dispatch.json": "state/priority-dispatch.json",
+      "priority-worker.log": "logs/priority-worker.log",
+      "priority-worker.log.1": "logs/priority-worker.log.1"
+    },
+    "media_plex_dbrepair": {
+      "media_plex_dbrepair.log": "logs/media_plex_dbrepair.log",
+      "notification-state.json": "state/notification-state.json",
+      "active-operation.json": "state/active-operation.json"
+    },
+    "media_stack_report": {
+      "path-discovery.json": "state/path-discovery.json",
+      "media-stack-report.log": "logs/media-stack-report.log",
+      "weekly-report-state.json": "state/weekly-report-state.json",
+      "weekly-report.txt": "reports/weekly-report.txt",
+      "weekly-pending-notification.json": "state/weekly-pending-notification.json",
+      "weekly-report.previous.txt": "reports/weekly-report.previous.txt"
+    },
+    "media_torrent_management": {
+      "duplicate-cleanup-last.json": "receipts/duplicate-cleanup-last.json"
+    },
+    "ram_logs_watchdog": {},
+    "system_update_coordinator": {
+      "policy.json": "state/policy.json",
+      "state.json": "state/state.json",
+      "system-update-coordinator.log": "logs/system-update-coordinator.log",
+      "latest-update-details.txt": "reports/latest-update-details.txt"
+    }
+  },
+  "exceptions": [
+    "Shared user_scripts_status contracts",
+    "Runtime /run and /tmp state",
+    "Generation-local backup manifests and databases",
+    "Existing lock paths retained for coordination"
+  ]
+}

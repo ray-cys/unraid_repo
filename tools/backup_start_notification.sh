@@ -15,7 +15,7 @@ backup_start_prepare() {
     [[ -d "$work" && -d "$LOG_DIR" && "$BACKUP_START_NOTIFY_REMINDER_SECONDS" =~ ^[1-9][0-9]*$ ]] || return 0
     BACKUP_START_ID="$identity"
     BACKUP_START_MARKER="$work/start-notification.attempted"
-    BACKUP_START_STATE="$LOG_DIR/start-notification.json"
+    BACKUP_START_STATE="$LOG_DIR/state/start-notification.json"
     BACKUP_START_JOBS=''
     for descriptor in "${BACKUP_JOBS[@]}";do
         IFS='|' read -r label source destination rest <<<"$descriptor"

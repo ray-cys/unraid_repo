@@ -10,9 +10,9 @@ priority_dispatch() (
     exec {fd}>"${PRIORITY_DISPATCH_LOCK:-/run/media-integrity-priority-dispatch.lock}" || return 1
     flock -n "$fd" || return 0
     if [[ "${1:-}" != owned ]] && ! flock -n "$LOCK_FILE" true;then return 0;fi
-    [[ ! -L "$STATE_DIR/priority-dispatch.json" && ! -L "$STATE_DIR/priority-worker.log" ]] || return 1
-    if [[ -f "$STATE_DIR/priority-dispatch.json" ]];then
-      last=$(jq -er '.launchedAt|select(type=="number")' "$STATE_DIR/priority-dispatch.json") || return 1
+    [[ ! -L "$STATE_DIR/state/priority-dispatch.json" && ! -L "$STATE_DIR/logs/priority-worker.log" ]] || return 1
+    if [[ -f "$STATE_DIR/state/priority-dispatch.json" ]];then
+      last=$(jq -er '.launchedAt|select(type=="number")' "$STATE_DIR/state/priority-dispatch.json") || return 1
       ((now-last>=300)) || return 0
     fi
     work=$(mktemp -d /tmp/integrity-priority-plan.XXXXXX) || return 1
@@ -24,11 +24,11 @@ priority_dispatch() (
         (.issue.lastSeen // 0)<=$now-$delay and ((.issue.confirmedRuns // 0)<2 or (.issue.lastSeen // 0)<$now-86400)) or
       ($grab and (any($jobs[0].actions[];.status=="required" or .status=="selected" or .status=="blocked" or .status=="retry_wait") or
         any($state[0].files[];.issue.kind=="decode_error" and .issue.confirmed==true and (.issue.confirmedRuns // 0)>=2 and (.issue.lastSeen // 0)>=$now-48*3600)))' >/dev/null || return 0
-    if [[ -f "$STATE_DIR/priority-worker.log" ]] && (( $(stat -c %s "$STATE_DIR/priority-worker.log")>=1048576 ));then
-      mv -f "$STATE_DIR/priority-worker.log" "$STATE_DIR/priority-worker.log.1" || return 1
+    if [[ -f "$STATE_DIR/logs/priority-worker.log" ]] && (( $(stat -c %s "$STATE_DIR/logs/priority-worker.log")>=1048576 ));then
+      mv -f "$STATE_DIR/logs/priority-worker.log" "$STATE_DIR/logs/priority-worker.log.1" || return 1
     fi
     jq -n --argjson now "$now" '{schema:1,launchedAt:$now,reason:"Confirmation or retention-priority recovery work; no extra cron"}' >"$work/dispatch"
-    mv -f "$work/dispatch" "$STATE_DIR/priority-dispatch.json" || return 1
+    mv -f "$work/dispatch" "$STATE_DIR/state/priority-dispatch.json" || return 1
     # Do not inherit the API monitor's locks/export descriptors into a long job.
     # Wait for this short tick to release its own integrity lock before entry.
     (
@@ -43,5 +43,5 @@ priority_dispatch() (
         exec {gate}>&-
         exec /bin/bash "$1" --priority-work
       ' integrity-priority "$script" "$LOCK_FILE"
-    ) </dev/null >>"$STATE_DIR/priority-worker.log" 2>&1 &
+    ) </dev/null >>"$STATE_DIR/logs/priority-worker.log" 2>&1 &
 )

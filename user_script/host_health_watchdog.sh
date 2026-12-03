@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.14.0"
+readonly SCRIPT_VERSION="1.15.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -128,6 +128,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -716,8 +740,8 @@ syslog_record_incidents() {
     [[ -s "$rows" ]] || return 0
     if mountpoint -q "${SYSLOG_VAULT_MOUNT:-/mnt/vault}";then root="${SYSLOG_INCIDENT_ROOT:-/mnt/vault/cloud/logs/script/host_health_watchdog}";fi
     [[ ! -L "$root" && $(realpath -m "$root") == "$root" ]] || return 1
-    mkdir -p "$root" || return 1
-    target="$root/incidents.json";[[ ! -L "$target" ]] || return 1
+    if [[ "$root" == "$STATE_DIR" ]];then mkdir -p "$root" || return 1;target="$root/incidents.json";else usr_ops_storage_prepare "$root" || return 1;target="$root/state/incidents.json";fi
+    [[ ! -L "$target" ]] || return 1
     [[ -f "$target" ]] || printf '{"schema":1,"incidents":{}}' >"$target"
     jq -e '.schema==1 and (.incidents|type)=="object"' "$target" >/dev/null || return 1
     # Merge a RAM spool after the vault returns. Remove it only after the
@@ -797,7 +821,8 @@ syslog_reconcile_expected_incidents() {
     : >"$rows"
     for root in "$STATE_DIR" "${SYSLOG_INCIDENT_ROOT:-/mnt/vault/cloud/logs/script/host_health_watchdog}";do
         [[ -d "$root" && ! -L "$root" ]] || continue
-        target="$root/incidents.json";[[ -f "$target" && ! -L "$target" ]] || continue
+        if [[ "$root" == "$STATE_DIR" ]];then target="$root/incidents.json";else target="$root/state/incidents.json";fi
+        [[ -f "$target" && ! -L "$target" ]] || continue
         jq -e '.schema==1 and (.incidents|type)=="object"' "$target" >/dev/null || return 1
         : >"$rows"
         while IFS=$'\t' read -r id example;do
@@ -1276,7 +1301,7 @@ PHP
 HH_RAM_ROOT="${HH_RAM_ROOT:-/run}"
 HH_PROC_ROOT="${HH_PROC_ROOT:-/proc}"
 HH_SYS_ROOT="${HH_SYS_ROOT:-/sys}"
-HH_MIRROR="${HH_MIRROR:-/mnt/vault/cloud/logs/script/host_health_watchdog/host-health.json}"
+HH_MIRROR="${HH_MIRROR:-/mnt/vault/cloud/logs/script/host_health_watchdog/state/host-health.json}"
 HH_PENDING_BODY='' HH_PENDING_IMPORTANCE=normal HH_PREPARED=0 HH_DIRTY=0
 hh_atomic() {
     local target="$1" value="$2" temp
@@ -1682,7 +1707,7 @@ hc_device_label() {
 }
 
 hc_daily_snapshot() {
-    local now="$1" file="${HC_DAILY_RECEIPT:-/mnt/vault/cloud/logs/script/host_health_monitor/state/monitor_receipt.json}" schedule="${HC_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}"
+    local now="$1" file="${HC_DAILY_RECEIPT:-/mnt/vault/cloud/logs/script/host_health_monitor/receipts/monitor_receipt.json}" schedule="${HC_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}"
     local old='{}' evidence='{}' plan=unknown cron='' due='{"valid":false}' boot
     boot=$(cat "${HH_PROC_ROOT:-/proc}/sys/kernel/random/boot_id") || return 1
     if hc_owned_json "$schedule";then
@@ -1817,7 +1842,7 @@ hc_notification_context() {
 }
 
 hc_storage_snapshot() {
-    local now="$1" file="${SYSLOG_INCIDENT_ROOT:-/mnt/vault/cloud/logs/script/host_health_watchdog}/incidents.json" events='[]' xfs='[]' heartbeat=0
+    local now="$1" file="${SYSLOG_INCIDENT_ROOT:-/mnt/vault/cloud/logs/script/host_health_watchdog}/state/incidents.json" events='[]' xfs='[]' heartbeat=0
     local ledger="${XFS_INCIDENT_FILE:-/boot/config/plugins/user.scripts/scripts/host_health_watchdog/xfs_faults.tsv}" verified=true
     if hc_owned_json "$file";then
         events=$(jq -ce --argjson now "$now" '[.incidents|to_entries[]?|select(.value.severity=="CRITICAL" and .value.lastSeen>=$now-86400 and .value.lastSeen<=$now+60)|{id:.key,observedAt:.value.lastSeen,evidence:.value.example,kind:"historical_event_not_proof_of_current_fault"}]|sort_by(.observedAt)|reverse|.[0:24]' "$file") || { events='[]';verified=false; }

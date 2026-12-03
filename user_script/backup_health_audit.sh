@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.22.0"
+readonly SCRIPT_VERSION="1.23.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -248,6 +248,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -380,7 +404,7 @@ APPDATA_ROOT="${APPDATA_ROOT:-}"
 FLASH_ROOT="${FLASH_ROOT:-}"
 REMOTE_LOG_ROOT="${REMOTE_LOG_ROOT:-/mnt/vault/cloud/logs/script/backup_media_remote}"
 UNRAID_VERSION_FILE="${UNRAID_VERSION_FILE:-/etc/unraid-version}"
-DISK_HEALTH_RECEIPT="${DISK_HEALTH_RECEIPT:-/mnt/vault/cloud/logs/script/host_health_monitor/state/monitor_receipt.json}"
+DISK_HEALTH_RECEIPT="${DISK_HEALTH_RECEIPT:-/mnt/vault/cloud/logs/script/host_health_monitor/receipts/monitor_receipt.json}"
 DISK_HEALTH_MAX_AGE_SECONDS=$((30*3600))
 NOTIFY_BIN="${NOTIFY_BIN:-/usr/local/emhttp/webGui/scripts/notify}"
 APPDATA_MAX_AGE_SECONDS=$((80*3600))
@@ -398,7 +422,7 @@ RUNTIME_SAFE=true
 PLATFORM_VERSION=unknown
 
 finding() { FINDINGS+=("$*"); }
-audit_log() { local line;line=$(usr_ops_log_line INFO audit "$*");printf '%s\n' "$line";usr_ops_append_log "$STATE_DIR/audit.log" "$line" "$LOG_MAX_BYTES"; }
+audit_log() { local line;line=$(usr_ops_log_line INFO audit "$*");printf '%s\n' "$line";usr_ops_append_log "$STATE_DIR/logs/audit.log" "$line" "$LOG_MAX_BYTES"; }
 # Structured evidence drives presentation; native filenames stay in saved detail.
 audit_record_evidence() {
     local key="$1" label="$2" at="$3" result="$4" reference="${5:-}" row
@@ -446,7 +470,7 @@ audit_render_report() {
        (if any($f[];test("overdue|backlog";"i")) then "Work backlog details: "+$root+"/overdue-work.txt" else empty end)]|join("\n")
     ' >"$output" || rc=$?
     if ((rc==0));then
-        { cat "$output";printf '\nTechnical references (saved detail)\n';jq -r '.[]|"- "+.label+": "+.reference' --slurp "$evidence"; } >"$STATE_DIR/latest-report.txt.next" && mv "$STATE_DIR/latest-report.txt.next" "$STATE_DIR/latest-report.txt" || rc=1
+        { cat "$output";printf '\nTechnical references (saved detail)\n';jq -r '.[]|"- "+.label+": "+.reference' --slurp "$evidence"; } >"$STATE_DIR/reports/latest-report.txt.next" && mv "$STATE_DIR/reports/latest-report.txt.next" "$STATE_DIR/reports/latest-report.txt" || rc=1
     fi
     if ((rc==0));then
         if [[ "$status" == OK ]];then cat "$output"
@@ -532,7 +556,7 @@ audit_media_coordination() {
 
 audit_update_coordinator() {
     audit_script_active system_update_coordinator || { ACTIONS+=("Optional system_update_coordinator checks retired: script absent or disabled; prior receipts retained");return 0; }
-    local state="${UPDATE_COORDINATOR_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state.json}" epoch installed
+    local state="${UPDATE_COORDINATOR_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state/state.json}" epoch installed
     if ! jq -e '.schema==1 and (.jobs|type)=="object" and (.installedAt|type)=="number"' "$state" >/dev/null 2>&1;then
       finding 'System update coordinator: valid journal missing; automatic-update supervision unavailable';return
     fi
@@ -670,7 +694,7 @@ audit_cleanup_repaired() {
 audit_execution_outcome() {
     local role="$1" record="$2" native_summary check="$STATUS_DIR/$1.last-check.json" started completed receipt_epoch=0
     native_summary=$(jq -r '.summary // "No separate producer summary was saved"' "$STATUS_DIR/$role.json" 2>/dev/null) || native_summary='No separate producer summary was saved'
-    [[ "$role" != media_health_monitor ]] || native_summary=$(jq -r '.monitor.lastError // "Monitor exited before publishing a detailed failure"' /mnt/vault/cloud/logs/script/media_health_monitor/state.json 2>/dev/null)
+    [[ "$role" != media_health_monitor ]] || native_summary=$(jq -r '.monitor.lastError // "Monitor exited before publishing a detailed failure"' /mnt/vault/cloud/logs/script/media_health_monitor/state/state.json 2>/dev/null)
     # A cheap hourly request check must not borrow the outcome of an
     # older successful transfer and present it as the failed operation.
     started=$(jq -r '.startedAt // 0' "$record");completed=$(jq -r '.lastCompletedAt // 0' "$record")
@@ -685,7 +709,7 @@ audit_execution_outcome() {
 
 audit_script_executions() {
     [[ -s "${AUDIT_CATALOG_FILE:-}" ]] || return 0
-    local name role record epoch window cutoff now="$NOW" pid boot status first grace max_active native_summary inventory="$STATE_DIR/execution-inventory.json" tmp
+    local name role record epoch window cutoff now="$NOW" pid boot status first grace max_active native_summary inventory="$STATE_DIR/receipts/execution-inventory.json" tmp
     [[ -f "$inventory" ]] || printf '{"schema":1,"scripts":{}}' >"$inventory"
     tmp=$(mktemp "$STATE_DIR/.execution-inventory.XXXXXX") || return 1
     jq --slurpfile catalog "$AUDIT_CATALOG_FILE" --argjson now "$NOW" '.scripts as $old | .scripts=([$catalog[0].jobs[]|select(.present and .enabled)|{key:.name,value:($old[.name] // {firstSeen:$now})}]|from_entries)' "$inventory" >"$tmp" && mv "$tmp" "$inventory" || return 1
@@ -731,11 +755,11 @@ audit_script_executions() {
     pending="${USR_OPS_DELIVERY_ROOT:-$STATUS_DIR/notification-outbox}"
     count=$({ find "$pending" "${USR_OPS_DELIVERY_RAM_ROOT:-/run/user-script-notification-outbox}" -maxdepth 1 -type f -name '*.json' 2>/dev/null || true; }|wc -l)
     ((count==0)) || finding "Notifications: $count producer report(s) remain pending delivery; hourly bounded retries preserve exact details"
-    local availability="${MEDIA_HEALTH_STATE_DIR:-/mnt/vault/cloud/logs/script/media_health_monitor}/maintenance-availability.json" row
+    local availability="${MEDIA_HEALTH_STATE_DIR:-/mnt/vault/cloud/logs/script/media_health_monitor}/state/maintenance-availability.json" row
     if [[ -f "$availability" ]] && jq -e --argjson now "$NOW" '.epoch>$now-600' "$availability" >/dev/null;then
       while IFS= read -r row;do finding "$row: read-only service probe failed during unrelated maintenance; no recovery action was attempted";done < <(jq -r '.services[]|select(.ready==false and .expectedMaintenance==false)|.app' "$availability")
     fi
-    local operation=/mnt/vault/cloud/logs/script/media_plex_dbrepair/active-operation.json operation_pid
+    local operation=/mnt/vault/cloud/logs/script/media_plex_dbrepair/state/active-operation.json operation_pid
     if [[ -f "$operation" ]];then
       operation_pid=$(jq -r '.pid // 0' "$operation" 2>/dev/null)
       if ! [[ "$operation_pid" =~ ^[1-9][0-9]*$ ]] || ! kill -0 "$operation_pid" 2>/dev/null;then finding 'Plex DBRepair: interrupted operation journal retained; updates/recovery held for reconciliation';fi
@@ -768,7 +792,7 @@ audit_deployed_code() {
 }
 
 audit_restore_coverage() {
-    local file="${RESTORE_COVERAGE_FILE:-/mnt/vault/cloud/logs/script/backup_restore_drill/restore-coverage.json}" name at scope
+    local file="${RESTORE_COVERAGE_FILE:-/mnt/vault/cloud/logs/script/backup_restore_drill/receipts/restore-coverage.json}" name at scope
     [[ -f "$file" ]] || return 0
     while IFS=$'\t' read -r name at scope;do
       ((at>0)) || continue
@@ -827,7 +851,7 @@ audit_ram_checkpoint() {
 
 audit_ram_archive_payloads() {
     audit_script_active ram_logs_watchdog || return 0
-    local root="${RAMLOG_ARCHIVE_ROOT:-/mnt/vault/cloud/logs/ram_logs_watchdog_archives}" dir mark="$STATE_DIR/ram-payload-verification.json" previous=0 now_sig fd
+    local root="${RAMLOG_ARCHIVE_ROOT:-/mnt/vault/cloud/logs/ram_logs_watchdog_archives}" dir mark="$STATE_DIR/state/ram-payload-verification.json" previous=0 now_sig fd
     if [[ -f "$mark" ]];then previous=$(jq -r '.at // 0' "$mark");fi
     # Weekly payload validation shares the checkpoint lock so retention cannot
     # remove a managed generation between checksum and gzip checks.
@@ -926,8 +950,8 @@ audit_overdue_work_view() {
     while IFS=$'\t' read -r name role cron enabled;do
       record="$STATUS_DIR/execution/$name.json";receipt="$STATUS_DIR/$name.json"
       case "$role" in
-        media_health_monitor) receipt=/mnt/vault/cloud/logs/script/media_health_monitor/health-presentation.json;;
-        host_health_monitor) receipt=/mnt/vault/cloud/logs/script/host_health_monitor/state/monitor_receipt.json;;
+        media_health_monitor) receipt=/mnt/vault/cloud/logs/script/media_health_monitor/receipts/health-presentation.json;;
+        host_health_monitor) receipt=/mnt/vault/cloud/logs/script/host_health_monitor/receipts/monitor_receipt.json;;
       esac
       execution=UNKNOWN;finished=0;started=0;progress=0;blocker='No producer outcome recorded';status=UNKNOWN;count=0;lastdue=0
       if [[ -f "$record" && ! -L "$record" ]] && jq -e '.schema==1' "$record" >/dev/null;then
@@ -939,8 +963,8 @@ audit_overdue_work_view() {
         blocker=$(jq -r '(.blocker // .summary // "No detailed producer outcome")|.[0:1600]' "$receipt")
         status=$(jq -r '.status // "UNKNOWN"' "$receipt");count=$(jq -r '.consecutiveDeferrals // 0' "$receipt")
       fi
-      if [[ "$progress" == 0 && -f "$STATE_DIR/overdue-work.json" ]];then
-        progress=$(jq -r --arg name "$name" '.work[]|select(.name==$name)|.lastUsefulProgressAt // 0' "$STATE_DIR/overdue-work.json");progress=${progress:-0}
+      if [[ "$progress" == 0 && -f "$STATE_DIR/reports/overdue-work.json" ]];then
+        progress=$(jq -r --arg name "$name" '.work[]|select(.name==$name)|.lastUsefulProgressAt // 0' "$STATE_DIR/reports/overdue-work.json");progress=${progress:-0}
       fi
       if [[ "$role" == backup_cache_appdata || "$role" == backup_boot_disk ]] && [[ -f "$STATUS_DIR/producer-paths.json" ]];then
         progress=$(jq -r --arg role "$role" '.producers[$role]|if .verified==true then .observedAt else 0 end' "$STATUS_DIR/producer-paths.json")
@@ -961,8 +985,8 @@ audit_overdue_work_view() {
        '{name:$name,role:$role,scheduled:$enabled,executionStatus:$execution,producerStatus:$status,lastStartedAt:$start,lastExecutionCompletedAt:$finish,lastUsefulProgressAt:$progress,progressAgeSeconds:(if $progress>0 and $progress<=$now then $now-$progress else null end),blocker:$blocker,consecutiveDeferrals:$count,lastScheduledDueAt:$due,nextEligibleAttempt:(if $role=="backup_restore_drill" and ($enabled|not) then "Delegated to verified vault/media backup sessions; no independent timer" elif ($enabled|not) then "Disabled; no scheduled attempt expected" elif $cron=="boot" then "Next first array start of a boot" else "Next enabled User Scripts run ("+$cron+"); native guards still apply" end),scope:"Execution, producer completion and useful progress are separate; a DEFERRED exit is not proof of completed work"}' >>"$rows" || { rm -f "$rows";return 1; }
     done < <(jq -r '.jobs[]|select(.present)|[.name,.role,(if (.cron // "")=="" then (.frequency // "event") else .cron end),(.enabled|tostring)]|@tsv' "$AUDIT_CATALOG_FILE")
     tmp=$(mktemp "$STATE_DIR/.overdue-view.XXXXXX") || { rm -f "$rows";return 1; }
-    jq -s --argjson now "$NOW" '{schema:1,observedAt:$now,work:.}' "$rows" >"$tmp" && mv "$tmp" "$STATE_DIR/overdue-work.json" || { rm -f "$rows" "$tmp";return 1; }
-    jq -r '.work[]|.name+" | execution="+.executionStatus+" | work="+.producerStatus+" | progress="+(.lastUsefulProgressAt|tostring)+" | "+.nextEligibleAttempt+"\n  "+.blocker' "$STATE_DIR/overdue-work.json" >"$STATE_DIR/overdue-work.txt.next" && mv "$STATE_DIR/overdue-work.txt.next" "$STATE_DIR/overdue-work.txt"
+    jq -s --argjson now "$NOW" '{schema:1,observedAt:$now,work:.}' "$rows" >"$tmp" && mv "$tmp" "$STATE_DIR/reports/overdue-work.json" || { rm -f "$rows" "$tmp";return 1; }
+    jq -r '.work[]|.name+" | execution="+.executionStatus+" | work="+.producerStatus+" | progress="+(.lastUsefulProgressAt|tostring)+" | "+.nextEligibleAttempt+"\n  "+.blocker' "$STATE_DIR/reports/overdue-work.json" >"$STATE_DIR/reports/overdue-work.txt.next" && mv "$STATE_DIR/reports/overdue-work.txt.next" "$STATE_DIR/reports/overdue-work.txt"
     rm -f "$rows"
 }
 
@@ -1016,7 +1040,7 @@ function layout_files(string $root): array {
     usort($files,fn($a,$b)=>strcmp($a['relativePath'],$b['relativePath']));return [$files,array_values(array_unique($warnings))];
 }
 function layout_markdown(array $entry): string {
-    $s="<!-- generated:user-script-state-layout:v1 -->\n# State and evidence files\n\nScript: `".$entry['name']."`\n\nThis is a navigation index, not a recovery checkpoint or proof of a successful run.\nExisting files keep their native schemas and paths. Do not delete workflow, notification or evidence files based on this list.\n\n";
+    $s="<!-- generated:user-script-state-layout:v1 -->\n# State and evidence files\n\nScript: `".$entry['name']."`\n\nThis is a navigation index, not a recovery checkpoint or proof of a successful run.\nDurable files use state/, receipts/, reports/, logs/, cache/ and archive/. JSON schemas remain purpose-specific. Do not delete workflow, notification or evidence files based on this list.\n\n";
     $s.="| File | Purpose |\n| --- | --- |\n";
     foreach($entry['files'] as $f){$rel=str_replace(['|','`'],['\\|','\\`'],$f['relativePath']);$s.='| `'.$rel.'` | '.$f['role']." |\n";}
     if(!$entry['files'])$s.="| No local JSON observed | See shared completion and execution receipts below; absence is not a fault or successful completion |\n";
@@ -1044,7 +1068,7 @@ function state_layout_build(string $catalog,string $root,string $status): array 
         else $warnings[]='No persistent script folder currently present; no folder created';
         $shared=[layout_reference($status.'/'.$role.'.json','completion-receipt'),layout_reference($status.'/execution/'.$role.'.json','execution-receipt')];
         $external=[];
-        if($role==='host_health_monitor')$external[]=layout_reference($dir.'/state/monitor_receipt.json','daily-health-receipt','persistent');
+        if($role==='host_health_monitor')$external[]=layout_reference($dir.'/receipts/monitor_receipt.json','daily-health-receipt','persistent');
         if($role==='host_health_watchdog')$external[]=layout_reference('/run/host-health-receipt.json','current-boot-health-receipt','runtime');
         if($role==='ram_logs_watchdog'){ $external[]=layout_reference('/run/ram_logs_watchdog/state.json','current-boot-notification-state','runtime');$external[]=layout_reference('/run/ram_logs_watchdog/checkpoint.json','current-boot-archive-checkpoint','runtime'); }
         if(in_array($role,['backup_cache_appdata','backup_boot_disk','backup_vault_remote'],true))$external[]=layout_reference($status.'/producer-paths.json','discovered-backup-roots');
@@ -1053,7 +1077,7 @@ function state_layout_build(string $catalog,string $root,string $status): array 
         $scripts[$name]=['name'=>$name,'role'=>$role,'root'=>$dir,'files'=>$files,'shared'=>$shared,'external'=>$external,'complete'=>!$warnings,'warnings'=>$warnings];
     }
     [$sharedFiles,$sharedWarnings]=layout_files($status);
-    ksort($scripts);return ['schema'=>1,'owner'=>LAYOUT_OWNER,'observedAt'=>time(),'scope'=>'Derived filename/size inventory only; producer state and cross-script contracts are unchanged; concurrent writes may change metadata immediately after collection','shared'=>['root'=>$status,'files'=>$sharedFiles,'complete'=>!$sharedWarnings,'warnings'=>$sharedWarnings],'scripts'=>(object)$scripts];
+    ksort($scripts);return ['schema'=>1,'owner'=>LAYOUT_OWNER,'layoutVersion'=>1,'observedAt'=>time(),'scope'=>'Derived filename/size inventory of canonical storage; it never authorizes replay, mutation or deletion; concurrent writes may change metadata immediately after collection','shared'=>['root'=>$status,'files'=>$sharedFiles,'complete'=>!$sharedWarnings,'warnings'=>$sharedWarnings],'scripts'=>(object)$scripts];
 }
 try{
     [$catalog,$root,$status]=array_slice($argv,1);
@@ -1074,7 +1098,7 @@ try{
         if(is_link($file)||(is_file($file)&&!str_starts_with((string)file_get_contents($file),'<!-- generated:user-script-state-layout:v1 -->')))throw new RuntimeException('Existing FILES.md is user-owned; preserved');
     }
     foreach($result['scripts'] as $entry)if(is_dir($entry['root'])&&!is_link($entry['root']))layout_atomic($entry['root'].'/FILES.md',layout_markdown($entry));
-    $md="<!-- generated:user-script-state-layout:v1 -->\n# User Script state navigation\n\nActive script folders only. Refreshed by backup_health_audit; no source state or JSON schemas are changed.\n\n| Script | Local JSON files | Inventory |\n| --- | ---: | --- |\n";
+    $md="<!-- generated:user-script-state-layout:v1 -->\n# User Script state navigation\n\nActive script folders only. Refreshed by backup_health_audit; Durable files use the common category folders; shared and runtime contracts remain separate.\n\n| Script | Local JSON files | Inventory |\n| --- | ---: | --- |\n";
     foreach($result['scripts'] as $e){$label=is_dir($e['root'])&&!is_link($e['root'])?'['.$e['name'].']('.rawurlencode($e['name']).'/FILES.md)':$e['name'].' (shared/runtime references only)';$md.='| '.$label.' | '.count($e['files']).' | '.($e['complete']?'observed':'see inventory notes')." |\n";}
     layout_atomic($sharedMd,layout_markdown($sharedEntry));
     $md.="\n[Shared receipts, execution tracking and deployment records](user_scripts_status/FILES.md).\n\nMachine-readable index: `user_scripts_status/state-layout.json`. Shared completion/execution receipts remain under `user_scripts_status/`.\n\nRoles: workflow-state, notification-state, discovery-contract, cached-evidence, result-evidence, configuration, recovery-history and specialized-state.\nNo file is safe to delete merely because it is a cache, old or absent from this view. Runtime files under /run and /tmp deliberately do not survive reboot.\n";
@@ -1102,9 +1126,10 @@ main() {
             audit_state_file_navigation "$catalog" || rc=$?
         else rc=1;fi
         rm -f "$catalog";return "$rc";;
-      --overdue) [[ -f "$STATE_DIR/overdue-work.json" && ! -L "$STATE_DIR/overdue-work.json" ]] || { printf 'No overdue-work view yet; await the next hourly audit.\n' >&2;return 1; };cat "$STATE_DIR/overdue-work.json";return;; --version) printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"; return;; --help) printf 'Usage: bash script [--overdue|--files|--files-json|--refresh-files]\n--files: print per-script file-navigation locations from the last inventory.\n--files-json: print the metadata-only JSON index; no producer state contents.\n--refresh-files: refresh FILES.md navigation and the shared index only; no probes, email, source-state edits or deletion.\nState navigation: STATE_FILES.md at the script log root, and FILES.md within each existing installed-script folder. Native filenames/schemas and runtime/checkpoint storage remain unchanged.\n--overdue: print the last common work/freshness view, without probes or mutations.\nHourly read-only backup freshness/runtime audit; never wakes ISS or starts backups.\n'; return;; '') ;; *) return 2;; esac
+      --overdue) [[ -f "$STATE_DIR/reports/overdue-work.json" && ! -L "$STATE_DIR/reports/overdue-work.json" ]] || { printf 'No overdue-work view yet; await the next hourly audit.\n' >&2;return 1; };cat "$STATE_DIR/reports/overdue-work.json";return;; --version) printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"; return;; --help) printf 'Usage: bash script [--overdue|--files|--files-json|--refresh-files]\n--files: print per-script file-navigation locations from the last inventory.\n--files-json: print the metadata-only JSON index; no producer state contents.\n--refresh-files: refresh FILES.md navigation and the shared index only; no probes, email, source-state edits or deletion.\nState navigation: STATE_FILES.md at the script log root, and FILES.md within each existing installed-script folder. Durable files use state/, receipts/, reports/, logs/, cache/ and archive/. Purpose-specific schemas and deliberate shared/runtime/backup-generation locations are preserved.\n--overdue: print the last common work/freshness view, without probes or mutations.\nHourly read-only backup freshness/runtime audit; never wakes ISS or starts backups.\n'; return;; '') ;; *) return 2;; esac
     for command in jq php flock timeout date find stat sha256sum; do command -v "$command" >/dev/null || return 1; done
     if ! mountpoint -q /mnt/vault; then printf 'Vault unavailable; no shadow audit state created.\n' >&2; return 1; fi
+    usr_ops_storage_prepare "$STATE_DIR" || return 1
     mkdir -p "$STATE_DIR" "$STATUS_DIR" || return 1
     exec 9>"$STATE_DIR/audit.lock" || return 1
     flock -n 9 || return 0
@@ -1116,9 +1141,9 @@ main() {
     audit_state_file_navigation "${AUDIT_CATALOG_FILE:-}" || audit_log 'State navigation refresh unavailable; previous index and all producer state retained'
     audit_overdue_work_view || finding 'Common overdue-work view could not be published; individual producer evidence retained'
     fingerprint=$(printf '%s\n' "${FINDINGS[@]}" | sort | sha256sum | awk '{print $1}')
-    if [[ -f "$STATE_DIR/state.json" ]]; then
-        jq -e '.fingerprint|type=="string"' "$STATE_DIR/state.json" >/dev/null || { printf 'Invalid audit state preserved.\n' >&2; return 1; }
-        previous=$(jq -r .fingerprint "$STATE_DIR/state.json"); last=$(jq -r '.notifiedAt // 0' "$STATE_DIR/state.json")
+    if [[ -f "$STATE_DIR/state/state.json" ]]; then
+        jq -e '.fingerprint|type=="string"' "$STATE_DIR/state/state.json" >/dev/null || { printf 'Invalid audit state preserved.\n' >&2; return 1; }
+        previous=$(jq -r .fingerprint "$STATE_DIR/state/state.json"); last=$(jq -r '.notifiedAt // 0' "$STATE_DIR/state/state.json")
         [[ "$last" =~ ^[0-9]+$ ]] || return 1
     fi
     if (( ${#FINDINGS[@]}>0 )); then status=WARNING; importance=warning; fi
@@ -1131,7 +1156,7 @@ main() {
         last=$NOW;notification=sent
     fi
     temp=$(mktemp "$STATE_DIR/.state.XXXXXX") || return 1
-    jq -n --arg fingerprint "$fingerprint" --argjson notifiedAt "$last" --arg notification "$notification" --argjson epoch "$NOW" '{fingerprint:$fingerprint,notifiedAt:$notifiedAt,epoch:$epoch,notification:$notification}' >"$temp" && mv "$temp" "$STATE_DIR/state.json" || return 1
+    jq -n --arg fingerprint "$fingerprint" --argjson notifiedAt "$last" --arg notification "$notification" --argjson epoch "$NOW" '{fingerprint:$fingerprint,notifiedAt:$notifiedAt,epoch:$epoch,notification:$notification}' >"$temp" && mv "$temp" "$STATE_DIR/state/state.json" || return 1
     temp=$(mktemp "$STATUS_DIR/.backup-audit.XXXXXX") || return 1
     jq -n --arg name backup_health_audit --arg status "$status" --arg summary "$body" --arg version "$PLATFORM_VERSION" --argjson safe "$RUNTIME_SAFE" --arg notification "$notification" --argjson evidence "$(printf '%s\n' "${BACKUP_EVIDENCE[@]}"|jq -sc '.')" --argjson epoch "$NOW" '{name:$name,status:$status,summary:$summary,platformVersion:$version,runtimeCapabilitiesPassed:$safe,epoch:$epoch,notification:$notification,backupEvidence:$evidence}' >"$temp" && mv "$temp" "$STATUS_DIR/backup_health_audit.json" || return 1
     audit_log "Audit complete: $status; findings=${#FINDINGS[@]}; platform=$PLATFORM_VERSION; notification=$notification"

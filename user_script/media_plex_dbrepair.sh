@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly VERSION="3.6.7"
+readonly VERSION="3.7.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_plex_dbrepair.sh %s\n' "$VERSION"
@@ -193,6 +193,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -220,13 +244,13 @@ GITHUB_RELEASE_API="https://api.github.com/repos/ChuckPa/DBRepair/releases/lates
 GITHUB_API_ACCEPT="application/vnd.github+json"
 
 LOG_DIR="/mnt/vault/cloud/logs/script/media_plex_dbrepair"
-LOG_FILE="${LOG_DIR}/media_plex_dbrepair.log"
+LOG_FILE="$LOG_DIR/logs/media_plex_dbrepair.log"
 LOG_MAX_BYTES=$((2 * 1024 * 1024))
 LOG_KEEP=2
 
 REPORT_DIR="${LOG_DIR}/reports"
 REPORT_RETENTION_DAYS=180
-NOTIFICATION_STATE_FILE="${LOG_DIR}/notification-state.json"
+NOTIFICATION_STATE_FILE="$LOG_DIR/state/notification-state.json"
 NOTIFICATION_REMINDER_DAYS=7
 NOTIFY_BIN="/usr/local/emhttp/webGui/scripts/notify"
 
@@ -943,7 +967,7 @@ plex_maintenance_begin() {
 
 process_container() {
     local container="$1" rc
-    if [[ -e "$LOG_DIR/active-operation.json" ]];then
+    if [[ -e "$LOG_DIR/state/active-operation.json" ]];then
         error "[$container] Earlier native database outcome is unresolved; additional maintenance skipped"
         CONTAINERS_FAILED=$((CONTAINERS_FAILED+1));RUN_HAS_ISSUE=1;raise_severity alert;return 1
     fi
@@ -1030,7 +1054,7 @@ process_container_impl() {
     output_file="${RUNTIME_DIR}/${safe_container}.output.log"
     : >"$output_file"
     log INFO "[$container] Running DBRepair ${RESULT_VERSION[$container]}: ${DBREPAIR_ARGS[*]}"
-    local operation="$LOG_DIR/active-operation.json" operation_tmp
+    local operation="$LOG_DIR/state/active-operation.json" operation_tmp
     operation_tmp=$(mktemp "$LOG_DIR/.operation.XXXXXX") || return 1
     jq -n --arg container "$container" --argjson running "$originally_running" --argjson pid "$$" --argjson at "$(date +%s)" '{schema:1,container:$container,originallyRunning:$running,pid:$pid,startedAt:$at,phase:"native_dbrepair"}' >"$operation_tmp" && mv "$operation_tmp" "$operation" || return 1
     execute_dbrepair "$container" "$output_file"
@@ -1278,6 +1302,7 @@ main() {
     umask 022
     trap cleanup EXIT
 
+    usr_ops_storage_prepare "$LOG_DIR" || return 1
     if ! mkdir -p -- "$LOG_DIR"; then
         printf '%s [ERROR] [DBREPAIR] Unable to create log directory: %s\n' \
             "$(timestamp)" "$LOG_DIR" >&2
@@ -1316,7 +1341,7 @@ main() {
         return 1
     }
 
-    if [[ -e "$LOG_DIR/active-operation.json" ]];then
+    if [[ -e "$LOG_DIR/state/active-operation.json" ]];then
         notify_unraid alert 'DBRepair INTERRUPTED - outcome requires reconciliation' 'An earlier database operation did not record verified final service state. No new repair or restart was attempted. The operation journal, original container state and prior report are retained. Inspect the native DBRepair process/log and validate both databases before clearing the journal.' || true
         write_status_receipt FAILED 'Interrupted DBRepair operation retained; no uncertain maintenance replayed'
         return 1

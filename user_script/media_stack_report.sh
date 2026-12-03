@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.17.0"
+readonly SCRIPT_VERSION="3.18.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -173,7 +173,7 @@ stack_discover_findings() {
     [[ -z "$METAFUSION_FINDINGS_FILE" ]] || return 0
     if paths=$(pd_query map "$METAFUSION_CONTAINER" "$METAFUSION_FINDINGS_NATIVE_PATH");then
         METAFUSION_FINDINGS_FILE=$(jq -er .hostPath <<<"$paths") || return 1
-        [[ "${1:-false}" == true ]] || pd_record "$STATE_DIR/path-discovery.json" metafusion "$paths" || return 1
+        [[ "${1:-false}" == true ]] || pd_record "$STATE_DIR/state/path-discovery.json" metafusion "$paths" || return 1
     else
         METAFUSION_PATH_DISCOVERY_ERROR=$(jq -r '.error // "MetaFusion path unverified"' <<<"$paths")
         METAFUSION_FINDINGS_FILE=""
@@ -325,6 +325,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -342,7 +366,7 @@ KOMETA_CONTAINER="${KOMETA_CONTAINER:-kometa}"
 REPORT_FALLBACK_CONTAINER="${REPORT_FALLBACK_CONTAINER:-imagemaid}"
 STACK_REPORT_RENDERER_LOCK_DIR="${STACK_REPORT_RENDERER_LOCK_DIR:-/run/media-stack-report-renderers}"
 STACK_REPORT_RENDERER='not_selected'
-WATCHDOG_STATE_FILE="${WATCHDOG_STATE_FILE:-/mnt/vault/cloud/logs/script/docker_service_watchdog/state.json}"
+WATCHDOG_STATE_FILE="${WATCHDOG_STATE_FILE:-/mnt/vault/cloud/logs/script/docker_service_watchdog/state/state.json}"
 WEEKLY_REPORT_TIMEZONE="${WEEKLY_REPORT_TIMEZONE:-Asia/Singapore}"
 WEEKLY_REPORT_WEEKDAY="${WEEKLY_REPORT_WEEKDAY:-7}" # Monday=1, Sunday=7.
 WEEKLY_REPORT_HOUR="${WEEKLY_REPORT_HOUR:-11}"
@@ -353,9 +377,9 @@ METAFUSION_CONTAINER="${METAFUSION_CONTAINER:-metafusion}"
 METAFUSION_FINDINGS_NATIVE_PATH="${METAFUSION_FINDINGS_NATIVE_PATH:-/config/reports/findings-latest.json}"
 METAFUSION_FINDINGS_MAX_BYTES=$((32*1024*1024))
 # Read published JSON only; no Arr/SAB APIs or physical media inspection.
-MEDIA_HEALTH_STATE_FILE="${MEDIA_HEALTH_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/state.json}"
+MEDIA_HEALTH_STATE_FILE="${MEDIA_HEALTH_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/state/state.json}"
 MEDIA_INTEGRITY_RECEIPT_FILE="${MEDIA_INTEGRITY_RECEIPT_FILE:-$STATUS_DIR/media_integrity_audit.json}"
-MEDIA_CLEANUP_RECEIPT_FILE="${MEDIA_CLEANUP_RECEIPT_FILE:-/mnt/vault/cloud/logs/script/media_cleanup/latest-full-run.json}"
+MEDIA_CLEANUP_RECEIPT_FILE="${MEDIA_CLEANUP_RECEIPT_FILE:-/mnt/vault/cloud/logs/script/media_cleanup/receipts/latest-full-run.json}"
 PLEX_MAINTENANCE_RECEIPT_FILE="${PLEX_MAINTENANCE_RECEIPT_FILE:-$STATUS_DIR/media_plex_dbrepair.json}"
 MEDIA_BACKUP_RECEIPT_FILE="${MEDIA_BACKUP_RECEIPT_FILE:-$STATUS_DIR/backup_media_remote.json}"
 MEDIA_BACKUP_SUCCESS_FILE="${MEDIA_BACKUP_SUCCESS_FILE:-$STATUS_DIR/backup_media_remote.last-success.json}"
@@ -363,7 +387,7 @@ VAULT_BACKUP_RECEIPT_FILE="${VAULT_BACKUP_RECEIPT_FILE:-$STATUS_DIR/backup_vault
 VAULT_BACKUP_ACK_FILE="${VAULT_BACKUP_ACK_FILE:-$STATUS_DIR/iss-backup-delivered.json}"
 VAULT_BACKUP_REQUEST_FILE="${VAULT_BACKUP_REQUEST_FILE:-$STATUS_DIR/iss-backup-request.json}"
 RESTORE_DRILL_RECEIPT_FILE="${RESTORE_DRILL_RECEIPT_FILE:-$STATUS_DIR/backup_restore_drill.json}"
-MEDIA_UPDATE_STATE_FILE="${MEDIA_UPDATE_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state.json}"
+MEDIA_UPDATE_STATE_FILE="${MEDIA_UPDATE_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state/state.json}"
 # Freshness thresholds are reporting limits, not changes to producer schedules.
 PLEX_MAINTENANCE_MAX_AGE_SECONDS="${PLEX_MAINTENANCE_MAX_AGE_SECONDS:-691200}"
 MEDIA_BACKUP_MAX_AGE_SECONDS="${MEDIA_BACKUP_MAX_AGE_SECONDS:-691200}"
@@ -375,7 +399,7 @@ log() {
     local level="$1";shift;local line
     line=$(usr_ops_log_line "$level" "${STACK_REPORT_PHASE:-MAIN}" "$*")
     printf '%s\n' "$line"
-    [[ ! -d "$STATE_DIR" ]] || usr_ops_append_log "$STATE_DIR/media-stack-report.log" "$line"
+    [[ ! -d "$STATE_DIR" ]] || usr_ops_append_log "$STATE_DIR/logs/media-stack-report.log" "$line"
 }
 
 stack_report_notify() {
@@ -453,11 +477,12 @@ stack_report_read_producer() {
 }
 
 weekly_media_report() {
-    local preview="${1:-false}" epoch input result saved mf watchdog report_state="$STATE_DIR/weekly-report-state.json" rc=0
+    local preview="${1:-false}" epoch input result saved mf watchdog report_state="$STATE_DIR/state/weekly-report-state.json" rc=0
     epoch=$(date +%s)
+    usr_ops_storage_prepare "$STATE_DIR" || return 1
     mkdir -p "$STATE_DIR" || return 1
     stack_discover_findings "$preview" || return 1
-    [[ ! -L "$report_state" && ! -L "$STATE_DIR/weekly-report.txt" && ! -L "$WATCHDOG_STATE_FILE" ]] || return 1
+    [[ ! -L "$report_state" && ! -L "$STATE_DIR/reports/weekly-report.txt" && ! -L "$WATCHDOG_STATE_FILE" ]] || return 1
     input=$(mktemp "$STATE_DIR/.weekly-input.XXXXXX") || return 1
     result=$(mktemp "$STATE_DIR/.weekly-result.XXXXXX") || { rm -f "$input"; return 1; }
     saved=$(mktemp "$STATE_DIR/.weekly-state.XXXXXX") || { rm -f "$input" "$result"; return 1; }
@@ -1408,7 +1433,7 @@ PYWEEKLY
         rm -f "$input" "$result" "$saved"; usr_ops_log_line ERROR reporting 'Weekly evidence collection failed; delivery deadline retained for retry; watchdog availability reporting remains active' >&2; return 1
     fi
     if [[ "$preview" == true ]]; then jq -r .fullBody "$result"; rm -f "$input" "$result" "$saved"; return 0; fi
-    local pending="$STATE_DIR/weekly-pending-notification.json" pending_temp previous_temp
+    local pending="$STATE_DIR/state/weekly-pending-notification.json" pending_temp previous_temp
     if [[ -e "$pending" ]];then
       [[ ! -L "$pending" ]] && jq -e '.state.schema==1 and .send==true and (.body|type)=="string"' "$pending" >/dev/null || { rm -f "$input" "$result" "$saved";return 1; }
       cp "$pending" "$result" || return 1
@@ -1419,14 +1444,14 @@ PYWEEKLY
     fi
     # Two weekly reports only; ordinary four-hour checks do not rotate reports.
     if [[ $(jq -r .due "$result") == true ]];then
-        [[ ! -L "$STATE_DIR/weekly-report.previous.txt" ]] || return 1
+        [[ ! -L "$STATE_DIR/reports/weekly-report.previous.txt" ]] || return 1
         jq -r .fullBody "$result" >"$input" || return 1
-        if ! cmp -s "$input" "$STATE_DIR/weekly-report.txt";then
-            if [[ -f "$STATE_DIR/weekly-report.txt" ]];then
+        if ! cmp -s "$input" "$STATE_DIR/reports/weekly-report.txt";then
+            if [[ -f "$STATE_DIR/reports/weekly-report.txt" ]];then
                 previous_temp=$(mktemp "$STATE_DIR/.weekly-report.previous.XXXXXX") || return 1
-                if ! cp "$STATE_DIR/weekly-report.txt" "$previous_temp" || ! mv "$previous_temp" "$STATE_DIR/weekly-report.previous.txt";then rm -f "$previous_temp";return 1;fi
+                if ! cp "$STATE_DIR/reports/weekly-report.txt" "$previous_temp" || ! mv "$previous_temp" "$STATE_DIR/reports/weekly-report.previous.txt";then rm -f "$previous_temp";return 1;fi
             fi
-            mv "$input" "$STATE_DIR/weekly-report.txt" || return 1
+            mv "$input" "$STATE_DIR/reports/weekly-report.txt" || return 1
         else rm -f "$input";fi
     else rm -f "$input";fi
     if [[ $(jq -r .send "$result") == true ]]; then
@@ -1499,6 +1524,7 @@ main() {
     case "${1:-}" in ''|--weekly-report|--report-preview) ;; *) return 2;; esac
     umask 077
     mountpoint -q /mnt/vault || return 1
+    usr_ops_storage_prepare "$STATE_DIR" || return 1
     mkdir -p "$STATE_DIR" "$STATUS_DIR" || return 1
     exec 9>"$STATE_DIR/report.lock"; flock -n 9 || return 0
     exec {STACK_REPORT_EXPORT_FD}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}"; flock -s -n "$STACK_REPORT_EXPORT_FD" || return 0

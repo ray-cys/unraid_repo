@@ -1,14 +1,35 @@
-# User Script state and evidence layout
+# User Script storage layout
 
-Hubble has 19 installed User Scripts. Their active file formats intentionally differ: a media replacement journal, compressed integrity catalogue and per-device health state are not interchangeable. Existing filenames remain stable so interrupted operations, restores and other scripts can still find their evidence.
+All 19 installed Hubble scripts use this storage contract. Durable script-owned files are categorized; their JSON schemas remain purpose-specific.
 
-## Consistent navigation
+```text
+/mnt/vault/cloud/logs/script/<script>/
+  FILES.md       Generated navigation
+  state/         Current/previous state, pending actions, notification tracking, policy
+  receipts/      Completion/action evidence and coverage results
+  reports/       Human-readable and rendered JSON reports; existing bounded retention
+  logs/          Diagnostic logs and their existing rotations
+  cache/         Cached API/history evidence and other regenerable working data
+  archive/       Manual snapshots, dismissal records and retained state backups
+```
 
-Open `/mnt/vault/cloud/logs/script/STATE_FILES.md` for the installed-script directory list. Every existing installed-script folder receives one `FILES.md` with its observed JSON filenames, purpose categories and shared/runtime references. No missing script folder is created merely for navigation.
+Media cleanup keeps separate `arr/`, `sab/` and `quarantine/` sections beneath the appropriate category. Its operational log remains one combined file in `logs/`. The host monitor keeps its device/filesystem/history/notification organization beneath `state/`; its completion receipt is in `receipts/` and retained state snapshots are in `archive/state/`.
 
-The single machine-readable index is `/mnt/vault/cloud/logs/script/user_scripts_status/state-layout.json`. Its standard structure is `schema`, `owner`, `observedAt`, `scope` and `scripts`. The `shared` section also inventories shared receipts, deployment records and execution tracking, excluding the generated index itself. Shared navigation is available at `user_scripts_status/FILES.md`. Each script has `name`, logical `role`, `root`, `files`, `shared`, `external`, `complete` and `warnings`. File records contain paths, purpose, byte size, modification time and storage scope; no producer JSON contents, API credentials or media titles are copied into it.
+## Deliberate exceptions
 
-`backup_health_audit` refreshes this derived inventory during its existing scheduled run. Installed-script discovery, including disabled scripts, remains dynamic. Removed scripts leave the active index on the next complete inventory; historical source files are retained. Inventories are bounded, skip symlinks and show incomplete coverage when a directory cannot be enumerated. Concurrent scripts may change file metadata immediately after observation. This catalogue does not prove file validity, freshness or successful execution.
+- Shared receipts, execution tracking, deployment hashes, notification delivery queues and ISS handoff files remain under `user_scripts_status/`. These are shared contracts, not duplicate per-script databases.
+- Boot-scoped cursors, health heartbeats, process coordination and leases stay in `/run` or `/tmp`. They must not survive a reboot as valid current evidence.
+- Backup-generation manifests/checksums, the boot-backup retention checkpoint, extracted restore databases and application databases remain with their owning backup/application. The layout migration does not relocate application data.
+- Existing audit/report lock files retain their coordinated lock paths. The cleanup module's directory lock is boot-scoped at `/run/media_cleanup-arr.lock`.
+- Atomic staging files may briefly appear beside their owner's state/report during a write. They are not additional completed reports.
+
+Torrent management already used a `state/` folder and console-only logging; its rolling movement receipt remains shared. RAM-log monitoring already used boot-scoped state and its existing bounded archive store. No duplicate persistent state is added for these exceptions. Device counter files that use a `.log` extension remain under `state/`: they are baselines, not diagnostic logs.
+
+## Navigation and CLI
+
+Open `/mnt/vault/cloud/logs/script/STATE_FILES.md`, then the owning script's `FILES.md`. Shared records have their own `user_scripts_status/FILES.md`. The machine-readable index is `user_scripts_status/state-layout.json` with `schema`, `owner`, `layoutVersion`, `observedAt`, `scripts` and `shared`.
+
+`backup_health_audit` refreshes navigation during its existing scheduled run. Discovery includes disabled installed scripts and drops removed scripts from the active index after the next complete inventory. Historical source files are retained. Inventory is bounded, does not follow symlinks or parse producer state contents, and lists incomplete coverage explicitly. Presence alone does not establish validity, freshness or completion.
 
 ```bash
 script=/boot/config/plugins/user.scripts/scripts/backup_health_audit/script
@@ -17,49 +38,23 @@ script=/boot/config/plugins/user.scripts/scripts/backup_health_audit/script
 /bin/bash "$script" --refresh-files
 ```
 
-The first two read the saved index. The refresh command only publishes navigation; it does not run backup probes, email, wake ISS, inspect media, parse producer state contents or change operational state. Existing user-owned `FILES.md` or `STATE_FILES.md` files are preserved and cause publication to stop for review.
+The first two commands read the saved index. Refresh only publishes navigation; it does not run backup probes, email, wake ISS, inspect media or change operational state. User-owned navigation documents are preserved. Existing live User Scripts descriptions remain unchanged.
 
-## File purpose categories
+## Essential file roles
 
-| Category | Meaning |
+| Category | Examples and retention responsibility |
 | --- | --- |
-| workflow-state | Current progress, action budgets, pending operations and recovery journals; preserve |
-| notification-state | Sent-message tracking, pending delivery and reminder suppression; preserve |
-| discovery-contract | Discovered paths and API capabilities used by producers/readers; preserve |
-| cached-evidence | Cached API/history evidence; retention belongs to the producing script |
-| result-evidence | Completion, coverage, inventory and reporting results; retain according to producer policy |
-| configuration | Persistent operating policy, such as update approvals |
-| recovery-history | Previous versions, manual snapshots, dismissal records and recovery copies |
-| specialized-state | Other purpose-specific JSON; consult its producer before changing it |
+| state | `state.json`, compressed integrity catalogue, replacement/import journals, notification outbox, update policy; preserve current and required previous copies |
+| receipts | Import receipts, purge receipts, per-module completed outcomes, restore coverage; producing script owns retention |
+| reports | Latest/previous summaries and bounded weekly reports; producing script owns retention |
+| logs | Existing diagnostic log formats; rotation now targets this folder |
+| cache | SAB/Arr history caches; retain while the producer needs their evidence; category alone is not permission to delete |
+| archive | Manual snapshots, batch-dismissal records and host state backups; existing retention continues |
 
-Classification is navigation guidance, never permission to delete or replay an action. Compressed JSON is listed without decompression. JSONL action history is included. Text logs, private configuration and TSV device history retain their existing formats and are outside the JSON inventory.
+## Coordinated migration and recovery
 
-## Script contracts retained
+The reviewed one-time mapping is `tools/storage_layout.json`; `tools/migrate_storage_layout.php` applies it only during a maintenance deployment with all affected script locks and the exclusive state-export lock held. It is not installed as another scheduled User Script. Normal scripts initialize category directories using the embedded `tools/storage_layout.sh` helper; they do not search or import old layouts at runtime.
 
-| Script | Essential storage |
-| --- | --- |
-| backup_boot_disk | Log folder; backup-volume `.backup_boot_disk_state.json` and per-generation checksums; discovered backup roots registry |
-| backup_cache_appdata | Source discovery; backup-generation manifests and container-recovery journals in the backup location; shared producer/ISS handoff |
-| backup_media_remote | Logs and shared current/last-success receipts; backup session recovery evidence |
-| backup_vault_remote | Notification tracking, restore-drill results and shared ISS request/delivery receipts; remote generation evidence |
-| backup_restore_drill | Logs, shared completion receipt and drill-root coverage/results |
-| backup_health_audit | `state.json`, execution inventory, RAM payload verification and overdue-work view |
-| docker_service_watchdog | `state.json`, including dynamic container inventory and recovery evidence |
-| dns_redundancy_watchdog | `state.json` and measured `latency.json` |
-| host_health_monitor | Existing `state/` tree for devices, filesystems, notifications and history; `monitor_receipt.json` |
-| host_health_watchdog | Persistent incidents and host-health result; `/run/host-health-receipt.json` for the current boot |
-| host_startup_audit | Startup evidence and boot-scoped runtime tracking; no invented persistent state expected |
-| media_cleanup | Separate `arr/`, `sab/`, `quarantine/` journals, notification outbox and full-scope completion receipts |
-| media_health_monitor | `state.json`, policy/pack/automation journals, exact import receipts, caches and presentation evidence |
-| media_integrity_audit | Compressed current/previous state, replacement recovery journal, notification state and progress/report evidence |
-| media_plex_dbrepair | Notification tracking, interrupted-operation journals and shared completion receipt |
-| media_stack_report | Weekly reporting state, pending delivery and bounded reports |
-| media_torrent_management | Existing `state/` transfer checkpoint/discovery; shared rolling movement receipt |
-| ram_logs_watchdog | `/run/ram_logs_watchdog/` state/checkpoint; persistent shared receipt and bounded archive payloads |
-| system_update_coordinator | `state.json` installer/reconciliation journal and `policy.json`; recovery bundles remain in backup storage |
+The deployment validates public/private script patches and snapshots the scripts, descriptions, deployment registry and critical moved state. Same-filesystem renames preserve file contents, owner, mode and inode; conflicting destinations, symlinks, unexpected changes or cross-filesystem moves stop the operation. A private migration journal records original/current locations and supports rollback before jobs resume. Log payloads are moved, not duplicated into a second large log store. No current checkpoint is reset or action replayed.
 
-## Why files were not blindly renamed
-
-`state.json`, `latest.json` and `receipt.json` are not synonyms. In particular, execution completion, last successful backup, pending destructive work and notification delivery must remain separate. Shared receipts under `user_scripts_status/` deliberately remain cross-script interfaces. Boot-scoped `/run` files deliberately expire on reboot. Payload manifests/checksums remain with backup generations so those generations can be restored independently.
-
-One-off manual snapshots can be placed under the owning script's `archive/` after references and active locks are checked. Essential current/previous state, pending actions, import receipts and native backup manifests are not relocated or deleted by the catalogue. No duplicate operational JSON files or compatibility symlinks are created.
+The operations-state backup export preserves the new relative folders and excludes logs, caches, reports and archives. Required journals still gate export completion. Restore state together with the matching script/application versions. Earlier backup generations retain their original layout; use their matching script versions or review the migration mapping before resuming automation. Historical notification text can retain paths valid at the original observation time; FILES.md shows current locations.

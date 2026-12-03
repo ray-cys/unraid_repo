@@ -34,21 +34,21 @@ bash <<'EXPORT'
 set -euo pipefail
 source "$ROOT/user_script/backup_vault_remote.sh"
 OPERATIONS_STATE_MOUNT_ROOT="$TEST_ROOT/vault"; OPERATIONS_STATE_ROOT="$TEST_ROOT/vault/backup/operations_state"
-OPERATIONS_REQUIRED_STATE_FILES=(media_health_monitor/state.json media_cleanup/arr/pending-operations.json)
+OPERATIONS_REQUIRED_STATE_FILES=(media_health_monitor/state/state.json media_cleanup/state/arr/pending-operations.json)
 OPERATIONS_SCRIPT_ROOT="$TEST_ROOT/live"; LOG_FILE="$TEST_ROOT/export.log"
 RECOVERY_BOOT_ROOT="$TEST_ROOT/no-host-boot"
 recovery_docker() { return 1; }
-mkdir -p "$OPERATIONS_STATE_MOUNT_ROOT/backup" "$OPERATIONS_SCRIPT_ROOT/media_health_monitor" "$OPERATIONS_SCRIPT_ROOT/media_cleanup/arr"
-printf '{"issues":{"ack":"preserved"}}' >"$OPERATIONS_SCRIPT_ROOT/media_health_monitor/state.json"
-printf '{"operations":{}}' >"$OPERATIONS_SCRIPT_ROOT/media_cleanup/arr/pending-operations.json"
+mkdir -p "$OPERATIONS_STATE_MOUNT_ROOT/backup" "$OPERATIONS_SCRIPT_ROOT/media_health_monitor/state" "$OPERATIONS_SCRIPT_ROOT/media_cleanup/state/arr"
+printf '{"issues":{"ack":"preserved"}}' >"$OPERATIONS_SCRIPT_ROOT/media_health_monitor/state/state.json"
+printf '{"operations":{}}' >"$OPERATIONS_SCRIPT_ROOT/media_cleanup/state/arr/pending-operations.json"
 printf 'bulk log data' >"$OPERATIONS_SCRIPT_ROOT/media_health_monitor/huge.log"
 printf '{"stale":true}' >"$OPERATIONS_SCRIPT_ROOT/media_health_monitor/state.before-bulk-ack.json"
 vault_export_operations_state
-[[ -f "$OPERATIONS_STATE_ROOT/media_health_monitor/state.json" && -f "$OPERATIONS_STATE_ROOT/media_cleanup/arr/pending-operations.json" ]]
+[[ -f "$OPERATIONS_STATE_ROOT/media_health_monitor/state/state.json" && -f "$OPERATIONS_STATE_ROOT/media_cleanup/state/arr/pending-operations.json" ]]
 [[ ! -e "$OPERATIONS_STATE_ROOT/media_health_monitor/huge.log" && ! -e "$OPERATIONS_STATE_ROOT/media_health_monitor/state.before-bulk-ack.json" ]]
-printf 'invalid' >"$OPERATIONS_SCRIPT_ROOT/media_health_monitor/state.json"
+printf 'invalid' >"$OPERATIONS_SCRIPT_ROOT/media_health_monitor/state/state.json"
 if vault_export_operations_state; then exit 1; fi
-jq -e '.issues.ack=="preserved"' "$OPERATIONS_STATE_ROOT/media_health_monitor/state.json" >/dev/null
+jq -e '.issues.ack=="preserved"' "$OPERATIONS_STATE_ROOT/media_health_monitor/state/state.json" >/dev/null
 printf 'Operational export keeps current journals, excludes logs/history and preserves prior snapshot on invalid source\n'
 EXPORT
 # Exercise the current immediate per-payload policy, including active-job vetoes.

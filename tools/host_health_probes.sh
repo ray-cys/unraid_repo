@@ -6,7 +6,7 @@
 HH_RAM_ROOT="${HH_RAM_ROOT:-/run}"
 HH_PROC_ROOT="${HH_PROC_ROOT:-/proc}"
 HH_SYS_ROOT="${HH_SYS_ROOT:-/sys}"
-HH_MIRROR="${HH_MIRROR:-/mnt/vault/cloud/logs/script/host_health_watchdog/host-health.json}"
+HH_MIRROR="${HH_MIRROR:-/mnt/vault/cloud/logs/script/host_health_watchdog/state/host-health.json}"
 HH_PENDING_BODY='' HH_PENDING_IMPORTANCE=normal HH_PREPARED=0 HH_DIRTY=0
 hh_atomic() {
     local target="$1" value="$2" temp

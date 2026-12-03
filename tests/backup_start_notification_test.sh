@@ -5,6 +5,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 source "$repo/tools/backup_start_notification.sh"
 root=$(mktemp -d);trap 'rm -rf "$root"' EXIT
 LOG_DIR="$root/log";mkdir "$LOG_DIR" "$root/one" "$root/two" "$root/three" "$root/four"
+mkdir -p "$LOG_DIR/state"
 LOG_FILE="$LOG_DIR/run.log";NOTIFY_BIN=/usr/bin/true;NOTIFY_SUBJECT='Backup test';DEST_NAS=ISS;REMOTE=root@fixture
 OPS_SCRIPT_ID=backup_fixture;DRY_RUN=false;BACKUP_NOTIFIED=false;BACKUP_READY_AT=$(date +%s);BACKUP_WAKE_STARTED_AT=$((BACKUP_READY_AT-9))
 BACKUP_WAKE_STATE='ISS was already reachable; no wake packet needed'

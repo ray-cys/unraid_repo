@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.15.0"
+readonly SCRIPT_VERSION="1.16.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -175,6 +175,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -405,9 +429,9 @@ NATIVE_PLUGIN="${NATIVE_PLUGIN:-/usr/local/emhttp/plugins/dynamix.plugin.manager
 NATIVE_OS_CHECK="${NATIVE_OS_CHECK:-/usr/local/emhttp/plugins/dynamix.plugin.manager/scripts/unraidcheck}"
 NOTIFY_BIN="${NOTIFY_BIN:-/usr/local/emhttp/webGui/scripts/notify}"
 ROLLBACK_ROOT="${ROLLBACK_ROOT:-/mnt/vault/backup/system_updates}"
-POLICY_FILE="$STATE_DIR/policy.json"
-STATE_FILE="$STATE_DIR/state.json"
-LOG_FILE="$STATE_DIR/system-update-coordinator.log"
+POLICY_FILE="$STATE_DIR/state/policy.json"
+STATE_FILE="$STATE_DIR/state/state.json"
+LOG_FILE="$STATE_DIR/logs/system-update-coordinator.log"
 MAX_RUNTIME_SECONDS=840
 MAX_CHECKS_PER_RUN=4
 CHECK_INTERVAL_SECONDS=21600
@@ -655,6 +679,7 @@ NATIVEPHP
 initialize() {
     mountpoint -q "$VAULT_MOUNT" || { printf 'Required vault unavailable; no update started.\n' >&2;return 1; }
     [[ ! -L "$STATE_DIR" && ! -L "$STATUS_DIR" ]] || return 1
+    usr_ops_storage_prepare "$STATE_DIR" || return 1
     mkdir -p "$STATE_DIR" "$STATUS_DIR" || return 1
     for file in "$STATE_FILE" "$POLICY_FILE" "$LOG_FILE";do [[ ! -L "$file" ]] || return 1;done
     TMP_DIR=$(mktemp -d /tmp/system-update-coordinator.XXXXXX) || return 1
@@ -1968,11 +1993,11 @@ UPDATE_REPORT_PHP
 render_update_report(){ update_report_model preview | jq -er .body; }
 save_update_details() {
     local temp
-    [[ ! -L "$STATE_DIR/latest-update-details.txt" ]] || return 1
+    [[ ! -L "$STATE_DIR/reports/latest-update-details.txt" ]] || return 1
     temp=$(mktemp "$TMP_DIR/update-details.XXXXXX") || return 1
     if ! { render_update_details && printf '\nQUEUED SOURCE EVENTS (delivery history)\n' &&
         jq -r '.outbox[]|"\n"+.subject+"\nObserved: "+(.at|tostring)+"\n"+.detail' "$STATE_FILE"; } >"$temp";then rm -f "$temp";return 1;fi
-    publish "$temp" "$STATE_DIR/latest-update-details.txt" || { rm -f "$temp";return 1; }
+    publish "$temp" "$STATE_DIR/reports/latest-update-details.txt" || { rm -f "$temp";return 1; }
 }
 
 daily_update_report() {

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.6.0"
+readonly SCRIPT_VERSION="1.7.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'dns_redundancy_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -125,6 +125,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -189,9 +213,9 @@ FALLBACK_TEMPERATURE_WARNING_C="${FALLBACK_TEMPERATURE_WARNING_C:-75}"
 SSH_TIMEOUT_SECONDS="${SSH_TIMEOUT_SECONDS:-5}"
 
 STATE_DIR="${STATE_DIR:-/mnt/vault/cloud/logs/script/dns_redundancy_watchdog}"
-STATE_FILE="${STATE_FILE:-${STATE_DIR}/state.json}"
-MAINTENANCE_DIR="${MAINTENANCE_DIR:-${STATE_DIR}/maintenance}"
-LOG_FILE="${LOG_FILE:-${STATE_DIR}/dns-redundancy-watchdog.log}"
+STATE_FILE="${STATE_FILE:-$STATE_DIR/state/state.json}"
+MAINTENANCE_DIR="${MAINTENANCE_DIR:-$STATE_DIR/state/maintenance}"
+LOG_FILE="${LOG_FILE:-$STATE_DIR/logs/dns-redundancy-watchdog.log}"
 LOG_MAX_BYTES="${LOG_MAX_BYTES:-5242880}"
 
 # Create maintenance/all, maintenance/primary, or maintenance/fallback to
@@ -391,7 +415,7 @@ maintenance_active() {
     local target="$1" lease boot pid start actual expires now
     [[ -e "${MAINTENANCE_DIR}/all" || -e "${MAINTENANCE_DIR}/${target}" ]] && return 0
     [[ "$target" == primary ]] || return 1
-    local journal="${UPDATE_COORDINATOR_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state.json}"
+    local journal="${UPDATE_COORDINATOR_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state/state.json}"
     if [[ -e "$journal" ]];then
       if [[ -L "$journal" ]] || ! jq -e '.schema==1 and (.jobs|type)=="object"' "$journal" >/dev/null 2>&1;then return 0;fi
       if jq -e --arg name "$PRIMARY_CONTAINER" 'any(.jobs[];(.kind=="docker" and .name==$name and (.status|IN("INTENT","VERIFYING","ATTENTION"))) or (.kind=="plugin" and (.status|IN("INTENT","ATTENTION"))))' "$journal" >/dev/null;then return 0;fi
@@ -1351,7 +1375,7 @@ send_lifecycle_notification() {
 ###############################################################################
 
 record_dns_latency() {
-    local path="$STATE_DIR/latency.json" temp
+    local path="$STATE_DIR/receipts/latency.json" temp
     [[ -f "$path" ]] || printf '{"schema":1,"samples":[]}' >"$path"
     temp=$(mktemp "$STATE_DIR/.latency.XXXXXX") || return 1
     jq --argjson at "$(date +%s)" --argjson pu "$PRIMARY_UDP_MS" --argjson pt "$PRIMARY_TCP_MS" --argjson fu "$FALLBACK_UDP_MS" --argjson ft "$FALLBACK_TCP_MS" '
@@ -1393,6 +1417,7 @@ main() {
         return 1
     fi
 
+    usr_ops_storage_prepare "$STATE_DIR" || return 1
     mkdir -p -- "$STATE_DIR" "$MAINTENANCE_DIR" "$STATUS_DIR" || return 1
     rotate_log
     touch "$LOG_FILE" || return 1

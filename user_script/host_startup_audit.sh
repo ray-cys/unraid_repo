@@ -3,7 +3,7 @@
 #backgroundOnly=true
 #clearLog=true
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.1.0"
+readonly SCRIPT_VERSION="1.2.0"
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]];then
     printf 'host_startup_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
@@ -113,6 +113,30 @@ usr_ops_execution_record() (
     cp "$file" "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$persistent/$OPS_SCRIPT_ID.json"
 )
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN EMBEDDED USER SCRIPTS CATALOG
 # Shared read-only installed User Scripts and native schedule catalogue.
 usr_scripts_catalog() {
@@ -301,7 +325,7 @@ WORK='' CHILDREN=() PUBLISHED=false EXECUTION_STARTED=false START_EPOCH=0 MODE=r
 sa_log() {
     local line;line=$(usr_ops_log_line "$1" startup "$2");printf '%s\n' "$line" >&2
     [[ "$MODE" == run && -n "$REPORT_ROOT" ]] || return 0
-    usr_ops_append_log "$REPORT_ROOT/host-startup-audit.log" "$line" 131072 || true
+    usr_ops_append_log "$(if [[ "$REPORT_ROOT" == "$STATE_DIR" ]];then printf '%s/logs' "$REPORT_ROOT";else printf '%s' "$REPORT_ROOT";fi)/host-startup-audit.log" "$line" 131072 || true
 }
 sa_row() {
     jq -nc --arg id "$1" --arg status "$2" --arg detail "$3" --arg source "${4:-direct-read-only}" \
@@ -558,13 +582,13 @@ sa_store() {
     mountpoint -q "$VAULT_MOUNT" || return 0
     exec {fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 0
     if ! flock -s -n "$fd";then exec {fd}>&-;return 0;fi
-    if sa_safe_dir "$STATE_DIR" && sa_safe_dir "$STATUS_DIR";then
-      [[ ! -L "$STATE_DIR/report-latest.json" && ! -L "$STATE_DIR/report-previous.json" ]] || { exec {fd}>&-;return 1; }
-      if [[ -f "$STATE_DIR/report-latest.json" ]] && ! jq -e --arg boot "$BOOT" '.bootId==$boot' "$STATE_DIR/report-latest.json" >/dev/null;then
-        cp -p "$STATE_DIR/report-latest.json" "$STATE_DIR/report-previous.json" || { exec {fd}>&-;return 1; }
+    if usr_ops_storage_prepare "$STATE_DIR" && sa_safe_dir "$STATE_DIR" && sa_safe_dir "$STATUS_DIR";then
+      [[ ! -L "$STATE_DIR/receipts/report-latest.json" && ! -L "$STATE_DIR/receipts/report-previous.json" ]] || { exec {fd}>&-;return 1; }
+      if [[ -f "$STATE_DIR/receipts/report-latest.json" ]] && ! jq -e --arg boot "$BOOT" '.bootId==$boot' "$STATE_DIR/receipts/report-latest.json" >/dev/null;then
+        cp -p "$STATE_DIR/receipts/report-latest.json" "$STATE_DIR/receipts/report-previous.json" || { exec {fd}>&-;return 1; }
       fi
-      sa_atomic "$STATE_DIR/report-latest.json" <"$RAM_DIR/report-latest.json" || { exec {fd}>&-;return 1; }
-      jq --arg log "$STATE_DIR/host-startup-audit.log" 'del(.checks)+{log:$log}' "$RAM_DIR/report-latest.json" | sa_atomic "$STATUS_DIR/host_startup_audit.json" || { exec {fd}>&-;return 1; }
+      sa_atomic "$STATE_DIR/receipts/report-latest.json" <"$RAM_DIR/report-latest.json" || { exec {fd}>&-;return 1; }
+      jq --arg log "$STATE_DIR/logs/host-startup-audit.log" 'del(.checks)+{log:$log}' "$RAM_DIR/report-latest.json" | sa_atomic "$STATUS_DIR/host_startup_audit.json" || { exec {fd}>&-;return 1; }
     fi
     exec {fd}>&-
 }
@@ -601,7 +625,7 @@ main() {
       ''|--check|--status|--retry-notification) [[ $# -le 1 ]] || return 2;;*) return 2;;
     esac
     if [[ "$arg" == --status ]];then
-      if [[ -f "$RAM_DIR/report-latest.json" ]];then sa_body "$RAM_DIR/report-latest.json";else sa_body "$STATE_DIR/report-latest.json";fi;return
+      if [[ -f "$RAM_DIR/report-latest.json" ]];then sa_body "$RAM_DIR/report-latest.json";else sa_body "$STATE_DIR/receipts/report-latest.json";fi;return
     fi
     for n in bash jq php timeout flock findmnt mountpoint realpath stat ip pgrep setsid;do command -v "$n" >/dev/null || { printf 'Missing startup capability: %s\n' "$n" >&2;return 2; };done
     for n in "$INITIAL_SETTLE_SECONDS" "$POLL_SECONDS" "$DECISION_SECONDS" "$PROBE_SECONDS" "$MAX_PROBE_WORKERS";do [[ "$n" =~ ^(0|[1-9][0-9]{0,3})$ ]] || return 2;done
@@ -612,13 +636,13 @@ main() {
       sa_safe_dir "$RAM_DIR" || return 1
       exec 9>"$RAM_DIR/audit.lock";flock -n 9 || return 0
       REPORT_ROOT="$RAM_DIR"
-      if mountpoint -q "$VAULT_MOUNT" && sa_safe_dir "$STATE_DIR";then REPORT_ROOT="$STATE_DIR";fi
-      if [[ ! -f "$RAM_DIR/report-latest.json" && -f "$STATE_DIR/report-latest.json" ]] && jq -e --arg boot "$BOOT" '.bootId==$boot' "$STATE_DIR/report-latest.json" >/dev/null;then
-        sa_atomic "$RAM_DIR/report-latest.json" <"$STATE_DIR/report-latest.json" || return 1
+      if mountpoint -q "$VAULT_MOUNT" && usr_ops_storage_prepare "$STATE_DIR" && sa_safe_dir "$STATE_DIR";then REPORT_ROOT="$STATE_DIR";fi
+      if [[ ! -f "$RAM_DIR/report-latest.json" && -f "$STATE_DIR/receipts/report-latest.json" ]] && jq -e --arg boot "$BOOT" '.bootId==$boot' "$STATE_DIR/receipts/report-latest.json" >/dev/null;then
+        sa_atomic "$RAM_DIR/report-latest.json" <"$STATE_DIR/receipts/report-latest.json" || return 1
       fi
       if [[ "$arg" == --retry-notification ]];then
         if [[ -f "$RAM_DIR/report-latest.json" ]] && jq -e --arg boot "$BOOT" '.bootId==$boot' "$RAM_DIR/report-latest.json" >/dev/null;then
-          if mountpoint -q "$VAULT_MOUNT" && ! cmp -s "$RAM_DIR/report-latest.json" "$STATE_DIR/report-latest.json";then sa_store "$RAM_DIR/report-latest.json" || true;fi
+          if mountpoint -q "$VAULT_MOUNT" && ! cmp -s "$RAM_DIR/report-latest.json" "$STATE_DIR/receipts/report-latest.json";then sa_store "$RAM_DIR/report-latest.json" || true;fi
           sa_deliver
         fi
         return

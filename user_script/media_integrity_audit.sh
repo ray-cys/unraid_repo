@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.1.0"
+readonly SCRIPT_VERSION="4.2.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -178,7 +178,7 @@ integrity_discover_paths() {
     MEDIA_HOST_ROOT=$(jq -er .hostPath <<<"$worker") || return 1
     sab=$(pd_query sab "${SAB_CONTAINER:-sabnzbd}") || { pd_error "$sab";return 1; }
     mapfile -t RECOVERY_DOWNLOAD_ROOTS < <(jq -r '.paths.download_dir.host,.paths.complete_dir.host' <<<"$sab")
-    pd_record "$STATE_DIR/path-discovery.json" worker "$worker" && pd_record "$STATE_DIR/path-discovery.json" sab "$sab"
+    pd_record "$STATE_DIR/state/path-discovery.json" worker "$worker" && pd_record "$STATE_DIR/state/path-discovery.json" sab "$sab"
 }
 
 # BEGIN EMBEDDED ARR API CONTRACT
@@ -572,6 +572,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN EMBEDDED USER SCRIPTS CATALOG
 # Shared read-only installed User Scripts and native schedule catalogue.
 usr_scripts_catalog() {
@@ -686,7 +710,7 @@ fi
 # Shared new-action budget. Native outcomes remain in the producer's journal.
 usr_ops_arr_reserve() (
     [[ "${USR_OPS_SHARED_BUDGET_ACTIVE:-false}" == true ]] || return 0
-    local action="$1" app="$2" target="$3" root="${MEDIA_ACTION_BUDGET_ROOT:-/mnt/vault/cloud/logs/script/media_health_monitor}" now run fd export_fd temp file
+    local action="$1" app="$2" target="$3" root="${MEDIA_ACTION_BUDGET_ROOT:-/mnt/vault/cloud/logs/script/media_health_monitor/state}" now run fd export_fd temp file
     [[ "$app" == Sonarr || "$app" == Radarr ]] || return 1
     [[ "$target" =~ ^[1-9][0-9]*$ && -d "$root" && ! -L "$root" ]] || return 1
     [[ "$root" != /mnt/vault/* ]] || mountpoint -q /mnt/vault || return 75
@@ -706,7 +730,7 @@ usr_ops_arr_reserve() (
       # when the shared contract is first installed. Known local non-dispatch is excluded.
       printf '{"schema":1,"actions":{}}\n' >"$temp"
       local source prefix seed
-      for source in "$root/automation-actions.json" "$root/policy-actions.json" "$root/pack-actions.json" "${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}";do
+      for source in "$root/automation-actions.json" "$root/policy-actions.json" "$root/pack-actions.json" "${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}";do
         [[ -f "$source" && ! -L "$source" ]] || continue
         prefix="${source##*/}";seed="$temp.seed"
         if [[ "$prefix" == pack-actions.json ]];then
@@ -737,7 +761,7 @@ usr_ops_arr_reserve() (
 
 usr_ops_arr_release_undispatched() (
     [[ "${USR_OPS_SHARED_BUDGET_ACTIVE:-false}" == true ]] || return 0
-    local key="$1" root="${MEDIA_ACTION_BUDGET_ROOT:-/mnt/vault/cloud/logs/script/media_health_monitor}" fd export_fd temp run
+    local key="$1" root="${MEDIA_ACTION_BUDGET_ROOT:-/mnt/vault/cloud/logs/script/media_health_monitor/state}" fd export_fd temp run
     run="${MEDIA_AUTOMATION_RUN_ID:-$OPS_SCRIPT_ID:${START_TIME:-${START_EPOCH:-$$}}:$$}"
     [[ -f "$root/action-budget.json" && ! -L "$root/action-budget.json" ]] || return 1
     exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}";flock -s -n "$export_fd" || return 75
@@ -765,9 +789,9 @@ LIBRARY_SUBDIRS=(movies series formula1)
 STATE_DIR="${STATE_DIR:-/mnt/vault/cloud/logs/script/media_integrity_audit}"
 STATUS_DIR="${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}"
 VAULT_MOUNT="/mnt/vault"
-STATE_FILE="$STATE_DIR/state.json.gz"
-PREVIOUS_STATE_FILE="$STATE_DIR/state.previous.json.gz"
-LOG_FILE="$STATE_DIR/media-integrity-audit.log"
+STATE_FILE="$STATE_DIR/state/state.json.gz"
+PREVIOUS_STATE_FILE="$STATE_DIR/state/state.previous.json.gz"
+LOG_FILE="$STATE_DIR/logs/media-integrity-audit.log"
 LOCK_FILE="${LOCK_FILE:-/run/media_integrity_audit.lock}"
 NOTIFY_BIN="${NOTIFY_BIN:-/usr/local/emhttp/webGui/scripts/notify}"
 MAX_RUNTIME_SECONDS=7200
@@ -806,8 +830,8 @@ RADARR_API_ROOT="${RADARR_API_ROOT:-http://192.168.50.4:7878/api/v3}"
 RADARR_API_KEY="${RADARR_API_KEY:-PUT_YOUR_RADARR_API_KEY_HERE}"
 SONARR_MEDIA_ROOT="/data"
 RADARR_MEDIA_ROOT="/data"
-RECOVERY_FILE="$STATE_DIR/recovery.json"
-RECOVERY_PREVIOUS_FILE="$STATE_DIR/recovery.previous.json"
+RECOVERY_FILE="$STATE_DIR/state/recovery.json"
+RECOVERY_PREVIOUS_FILE="$STATE_DIR/state/recovery.previous.json"
 RECOVERY_DOWNLOAD_ROOTS=()
 RECOVERY_MAX_ATTEMPTS=2
 RECOVERY_RETRY_SECONDS=14400
@@ -1220,7 +1244,7 @@ render_report() {
     jq -e '.schema==1 and (.files|type)=="object"' "$TMP_DIR/state.json" >/dev/null 2>&1 || printf '{"schema":1,"files":{}}' >"$TMP_DIR/state.json"
     [[ -f "$TMP_DIR/stats.json" ]] || printf '{}' >"$TMP_DIR/stats.json"
     if recovery_valid;then cp "$RECOVERY_FILE" "$TMP_DIR/recovery-report.json";else printf '{"schema":1,"workflow":"arr-native","actions":{}}' >"$TMP_DIR/recovery-report.json";fi
-    if [[ -f "$STATE_DIR/notified.json" ]];then cp "$STATE_DIR/notified.json" "$TMP_DIR/delivery.json";else printf '{}' >"$TMP_DIR/delivery.json";fi
+    if [[ -f "$STATE_DIR/state/notified.json" ]];then cp "$STATE_DIR/state/notified.json" "$TMP_DIR/delivery.json";else printf '{}' >"$TMP_DIR/delivery.json";fi
     coverage_summary || return 1
     temp=$(mktemp "$STATE_DIR/.report.XXXXXX") || return 1
     jq --argjson guardWait "$GUARD_WAITED_SECONDS" -n --slurpfile state "$TMP_DIR/state.json" --slurpfile stats "$TMP_DIR/stats.json" --slurpfile journal "$TMP_DIR/recovery-report.json" --slurpfile receipt "$TMP_DIR/delivery.json" --slurpfile progress "$TMP_DIR/coverage-summary.json" \
@@ -1302,7 +1326,7 @@ render_report() {
          elif .value.issue.kind=="recoverable_media_defect" then "Strict check failed but normal stream checks completed. Possible recoverable defect; review required, no automatic replacement." elif .value.issue.kind=="auxiliary_track_error" then "Failure is confined to an additional track. Main selected streams were checked separately; no automatic replacement." elif .value.issue.kind=="decode_error" then "Suspected decode failure; another independent matching observation is required. No replacement authorized." elif .value.issue.kind=="read_error" then "Storage read failed. Check the array, drive or mount before retrying; downloading another copy is not authorized." elif .value.issue.alertable==false then "Transient audit limitation; one bounded retry was allowed and future verification is pending. No replacement authorized; email is suppressed unless persistent." else "Audit could not verify this range. Review access, container, tool or resource evidence; no replacement authorized." end)]+
        ["", "Full verification requires all planned decode ranges; a download/import event alone does not prove integrity. Native bin retention continues independently. Verification targets six hours after import, shortened for smaller native retention; missed goals alert while native retention continues independently. No rollback is guaranteed. --recovery-status includes bounded transition history."]|join("\n"))}' >"$temp" || return 1
     body=$(jq -r .body "$temp"|head -c 23000|iconv -f UTF-8 -t UTF-8 -c || true)
-    printf '%s\n' "$body" >"$STATE_DIR/latest-report.txt.new" && mv "$STATE_DIR/latest-report.txt.new" "$STATE_DIR/latest-report.txt" || return 1
+    printf '%s\n' "$body" >"$STATE_DIR/reports/latest-report.txt.new" && mv "$STATE_DIR/reports/latest-report.txt.new" "$STATE_DIR/reports/latest-report.txt" || return 1
     # Detailed producer body remains available to status/report consumers.
     # Only external notification presentation is concise.
     body=$(jq -r .emailBody "$temp") || return 1
@@ -1311,12 +1335,12 @@ render_report() {
     jq -e '.auditAttention==true or .actionableFindings>0 or .recoveryAttention>0 or .status=="FAILED" or (.status=="WARNING" and .activeFindings==0)'  "$temp" >/dev/null && attention=true
     if [[ "$MODE" != inventory ]] && { jq -e '.noticeKeys|length>0' "$temp" >/dev/null || [[ "$attention" == true && ( "$signature" != "$previous" || $((now-last)) -ge NOTIFICATION_REMINDER_SECONDS ) ]]; };then
         [[ "$attention" != true ]] || importance=warning;[[ "$status" != FAILED ]] || importance=alert
-        jq -n --arg body "$body" --arg signature "$signature" --argjson epoch "$now" '{schema:1,body:$body,signature:$signature,epoch:$epoch}' >"$STATE_DIR/pending-notification.json.new" && mv "$STATE_DIR/pending-notification.json.new" "$STATE_DIR/pending-notification.json" || return 1
+        jq -n --arg body "$body" --arg signature "$signature" --argjson epoch "$now" '{schema:1,body:$body,signature:$signature,epoch:$epoch}' >"$STATE_DIR/state/pending-notification.json.new" && mv "$STATE_DIR/state/pending-notification.json.new" "$STATE_DIR/state/pending-notification.json" || return 1
         if [[ -x "$NOTIFY_BIN" ]] && integrity_notify timeout 30 "$NOTIFY_BIN" -i "$importance" -s 'Media Integrity Audit' -d "$(jq -r .summary "$temp")" -m "$body";then
-            jq --arg signature "$signature" --argjson sentAt "$now" --slurpfile report "$temp" '.signature=$signature | .sentAt=$sentAt | .recoveryEvents=((.recoveryEvents // [])+$report[0].noticeKeys|unique|.[-512:]) | .displayedFindingIds=$report[0].displayedFindingIds' "$TMP_DIR/delivery.json" >"$STATE_DIR/notified.json.new" && mv "$STATE_DIR/notified.json.new" "$STATE_DIR/notified.json" || return 1
-            rm -f "$STATE_DIR/pending-notification.json";sent=1
+            jq --arg signature "$signature" --argjson sentAt "$now" --slurpfile report "$temp" '.signature=$signature | .sentAt=$sentAt | .recoveryEvents=((.recoveryEvents // [])+$report[0].noticeKeys|unique|.[-512:]) | .displayedFindingIds=$report[0].displayedFindingIds' "$TMP_DIR/delivery.json" >"$STATE_DIR/state/notified.json.new" && mv "$STATE_DIR/state/notified.json.new" "$STATE_DIR/state/notified.json" || return 1
+            rm -f "$STATE_DIR/state/pending-notification.json";sent=1
         else log WARNING 'Grouped integrity notification failed; delivery remains pending';fi
-    elif [[ "$attention" == false ]];then rm -f "$STATE_DIR/pending-notification.json";fi
+    elif [[ "$attention" == false ]];then rm -f "$STATE_DIR/state/pending-notification.json";fi
     [[ "${INTEGRITY_REPORT_EXPORT_LOST:-false}" != true ]] || return 75
     local PREVIOUS_DEFERRED_SINCE=0 PREVIOUS_DEFERRALS=0
     if [[ -f "$STATUS_DIR/media_integrity_audit.json" ]];then
@@ -1337,7 +1361,7 @@ render_report() {
       if jq -e '.coverage.pendingVerification>0 and (.stats.segmentsPassed // 0)==0 and (.stats.sampleRangesPassed // 0)==0 and (.stats.cyclesCompleted // 0)==0 and (.stats.quickPassed // 0)==0' "$temp" >/dev/null;then stalled=$((stalled+1));else stalled=0;fi
     fi
     jq --argjson stalled "$stalled" '.stalledCompletedRuns=$stalled' "$temp" >"$temp.next" && mv "$temp.next" "$temp" || return 1
-    local delivery=suppressed;((sent==0)) || delivery=sent;[[ ! -f "$STATE_DIR/pending-notification.json" ]] || delivery=failed
+    local delivery=suppressed;((sent==0)) || delivery=sent;[[ ! -f "$STATE_DIR/state/pending-notification.json" ]] || delivery=failed
     local current_schedule
     current_schedule=$(usr_scripts_schedule_evidence media_integrity_audit) || current_schedule='{"verified":false}'
     local destination="$STATUS_DIR/media_integrity_audit.json" real_scan=0 decode_progress=0 inventory_at=0
@@ -1445,7 +1469,7 @@ recovery_connection() {
     RECOVERY_APP="$1"
     arr_contract_cached "$1" "$base" "$RECOVERY_KEY" "$TMP_DIR" "$record" || return 1
     RECOVERY_ROOT=$(jq -er .root "$record") || return 1
-    arr_contract_record "$record" "$STATE_DIR/arr-api-capabilities.json"
+    arr_contract_record "$record" "$STATE_DIR/state/arr-api-capabilities.json"
 }
 recovery_tags_allow() {
     local object="$1" catalog="$TMP_DIR/recovery-control-tags.json"
@@ -1971,9 +1995,9 @@ priority_dispatch() (
     exec {fd}>"${PRIORITY_DISPATCH_LOCK:-/run/media-integrity-priority-dispatch.lock}" || return 1
     flock -n "$fd" || return 0
     if [[ "${1:-}" != owned ]] && ! flock -n "$LOCK_FILE" true;then return 0;fi
-    [[ ! -L "$STATE_DIR/priority-dispatch.json" && ! -L "$STATE_DIR/priority-worker.log" ]] || return 1
-    if [[ -f "$STATE_DIR/priority-dispatch.json" ]];then
-      last=$(jq -er '.launchedAt|select(type=="number")' "$STATE_DIR/priority-dispatch.json") || return 1
+    [[ ! -L "$STATE_DIR/state/priority-dispatch.json" && ! -L "$STATE_DIR/logs/priority-worker.log" ]] || return 1
+    if [[ -f "$STATE_DIR/state/priority-dispatch.json" ]];then
+      last=$(jq -er '.launchedAt|select(type=="number")' "$STATE_DIR/state/priority-dispatch.json") || return 1
       ((now-last>=300)) || return 0
     fi
     work=$(mktemp -d /tmp/integrity-priority-plan.XXXXXX) || return 1
@@ -1985,11 +2009,11 @@ priority_dispatch() (
         (.issue.lastSeen // 0)<=$now-$delay and ((.issue.confirmedRuns // 0)<2 or (.issue.lastSeen // 0)<$now-86400)) or
       ($grab and (any($jobs[0].actions[];.status=="required" or .status=="selected" or .status=="blocked" or .status=="retry_wait") or
         any($state[0].files[];.issue.kind=="decode_error" and .issue.confirmed==true and (.issue.confirmedRuns // 0)>=2 and (.issue.lastSeen // 0)>=$now-48*3600)))' >/dev/null || return 0
-    if [[ -f "$STATE_DIR/priority-worker.log" ]] && (( $(stat -c %s "$STATE_DIR/priority-worker.log")>=1048576 ));then
-      mv -f "$STATE_DIR/priority-worker.log" "$STATE_DIR/priority-worker.log.1" || return 1
+    if [[ -f "$STATE_DIR/logs/priority-worker.log" ]] && (( $(stat -c %s "$STATE_DIR/logs/priority-worker.log")>=1048576 ));then
+      mv -f "$STATE_DIR/logs/priority-worker.log" "$STATE_DIR/logs/priority-worker.log.1" || return 1
     fi
     jq -n --argjson now "$now" '{schema:1,launchedAt:$now,reason:"Confirmation or retention-priority recovery work; no extra cron"}' >"$work/dispatch"
-    mv -f "$work/dispatch" "$STATE_DIR/priority-dispatch.json" || return 1
+    mv -f "$work/dispatch" "$STATE_DIR/state/priority-dispatch.json" || return 1
     # Do not inherit the API monitor's locks/export descriptors into a long job.
     # Wait for this short tick to release its own integrity lock before entry.
     (
@@ -2004,7 +2028,7 @@ priority_dispatch() (
         exec {gate}>&-
         exec /bin/bash "$1" --priority-work
       ' integrity-priority "$script" "$LOCK_FILE"
-    ) </dev/null >>"$STATE_DIR/priority-worker.log" 2>&1 &
+    ) </dev/null >>"$STATE_DIR/logs/priority-worker.log" 2>&1 &
 )
 # END INTEGRITY PRIORITY DISPATCH
 
@@ -3135,19 +3159,20 @@ main() {
         return 1
     }
     [[ "$STATE_DIR" == "$VAULT_MOUNT"/cloud/logs/script/media_integrity_audit && ! -L "$STATE_DIR" && ! -L "$STATUS_DIR" ]] || return 1
+    usr_ops_storage_prepare "$STATE_DIR" || return 1
     mkdir -p "$STATE_DIR" "$STATUS_DIR" || return 1
-    for flag in "$LOG_FILE" "$LOG_FILE.1" "$LOG_FILE.2" "$STATE_DIR/notified.json" "$STATE_DIR/pending-notification.json" "$STATE_DIR/latest-report.txt" "$RECOVERY_FILE" "$RECOVERY_PREVIOUS_FILE"; do [[ ! -L "$flag" ]] || return 1;done
+    for flag in "$LOG_FILE" "$LOG_FILE.1" "$LOG_FILE.2" "$STATE_DIR/state/notified.json" "$STATE_DIR/state/pending-notification.json" "$STATE_DIR/reports/latest-report.txt" "$RECOVERY_FILE" "$RECOVERY_PREVIOUS_FILE"; do [[ ! -L "$flag" ]] || return 1;done
     exec 9>"$LOCK_FILE" || return 1
     flock -n 9 || { printf 'Another media integrity audit is active; invocation deferred.\n';return 0; }
     TMP_DIR=$(mktemp -d /tmp/media-integrity-audit.XXXXXX) || return 1
     trap finish EXIT
     trap 'GUARD_REASON="Operator interruption";cancel_worker;exit 143' INT TERM HUP
-    find "$STATE_DIR" -maxdepth 1 -type f \( -name 'media-integrity-audit.log.1' -o -name 'media-integrity-audit.log.2' \) -mtime +29 -delete
+    find "$STATE_DIR/logs" -maxdepth 1 -type f \( -name 'media-integrity-audit.log.1' -o -name 'media-integrity-audit.log.2' \) -mtime +29 -delete
     log INFO "Media Integrity Audit v$SCRIPT_VERSION started; mode=$MODE; scope=${LIBRARY_SUBDIRS[*]}; budget=${MAX_RUNTIME_SECONDS}s"
     if ! load_state; then write_report FAILED 'State invalid/unrecoverable; original state preserved and no scan started';return 1;fi
     if app_update_requested integrity;then write_report DEFERRED "Bazarr or coordinated Arr update requested; existing coverage and recovery state retained";return 0;fi
     if [[ "$MODE" == tick ]];then
-        local saved_paths="$STATE_DIR/path-discovery.json"
+        local saved_paths="$STATE_DIR/state/path-discovery.json"
         if [[ ! -f "$saved_paths" || -L "$saved_paths" ]] || ! jq -e --arg native "$MEDIA_CONTAINER_ROOT" '.schema==1 and .sources.worker.nativePath==$native and (.sources.worker.hostPath|type)=="string" and (.sources.sab.paths.download_dir.host|type)=="string" and (.sources.sab.paths.complete_dir.host|type)=="string"' "$saved_paths" >/dev/null;then
             write_report DEFERRED 'Verified media/download path records unavailable; API-only recovery tick held without media inspection';return 0
         fi

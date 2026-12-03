@@ -67,9 +67,9 @@ pack_snapshot() {
       elif jq -e '.hasFile==false and (.episodeFileId // 0)==0' "$ep" >/dev/null;then
         automation_target_history episode "$target" "$root" "$key" "$prior" || return 1
         jq -e 'all(.records[];.eventType!="episodeFileDeleted" and .eventType!="downloadFolderImported")' "$prior" >/dev/null || return 1
-        if [[ -f "$STATE_DIR/import-receipts.json" ]];then
-          automation_document_valid "$STATE_DIR/import-receipts.json" receipts || return 1
-          jq -e --argjson id "$target" 'all(.receipts[]|select(.app=="Sonarr");all(.targets[];.targetId!=$id))' "$STATE_DIR/import-receipts.json" >/dev/null || return 1
+        if [[ -f "$STATE_DIR/receipts/import-receipts.json" ]];then
+          automation_document_valid "$STATE_DIR/receipts/import-receipts.json" receipts || return 1
+          jq -e --argjson id "$target" 'all(.receipts[]|select(.app=="Sonarr");all(.targets[];.targetId!=$id))' "$STATE_DIR/receipts/import-receipts.json" >/dev/null || return 1
         fi
         jq -e --argjson id "$target" 'all(.downloadLedger[]?|select(.app=="Sonarr" and ((.arrImportedAt // 0)>0 or (.manuallyDismissedAt // 0)>0 or .reconciliationKind=="target-satisfied"));all(.targets[]?;(.episodeId // 0)!=$id))' "$STATE_FILE" >/dev/null || return 1
       else return 1;fi
@@ -112,9 +112,9 @@ pack_missing_guard() {
     jq -e --arg category "${SAB_TV_CATEGORY,,}" --slurpfile q "$queue" '[$q[0].records[].downloadId|ascii_downcase] as $known|all(.queue.slots[]?|select((.cat // .category // ""|ascii_downcase)==$category);(.nzo_id|ascii_downcase) as $id|($known|index($id))!=null)' "$TMP_DIR/pack-search-sab.json" >/dev/null || return 1
     automation_target_history episode "$target" "$root" "$key" "$history" || return 1
     jq -e --arg id "$id" --argjson since "$((START_TIME-7*86400))" 'all(.records[];.eventType!="episodeFileDeleted" and .eventType!="downloadFolderImported" and (.eventType!="grabbed" or (.downloadId|ascii_downcase)==$id or ((try (.date|sub("\\.[0-9]+Z$";"Z")|fromdateiso8601) catch 9999999999)<$since)))' "$history" >/dev/null || return 1
-    if [[ -f "$STATE_DIR/import-receipts.json" ]];then
-      automation_document_valid "$STATE_DIR/import-receipts.json" receipts || return 1
-      jq -e --argjson target "$target" 'all(.receipts[]|select(.app=="Sonarr");all(.targets[];.targetId!=$target))' "$STATE_DIR/import-receipts.json" >/dev/null || return 1
+    if [[ -f "$STATE_DIR/receipts/import-receipts.json" ]];then
+      automation_document_valid "$STATE_DIR/receipts/import-receipts.json" receipts || return 1
+      jq -e --argjson target "$target" 'all(.receipts[]|select(.app=="Sonarr");all(.targets[];.targetId!=$target))' "$STATE_DIR/receipts/import-receipts.json" >/dev/null || return 1
     fi
     jq -e --argjson target "$target" 'all(.downloadLedger[]?|select(.app=="Sonarr" and ((.arrImportedAt // 0)>0 or (.manuallyDismissedAt // 0)>0 or .reconciliationKind=="target-satisfied"));all(.targets[]?;(.episodeId // 0)!=$target))' "$STATE_FILE" >/dev/null || return 1
     api_get "$root/qualityprofile" "$key" "$profile" && api_get "$root/customformat" "$key" "$formats" || return 1
@@ -188,7 +188,7 @@ pack_submit_searches() {
       # One search per target, with the existing weekly bound across producers.
       recent=$(jq --argjson target "$target" --argjson cutoff "$((START_TIME-7*86400))" '[.actions[]|select(.app=="Sonarr" and .targetId==$target and .kind=="missing-search" and .startedAt>=$cutoff)]|length' "$AUTOMATION_STATE_FILE")
       ((recent==0)) || continue
-      if [[ -f "$STATE_DIR/policy-actions.json" ]] && ! jq -e --argjson target "$target" --argjson cutoff "$((START_TIME-7*86400))" 'all(.actions[];.app!="Sonarr" or .targetId!=$target or .mode!="replace" or .startedAt<$cutoff)' "$STATE_DIR/policy-actions.json" >/dev/null;then continue;fi
+      if [[ -f "$STATE_DIR/state/policy-actions.json" ]] && ! jq -e --argjson target "$target" --argjson cutoff "$((START_TIME-7*86400))" 'all(.actions[];.app!="Sonarr" or .targetId!=$target or .mode!="replace" or .startedAt<$cutoff)' "$STATE_DIR/state/policy-actions.json" >/dev/null;then continue;fi
       pack_missing_guard "$id" "$target" || continue
       jq --arg id "$id" --arg target "$target" '.disposalPlan as $p|{key:("Sonarr:pack-search:"+$id+":"+$target),app:"Sonarr",kind:"missing-search",packId:$id,mediaKind:"episode",targetId:($target|tonumber),parentId:$p.seriesId,title:$p.title,identity:($p.targets[$target]+{episodeFileId:$p.targets[$target].fileId}),parentExternalId:$p.tvdbId,command:{name:"EpisodeSearch",episodeIds:[($target|tonumber)]}}' "$job" >"$candidate" || return 1
       automation_submit_command "$candidate" "$SONARR_API_ROOT" "$SONARR_API_KEY" || return 1
@@ -219,7 +219,7 @@ pack_followup() {
     done < <(jq -r '[.disposalPlan.files[]|select(.disposition=="rejected")|.episodeIds[]]|unique|.[]' "$job")
 }
 pack_reconcile_receipts() {
-    local file="${MEDIA_PACK_CLEANUP_RECEIPT:-/mnt/vault/cloud/logs/script/media_cleanup/sab/pack-cleanup.json}" empty="$TMP_DIR/pack-empty-receipts.json"
+    local file="${MEDIA_PACK_CLEANUP_RECEIPT:-/mnt/vault/cloud/logs/script/media_cleanup/receipts/sab/pack-cleanup.json}" empty="$TMP_DIR/pack-empty-receipts.json"
     printf '{"schema":1,"jobs":{}}' >"$empty"
     if [[ -e "$file" ]];then [[ ! -L "$file" ]] && jq -e '.schema==1 and (.jobs|type)=="object"' "$file" >/dev/null || return 1;else file="$empty";fi
     pack_update ' .jobs|=with_entries(.value as $j|if $receipt[0].jobs[.key] as $c|$c!=null and $c.createdAt==$j.createdAt and $c.planFingerprint==$j.planFingerprint then .value.cleanup=$receipt[0].jobs[.key] else . end |
@@ -277,7 +277,7 @@ pack_report() {
     done < <(jq -c '.jobs|to_entries[]' "$PACK_STATE_FILE")
 }
 process_media_packs() {
-    PACK_STATE_FILE="$STATE_DIR/pack-actions.json"
+    PACK_STATE_FILE="$STATE_DIR/state/pack-actions.json"
     [[ ! -L "$PACK_STATE_FILE" ]] || return 1
     [[ -f "$PACK_STATE_FILE" ]] || { printf '{"schema":1,"jobs":{}}' >"$TMP_DIR/pack-initial";pack_publish "$TMP_DIR/pack-initial"; } || return 1
     pack_document_valid "$PACK_STATE_FILE" || return 1

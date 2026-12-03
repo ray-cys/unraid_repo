@@ -58,8 +58,8 @@ review_current_targets_satisfied() {
     api_get "$root/qualityprofile" "$key" "$profiles" && api_get "$root/customformat" "$key" "$formats" || return 1
     REVIEW_TARGET_REASON='Current profile/custom-format signature is unverified, changed or inside its safety hold'
     signature=$(pack_profile_signature "$profiles" "$formats") || return 1
-    [[ -f "${AUTOMATION_STATE_FILE:-$STATE_DIR/automation-actions.json}" ]] || return 1
-    jq -e --arg app "$app" --arg signature "$signature" --argjson now "$START_TIME" '.profiles[$app].signature==$signature and .profiles[$app].holdUntil<=$now and $now-.profiles[$app].checkedAt<=5400' "${AUTOMATION_STATE_FILE:-$STATE_DIR/automation-actions.json}" >/dev/null || return 1
+    [[ -f "${AUTOMATION_STATE_FILE:-$STATE_DIR/state/automation-actions.json}" ]] || return 1
+    jq -e --arg app "$app" --arg signature "$signature" --argjson now "$START_TIME" '.profiles[$app].signature==$signature and .profiles[$app].holdUntil<=$now and $now-.profiles[$app].checkedAt<=5400' "${AUTOMATION_STATE_FILE:-$STATE_DIR/state/automation-actions.json}" >/dev/null || return 1
     jq -c '.targets[]' "$input" >"$rows";: >"$evidence"
     while IFS= read -r row;do
       runtime_budget_allows_optional_phase target-satisfaction || return 1
@@ -172,7 +172,7 @@ review_weekly_due_period() {
     printf '%s\t%s\n' "$(TZ=Asia/Singapore date -d "@$due" +%F)" "$due"
 }
 review_report_build() {
-    local json="$1" text="$2" empty="$TMP_DIR/review-empty-automation.json" automation="${AUTOMATION_STATE_FILE:-$STATE_DIR/automation-actions.json}"
+    local json="$1" text="$2" empty="$TMP_DIR/review-empty-automation.json" automation="${AUTOMATION_STATE_FILE:-$STATE_DIR/state/automation-actions.json}"
     printf '{"actions":{}}' >"$empty";[[ -r "$automation" && ! -L "$automation" ]] || automation="$empty"
     jq --argjson now "$START_TIME" --argjson archiveDays "$HISTORICAL_REVIEW_ARCHIVE_DAYS" --argjson keepReports "$WEEKLY_MEDIA_REVIEW_KEEP_REPORTS" --slurpfile automation "$automation" '
       def groupissues:sort_by([.app,.title,.classification])|group_by([.app,.title,.classification])|map({app:.[0].app,title:.[0].title,classification:.[0].classification,severity:(if any(.[];.severity=="ERROR") then "ERROR" elif any(.[];.severity=="WARNING") then "WARNING" else "INFO" end),attempts:.});
@@ -233,7 +233,7 @@ review_prune_weekly_reports() {
 }
 process_weekly_media_review() {
     [[ "${WEEKLY_MEDIA_REVIEW_ENABLED:-true}" == true ]] || return 0
-    local period due enrolled prepared file signature current delivered next="$TMP_DIR/weekly-review-state.next" dir="$STATE_DIR/weekly-reports" json="$TMP_DIR/weekly-review.json" text="$TMP_DIR/weekly-review.txt" pending
+    local period due enrolled prepared file signature current delivered next="$TMP_DIR/weekly-review-state.next" dir="$STATE_DIR/reports/weekly-reports" json="$TMP_DIR/weekly-review.json" text="$TMP_DIR/weekly-review.txt" pending
     pending=$(jq '[.monitor.notification.outbox[]?|select(.issueKey|startswith("REVIEW:WEEKLY:"))]|length' "$STATE_FILE")
     ((pending==0)) || return 0
     current=$(jq -r '.monitor.weeklyReview.current.period // ""' "$STATE_FILE");delivered=$(jq -r '.monitor.weeklyReview.lastDeliveredPeriod // ""' "$STATE_FILE")

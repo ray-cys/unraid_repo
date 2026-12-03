@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.19.1"
+MC_VERSION="1.20.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -195,9 +195,9 @@ pd_translate() {
 mc_discover_paths() {
     local module="$1" paths app container base key
     if [[ "$module" == quarantine ]];then
-        [[ -f "$MC_ROOT/path-discovery.json" && ! -L "$MC_ROOT/path-discovery.json" ]] || return 1
-        MC_SONARR_PATHS=$(jq -ec '.sources.sonarr|select(.schema==1 and (.roots|length)>0)' "$MC_ROOT/path-discovery.json") || return 1
-        MC_RADARR_PATHS=$(jq -ec '.sources.radarr|select(.schema==1 and (.roots|length)>0)' "$MC_ROOT/path-discovery.json") || return 1
+        [[ -f "$MC_ROOT/state/path-discovery.json" && ! -L "$MC_ROOT/state/path-discovery.json" ]] || return 1
+        MC_SONARR_PATHS=$(jq -ec '.sources.sonarr|select(.schema==1 and (.roots|length)>0)' "$MC_ROOT/state/path-discovery.json") || return 1
+        MC_RADARR_PATHS=$(jq -ec '.sources.radarr|select(.schema==1 and (.roots|length)>0)' "$MC_ROOT/state/path-discovery.json") || return 1
         return 0
     fi
     case "${MC_ARGS[0]:-}" in --list-pending|--resolve-pending|--inspect|--pending-operations) return 0;;esac
@@ -206,11 +206,11 @@ mc_discover_paths() {
         if [[ "$app" == Sonarr && -n "${MC_SONARR_PATHS:-}" ]] || [[ "$app" == Radarr && -n "${MC_RADARR_PATHS:-}" ]];then continue;fi
         paths=$(pd_arr "$app" "$container" "$base" "$key") || { pd_error "$paths";return 1; }
         case "$app" in Sonarr) MC_SONARR_PATHS=$paths;;Radarr) MC_RADARR_PATHS=$paths;;esac
-        pd_record "$MC_ROOT/path-discovery.json" "${app,,}" "$paths" || return 1
+        pd_record "$MC_ROOT/state/path-discovery.json" "${app,,}" "$paths" || return 1
     done
     if [[ "$module" == sab && -z "${MC_SAB_PATHS:-}" ]];then
         MC_SAB_PATHS=$(pd_query sab "${SAB_CONTAINER:-sabnzbd}") || { pd_error "$MC_SAB_PATHS";return 1; }
-        pd_record "$MC_ROOT/path-discovery.json" sab "$MC_SAB_PATHS" || return 1
+        pd_record "$MC_ROOT/state/path-discovery.json" sab "$MC_SAB_PATHS" || return 1
     fi
 }
 mc_native_roots_safe() {
@@ -679,6 +679,30 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+# BEGIN STORAGE LAYOUT
+# LOG_DIR/STATE_DIR settings remain owner-root handles.
+# Category directories only; never migrate or delete producer data at runtime.
+usr_ops_storage_prepare() {
+    local root="$1" part mount
+    [[ "$root" == /*/* && "$root" != /mnt && "$root" != /mnt/vault && "$root" != /mnt/user && ! -L "$root" ]] || return 1
+    if [[ "$root" == /mnt/* ]];then
+        mount=$(findmnt -rn -T "${root%/*}" -o TARGET) || return 1
+        [[ "$mount" == /mnt/* ]] && mountpoint -q "$mount" || return 1
+        [[ $(realpath -m -- "$root") == "$root" ]] || return 1
+    fi
+    mkdir -p -- "$root" || return 1
+    for part in state receipts reports logs cache archive;do
+        [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+        mkdir -p -- "$root/$part" || return 1
+    done
+    if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
+        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+            [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
+            mkdir -p -- "$root/$part" || return 1
+        done
+    fi
+}
+# END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -777,9 +801,9 @@ mc_state_ready() {
     [[ "$MC_ROOT" == /mnt/vault/cloud/logs/script/media_cleanup && ! -L "$MC_ROOT" &&
        "$(realpath -m -- "$MC_ROOT")" == "$MC_ROOT" ]] || return 1
     mountpoint -q /mnt/vault && mountpoint -q /mnt/user || return 1
-    mkdir -p -- "$MC_ROOT" || return 1
+    usr_ops_storage_prepare "$MC_ROOT" || return 1
     local p
-    for p in "$MC_ROOT/arr" "$MC_ROOT/sab" "$MC_ROOT/quarantine"; do
+    for p in "$MC_ROOT/state/arr" "$MC_ROOT/state/sab" "$MC_ROOT/state/quarantine"; do
         [[ ! -L "$p" ]] || return 1
         mkdir -p -- "$p" || return 1
     done
@@ -790,7 +814,7 @@ mc_publish() {
 }
 
 mc_rotate_locked() {
-    local file="$MC_ROOT/media-cleanup.log" i generation suffix epoch cutoff
+    local file="$MC_ROOT/logs/media-cleanup.log" i generation suffix epoch cutoff
     [[ ! -L "$file" ]] || return 1
     cutoff=$(( $(date +%s)-MC_LOG_RETENTION_DAYS*86400 ))
     for generation in "$file".[0-9]*; do
@@ -811,16 +835,16 @@ mc_rotate_locked() {
 
 mc_write_line() {
     local line="$1" fd rc=0 LC_ALL=C
-    [[ -d "$MC_ROOT" && ! -L "$MC_ROOT" && ! -L "$MC_ROOT/media-cleanup.log" ]] || return 1
+    [[ -d "$MC_ROOT" && ! -L "$MC_ROOT" && ! -L "$MC_ROOT/logs/media-cleanup.log" ]] || return 1
     exec {fd}>"$MC_LOG_LOCK" || return 1
     flock -x -w "$MC_LOCK_WAIT_SECONDS" "$fd" || { exec {fd}>&-; return 1; }
     (( ${#line}<=4096 )) || line="${line:0:4050} ... [line truncated]"
     # Rotate before append, including a line that would cross the cap.
-    if [[ -f "$MC_ROOT/media-cleanup.log" ]] && (( $(stat -c %s "$MC_ROOT/media-cleanup.log")+${#line}+1>MC_LOG_MAX_BYTES )); then
+    if [[ -f "$MC_ROOT/logs/media-cleanup.log" ]] && (( $(stat -c %s "$MC_ROOT/logs/media-cleanup.log")+${#line}+1>MC_LOG_MAX_BYTES )); then
         # Rotation checks the same fixed bound; pad no data and force by argument.
         mc_rotate_locked_force || rc=1
     else mc_rotate_locked || rc=1; fi
-    (( rc!=0 )) || printf '%s\n' "$line" >>"$MC_ROOT/media-cleanup.log" || rc=1
+    (( rc!=0 )) || printf '%s\n' "$line" >>"$MC_ROOT/logs/media-cleanup.log" || rc=1
     exec {fd}>&-
     return "$rc"
 }
@@ -847,13 +871,13 @@ mc_export_guard() {
 }
 
 mc_outbox_ready() {
-    local state="$MC_ROOT/notification-outbox.json" tmp
+    local state="$MC_ROOT/state/notification-outbox.json" tmp
     [[ ! -L "$state" ]] || return 1
     if [[ ! -e "$state" ]]; then
         tmp=$(mktemp "$MC_ROOT/.outbox.XXXXXX") || return 1
         # Honor an already-sent legacy/module report on migration day.
         local sent="" f value today=$(date +%F)
-        for f in "$MC_ROOT/arr/notification-state.json" "$MC_ROOT/sab/notification-state.json" "$MC_ROOT/quarantine/notification-state.json"; do
+        for f in "$MC_ROOT/state/arr/notification-state.json" "$MC_ROOT/state/sab/notification-state.json" "$MC_ROOT/state/quarantine/notification-state.json"; do
             [[ -f "$f" ]] || continue
             value=$(jq -r '.lastSentAt // ""' "$f") || return 1
             [[ "${value:0:10}" != "$today" ]] || sent="$today"
@@ -897,17 +921,17 @@ mc_flush() (
     exec {fd}>"$MC_NOTIFY_LOCK"; flock -x -w "$MC_LOCK_WAIT_SECONDS" "$fd" || return 1
     mc_outbox_ready || return 1
     today=$(date +%F)
-    if [[ "$(jq -r .lastSentDate "$MC_ROOT/notification-outbox.json")" == "$today" ]]; then
-        count=$(jq '.events|length' "$MC_ROOT/notification-outbox.json")
+    if [[ "$(jq -r .lastSentDate "$MC_ROOT/state/notification-outbox.json")" == "$today" ]]; then
+        count=$(jq '.events|length' "$MC_ROOT/state/notification-outbox.json")
         (( count==0 )) || mc_log INFO "Daily notification limit already used; $count report section(s) retained" || true
         return 0
     fi
-    jq -e '.events|length>0' "$MC_ROOT/notification-outbox.json" >/dev/null || return 0
+    jq -e '.events|length>0' "$MC_ROOT/state/notification-outbox.json" >/dev/null || return 0
     selected=$(mktemp "$MC_ROOT/.selected.XXXXXX") || return 1
     body=$(mktemp "$MC_ROOT/.email.XXXXXX") || return 1
     # Budget complete concise events; full source messages are retained in the
     # last two accepted delivery receipts rather than emailed as diagnostic parts.
-    mc_email_events <"$MC_ROOT/notification-outbox.json" >"$selected.rendered" || return 1
+    mc_email_events <"$MC_ROOT/state/notification-outbox.json" >"$selected.rendered" || return 1
     jq --argjson budget "$((MC_MAIL_MAX_BYTES-2000))" '
       group_by(.entityRow.key)|sort_by([if any(.[];.importance=="alert") then 0 elif any(.[];.importance=="warning") then 1 else 2 end,([.[].epoch]|min)])|
       reduce .[] as $group ({items:[],bytes:0};
@@ -925,8 +949,8 @@ mc_flush() (
         mc_export_guard || return 1
         tmp=$(mktemp "$MC_ROOT/.outbox.XXXXXX") || return 1
         # Keep bounded full evidence before acknowledging summarized events.
-        [[ ! -f "$MC_ROOT/notification-latest.json" ]] || cp -p "$MC_ROOT/notification-latest.json" "$MC_ROOT/notification-previous.json" || return 1
-        jq -n --argjson at "$(date +%s)" --slurpfile events "$selected" '{schema:1,acceptedAt:$at,events:$events[0]}' >"$tmp.receipt" && chmod 600 "$tmp.receipt" && mc_publish "$tmp.receipt" "$MC_ROOT/notification-latest.json" || return 1
+        [[ ! -f "$MC_ROOT/reports/notification-latest.json" ]] || cp -p "$MC_ROOT/reports/notification-latest.json" "$MC_ROOT/reports/notification-previous.json" || return 1
+        jq -n --argjson at "$(date +%s)" --slurpfile events "$selected" '{schema:1,acceptedAt:$at,events:$events[0]}' >"$tmp.receipt" && chmod 600 "$tmp.receipt" && mc_publish "$tmp.receipt" "$MC_ROOT/reports/notification-latest.json" || return 1
         jq -c --arg day "$today" --argjson sentAt "$(date +%s)" --slurpfile sent "$selected" '
            . as $state | .lastSentDate=$day | .events = [ $state.events[] | . as $e |
              ([$sent[0][] | select(.id==$e.id)][0] // null) as $s |
@@ -934,8 +958,8 @@ mc_flush() (
                .message=.message[$s.consumed:] else empty end ]
            | reduce $sent[0][] as $s (.; if any(.events[];.id==$s.id) then . else
                .delivered[$s.id]={epoch:$sentAt,topic:($s.topic // ""),kind:($s.kind // "action")} end)' \
-           "$MC_ROOT/notification-outbox.json" >"$tmp" && mc_publish "$tmp" "$MC_ROOT/notification-outbox.json" || return 1
-        mc_log INFO "Unraid accepted one grouped email with $count report section(s); queued remainder=$(jq '.events|length' "$MC_ROOT/notification-outbox.json")" || true
+           "$MC_ROOT/state/notification-outbox.json" >"$tmp" && mc_publish "$tmp" "$MC_ROOT/state/notification-outbox.json" || return 1
+        mc_log INFO "Unraid accepted one grouped email with $count report section(s); queued remainder=$(jq '.events|length' "$MC_ROOT/state/notification-outbox.json")" || true
     fi
     rm -f -- "$selected" "$body"
     return "$rc"
@@ -955,8 +979,8 @@ mc_help() {
 
 # Fixed-size receipt set: latest full run and latest terminal result per module.
 mc_publish_scoped_receipts() {
-    local receipt="$1" tmp prior="$MC_ROOT/latest-module-results.json"
-    [[ ! -L "$prior" && ! -L "$MC_ROOT/latest-full-run.json" ]] || return 1
+    local receipt="$1" tmp prior="$MC_ROOT/receipts/latest-module-results.json"
+    [[ ! -L "$prior" && ! -L "$MC_ROOT/receipts/latest-full-run.json" ]] || return 1
     if [[ -f "$prior" ]];then jq -e '.schema==1 and (.modules|type)=="object"' "$prior" >/dev/null || return 1;fi
     tmp=$(mktemp "$MC_ROOT/.module-results.XXXXXX") || return 1
     jq -n --slurpfile run "$receipt" --slurpfile saved <(if [[ -f "$prior" ]];then cat "$prior";else printf '{"schema":1,"modules":{}}';fi) '
@@ -966,7 +990,7 @@ mc_publish_scoped_receipts() {
     case "${MC_MODE:-manual}" in all|--execute)
       [[ "${MC_DRY_RUN:-false}" != true ]] || return 0
       tmp=$(mktemp "$MC_ROOT/.full-run.XXXXXX") || return 1
-      cp -- "$receipt" "$tmp" && mc_publish "$tmp" "$MC_ROOT/latest-full-run.json" || return 1;;
+      cp -- "$receipt" "$tmp" && mc_publish "$tmp" "$MC_ROOT/receipts/latest-full-run.json" || return 1;;
     esac
 }
 
@@ -980,13 +1004,13 @@ mc_record_status() (
       --arg mode "${MC_MODE:-manual}" --argjson dryRun "${MC_DRY_RUN:-false}" --argjson epoch "$now" --argjson started "$MC_STARTED" --argjson pid "$$" \
       --slurpfile modules "$MC_TMP/outcomes.json" --slurpfile backlog "$MC_TMP/backlog.json" \
       '{schema:1,name:$name,scriptVersion:$version,status:$status,mode:$mode,dryRun:$dryRun,summary:$summary,phase:$phase,runId:$run,bootId:$boot,pid:$pid,
-        startedAt:$started,epoch:$epoch,duration_seconds:($epoch-$started),modules:$modules[0],notificationBacklog:$backlog[0]}' >"$tmp" && mc_publish "$tmp" "$MC_ROOT/latest-run.json" || return 1
-    mc_publish_scoped_receipts "$MC_ROOT/latest-run.json" || return 1
+        startedAt:$started,epoch:$epoch,duration_seconds:($epoch-$started),modules:$modules[0],notificationBacklog:$backlog[0]}' >"$tmp" && mc_publish "$tmp" "$MC_ROOT/receipts/latest-run.json" || return 1
+    mc_publish_scoped_receipts "$MC_ROOT/receipts/latest-run.json" || return 1
     case "${MC_MODE:-manual}" in all|--execute) ;; *) return 0;; esac
     [[ ! -L "$MC_STATUS_DIR" ]] || return 1
     mkdir -p -- "$MC_STATUS_DIR" || return 1
     tmp=$(mktemp "$MC_STATUS_DIR/.media_cleanup.XXXXXX") || return 1
-    cp -- "$MC_ROOT/latest-run.json" "$tmp" && mc_publish "$tmp" "$MC_STATUS_DIR/media_cleanup.json"
+    cp -- "$MC_ROOT/receipts/latest-run.json" "$tmp" && mc_publish "$tmp" "$MC_STATUS_DIR/media_cleanup.json"
 )
 
 mc_finalizer() {
@@ -1049,7 +1073,7 @@ mc_run_module() {
     case "$status" in
       FAILED) MC_RESULT=ATTENTION
         local details_queued=false failure_detail
-        if jq -e --arg module "$module" --argjson start "$start" 'any(.events[];.module==$module and .importance=="alert" and .epoch>=$start)' "$MC_ROOT/notification-outbox.json" >/dev/null;then details_queued=true;fi
+        if jq -e --arg module "$module" --argjson start "$start" 'any(.events[];.module==$module and .importance=="alert" and .epoch>=$start)' "$MC_ROOT/state/notification-outbox.json" >/dev/null;then details_queued=true;fi
         failure_detail=$(awk -F ' [|] ' '$2=="ERROR" {a[++n]=$5 ": " $6} END {for(i=(n>5?n-4:1);i<=n;i++) print "- " a[i]}' "$preview")
         [[ -n "$failure_detail" ]] || failure_detail=$(tail -c 1500 "$preview")
         mc_note "$module" failed "$module workflow failed" "Exit=$rc; $reason. Completed work and pending journals retained."$'\n'"$failure_detail" "$details_queued" || return 1;;
@@ -1159,7 +1183,7 @@ mc_main() {
     case "$MC_ROUTE" in
       --version) printf 'media_cleanup.sh %s\n' "$MC_VERSION";return 0;;
       --status)
-        local full="$MC_STATUS_DIR/media_cleanup.json" latest="$MC_ROOT/latest-run.json" scoped="$MC_ROOT/latest-module-results.json"
+        local full="$MC_STATUS_DIR/media_cleanup.json" latest="$MC_ROOT/receipts/latest-run.json" scoped="$MC_ROOT/receipts/latest-module-results.json"
         jq -n --arg version "$MC_VERSION" --slurpfile full <(if [[ -f "$full" && ! -L "$full" ]];then cat "$full";else printf null;fi) \
           --slurpfile latest <(if [[ -f "$latest" && ! -L "$latest" ]];then cat "$latest";else printf null;fi) \
           --slurpfile scoped <(if [[ -f "$scoped" && ! -L "$scoped" ]];then cat "$scoped";else printf null;fi) \
@@ -1182,15 +1206,15 @@ mc_main() {
     ((MC_CONFIRM_RECHECK_SECONDS>=300 && MC_CONFIRM_RECHECK_SECONDS<=1800 && MC_CONFIRM_MIN_REMAINING_SECONDS>=600)) || return 2
     MC_STARTED=$(date +%s);MC_DEADLINE=$((MC_STARTED+MC_MAX_RUNTIME_SECONDS));MC_GUARDS_ACTIVE=true;MC_RUN_ID="$(date '+%Y%m%d_%H%M%S')_$$"
     MC_BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || printf unknown)
-    if [[ -f "$MC_ROOT/latest-run.json" ]]; then
-      if ! jq -e '.schema==1 and (.status|type)=="string"' "$MC_ROOT/latest-run.json" >/dev/null; then
+    if [[ -f "$MC_ROOT/receipts/latest-run.json" ]]; then
+      if ! jq -e '.schema==1 and (.status|type)=="string"' "$MC_ROOT/receipts/latest-run.json" >/dev/null; then
         mc_note orchestration failed 'Invalid run receipt' 'Existing run receipt was preserved; no modules started. Review its JSON and storage health.' || true
         mc_emergency_notice 'Existing cleanup run receipt is invalid; no modules started; state was preserved.' || true
         return 1
       fi
-      previous=$(jq -r '.status // ""' "$MC_ROOT/latest-run.json") || return 1
-      oldrun=$(jq -r '.runId // "unknown"' "$MC_ROOT/latest-run.json")
-      oldphase=$(jq -r '.phase // "unknown"' "$MC_ROOT/latest-run.json")
+      previous=$(jq -r '.status // ""' "$MC_ROOT/receipts/latest-run.json") || return 1
+      oldrun=$(jq -r '.runId // "unknown"' "$MC_ROOT/receipts/latest-run.json")
+      oldphase=$(jq -r '.phase // "unknown"' "$MC_ROOT/receipts/latest-run.json")
     fi
     MC_TMP=$(mktemp -d /tmp/media-cleanup.XXXXXX) || return 1
     MC_MODE="$MC_ROUTE"; [[ "$MC_ROUTE" != all || "$MC_DRY_RUN" != true ]] || MC_MODE=--dry-run
@@ -1409,7 +1433,7 @@ mc_accept_records() (
             | .events += [$e]
           end)
 
-    ' "$MC_ROOT/notification-outbox.json" >"$tmp" && mc_publish "$tmp" "$MC_ROOT/notification-outbox.json"
+    ' "$MC_ROOT/state/notification-outbox.json" >"$tmp" && mc_publish "$tmp" "$MC_ROOT/state/notification-outbox.json"
 )
 
 
@@ -1491,7 +1515,7 @@ mc_emergency_notice() (
     [[ ! -L "$marker" ]] || return 1
     [[ ! -r "$marker" || "$(cat "$marker")" != "$today" ]] || return 0
     # Respect the accepted-email cap even if only the status destination failed.
-    if [[ -r "$MC_ROOT/notification-outbox.json" ]] && jq -e --arg day "$today" '.lastSentDate==$day' "$MC_ROOT/notification-outbox.json" >/dev/null 2>&1; then return 0;fi
+    if [[ -r "$MC_ROOT/state/notification-outbox.json" ]] && jq -e --arg day "$today" '.lastSentDate==$day' "$MC_ROOT/state/notification-outbox.json" >/dev/null 2>&1; then return 0;fi
     media_ops_notify timeout --signal=TERM --kill-after=5 "$MC_NOTIFY_TIMEOUT_SECONDS" "$MC_NOTIFY_BIN" -i alert -s 'Media Cleanup' -d 'Cleanup control-plane attention' -m "$detail" || return 1
     printf '%s' "$today" >"$marker"
 )
@@ -1569,7 +1593,7 @@ mc_arr_request() {
 }
 
 mc_backlog_metrics() {
-    local state="$MC_ROOT/notification-outbox.json" now=$(date +%s)
+    local state="$MC_ROOT/state/notification-outbox.json" now=$(date +%s)
     if [[ -f "$state" ]];then
         jq --argjson now "$now" '{pendingSections:(.events|length),pendingBytes:([.events[].message|utf8bytelength]|add//0),
           oldestAgeSeconds:(if (.events|length)>0 then ($now-([.events[].epoch]|min)|[.,0]|max) else 0 end)}' "$state"
@@ -1694,7 +1718,7 @@ mc_sidecar_fingerprint() {
 }
 
 mc_sidecar_policy_fingerprint() {
-    local recovery="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}" proof=absent
+    local recovery="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}" proof=absent
     if [[ -e "$recovery" ]];then
       [[ -f "$recovery" && ! -L "$recovery" ]] || return 1
       proof=$(jq -ceS 'select(.schema==1 and .workflow=="arr-native" and (.actions|type)=="object" and all(.actions[];(.app|type)=="string" and (.parentId|type)=="number" and (.status|type)=="string"))|
@@ -2176,7 +2200,7 @@ pack_profile_signature() {
     jq -nSc --slurpfile p "$1" --slurpfile f "$2" '{profiles:[$p[0]|sort_by(.id)[]|{id,cutoff,upgradeAllowed,minFormatScore,cutoffFormatScore,minUpgradeFormatScore,items,formatItems}],formats:[$f[0]|sort_by(.id)[]|{id,specifications,includeCustomFormatWhenRenaming}]}' |sha256sum|cut -d ' ' -f1
 }
 pack_repair_held() {
-    local parent="$1" file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}"
+    local parent="$1" file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}"
     [[ -f "$file" && ! -L "$file" ]] || return 0
     jq -e '.schema==1 and .workflow=="arr-native" and (.actions|type)=="object" and all(.actions[];(.app=="Sonarr" or .app=="Radarr") and (.parentId|type)=="number" and .parentId>0 and (.status as $s|["required","selected","grab_intent","downloading","imported","verifying","recovered","blocked","review","cancelled","resolved","retry_wait"]|index($s))!=null)' "$file" >/dev/null || return 0
     local rc=0
@@ -2240,7 +2264,7 @@ mc_arr_contract_root() {
     record="$work/$app-contract.json"
     if [[ -s "$record" ]];then jq -er .root "$record";return;fi
     arr_contract_cached "$app" "$base" "$key" "$work" "$record" || { printf '%s API contract unavailable; cleanup preserved\n' "$app" >&2;return 1; }
-    if [[ -d "${MC_ROOT:-}" ]];then arr_contract_record "$record" "$MC_ROOT/arr-api-capabilities.json" >&2 || return 1;fi
+    if [[ -d "${MC_ROOT:-}" ]];then arr_contract_record "$record" "$MC_ROOT/state/arr-api-capabilities.json" >&2 || return 1;fi
     jq -er .root "$record"
 }
 mc_cleanup_tags_allow() {
@@ -2277,19 +2301,19 @@ readonly SCRIPT_VERSION="2.12.1"
 # CONFIGURATION
 ###############################################################################
 
-# All active state, logs, and locks live below this one directory. Sonarr and
-# Radarr retain separate state files because their schemas and actions differ.
-RUNTIME_DIR="${MC_ROOT}/arr"
-LOG_FILE="$MC_ROOT/media-cleanup.log"
-LOCK_DIR="$RUNTIME_DIR/arr-delete-sync-tag.lock"
-SONARR_STATE_FILE="$RUNTIME_DIR/sonarr-state.json"
-SONARR_STATE_BACKUP="$RUNTIME_DIR/sonarr-state.json.bak"
-RADARR_STATE_FILE="$RUNTIME_DIR/radarr-state.json"
-RADARR_STATE_BACKUP="$RUNTIME_DIR/radarr-state.json.bak"
-NOTIFICATION_STATE_FILE="$RUNTIME_DIR/notification-state.json"
-PENDING_ACTIONS_FILE="$RUNTIME_DIR/pending-actions.json"
-ACTION_RECEIPTS_FILE="$RUNTIME_DIR/action-receipts.jsonl"
-PENDING_NOTIFICATIONS_FILE="$RUNTIME_DIR/pending-notifications.jsonl"
+# Arr state and receipts use the common category folders; locks are boot-scoped.
+# Sonarr and Radarr keep separate journals because their schemas/actions differ.
+RUNTIME_DIR="$MC_ROOT/state/arr"
+LOG_FILE="$MC_ROOT/logs/media-cleanup.log"
+LOCK_DIR="/run/media_cleanup-arr.lock"
+SONARR_STATE_FILE="$MC_ROOT/state/arr/sonarr-state.json"
+SONARR_STATE_BACKUP="$MC_ROOT/state/arr/sonarr-state.json.bak"
+RADARR_STATE_FILE="$MC_ROOT/state/arr/radarr-state.json"
+RADARR_STATE_BACKUP="$MC_ROOT/state/arr/radarr-state.json.bak"
+NOTIFICATION_STATE_FILE="$MC_ROOT/state/arr/notification-state.json"
+PENDING_ACTIONS_FILE="$MC_ROOT/state/arr/pending-actions.json"
+ACTION_RECEIPTS_FILE="$MC_ROOT/receipts/arr/action-receipts.jsonl"
+PENDING_NOTIFICATIONS_FILE="$MC_ROOT/state/arr/pending-notifications.jsonl"
 
 # No trailing slash. Each application keeps its own API key.
 SONARR_URL="$MC_SONARR_URL"
@@ -2898,19 +2922,19 @@ mark_notification_batch_delivered() {
 # A persistent empty journal is installed with the audit. Missing/unreadable
 # state is uncertainty, never permission to process a temporarily missing title.
 media_recovery_journal_valid() {
-    local file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}"
+    local file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}"
     [[ -f "$file" && ! -L "$file" ]] || return 1
     jq -e '.schema==1 and .workflow=="arr-native" and (.actions|type)=="object" and all(.actions[];
       (.app=="Sonarr" or .app=="Radarr") and (.parentId|type)=="number" and .parentId>0 and
       (.status as $s|["required","selected","grab_intent","downloading","imported","verifying","recovered","blocked","review","cancelled","resolved","retry_wait"]|index($s))!=null)' "$file" >/dev/null 2>&1
 }
 media_recovery_ids() {
-    local app="$1" output="$2" file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}"
+    local app="$1" output="$2" file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}"
     media_recovery_journal_valid || return 1
     jq -c --arg app "$app" '[.actions[]|select(.app==$app and (.status as $s|["recovered","resolved","cancelled"]|index($s))==null)|.parentId]|unique' "$file" >"$output"
 }
 media_recovery_app_held() {
-    local app="$1" parent="${2:-0}" file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/recovery.json}" rc=0
+    local app="$1" parent="${2:-0}" file="${MEDIA_INTEGRITY_RECOVERY_FILE:-/mnt/vault/cloud/logs/script/media_integrity_audit/state/recovery.json}" rc=0
     media_recovery_journal_valid || return 0
     jq -e --arg app "$app" --argjson parent "$parent" 'any(.actions[];.app==$app and ($parent==0 or .parentId==$parent) and (.status as $s|["recovered","resolved","cancelled"]|index($s))==null)' "$file" >/dev/null 2>&1 || rc=$?
     ((rc!=1))
@@ -3097,7 +3121,7 @@ cleanup_main() {
 append_persistent_log() { mc_write_line "$1"; }
 
 
-initialize_logging() { mc_write_line "$(date '+%Y-%m-%d %H:%M:%S') | INFO | media_cleanup/arr v$MC_VERSION | run=$RUN_ID | MAIN | Logger initialized" || return 1; LOG_READY=true; }
+initialize_logging() { mc_write_line "$(date '+%Y-%m-%d %H:%M:%S') | INFO | media_cleanup/state/arr v$MC_VERSION | run=$RUN_ID | MAIN | Logger initialized" || return 1; LOG_READY=true; }
 # Temporary files live beside the state files so replacement stays atomic.
 # This runs only after the unified exclusive lock is held.
 remove_stale_temp_files() {
@@ -6198,7 +6222,7 @@ log DEBUG "Completed successfully."
 validate_common_configuration() {
     local command
 
-    [[ "$RUNTIME_DIR" == "$MC_ROOT/arr" && ! -L "$RUNTIME_DIR" &&
+    [[ "$RUNTIME_DIR" == "$MC_ROOT/state/arr" && ! -L "$RUNTIME_DIR" &&
        "$RUNTIME_DIR" != *$'\n'* ]] || {
         printf 'Unsafe RUNTIME_DIR: %s\n' "$RUNTIME_DIR" >&2
         return 1
@@ -7670,7 +7694,7 @@ MAX_PURGES_PER_RUN="${MAX_PURGES_PER_RUN:-25}"
 MAX_PURGE_FILES_PER_RUN="${MAX_PURGE_FILES_PER_RUN:-250}"
 MAX_PURGE_BYTES_PER_RUN="${MAX_PURGE_BYTES_PER_RUN:-107374182400}"
 PURGE_RECEIPT_RETENTION_DAYS=365
-PURGE_RECEIPT_DIR="$MC_ROOT/sab/purge-receipts"
+PURGE_RECEIPT_DIR="$MC_ROOT/receipts/sab/purge-receipts"
 
 # Refuse to overlap Unraid Mover. The process pattern matches current and
 # legacy Unraid mover entry points and is shared with mover_audit.sh.
@@ -7720,8 +7744,8 @@ SAB_API_KEY="$MC_SAB_API_KEY"
 # media_health_monitor.sh configuration.
 # Only the monitor-generated verified dispositions can authorize rejected-payload quarantine.
 # Exact native import receipts survive history pruning and destination renames.
-IMPORT_RECEIPT_FILE="${IMPORT_RECEIPT_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/import-receipts.json}"
-POLICY_DISPOSITION_FILE="${POLICY_DISPOSITION_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/policy-actions.json}"
+IMPORT_RECEIPT_FILE="${IMPORT_RECEIPT_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/receipts/import-receipts.json}"
+POLICY_DISPOSITION_FILE="${POLICY_DISPOSITION_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/state/policy-actions.json}"
 
 SAB_COMPLETE_ROOT=""
 
@@ -7750,8 +7774,8 @@ QUARANTINE_OWNER="${QUARANTINE_OWNER:-nobody}"
 QUARANTINE_DIRECTORY_MODE="${QUARANTINE_DIRECTORY_MODE:-0755}"
 QUARANTINE_FILE_MODE="${QUARANTINE_FILE_MODE:-0644}"
 
-LOG_DIR="$MC_ROOT/sab"
-LOG_FILE="$MC_ROOT/media-cleanup.log"
+LOG_DIR="$MC_ROOT/state/sab"
+LOG_FILE="$MC_ROOT/logs/media-cleanup.log"
 # Compact operational logs; full inventories remain in deletion receipts.
 LOG_LEVEL="${LOG_LEVEL:-INFO}"
 LOG_BACKUP_FILES=2
@@ -7762,7 +7786,7 @@ LOG_MAX_BYTES="${LOG_MAX_BYTES:-1048576}"
 LOG_KEEP="${LOG_KEEP:-2}"
 
 SEND_NOTIFICATIONS="${SEND_NOTIFICATIONS:-true}"
-OPS_NOTIFICATION_STATE="${LOG_DIR}/notification-state.json"
+OPS_NOTIFICATION_STATE="$MC_ROOT/state/sab/notification-state.json"
 NOTIFY_DRY_RUN="${NOTIFY_DRY_RUN:-false}"
 NOTIFY="${MC_PROXY:-$MC_NOTIFY_BIN}"
 NOTIFY_BIN="$NOTIFY"
@@ -9562,8 +9586,8 @@ proof_paths_still_valid() {
 ###############################################################################
 
 record_sab_source_removal() {
-    local source="$1" destination="$2" manifest="$3" root="$LOG_DIR" path temp
-    root="${root:-$LOG_DIR}";path="$root/source-removals.json"
+    local source="$1" destination="$2" manifest="$3" root="$MC_ROOT/receipts/sab" path temp
+    path="$root/source-removals.json"
     [[ ! -e "$source" && ! -L "$source" ]] || return 1
     [[ -f "$path" ]] || printf '{"schema":1,"records":{}}' >"$path"
     temp=$(mktemp "$root/.source-removal.XXXXXX") || return 1
@@ -9689,7 +9713,7 @@ inspect_quarantines() {
 }
 
 record_policy_restore() {
-    local source="$1" manifest="$2" action="$3" file="$LOG_DIR/source-removals.json" temp
+    local source="$1" manifest="$2" action="$3" file="$MC_ROOT/receipts/sab/source-removals.json" temp
     [[ ! -L "$file" ]] || return 1
     [[ -f "$file" ]] || printf '{"schema":1,"records":{}}' >"$file"
     temp=$(mktemp "$LOG_DIR/.restore-proof.XXXXXX") || return 1
@@ -10026,7 +10050,7 @@ orphan_move_guard() {
 
 process_orphan_folders() {
   is_true "$CLEAN_ORPHAN_FOLDERS" || return 0
-  local state="$LOG_DIR/orphan-folders.json" work="$TMP_DIR/orphan-state.json" list="$TMP_DIR/orphan-list"
+  local state="$MC_ROOT/state/sab/orphan-folders.json" work="$TMP_DIR/orphan-state.json" list="$TMP_DIR/orphan-list"
   local owner root path base id fingerprint old first last count now required empty item row mapped matches
   local proof="$TMP_DIR/orphan-proof.json" selected="$TMP_DIR/orphan-selected.json" candidates="$TMP_DIR/orphan-jobs.jsonl" rc size category epoch detail
   [[ ! -L "$state" ]] || return 1
@@ -10163,7 +10187,7 @@ policy_cleanup_match() {
       .actions[$id]|select(.app==$app and .status=="done" and .queueVerified==true and
       (.mode=="redundant" or .mode=="replace") and .sab==($item[0]|{nzo_id,name,storage,completed,category}))' "$POLICY_DISPOSITION_FILE" >"$TMP_DIR/policy-cleanup-match.json" || return 1
     POLICY_CLEANUP_MATCHED=true
-    local removals="$LOG_DIR/source-removals.json"
+    local removals="$MC_ROOT/receipts/sab/source-removals.json"
     if [[ -f "$removals" && ! -L "$removals" ]] && jq -e --slurpfile p "$TMP_DIR/policy-cleanup-match.json" '
       any(.records[]?;.downloadId==$p[0].downloadId and .app==$p[0].app and .policyStartedAt==$p[0].startedAt and .sab==$p[0].sab and (.action=="restored" or .action=="restore_requested"))' "$removals" >/dev/null;then POLICY_CLEANUP_MANUAL_RESTORE=true;fi
 }
@@ -10180,7 +10204,7 @@ policy_cleanup_current_profile() {
 policy_cleanup_record() {
     [[ "${POLICY_CLEANUP_MATCHED:-false}" == true ]] || return 0
     is_true "$DRY_RUN" && return 0
-    local status="$1" reason="$2" source="${3:-}" destination="${4:-}" file="$LOG_DIR/policy-cleanup.json" temp
+    local status="$1" reason="$2" source="${3:-}" destination="${4:-}" file="$MC_ROOT/receipts/sab/policy-cleanup.json" temp
     [[ ! -L "$file" ]] || return 1
     [[ -e "$file" ]] || printf '{"schema":1,"actions":{}}' >"$file"
     jq -e '.schema==1 and (.actions|type)=="object"' "$file" >/dev/null || return 1
@@ -10194,7 +10218,7 @@ policy_cleanup_record() {
 # shellcheck shell=bash
 # Pack producer receipts are immutable move evidence; the monitor owns plans.
 pack_cleanup_record() {
-    local id="$1" relative="$2" status="$3" reason="$4" identity="${5:-}" source="${6:-}" destination="${7:-}" file="$LOG_DIR/pack-cleanup.json" temp
+    local id="$1" relative="$2" status="$3" reason="$4" identity="${5:-}" source="${6:-}" destination="${7:-}" file="$MC_ROOT/receipts/sab/pack-cleanup.json" temp
     is_true "$DRY_RUN" && return 0
     [[ ! -L "$file" ]] || return 1
     [[ -f "$file" ]] || printf '{"schema":1,"jobs":{}}' >"$file"
@@ -10210,7 +10234,7 @@ pack_cleanup_record() {
 # Rotate bounded consumers fairly, even when an early job is blocked indefinitely.
 pack_cleanup_touch() {
     is_true "$DRY_RUN" && return 0
-    local id="$1" file="$LOG_DIR/pack-cleanup.json" temp
+    local id="$1" file="$MC_ROOT/receipts/sab/pack-cleanup.json" temp
     [[ ! -L "$file" ]] || return 1
     [[ -f "$file" ]] || printf '{"schema":1,"jobs":{}}' >"$file"
     temp=$(mktemp "$LOG_DIR/.pack-scan.XXXXXX") || return 1
@@ -10262,7 +10286,7 @@ pack_cleanup_current_target() {
     jq -n --slurpfile j "$job" --slurpfile entry "$entry" --slurpfile paths "$paths" '{proofKind:"pack-file-disposition",packId:$j[0].downloadId,packCreatedAt:$j[0].createdAt,planFingerprint:$j[0].planFingerprint,packRelative:$entry[0].relative,sourceIdentity:$entry[0].identity,sourceEntry:$entry[0],targetIds:$entry[0].episodeIds,importedPaths:$paths,verifiedImportedPaths:($paths|length),remainingSourceMediaFiles:1}' >"$proof"
 }
 pack_cleanup_recover_receipts() {
-    local id="$1" file="$LOG_DIR/source-removals.json" row relative status
+    local id="$1" file="$MC_ROOT/receipts/sab/source-removals.json" row relative status
     [[ -f "$file" ]] || return 0
     while IFS= read -r row;do
       relative=$(jq -r .packRelative <<<"$row");status=quarantined
@@ -10271,11 +10295,11 @@ pack_cleanup_recover_receipts() {
     done < <(jq -c --arg id "$id" --slurpfile j "$PACK_JOB_FILE" '.records[]?|select(.proofKind=="pack-file-disposition" and .packId==$id and .packCreatedAt==$j[0].createdAt and .planFingerprint==$j[0].planFingerprint and (.action=="quarantined" or .action=="restored" or .action=="restore_requested"))' "$file")
 }
 process_pack_cleanup() {
-    local state="${MEDIA_PACK_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/pack-actions.json}" id item folder source entry="$TMP_DIR/pack-cleanup-entry.json" inventory="$TMP_DIR/pack-cleanup-inventory.json" proof="$TMP_DIR/pack-cleanup-proof.json" relative identity rc count=0 moved=0 path reason
+    local state="${MEDIA_PACK_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/state/pack-actions.json}" id item folder source entry="$TMP_DIR/pack-cleanup-entry.json" inventory="$TMP_DIR/pack-cleanup-inventory.json" proof="$TMP_DIR/pack-cleanup-proof.json" relative identity rc count=0 moved=0 path reason
     [[ ! -L "$state" ]] || { log ERROR 'Pack journal symlink refused; completed payloads preserved';return 1; }
     [[ -f "$state" ]] || { [[ ! -e "$state" ]] || return 1;return 0; }
     pack_document_valid "$state" || { log ERROR 'Pack journal invalid; pack payloads preserved';return 1; }
-    local scan_receipts="$LOG_DIR/pack-cleanup.json" scan_empty="$TMP_DIR/pack-scan-empty.json"
+    local scan_receipts="$MC_ROOT/receipts/sab/pack-cleanup.json" scan_empty="$TMP_DIR/pack-scan-empty.json"
     printf '{"schema":1,"jobs":{}}' >"$scan_empty"
     if [[ -e "$scan_receipts" || -L "$scan_receipts" ]];then
       [[ ! -L "$scan_receipts" ]] && jq -e '.schema==1 and (.jobs|type)=="object"' "$scan_receipts" >/dev/null || return 1
@@ -10289,7 +10313,7 @@ process_pack_cleanup() {
       item=$(jq -c --arg id "$id" --slurpfile j "$PACK_JOB_FILE" '[.[]|select((.nzo_id|ascii_downcase)==$id and .status=="Completed" and ({nzo_id,name,storage,completed,category})==$j[0].disposalPlan.sab)]|select(length==1)|.[0]' "$SAB_HISTORY_FILE")
       [[ -n "$item" ]] || continue
       pack_cleanup_recover_receipts "$id" || return 1
-      if [[ -f "$LOG_DIR/pack-cleanup.json" ]] && jq -e --arg id "$id" 'any(.jobs[$id].files[]?;.status=="manual_restore")' "$LOG_DIR/pack-cleanup.json" >/dev/null;then continue;fi
+      if [[ -f "$MC_ROOT/receipts/sab/pack-cleanup.json" ]] && jq -e --arg id "$id" 'any(.jobs[$id].files[]?;.status=="manual_restore")' "$MC_ROOT/receipts/sab/pack-cleanup.json" >/dev/null;then continue;fi
       folder=$(jq -r .disposalPlan.folder "$PACK_JOB_FILE");source=$(resolve_sab_path "$item" "$SAB_TV_DIR_REAL" || true)
       [[ -n "$source" && -d "$source" && ! -L "$source" ]] || continue
       # Never let generic completed/orphan cleanup interpret a pack as one movie.
@@ -10297,14 +10321,14 @@ process_pack_cleanup() {
         mc_work_allowed sab || return 21
         jq --arg relative "$relative" '.disposalPlan.files[]|select(.relative==$relative)' "$PACK_JOB_FILE" >"$entry" || return 1
         identity=$(jq -r .identity "$entry");path="$source/$relative"
-        if [[ -f "$LOG_DIR/pack-cleanup.json" ]] && jq -e --arg id "$id" --arg relative "$relative" '.jobs[$id].files[$relative].status=="manual_restore"' "$LOG_DIR/pack-cleanup.json" >/dev/null;then break;fi
-        if [[ -f "$LOG_DIR/pack-cleanup.json" ]] && jq -e --arg id "$id" --arg relative "$relative" --arg identity "$identity" '.jobs[$id].files[$relative].status=="quarantined" and .jobs[$id].files[$relative].identity==$identity' "$LOG_DIR/pack-cleanup.json" >/dev/null;then continue;fi
+        if [[ -f "$MC_ROOT/receipts/sab/pack-cleanup.json" ]] && jq -e --arg id "$id" --arg relative "$relative" '.jobs[$id].files[$relative].status=="manual_restore"' "$MC_ROOT/receipts/sab/pack-cleanup.json" >/dev/null;then break;fi
+        if [[ -f "$MC_ROOT/receipts/sab/pack-cleanup.json" ]] && jq -e --arg id "$id" --arg relative "$relative" --arg identity "$identity" '.jobs[$id].files[$relative].status=="quarantined" and .jobs[$id].files[$relative].identity==$identity' "$MC_ROOT/receipts/sab/pack-cleanup.json" >/dev/null;then continue;fi
         reason=''
         if ! refresh_active_state || download_is_active_anywhere "$id" || orphan_has_live_reference "$source" Sonarr;then reason='Active/unverified download or source reference; pack file preserved'
         elif ! path_is_stable "$source" || ! path_is_stable "$path";then reason='Pack source is changing; file preserved'
         elif ! pack_source_inventory "$folder" "$SAB_CONTAINER_COMPLETE_ROOT" "$inventory";then reason='Complete source inventory unavailable or unsafe'
         else
-          local receipts="$LOG_DIR/pack-cleanup.json" empty="$TMP_DIR/pack-cleanup-empty.json"
+          local receipts="$MC_ROOT/receipts/sab/pack-cleanup.json" empty="$TMP_DIR/pack-cleanup-empty.json"
           printf '{"jobs":{}}' >"$empty";[[ -f "$receipts" ]] || receipts="$empty"
           if ! jq -e --arg id "$id" --slurpfile j "$PACK_JOB_FILE" --slurpfile done "$receipts" '
             (.files|sort_by(.relative))==([$j[0].disposalPlan.source.files[]|. as $f|select($done[0].jobs[$id].files[$f.relative].status!="quarantined")]|sort_by(.relative)) and
@@ -10388,7 +10412,7 @@ process_completed_jobs() {
       continue
     fi
 
-    if [[ -f "${MEDIA_PACK_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/pack-actions.json}" ]] && jq -e --arg id "${download_id,,}" '.jobs[$id]!=null' "${MEDIA_PACK_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/pack-actions.json}" >/dev/null;then
+    if [[ -f "${MEDIA_PACK_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/state/pack-actions.json}" ]] && jq -e --arg id "${download_id,,}" '.jobs[$id]!=null' "${MEDIA_PACK_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/state/pack-actions.json}" >/dev/null;then
       log INFO "Pack-owned completed payload retained for exact per-file processing: $job_name [$download_id]";continue
     fi
     policy_cleanup_match "$owner" "$download_id" "$item" || true
@@ -10913,10 +10937,10 @@ QUARANTINE_COORDINATION_LOCK="/tmp/arr_metadata_quarantine.lock"
 # Newly changed runs are protected even when their run ID is old.
 MIN_RUN_IDLE_HOURS=24
 
-LOG_DIR="${MC_ROOT}/quarantine"
-LOG_FILE="$MC_ROOT/media-cleanup.log"
-INDEX_FILE="${LOG_DIR}/quarantine-index.tsv"
-NOTIFICATION_STATE_FILE="${LOG_DIR}/notification-state.json"
+LOG_DIR="$MC_ROOT/state/quarantine"
+LOG_FILE="$MC_ROOT/logs/media-cleanup.log"
+INDEX_FILE="$MC_ROOT/receipts/quarantine/quarantine-index.tsv"
+NOTIFICATION_STATE_FILE="$MC_ROOT/state/quarantine/notification-state.json"
 OPS_NOTIFICATION_STATE="$NOTIFICATION_STATE_FILE"
 # Compact operational logs; full inventories remain in deletion receipts.
 LOG_LEVEL="${LOG_LEVEL:-INFO}"
@@ -10929,11 +10953,11 @@ LOG_MAX_BYTES=$((1 * 1024 * 1024))
 # A purge receipt is committed to the vault before its corresponding run is
 # deleted. The notification stays bounded while the receipt preserves every
 # purged path for later review.
-PURGE_RECEIPT_DIR="${LOG_DIR}/purge-receipts"
+PURGE_RECEIPT_DIR="$MC_ROOT/receipts/quarantine/purge-receipts"
 PURGE_RECEIPT_RETENTION_DAYS=365
 PURGE_NOTIFICATION_FILE_LIMIT=10
 
-STATUS_DIR="${MC_ROOT}/quarantine"
+STATUS_DIR="$MC_ROOT/receipts/quarantine"
 NOTIFY_BIN="${MC_PROXY:-$MC_NOTIFY_BIN}"
 LOCK_FILE="/run/media_cleanup-quarantine.lock"
 
@@ -11972,8 +11996,8 @@ update_lifecycle_notifications() {
     detail+="Current index: $INDEX_FILE"
     detail+=$'\n'"${OPS_RECOVERY_DETAILS:-}"
     local pending_count=0
-    if [[ -f "${OPS_PENDING_OPERATIONS_FILE:-$LOG_DIR/pending-operations.json}" ]]; then
-        pending_count=$(jq '.operations|length' "${OPS_PENDING_OPERATIONS_FILE:-$LOG_DIR/pending-operations.json}") || return 1
+    if [[ -f "${OPS_PENDING_OPERATIONS_FILE:-$MC_ROOT/state/quarantine/pending-operations.json}" ]]; then
+        pending_count=$(jq '.operations|length' "${OPS_PENDING_OPERATIONS_FILE:-$MC_ROOT/state/quarantine/pending-operations.json}") || return 1
     fi
     if ((pending_count>0)); then signature+="pending-operations;"; detail+=$'\n'"Pending purge/restore checkpoints: $pending_count. Remaining data is preserved until normal safeguards permit completion or an operator verifies the outcome."; fi
     local current_topic=healthy
