@@ -366,8 +366,9 @@ for evidence-based reconciliation.
 ## 13. media_integrity_audit
 
 - `us media_integrity_audit --evidence-status`: concise saved normal-scan, decode-progress and pending-coverage evidence; no media or Docker access.
-- `us media_integrity_audit`: bounded media inventory/decoding scan and configured
-  recovery follow-up; the recovery enable switch remains authoritative.
+- `us media_integrity_audit`: bounded inventory and primary-stream sample checks; suspicious files and
+  imported replacements get deep verification. Sample coverage is separate from
+  full decoding; configured recovery remains opt-in.
 - `--help` (`-h`) / `--version`: usage / release.
 - `--status`: saved scan receipt only; no Docker/media I/O.
 - `--inventory-only`: stat library paths and save inventory; no decoding or normal email.

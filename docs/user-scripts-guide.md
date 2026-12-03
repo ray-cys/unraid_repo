@@ -222,7 +222,7 @@ Source: [media_integrity_audit.sh](../user_script/media_integrity_audit.sh).
 
 **Purpose.** Check configured media for genuine corruption with bounded, resumable verification and optional Arr-native replacement.
 
-**Workflow.** Use Bazarr-provided FFprobe/FFmpeg/Python for quick inventory and planned decode ranges; retain per-file/version coverage and confirming-run evidence. Classify unsupported/resource/protocol outcomes separately from corruption. Discover worker/download host mappings while preserving the configured library scope; API-only ticks reuse verified records.
+**Workflow.** Use Bazarr FFprobe/FFmpeg/Python for cached inventory and beginning/middle/end primary-stream samples. Deep-check suspicious files and native replacements; retain separate sample/full coverage and confirming-run evidence. Classify unsupported/resource/protocol outcomes separately from corruption. Discover worker/download host mappings while preserving the configured library scope; API-only ticks reuse verified records.
 
 **Coordination.** Coordinates backup, Mover/array load, Bazarr availability and Plex transcodes; shares recovery follow-up and holds with media_health_monitor and media_cleanup. Native recovery discovers supported Arr APIs; ordinary user tags are preserved and explicit protection tags veto recovery.
 
