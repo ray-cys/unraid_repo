@@ -255,7 +255,7 @@ settings:
 ## Plex Media Server
 plex:                            # REQUIRED for script to run
   url: http://172.20.0.1:32400
-  token: mCchr9sBsF-Xfc5DpUzn
+  token: <<plextoken>>
   timeout: 360
   db_cache: 8192
   clean_bundles: false
@@ -265,7 +265,7 @@ plex:                            # REQUIRED for script to run
 
 ## TMDb API
 tmdb:                            # TMDb API REQUIRED for script to run
-  apikey: f4d8afd8ed2c6aec5bfe776420a54659
+  apikey: <<tmdbkey>>
   language: en
   region: US
   cache_expiration: 30
@@ -273,12 +273,12 @@ tmdb:                            # TMDb API REQUIRED for script to run
 ## Tautulli
 tautulli:
   url: http://tautulli:8181
-  apikey: f6f75978a22c4db2aa5f61b9bbcab8d3
+  apikey: <<tautullikey>>
 
 ## Radarr
 radarr:                          # Used for automate downloading Movies
   url: http://radarr:7878
-  token: b4ed2a7712a94452af292abd28f0f195
+  token: <<radarrtoken>>
   add_missing: false
   add_existing: true
   root_folder_path: /data/movies
@@ -296,7 +296,7 @@ radarr:                          # Used for automate downloading Movies
 ## Sonarr
 sonarr:                          # Used for automate downloading TV Shows
   url: http://sonarr:8989
-  token: feda53a1ba44401fb441f3f0cd77d6bb
+  token: <<sonarrtoken>>
   add_missing: false
   add_existing: true
   root_folder_path: /data/series
@@ -316,6 +316,6 @@ sonarr:                          # Used for automate downloading TV Shows
 
 ## mDBlist
 mdblist:                        # MDbList API for ratings
-  apikey: hdi17n2ropa80hbr8jjl7rhpq
+  apikey: <<mdblistkey>>
   cache_expiration: 60
 
