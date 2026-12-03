@@ -24,7 +24,7 @@ printf '#!/bin/bash\nprintf "%%s\\n" "$*" >"%s/mail"\n' "$f" >"$NOTIFY_BIN"
 flush_notifications
 for name in kometa plex-media plex-media-server metafusion qbittorrent photoprism;do [[ $(grep -c -- "^- $name$" "$f/mail") == 1 ]];done
 grep -q '2 verified, 3 waiting' "$f/mail"
-grep -q 'Version: 1.0 -> 1.1' "$f/mail"
+grep -q 'Application version: 1.0 -> 1.1' "$f/mail"
 grep -q 'Active transcoding (1 session)' "$f/mail"
 if grep -qE 'Historical update condition|INSTALLED / OUTCOME|sha256:|/mnt/vault|older intermediate state|Observed:' "$f/mail";then exit 1;fi
 jq -e --slurpfile ids "$f/expected-ids" '(.outbox|length)==0 and all($ids[0][];. as $id|.!=null)' "$STATE_FILE" >/dev/null

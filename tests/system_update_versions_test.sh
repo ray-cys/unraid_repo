@@ -30,11 +30,28 @@ jq -e '.version==null and .revision==null' <<<"$bad" >/dev/null
 # Shared formatter reports semantic versions, channel builds and digest fallbacks.
 jq -n --argjson before "$before" --argjson after "$label" '{kind:"docker",previous:"sha256:11111111111111111111",candidate:"sha256:22222222222222222222",versionBefore:$before,versionAfter:$after}' >"$f/job"
 text=$(jq -r "$(update_version_format_jq)"'version_transition(.)' "$f/job")
-[[ "$text" == *'Version: 7.2.0 -> 7.2.0-ls10 (image)'* && "$text" == *'Build: abcdef123456 -> abcdef123456'* ]]
+[[ "$text" == *'Image updated; application version comparison unavailable.'* && "$text" == *'Image build: 7.2.0-ls10 -> 7.2.0-ls10'* ]]
 jq -n '{kind:"docker",previous:"sha256:11111111111111111111",candidate:"sha256:22222222222222222222"}' >"$f/job"
-[[ $(jq -r "$(update_version_format_jq)"'version_transition(.)' "$f/job") == *'version unavailable [sha256:111111111111]'* ]]
+[[ $(jq -r "$(update_version_format_jq)"'version_transition(.)' "$f/job") == 'Image updated; application version comparison unavailable.' ]]
 jq -n '{kind:"plugin",previous:"2026.11.01",candidate:"2026.12.01"}' >"$f/job"
 [[ $(jq -r "$(update_version_format_jq)"'version_transition(.)' "$f/job") == 'Version: 2026.11.01 -> 2026.12.01' ]]
 # Rendering transitions shares the existing version formatter; delivery grouping
 # is covered by the notification/outcome reducer fixtures.
 printf 'Native/image versions, exact image/container binding, safe unknown fallback and plugin transitions passed\n'
+
+# Publisher-qualified rebuilds are distinct from application releases. Arbitrary
+# '-ls' labels from an unknown publisher cannot establish an application version.
+mock_native='';current_container=container-old
+mock_labels='{"org.opencontainers.image.version":"v1.6.2-ls375","build_version":"Linuxserver.io version:- v1.6.2-ls375"}'
+build=$(update_capture_version bazarr container-old sha256:old-image)
+jq -e '.schema==2 and .applicationVersion=="1.6.2" and .applicationVersionSource=="linuxserver-image-label"' <<<"$build" >/dev/null
+mock_labels='{"org.opencontainers.image.version":"v1.6.2-ls375"}'
+unqualified=$(update_capture_version bazarr container-old sha256:old-image)
+jq -e '.applicationVersion==null' <<<"$unqualified" >/dev/null
+jq -nc --argjson e "$build" '{kind:"docker",previous:"old",candidate:"new",versionBefore:($e|.imageVersion="v1.6.2-ls374"),versionAfter:$e}' >"$f/job"
+[[ $(jq -r "$(update_version_format_jq)"'update_classification(.)' "$f/job") == image_rebuild ]]
+[[ $(jq -r "$(update_version_format_jq)"'version_transition(.)' "$f/job") == *'Image rebuild; application version unchanged: 1.6.2'* ]]
+jq '.versionAfter.applicationVersion="1.6.3"' "$f/job" >"$f/change"
+[[ $(jq -r "$(update_version_format_jq)"'update_classification(.)' "$f/change") == application_version_changed ]]
+# Provider-specific evidence never changes acceptance or candidate digest identity.
+printf 'Application release / publisher rebuild / unavailable classification passed\n'

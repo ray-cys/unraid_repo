@@ -40,21 +40,38 @@ update_capture_version() {
       def version: if type=="string" and test("^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$") then . else null end;
       ($labels["org.opencontainers.image.version"]|version) as $label |
       ($labels["org.opencontainers.image.revision"] // "" | if type=="string" and test("^[a-fA-F0-9]{7,64}$") then . else null end) as $revision |
-      {schema:1,containerId:$container,imageId:$image,capturedAt:$at,
+      # Provider-specific build suffixes are evidence only when the image identifies
+      # LinuxServer. Never strip arbitrary suffixes from other publishers.
+      (($labels.build_version // "" | test("linuxserver\\.io";"i")) or
+       ($labels["org.opencontainers.image.vendor"] // "" | test("^linuxserver(?:\\.io)?$";"i"))) as $ls |
+      (if $ls and $label!=null then (try ($label|capture("^v?(?<app>[0-9]+(?:\\.[0-9]+){1,3}(?:[-+][A-Za-z0-9.]+)?)-ls[0-9]+$").app) catch null) else null end) as $upstream |
+      {schema:2,applicationVersion:(if $native!="" then ($native|sub("^v(?=[0-9])";"")) else $upstream end),
+       applicationVersionSource:(if $native!="" then "native-api" elif $upstream!=null then "linuxserver-image-label" else "unavailable" end),containerId:$container,imageId:$image,capturedAt:$at,
        version:(if $native!="" then $native else $label end),
        versionSource:(if $native!="" then "native-api" elif $label!=null then "image-label" else "unavailable" end),
        imageVersion:$label,revision:$revision}'
 }
 update_version_format_jq(){ cat <<'VERSION_FORMAT_JQ'
-def version_short: if type=="string" and startswith("sha256:") then .[0:19] else . end;
-def version_value($e;$digest):
-  if ($e.version // null)!=null then $e.version+(if $e.versionSource=="image-label" then " (image)" else "" end)
-  else "version unavailable ["+(($digest // "unknown")|version_short)+"]" end;
+def application_version($e):
+  $e.applicationVersion // (if $e.versionSource=="native-api" then ($e.version|sub("^v(?=[0-9])";"")) else null end);
+def update_classification($j):
+  application_version($j.versionBefore) as $a | application_version($j.versionAfter) as $b |
+  if $j.kind=="plugin" then "plugin_update"
+  elif $a!=null and $b!=null and $a!=$b then "application_version_changed"
+  elif $a!=null and $b!=null and $j.previous!=$j.candidate then "image_rebuild"
+  else "image_update_version_unavailable" end;
 def version_transition($j):
+  application_version($j.versionBefore) as $a | application_version($j.versionAfter) as $b |
   if $j.kind=="plugin" then "Version: "+($j.previous // "unknown")+" -> "+($j.candidate // "unknown")
-  else "Version: "+version_value($j.versionBefore;$j.previous)+" -> "+version_value($j.versionAfter;$j.candidate)+
-    (if ($j.versionBefore.revision // $j.versionAfter.revision // null)!=null then
-       "\nBuild: "+(($j.versionBefore.revision // "unavailable")|.[0:12])+" -> "+(($j.versionAfter.revision // "unavailable")|.[0:12])
-     else "" end) end;
+  else (update_classification($j) as $kind |
+    if $kind=="application_version_changed" then "Application version: "+$a+" -> "+$b
+    elif $kind=="image_rebuild" then "Image rebuild; application version unchanged: "+$b
+    else "Image updated; application version comparison unavailable." end)+
+    (if ($j.versionBefore.imageVersion // $j.versionAfter.imageVersion // null)!=null then
+      "\nImage build: "+($j.versionBefore.imageVersion // "unavailable")+" -> "+($j.versionAfter.imageVersion // "unavailable") else "" end)+
+    (if $j.versionBefore.applicationVersionSource=="linuxserver-image-label" or $j.versionAfter.applicationVersionSource=="linuxserver-image-label" then
+      "\nApplication version source includes publisher image labels." else "" end)
+  end;
+
 VERSION_FORMAT_JQ
 }

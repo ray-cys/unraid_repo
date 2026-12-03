@@ -11,6 +11,7 @@ def mh_status:
   elif .event=="weekly" then "report"
   elif .severity=="ERROR" then "review"
   elif (.severity=="WARNING" and ((.automation.reason // ""|test("Eligible|Verified candidate|window|budget|grace|stable observations";"i"))|not)) then "review"
+  elif .classification=="CF_REJECT_RENAME_CONFLICT" then "review"
   elif .classification=="CF_REJECT" and (.detail // ""|test("AfterRename:.*Existing:.*BeforeRename:")) then "review"
   else "pending" end;
 def mh_priority:

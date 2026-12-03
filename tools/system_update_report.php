@@ -9,6 +9,22 @@ function text($v,int $limit=800):string {
  if(strlen($s)<=$limit)return $s;$short=substr($s,0,$limit);while($short!==''&&!preg_match('//u',$short))$short=substr($short,0,-1);return $short.' [details retained]';
 }
 function when($at):string {return is_numeric($at)&&(int)$at>0?date('d M H:i',(int)$at).' SGT':'not scheduled';}
+// Classification is presentation only; image digest/configuration/readiness
+// remain mandatory installation proof. Old journals without evidence stay unknown.
+function applicationVersion(array $e):?string {
+ $v=$e['applicationVersion']??(($e['versionSource']??'')==='native-api'?($e['version']??null):null);
+ return is_string($v)&&preg_match('/^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$/',$v)?preg_replace('/^v(?=[0-9])/','',$v):null;
+}
+function updateVersionLines(array $j):array {
+ if(($j['kind']??'')==='plugin')return ['Version: '.text($j['previous']??'unknown',150).' -> '.text($j['candidate']??'unknown',150)];
+ $before=$j['versionBefore']??[];$after=$j['versionAfter']??[];$a=applicationVersion($before);$b=applicationVersion($after);
+ if($a!==null&&$b!==null&&$a!==$b)$lines=['Application version: '.$a.' -> '.$b];
+ elseif($a!==null&&$b!==null&&isset($j['previous'],$j['candidate'])&&$j['previous']!==$j['candidate'])$lines=['Image rebuild; application version unchanged: '.$b];
+ else $lines=['Image updated; application version comparison unavailable.'];
+ if(isset($before['imageVersion'])||isset($after['imageVersion']))$lines[]='Image build: '.text($before['imageVersion']??'unavailable',150).' -> '.text($after['imageVersion']??'unavailable',150);
+ if(($before['applicationVersionSource']??'')==='linuxserver-image-label'||($after['applicationVersionSource']??'')==='linuxserver-image-label')$lines[]='Application version source includes publisher image labels.';
+ return $lines;
+}
 try {
  $input=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);
  $state=$input['state'];$policy=$input['policy'];$now=(int)$input['now'];$start=strtotime(date('Y-m-d 00:00:00',$now));
@@ -94,8 +110,7 @@ try {
    $lines[]=$category==='attention'?'Next step: Review the stated check or OS update; scheduled checks continue.':'Next step: Automatic retry; no action currently required.';
   }elseif($done&&(($done['verifiedAt']??0)>=$start||$linkedJob)){
    $category='updated';$lines[]='Update verified at '.when($done['verifiedAt']).'.';
-   if(($done['versionBefore']['version']??null)===null&&($done['versionAfter']['version']??null)===null&&$kind==='docker')$lines[]='Versions were not captured for this update.';
-   elseif(isset($done['versionText']))foreach(explode("\n",$done['versionText']) as $line)$lines[]=$line;
+   foreach(updateVersionLines($done+['kind'=>$kind]) as $line)$lines[]=$line;
    if(array_filter($source,fn($e)=>($e['importance']??'normal')!=='normal'||str_starts_with($e['eventKey']??'','recovered:')))$lines[]='The earlier verification warning is resolved.';
   }elseif(isset($retired[$key])||array_filter($source,fn($e)=>str_starts_with($e['eventKey']??'','retired-update:'))){$category='inventory';$lines[]='Removed from update tracking after confirmed removal.';}
   else{

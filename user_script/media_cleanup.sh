@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.19.0"
+MC_VERSION="1.19.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -501,7 +501,8 @@ usr_ops_log_line() {
 # BEGIN MEDIA NOTIFICATION PRESENTATION
 # Presentation only. Delivery, severity, journals and automation remain producer-owned.
 # BEGIN MEDIA ENTITY NOTIFICATION
-# Presentation contract only; never changes action/state identity or delivery ACKs.
+# Cleanup retains every raw event for delivery and full-evidence receipts.
+# Only the accepted email body is grouped; file disposition remains explicit.
 mc_entity_email_body() {
     jq -r '
       "MEDIA CLEANUP REPORT\n"+
@@ -10139,6 +10140,19 @@ process_orphan_folders() {
 
 # Producer-owned handoff. Only identity-matched, verified policy dispositions
 # can use the shorter age; full current API/path/video proof remains mandatory.
+policy_queue_protection_reason() {
+    local id="$1" queue
+    for queue in "${SONARR_QUEUE_FILE:-}" "${RADARR_QUEUE_FILE:-}";do
+        [[ -f "$queue" ]] || continue
+        if jq -e --arg id "${id,,}" 'any(.records[]?;
+          ((.downloadId // "")|ascii_downcase)==$id and
+          any(.statusMessages[]?.messages[]?;test("BeforeRename|AfterRename";"i")))' "$queue" >/dev/null 2>&1;then
+            printf '%s\n' 'Custom Format rename scoring conflict; download retained for naming/matching review; no quarantine authorized'
+            return 0
+        fi
+    done
+    printf '%s\n' 'Download remains in an active queue; verified Arr disposition required before quarantine'
+}
 policy_cleanup_match() {
     POLICY_CLEANUP_MATCHED=false;POLICY_CLEANUP_MANUAL_RESTORE=false
     [[ -f "$POLICY_DISPOSITION_FILE" && ! -L "$POLICY_DISPOSITION_FILE" ]] || return 1
@@ -10407,8 +10421,12 @@ process_completed_jobs() {
 
     if download_is_active_anywhere "$download_id"; then
       ((QUEUE_PROTECTED++)) || true
-      log "INFO" "Queue-protected completed job: $job_name [$download_id]"
-      policy_cleanup_record blocked 'Download remains in an active queue' || return 1
+      # Native queue classification is diagnostic only; never a disposition.
+      # The health monitor owns review emails, avoiding duplicate cleanup alerts.
+      local protection_reason
+      protection_reason=$(policy_queue_protection_reason "$download_id")
+      log "INFO" "Queue-protected completed job: $job_name [$download_id]; $protection_reason"
+      policy_cleanup_record blocked "$protection_reason" || return 1
       continue
     fi
 

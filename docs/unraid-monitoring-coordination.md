@@ -202,3 +202,23 @@ movie/series or add a title exclusion. BeforeRename/AfterRename disagreements
 remain protected and now identify naming/Custom Format review explicitly. Empty
 or missing proof, mixed import failures and uncertain mutation outcomes retain
 existing guards; a successful command alone never proves import or quarantine.
+
+Rename-related import rejections use `CF_REJECT_RENAME_CONFLICT`, a warning from
+its first observation with the existing bounded policy-reminder limits. The email
+shows before/after/existing scores when available and names naming/Custom Format
+matching as the review step. Cleanup uses exact download IDs in the current native
+queues to explain the same protection, without a second review email. A score
+change after renaming does not authorize forced import, rejection or quarantine.
+
+## Application releases and image rebuilds
+
+System Update Coordinator reports application version changes separately from
+image rebuilds that retain the same application version. Native API versions take
+precedence. A LinuxServer `<application-version>-ls<build>` label can establish the
+upstream version only when the immutable image also identifies LinuxServer as its
+publisher; notification wording identifies this label provenance. Other unknown
+versions remain explicitly unavailable rather than inferred from arbitrary tags.
+An image rebuild still qualifies for normal updates. Every installation must pass
+its exact approved digest, retained configuration and readiness checks; an unchanged
+application version never excuses a digest mismatch. Older journals without version
+evidence are not retrospectively guessed.

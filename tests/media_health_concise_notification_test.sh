@@ -16,7 +16,7 @@ START_TIME=101;queue_group_notification key sig Radarr Movie CF_REJECT INFO 3 $'
 jq -e '.automation=={}' "$fixture/retained" >/dev/null
 record=$(jq -nc '{source:"Radarr",title:"Movie",classification:"CF_REJECT",severity:"INFO",detail:"Arr detail: Not a Custom Format upgrade. AfterRename: [DV] (1500) do not improve on Existing: [HDR] (6200) even though BeforeRename: [TrueHD] (6500) did."}')
 rendered=$(notification_record_text "$record")
-[[ "$rendered" == *'6500 before renaming to 1500 afterward; existing media scores 6200'* && "$rendered" == *'automatic rejection is withheld'* ]]
+[[ "$rendered" == *'6500 before renaming to 1500 afterward; existing media scores 6200'* && "$rendered" == *'no forced import or automatic disposal'* ]]
 for event in resolved completed reconciled progress reminder flapping dismissed batch-dismissed;do
  record=$(jq -nc --arg event "$event" '{source:"Radarr",title:"Movie",classification:"ARR_POLICY_AUTOMATION",severity:"INFO",event:$event,ackId:"reference",detail:"Workflow: cleanup_pending. Download ID: exact\nQueue removal and native disposition verified. Payload retained pending guarded quarantine by media_cleanup; library unchanged by rejection.\nRedundant release ignored without blocklisting or replacement search; existing file ID 21 retained."}')
  rendered=$(notification_record_text "$record");[[ -n "$rendered" && "$rendered" == *'Finding:'* && "$rendered" == *'Action taken:'* && "$rendered" == *'Recommended next step:'* && "$rendered" == *'Reference: reference'* ]]
@@ -41,3 +41,9 @@ send_notification_page "$fixture/page" 1 1 1
 grep -q 'Updates in this email: 1' "$fixture/email"
 ! grep -Eq 'Info: 1|Warnings: 0|Errors: 0|Runtime:|Monitor schedule:|Workflow progress: 0' "$fixture/email"
 printf 'Concise finding/action/next-step mail, exact automation snapshots, event labels, full weekly parts and delivery acknowledgements passed\n'
+
+record=$(jq -nc '{source:"Radarr",title:"Movie",classification:"CF_REJECT_RENAME_CONFLICT",severity:"WARNING",detail:"Arr detail: Custom Format AfterRename comparison unavailable"}')
+rendered=$(notification_record_text "$record")
+[[ "$rendered" == *'REVIEW REQUIRED'* && "$rendered" == *'Download retained; no automatic rejection or quarantine'* ]]
+[[ $(jq -nr --argjson r "$record" "$(monitor_notice_jq)"'$r|mh_status') == review ]]
+printf 'Rename conflicts are review-required, protected and grouped without unsafe score inference\n'

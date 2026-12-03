@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.36.0"
+readonly SCRIPT_VERSION="3.37.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -772,6 +772,7 @@ def mh_status:
   elif .event=="weekly" then "report"
   elif .severity=="ERROR" then "review"
   elif (.severity=="WARNING" and ((.automation.reason // ""|test("Eligible|Verified candidate|window|budget|grace|stable observations";"i"))|not)) then "review"
+  elif .classification=="CF_REJECT_RENAME_CONFLICT" then "review"
   elif .classification=="CF_REJECT" and (.detail // ""|test("AfterRename:.*Existing:.*BeforeRename:")) then "review"
   else "pending" end;
 def mh_priority:
@@ -3961,6 +3962,10 @@ classify_issue() {
        'custom format|customformat|custom-format|format score'
     then
 
+        if [[ "$combined" == *beforerename* || "$combined" == *afterrename* ]]; then
+            echo "CF_REJECT_RENAME_CONFLICT"
+            return
+        fi
         if [[ "$combined" =~ below.*profile.minimum ]]; then
             echo "CF_REJECT_MINIMUM"
             return
@@ -4211,6 +4216,10 @@ classification_severity() {
     local classification="$1"
     local age="$2"
 
+    if [[ "$classification" == CF_REJECT_RENAME_CONFLICT ]]; then
+        echo "WARNING"
+        return
+    fi
     if is_policy_rejection "$classification"; then
 
         if (( age >= POLICY_ESCALATE_AFTER_HOURS )); then
@@ -4271,6 +4280,9 @@ classification_severity() {
 classification_min_age() {
 
     case "$1" in
+        CF_REJECT_RENAME_CONFLICT)
+            echo "0"
+            ;;
 
         CF_REJECT_LOWER_SCORE|\
         CF_REJECT_EQUAL_SCORE|\
@@ -4332,6 +4344,9 @@ classification_reason() {
 
     case "$classification" in
 
+        CF_REJECT_RENAME_CONFLICT)
+            echo "Custom Format scores change after renaming; import and automatic rejection are held. Review naming and Custom Format matching; the download may be an upgrade before renaming."
+            ;;
         CF_REJECT_LOWER_SCORE)
             echo "Downloaded release has a lower Custom Format score than the existing media.${escalation}"
             ;;
@@ -8029,6 +8044,7 @@ notification_record_text() {
       ([try ($reason | capture("New:.*?\\((?<new>-?[0-9]+)\\).*?Existing:.*?\\((?<existing>-?[0-9]+)\\)")) catch null][0] // null) as $scores |
       (if $class|startswith("CF_REJECT") then
         if $renamed!=null then "Import held: score changes from "+$renamed.before+" before renaming to "+$renamed.after+" afterward; existing media scores "+$renamed.existing+"."
+        elif $class=="CF_REJECT_RENAME_CONFLICT" then "Import held: Custom Format scoring differs after renaming; score comparison requires review."
         elif $scores!=null then "Import held: downloaded release scores "+$scores.new+"; existing media scores "+$scores.existing+"."
         elif $native!="" then ($native|short(480)) else "Custom Format scoring or requirements prevented automatic import." end
        elif $class=="ARR_POLICY_AUTOMATION" or ($class|startswith("ARR_POLICY_")) then
@@ -8044,7 +8060,7 @@ notification_record_text() {
       ([ $detail|split("\n")[]|select(test("^(Action:|Action taken:|Recovery evidence:|Queue removal and (download-client disposition|native disposition) verified[.;]|Payload quarantined:|Redundant release ignored|Exact release blocklisted|A fresh policy-compliant file|Checkpoint:|Cleanup:)")) ]|map(short(330))|.[0:3]|join(" ")) as $actions |
       (if ($event|IN("resolved","completed","reconciled")) then "No further action for this reported outcome."
        elif ($event|IN("dismissed","batch-dismissed")) then "Dismissal changes reporting only; it does not prove recovery."
-       elif $renamed!=null then "Review Radarr/Sonarr naming and Custom Format matching; automatic rejection is withheld."
+       elif $renamed!=null or $class=="CF_REJECT_RENAME_CONFLICT" then "Review naming and Custom Format matching in Radarr/Sonarr; no forced import or automatic disposal while scores conflict."
        elif (.automation.reason // "")!="" then
          if .automation.reason|test("Eligible|Verified candidate|grace|window|budget|stable observations";"i") then "No manual action while guarded automation waits; a later update reports verified disposal or its blocker."
          else (.automation.reason|short(360)) end
@@ -8063,8 +8079,8 @@ notification_record_text() {
        (if ($class|test("^(ARR_DOWNLOAD_FAILED_HISTORY|SAB_DOWNLOAD_FAILED_.*|SAB_ERROR|SAB_WARNING)$")) then "\n  Evidence: recorded application event; not proof of a current failure."
         elif $class=="DOWNLOAD_FLOW_REVIEW_REQUIRED" then "\n  Evidence: historical outcome remains unverified." else "" end)+
        "\n  Action taken: "+(if $actions!="" then $actions
-         elif $renamed!=null then "No rejection/import action is recorded in this issue notice; payload and library media remain protected."
          elif ($event|IN("resolved","completed","reconciled")) then "Outcome recorded from the evidence above; no additional action is implied."
+         elif $renamed!=null or $class=="CF_REJECT_RENAME_CONFLICT" then "Download retained; no automatic rejection or quarantine. Existing library media preserved."
          elif $class=="ARR_POLICY_AUTOMATION" and ($detail|contains("distinct below-minimum downloads")) then "Held replacement searches and preserved payloads/library media; proven redundant releases remain eligible."
          elif $class=="SAB_STRANDED_POLICY_CLEANUP" then "Rejected download retained pending verified quarantine; existing library media preserved."
          elif $class=="ARR_PACK_AUTOMATION" then "Pack payload retained; no speculative rejection, forced import or library deletion."

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.14.1"
+readonly SCRIPT_VERSION="1.15.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -1132,22 +1132,39 @@ update_capture_version() {
       def version: if type=="string" and test("^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$") then . else null end;
       ($labels["org.opencontainers.image.version"]|version) as $label |
       ($labels["org.opencontainers.image.revision"] // "" | if type=="string" and test("^[a-fA-F0-9]{7,64}$") then . else null end) as $revision |
-      {schema:1,containerId:$container,imageId:$image,capturedAt:$at,
+      # Provider-specific build suffixes are evidence only when the image identifies
+      # LinuxServer. Never strip arbitrary suffixes from other publishers.
+      (($labels.build_version // "" | test("linuxserver\\.io";"i")) or
+       ($labels["org.opencontainers.image.vendor"] // "" | test("^linuxserver(?:\\.io)?$";"i"))) as $ls |
+      (if $ls and $label!=null then (try ($label|capture("^v?(?<app>[0-9]+(?:\\.[0-9]+){1,3}(?:[-+][A-Za-z0-9.]+)?)-ls[0-9]+$").app) catch null) else null end) as $upstream |
+      {schema:2,applicationVersion:(if $native!="" then ($native|sub("^v(?=[0-9])";"")) else $upstream end),
+       applicationVersionSource:(if $native!="" then "native-api" elif $upstream!=null then "linuxserver-image-label" else "unavailable" end),containerId:$container,imageId:$image,capturedAt:$at,
        version:(if $native!="" then $native else $label end),
        versionSource:(if $native!="" then "native-api" elif $label!=null then "image-label" else "unavailable" end),
        imageVersion:$label,revision:$revision}'
 }
 update_version_format_jq(){ cat <<'VERSION_FORMAT_JQ'
-def version_short: if type=="string" and startswith("sha256:") then .[0:19] else . end;
-def version_value($e;$digest):
-  if ($e.version // null)!=null then $e.version+(if $e.versionSource=="image-label" then " (image)" else "" end)
-  else "version unavailable ["+(($digest // "unknown")|version_short)+"]" end;
+def application_version($e):
+  $e.applicationVersion // (if $e.versionSource=="native-api" then ($e.version|sub("^v(?=[0-9])";"")) else null end);
+def update_classification($j):
+  application_version($j.versionBefore) as $a | application_version($j.versionAfter) as $b |
+  if $j.kind=="plugin" then "plugin_update"
+  elif $a!=null and $b!=null and $a!=$b then "application_version_changed"
+  elif $a!=null and $b!=null and $j.previous!=$j.candidate then "image_rebuild"
+  else "image_update_version_unavailable" end;
 def version_transition($j):
+  application_version($j.versionBefore) as $a | application_version($j.versionAfter) as $b |
   if $j.kind=="plugin" then "Version: "+($j.previous // "unknown")+" -> "+($j.candidate // "unknown")
-  else "Version: "+version_value($j.versionBefore;$j.previous)+" -> "+version_value($j.versionAfter;$j.candidate)+
-    (if ($j.versionBefore.revision // $j.versionAfter.revision // null)!=null then
-       "\nBuild: "+(($j.versionBefore.revision // "unavailable")|.[0:12])+" -> "+(($j.versionAfter.revision // "unavailable")|.[0:12])
-     else "" end) end;
+  else (update_classification($j) as $kind |
+    if $kind=="application_version_changed" then "Application version: "+$a+" -> "+$b
+    elif $kind=="image_rebuild" then "Image rebuild; application version unchanged: "+$b
+    else "Image updated; application version comparison unavailable." end)+
+    (if ($j.versionBefore.imageVersion // $j.versionAfter.imageVersion // null)!=null then
+      "\nImage build: "+($j.versionBefore.imageVersion // "unavailable")+" -> "+($j.versionAfter.imageVersion // "unavailable") else "" end)+
+    (if $j.versionBefore.applicationVersionSource=="linuxserver-image-label" or $j.versionAfter.applicationVersionSource=="linuxserver-image-label" then
+      "\nApplication version source includes publisher image labels." else "" end)
+  end;
+
 VERSION_FORMAT_JQ
 }
 # END UPDATE VERSION REPORTING
@@ -1806,6 +1823,22 @@ function text($v,int $limit=800):string {
  if(strlen($s)<=$limit)return $s;$short=substr($s,0,$limit);while($short!==''&&!preg_match('//u',$short))$short=substr($short,0,-1);return $short.' [details retained]';
 }
 function when($at):string {return is_numeric($at)&&(int)$at>0?date('d M H:i',(int)$at).' SGT':'not scheduled';}
+// Classification is presentation only; image digest/configuration/readiness
+// remain mandatory installation proof. Old journals without evidence stay unknown.
+function applicationVersion(array $e):?string {
+ $v=$e['applicationVersion']??(($e['versionSource']??'')==='native-api'?($e['version']??null):null);
+ return is_string($v)&&preg_match('/^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$/',$v)?preg_replace('/^v(?=[0-9])/','',$v):null;
+}
+function updateVersionLines(array $j):array {
+ if(($j['kind']??'')==='plugin')return ['Version: '.text($j['previous']??'unknown',150).' -> '.text($j['candidate']??'unknown',150)];
+ $before=$j['versionBefore']??[];$after=$j['versionAfter']??[];$a=applicationVersion($before);$b=applicationVersion($after);
+ if($a!==null&&$b!==null&&$a!==$b)$lines=['Application version: '.$a.' -> '.$b];
+ elseif($a!==null&&$b!==null&&isset($j['previous'],$j['candidate'])&&$j['previous']!==$j['candidate'])$lines=['Image rebuild; application version unchanged: '.$b];
+ else $lines=['Image updated; application version comparison unavailable.'];
+ if(isset($before['imageVersion'])||isset($after['imageVersion']))$lines[]='Image build: '.text($before['imageVersion']??'unavailable',150).' -> '.text($after['imageVersion']??'unavailable',150);
+ if(($before['applicationVersionSource']??'')==='linuxserver-image-label'||($after['applicationVersionSource']??'')==='linuxserver-image-label')$lines[]='Application version source includes publisher image labels.';
+ return $lines;
+}
 try {
  $input=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);
  $state=$input['state'];$policy=$input['policy'];$now=(int)$input['now'];$start=strtotime(date('Y-m-d 00:00:00',$now));
@@ -1891,8 +1924,7 @@ try {
    $lines[]=$category==='attention'?'Next step: Review the stated check or OS update; scheduled checks continue.':'Next step: Automatic retry; no action currently required.';
   }elseif($done&&(($done['verifiedAt']??0)>=$start||$linkedJob)){
    $category='updated';$lines[]='Update verified at '.when($done['verifiedAt']).'.';
-   if(($done['versionBefore']['version']??null)===null&&($done['versionAfter']['version']??null)===null&&$kind==='docker')$lines[]='Versions were not captured for this update.';
-   elseif(isset($done['versionText']))foreach(explode("\n",$done['versionText']) as $line)$lines[]=$line;
+   foreach(updateVersionLines($done+['kind'=>$kind]) as $line)$lines[]=$line;
    if(array_filter($source,fn($e)=>($e['importance']??'normal')!=='normal'||str_starts_with($e['eventKey']??'','recovered:')))$lines[]='The earlier verification warning is resolved.';
   }elseif(isset($retired[$key])||array_filter($source,fn($e)=>str_starts_with($e['eventKey']??'','retired-update:'))){$category='inventory';$lines[]='Removed from update tracking after confirmed removal.';}
   else{

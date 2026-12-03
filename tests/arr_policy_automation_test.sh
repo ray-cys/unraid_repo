@@ -53,6 +53,14 @@ original="$item"
 item=$(jq '.statusMessages[0].messages=["Not a Custom Format upgrade. AfterRename: [x] (10) do not improve on Existing: [y] (20) even though BeforeRename: [z] (30) did."]' <<<"$original")
 hold
 [[ "$POLICY_CANDIDATE_REASON" == *'Before/after-renaming Custom Format scores disagree'* ]]
+# Both apps classify conflicts immediately as warnings, not routine low-score INFO.
+conflict=$(jq -r '.statusMessages[0].messages[0]' <<<"$item")
+[[ $(classify_issue warning importPending completed "$conflict") == CF_REJECT_RENAME_CONFLICT ]]
+[[ $(classification_severity CF_REJECT_RENAME_CONFLICT 0) == WARNING ]]
+[[ $(classification_min_age CF_REJECT_RENAME_CONFLICT) == 0 ]]
+[[ $(policy_queue_reason "$item") == hold ]]
+# Even incomplete future rename wording stays protected and explicitly classified.
+[[ $(classify_issue warning importPending completed 'Custom Format AfterRename comparison unavailable') == CF_REJECT_RENAME_CONFLICT ]]
 item="$original"
 # importBlocked with ordinary tags is the same exact lower-score policy case.
 item=$(jq '.trackedDownloadState="importBlocked"' <<<"$original")
