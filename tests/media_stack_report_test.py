@@ -63,3 +63,15 @@ cat=copy.deepcopy(catalogue);cat['issues']={'k':dict(id='k',severity='ERROR',mes
 r=report({'schema_version':1},cat)
 assert '[Kometa]' in r['body'] and '[MetaFusion]' in r['body']
 print('Compact-only schema/counts, grouped unknown reasons, latest-run changes, quiet healthy, malformed/stale coverage, extraction coverage and producer isolation passed')
+# Movement is weekly evidence, not a second torrent notifier or physical allocation claim.
+data=dict(saved=saved,catalogue=catalogue,gap=False,backlog=False,metafusion={'status':'available','snapshot':native},torrentMovement={'status':'available','snapshot':{'trackingSince':now-8*86400,'runs':[{'id':'r','epoch':now-60,'files':2,'bytes':1073741824,'replacedDestinationBytes':2147483648,'status':'OK','partialTransferUncounted':False}]}})
+def movement_report():
+    return json.loads(subprocess.check_output([sys.executable,'-c',reporter,str(now),'Asia/Singapore','7','11','55','20','false'],input=json.dumps(data).encode()))
+m=movement_report()
+assert 'Completed transfers: 2 file(s), 1.00 GiB' in m['body'] and '-1.00 GiB' in m['body']
+assert 'physical allocation may differ' in m['body'] and m['send']
+data['torrentMovement']['snapshot']['runs'][0]['partialTransferUncounted']=True
+assert 'Coverage is partial' in movement_report()['body']
+data['torrentMovement']['snapshot']['runs'][0]['bytes']='invalid'
+assert 'receipt invalid' in movement_report()['body']
+print('Weekly movement totals, negative logical growth and incomplete/invalid coverage passed')

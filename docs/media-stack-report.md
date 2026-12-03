@@ -187,3 +187,18 @@ Freshness defaults and override environment variables:
 The updater journal must have a completed observation within an hour. Hold assessments older than an hour and candidate checks older than 24 hours are explicitly historical/unverified. Candidate age describes time since that candidate was observed, not a continuous lock or proof that every maintenance window was missed. Supported freshness overrides are one hour through 366 days; invalid values use the documented defaults. These are reporting limits, not new cron schedules or update policy.
 
 Source overrides are documented in the consolidated CLI reference. All readers retain the existing 32-MiB/ten-second limit. Missing, malformed, unsupported and future-dated evidence produces a coverage warning while other owners continue. The email reserves an entry for each owner before rotating additional detail, so a large metadata catalogue cannot crowd out backup or update findings. Counts/overflow remain bounded by the common email limit; detailed evidence remains in the two retained full reports and producer states. No corrective operation or producer notification policy is changed.
+
+### Completed torrent movement
+
+The weekly report reads the torrent manager's single rolling receipt at
+`user_scripts_status/media_torrent_management.json`. It reports completed files,
+logical payload bytes transferred in seven days, and logical destination change
+(new bytes minus previous sizes of replaced destination files). These figures are
+not physical allocated space or measured network traffic. No extra library scan
+is performed. Torrent management itself remains console-only.
+
+Receipts retain 35 days, capped at 512 run snapshots. Repeated checkpoints update
+the same run rather than adding its totals again. Failed/interrupted units are
+excluded from proven totals and coverage is marked partial. The first week starts
+with the next measured run; historical transfers are not reconstructed. Removing
+the installed torrent script removes the weekly expectation for its receipt.

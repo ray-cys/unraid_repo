@@ -6,7 +6,7 @@ templates:
     # Keep the two-movie minimum; an empty scoped selection is expected.
     ignore_blank_results: true
     collection_order: release
-    
+
 dynamic_collections:
   TMDb Collections:
     template: tmdb_collection_order

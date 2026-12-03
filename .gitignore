@@ -1,2 +1,7 @@
 .DS_Store
 .vscode
+# Private Kometa credentials stay local.
+kometa_yml/.env
+kometa_yml/.env.*
+kometa_yml/*secrets*.yml
+kometa_yml/*secrets*.yaml

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.8.0"
+readonly SCRIPT_VERSION="3.9.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_torrent_management.sh %s\n' "$SCRIPT_VERSION"
@@ -221,6 +221,8 @@ clearLog=true
 # keep the existing literal cleanup rules.
 # applies the same immediate, per-payload policy to both category phases.
 # Run with --help for console-only usage; no notification emails are sent.
+# A bounded 35-day movement receipt supplies weekly media_stack_report totals;
+# destination growth is logical bytes after replacement, not physical allocation.
 #
 #
 # SAFETY
@@ -509,6 +511,10 @@ START_TS=$(date +%s)
 RENAME_SED_ARGS=()
 RUN_TRANSFERRED_FILES=0
 RUN_TRANSFERRED_BYTES=0
+RUN_REPLACED_DEST_BYTES=0
+RUN_METRICS_INCOMPLETE=false
+MOVEMENT_READY=false
+TORRENT_STATUS_DIR="${TORRENT_STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}"
 RUN_RENAMED_FILES=0
 RUN_RENAMED_DIRS=0
 RUN_REMOVED_FILES=0
@@ -604,6 +610,38 @@ format_runtime() {
         $((secs % 60))
 }
 
+
+# One bounded rolling receipt; payload names and private paths are not exported.
+torrent_movement_publish() {
+    local status="$1" now file tmp id
+    [[ "$MOVEMENT_READY" == true ]] || return 0
+    [[ "$TORRENT_STATUS_DIR" != /mnt/vault/* ]] || mountpoint -q /mnt/vault || return 1
+    [[ -d "$TORRENT_STATUS_DIR" && ! -L "$TORRENT_STATUS_DIR" ]] || return 1
+    file="$TORRENT_STATUS_DIR/media_torrent_management.json";[[ ! -L "$file" ]] || return 1
+    if [[ -e "$file" ]];then
+        (( $(stat -c %s "$file")<=8388608 )) && jq -e '.schema==1 and .name=="media_torrent_management" and (.runs|type)=="array"' "$file" >/dev/null 2>&1 || return 1
+    fi
+    now=$(date +%s);id="${OPS_RUN_ID:-${START_TS}_$$}"
+    tmp=$(mktemp "$TORRENT_STATUS_DIR/.torrent-movement.XXXXXX") || return 1
+    if [[ -f "$file" ]];then cp "$file" "$tmp" || { rm -f "$tmp";return 1; };else printf '{"schema":1,"name":"media_torrent_management","runs":[]}' >"$tmp";fi
+    if jq --arg id "$id" --arg status "$status" --arg web "$RUN_WEBUI_RESULT" --arg version "$SCRIPT_VERSION" --argjson started "$START_TS" --argjson now "$now" \
+      --argjson files "$RUN_TRANSFERRED_FILES" --argjson bytes "$RUN_TRANSFERRED_BYTES" --argjson replaced "$RUN_REPLACED_DEST_BYTES" --argjson partial "$RUN_METRICS_INCOMPLETE" \
+      --argjson removed "$RUN_REMOVED_BYTES" --argjson retained "$RUN_RETAINED_PAYLOADS" --argjson replacements "$RUN_DEST_REPLACEMENTS" '
+      .trackingSince //= $now | .epoch=$now | .scriptVersion=$version | .status=$status |
+      .runs=([.runs[]|select(.id!=$id and .epoch>=$now-35*86400 and .epoch<=$now+300)]+[{id:$id,startedAt:$started,epoch:$now,status:$status,files:$files,bytes:$bytes,replacedDestinationBytes:$replaced,logicalDestinationChangeBytes:($bytes-$replaced),removedUnwantedBytes:$removed,replacements:$replacements,retainedPayloads:$retained,partialTransferUncounted:$partial,webUI:$web}]|sort_by(.epoch)) |
+      if (.runs|length)>512 then .droppedBeforeEpoch=([(.droppedBeforeEpoch // 0),.runs[-513].epoch]|max)|.runs=.runs[-512:] else . end |
+      .scope="Confirmed completed payload transfers; partial units excluded. Logical destination change is not physical allocated space."' "$tmp" >"$tmp.next" &&
+       chmod 600 "$tmp.next" && sync -f "$tmp.next" && mv -f "$tmp.next" "$file";then rm -f "$tmp";return 0;fi
+    rm -f "$tmp" "$tmp.next";return 1
+}
+torrent_movement_cleanup() {
+    local rc=$? status=OK
+    ((rc==0)) || status=FAILED
+    [[ "$RUN_WEBUI_RESULT" != *failed* || "$status" != OK ]] || status=WARNING
+    torrent_movement_publish "$status" || log warn 'Movement totals could not be published; prior receipt retained; completed transfers are unchanged'
+    [[ -z "$QBIT_RUNTIME" ]] || rm -rf -- "$QBIT_RUNTIME"
+    return "$rc"
+}
 
 finish() {
     local code="${1:-0}"
@@ -1140,7 +1178,7 @@ remove_unwanted_content() {
 # This pass validates destination types and collects one set of transfer totals.
 prepare_transfer_targets() {
     local src="$1" dest="$2" file relative target parent
-    TRANSFER_FILES=0;TRANSFER_BYTES=0;TRANSFER_REPLACEMENTS=0
+    TRANSFER_FILES=0;TRANSFER_BYTES=0;TRANSFER_REPLACEMENTS=0;TRANSFER_DEST_OLD_BYTES=0
     [[ ! -L "$dest" && ( ! -e "$dest" || -d "$dest" ) ]] || return 1
     while IFS= read -r -d '' file;do
         relative="${file#"$src"/}";target="$dest/$relative";parent="${target%/*}"
@@ -1151,7 +1189,7 @@ prepare_transfer_targets() {
         [[ ! -L "$target" && ( ! -e "$target" || -f "$target" ) ]] || {
             log error "MV: destination is a symlink or non-file; retained source '$file'";return 1;
         }
-        [[ ! -f "$target" ]] || TRANSFER_REPLACEMENTS=$((TRANSFER_REPLACEMENTS+1))
+        [[ ! -f "$target" ]] || { TRANSFER_REPLACEMENTS=$((TRANSFER_REPLACEMENTS+1));TRANSFER_DEST_OLD_BYTES=$((TRANSFER_DEST_OLD_BYTES+$(filesize "$target"))); }
         TRANSFER_FILES=$((TRANSFER_FILES+1));TRANSFER_BYTES=$((TRANSFER_BYTES+$(filesize "$file")))
     done < <(find "$src" -type f -print0)
 }
@@ -1174,30 +1212,32 @@ safe_move() {
     # --ignore-times ensures incoming content wins even with equal size/mtime.
     # Default rsync temporary-file replacement retains the old file on failure.
     rsync -a --ignore-times --remove-source-files --chown="$OWN_USER:$OWN_GROUP" \
-        --chmod="D${DIR_MODE},F${FILE_MODE}" -- "$src/" "$dest/" || return 1
+        --chmod="D${DIR_MODE},F${FILE_MODE}" -- "$src/" "$dest/" || { RUN_METRICS_INCOMPLETE=true;return 1; }
     RUN_TRANSFERRED_FILES=$((RUN_TRANSFERRED_FILES+TRANSFER_FILES))
     RUN_TRANSFERRED_BYTES=$((RUN_TRANSFERRED_BYTES+TRANSFER_BYTES))
+    RUN_REPLACED_DEST_BYTES=$((RUN_REPLACED_DEST_BYTES+TRANSFER_DEST_OLD_BYTES))
     RUN_DEST_REPLACEMENTS=$((RUN_DEST_REPLACEMENTS+TRANSFER_REPLACEMENTS))
     remove_empty_dirs "$src"
     log info "MV: completed '$src'; incoming same-name files replaced their destination"
 }
 
 process_payload_file() {
-    local source="$1" destination="$2" name target bytes replaced=0
+    local source="$1" destination="$2" name target bytes replaced=0 old_bytes=0
     name=$(clean_name "${source##*/}" file) || return 1
     [[ -n "$name" && "$name" != . && "$name" != .. && "$name" != */* ]] || return 1
     [[ ! -L "$destination" && ( ! -e "$destination" || -d "$destination" ) ]] || return 1
     mkdir -p -- "$destination" && chown "$OWN_USER:$OWN_GROUP" "$destination" && chmod "$DIR_MODE" "$destination" || return 1
     target="$destination/$name"
     [[ ! -L "$target" && ( ! -e "$target" || -f "$target" ) ]] || return 1
-    [[ ! -f "$target" ]] || replaced=1
+    [[ ! -f "$target" ]] || { replaced=1;old_bytes=$(filesize "$target"); }
     bytes=$(filesize "$source")
     mover_clear || return $?
     log info "MV: transferring '$source' -> '$target'; same-name replacement=$replaced"
     rsync -a --ignore-times --remove-source-files --chown="$OWN_USER:$OWN_GROUP" \
-        --chmod="D${DIR_MODE},F${FILE_MODE}" -- "$source" "$target" || return 1
+        --chmod="D${DIR_MODE},F${FILE_MODE}" -- "$source" "$target" || { RUN_METRICS_INCOMPLETE=true;return 1; }
     RUN_TRANSFERRED_FILES=$((RUN_TRANSFERRED_FILES+1));RUN_TRANSFERRED_BYTES=$((RUN_TRANSFERRED_BYTES+bytes))
     RUN_DEST_REPLACEMENTS=$((RUN_DEST_REPLACEMENTS+replaced))
+    RUN_REPLACED_DEST_BYTES=$((RUN_REPLACED_DEST_BYTES+old_bytes))
     [[ "${source##*/}" == "$name" ]] || RUN_RENAMED_FILES=$((RUN_RENAMED_FILES+1))
 }
 
@@ -1462,6 +1502,7 @@ transfer_checkpoint() {
     jq -n --arg phase "$phase" --arg source "$source" --arg destination "$target" --argjson epoch "$(date +%s)" \
        '{schema:1,phase:$phase,source:$source,destination:$destination,epoch:$epoch,policy:"console-only; no automatic pending mutation replay"}' >"$temp" &&
        mv "$temp" "$TRANSFER_STATE_DIR/state.json" || return 1
+    case "$phase" in category_complete|complete|webui_failed) torrent_movement_publish RUNNING || log warn 'Movement evidence write deferred; prior totals retained';;esac
 }
 
 payload_completion_proven() {
@@ -1535,7 +1576,9 @@ torrent_storage_ready() {
         fi
     fi
     QBIT_RUNTIME=$(mktemp -d /tmp/media_torrent_management.XXXXXX) || return 1
-    trap 'rm -rf -- "$QBIT_RUNTIME"' EXIT
+    MOVEMENT_READY=true
+    torrent_movement_publish RUNNING || log warn 'Movement tracking unavailable; movement remains console-only for this run'
+    trap torrent_movement_cleanup EXIT
 }
 
 refresh_vuetorrent_if_due() {
@@ -1584,7 +1627,7 @@ acquire_operation_coordination() {
 main() {
     case "${1:-}" in
         --version) printf 'media_torrent_management.sh %s\n' "$SCRIPT_VERSION"; return 0;;
-        --help|-h) printf '%s\n' 'Usage: bash script [--help|--version]' 'Normal run: console-only processing of configured categories, one top-level download/file at a time.' 'Unregistered completed-folder payloads move immediately at the schedule; no age or repeat-scan delay in either phase.' 'Active/incomplete/checking/seeding torrents, symlinks and partial markers are preserved. API failure defers transfers. Same-name destination files are replaced; no .dup copies are created. Unwanted files are removed before source renaming and rsync.' 'Unfinished checkpoints require review before retry. VueTorrent refresh is weekly and independent of transfers.'; return 0;;
+        --help|-h) printf '%s\n' 'Usage: bash script [--help|--version]' 'Normal run: console-only processing of configured categories, one top-level download/file at a time.' 'Unregistered completed-folder payloads move immediately at the schedule; no age or repeat-scan delay in either phase.' 'Active/incomplete/checking/seeding torrents, symlinks and partial markers are preserved. API failure defers transfers. Same-name destination files are replaced; no .dup copies are created. Unwanted files are removed before source renaming and rsync.' 'Unfinished checkpoints require review before retry. VueTorrent refresh is weekly and independent of transfers.' 'A single 35-day rolling receipt supplies weekly media_stack_report transfer totals and logical destination change; physical allocation may differ. Earlier transfers are not reconstructed.'; return 0;;
         "") ;;
         *) printf 'Unknown option: %s; use --help.\n' "$1" >&2; return 2;;
     esac

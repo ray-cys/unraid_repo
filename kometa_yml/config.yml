@@ -10,104 +10,110 @@ libraries:
 #####################################
 #              Movies               #
 #####################################
-  Movies:                            # Movies library in Plex
-    ## Missing Reports
-    report_path: config/reports/movie_report.yml
-    ## Metadata
-    metadata_files:
-    - file: config/metadata/movie_metadata.yml
-
-    ## Collections
-    collection_files:
-    - file: config/collections/movie_collection.yml
-      schedule: daily
-
-    ## Overlays
-    reapply_overlays: false
-    remove_overlays: false           # Set to true to remove all overlays
-    schedule_overlays: non_existing
-    overlay_files:
-    - file: config/overlays/media_info.yml
-      # template_variables:
-      #   file_DV-HDR: config/overlays/images/media_info/codec/DV-HDR_extended.png
-      #   file_DV-Plus: config/overlays/images/media_info/codec/DV-Plus_extended.png
-    - file: config/overlays/audience_rating.yml
-    # - default: languages            
-    #   template_variables:
-    #     languages:
-    #       - en                      # First language - left to the rating overlay
-    #     use_subtitles: false
-    #     file: config/overlays/flags/<<key>>.png
-    #     hide_text: true
-    #     back_width: 40
-    #     back_height: 80
-    #     back_color: "#FFFFFF00"
-    #     horizontal_offset: 179
-    #     horizontal_align: right
-    #     vertical_offset: 50
-    #     vertical_align: bottom
-    # - default: languages            
-    #   template_variables:
-    #     languages:
-    #       - zh                      # Second language - right to the rating overlay
-    #     use_subtitles: false
-    #     file: config/overlays/flags/<<key>>.png
-    #     hide_text: true
-    #     back_width: 40
-    #     back_height: 80
-    #     back_color: "#FFFFFF00"
-    #     horizontal_offset: 179
-    #     horizontal_align: right
-    #     vertical_offset: 50
-    #     vertical_align: bottom
+  Movies:
+    ## Library settings
     settings:
       asset_directory: config/assets/movie
-      prioritize_assets: true
       only_filter_missing: true
-      show_unfiltered: false
-      show_filtered: true
+      asset_folders: true
+      asset_depth: 0
 
-    ## Operations
-    operations:
+    ## Library schedule
+    schedule:
+    # Complete library review at midnight
+    - schedule: hourly(0)
+      mode: full
+    # Incremental scope during the remaining four-hour runs
     - schedule: daily
+      mode: diff
+
+    ## Library operations
+    operations:
+    # Limit supported Plex bulk edits on every run, independent of backup timing
+    - plex_bulk_edit_batch_size: 100
+    - schedule: hourly(0)
       assets_for_all: false
-      show_missing_assets: true
+      show_missing_assets: false
       metadata_backup:
         path: backup/movie_backup.yml
         sync_tags: true
         add_blank_entries: false
-    - schedule: weekly(wednesday|saturday|sunday)
-      # mass_critic_rating_update: imdb
-      mass_user_rating_update: imdb
-      mass_genre_update: tmdb
-      mass_content_rating_update: 
-        - mdb_commonsense
-      mass_studio_update: tmdb
-      mass_originally_available_update: tmdb
+
+    ## Library metadata
+    metadata_files:
+    - file: config/metadata/movie_metadata.yml
+
+    ## Library collections
+    collection_files:
+    # Scheduled collection review only on Wednesday and Sunday at midnight
+    - file: config/collections/movie_collection.yml
+      schedule: all[weekly(wednesday|sunday), hourly(0)]
+
+    ## Library overlays
+    # Set to true to remove all or reapply overlays
+    reapply_overlays: false
+    remove_overlays: false
+    schedule_overlays: daily
+    overlay_files:
+    - file: config/overlays/media_info.yml
+      template_variables:
+        # Alternate overlays used for Dolby Vision content
+        file_DV-HDR: config/overlays/images/media_info/codec/DV-HDR_extended.png
+        file_DV-Plus: config/overlays/images/media_info/codec/DV-Plus_extended.png
+        use_SD: false
+        use_480P: false
+        use_576P: false
+        use_720P: false
+    - file: config/overlays/imdb_rating.yml
 
 #####################################
-#              TV Shows             #
+#             TV Shows              #
 #####################################
-  TV Shows:                          # TV Shows library in Plex
-    ## Missing Reports
-    report_path: config/reports/tv_report.yml
-    ## Metadata
+  TV Shows:
+    ## Library settings
+    settings:
+      asset_directory: config/assets/tv
+      only_filter_missing: false
+      asset_folders: true
+      asset_depth: 0
+
+    ## Library schedule
+    schedule:
+    # Complete library review at midnight
+    - schedule: hourly(0)
+      mode: full
+    # Incremental scope during the remaining four-hour runs.
+    - schedule: daily
+      mode: diff
+
+    ## Library operations
+    operations:
+    # Limit supported Plex bulk edits on every run, independent of backup timing.
+    - plex_bulk_edit_batch_size: 100
+    - schedule: hourly(0)
+      assets_for_all: false
+      show_missing_assets: false
+      metadata_backup:
+        path: backup/tv_backup.yml
+        sync_tags: true
+        add_blank_entries: false
+
+    ## Library metadata
     metadata_files:
     - file: config/metadata/tv_metadata.yml
 
-    ## Collections
-    collection_files:
-    - file: config/collections/tv_collection.yml
-      schedule: daily
-
-    ## Overlays
+    ## Library overlays
+    # Set to true to remove all or reapply overlays
     reapply_overlays: false
-    remove_overlays: false           # Set to true to remove all overlays
-    schedule_overlays: non_existing
+    remove_overlays: false
+    schedule_overlays: daily
     overlay_files:
     - file: config/overlays/media_info.yml
       template_variables:
         resolution_only: true
+        use_SD: false
+        use_480P: false
+        use_576P: false
     - default: status
       template_variables:
         text_airing: A  I  R  I  N  G
@@ -133,6 +139,9 @@ libraries:
       template_variables:
         builder_level: season
         resolution_only: true
+        use_SD: false
+        use_480P: false
+        use_576P: false
     - default: network
       template_variables:
         builder_level: season
@@ -142,6 +151,9 @@ libraries:
       template_variables:
         builder_level: episode
         audio_only: true
+        use_SD: false
+        use_480P: false
+        use_576P: false
     - default: runtimes
       template_variables:
         builder_level: episode
@@ -151,59 +163,37 @@ libraries:
         back_color: '#00000000'
         font: config/overlays/fonts/Arial.ttf
         font_size: 46
-    settings:
-      asset_directory: config/assets/tv
-      prioritize_assets: true
-      only_filter_missing: true
-      show_unfiltered: false
-      show_filtered: true
-
-    ## Operations
-    operations:
-    - schedule: daily
-      assets_for_all: false
-      show_missing_assets: true
-      metadata_backup:
-        path: backup/tv_backup.yml
-        sync_tags: true
-        add_blank_entries: false
-    - schedule: weekly(wednesday|saturday|sunday)
-      # mass_critic_rating_update: tmdb
-      mass_user_rating_update: tmdb
-      mass_episode_critic_rating_update: tmdb
-      mass_episode_user_rating_update: tmdb
-      mass_genre_update: tmdb
-      mass_content_rating_update: 
-        - mdb_commonsense
-      mass_studio_update: tmdb
-      mass_originally_available_update: tmdb
 
 #####################################
-#           Formula 1               #
+#              Sports               #
 #####################################
-  Formula 1:                          # Formula 1 library in Plex
-    ## Metadata
-    metadata_files:
-    - file: config/metadata/formula1_2025.yml
-    - file: config/metadata/formula1_2026.yml
-      schedule: daily
+  Sports:
+    ## Library settings
     settings:
-      save_report: false
-      prioritize_assets: true
       create_asset_folders: false
       asset_directory: config/assets/formula1
       show_missing_assets: false
+
+    #t Library operations
     operations:
+    # Limit supported Plex bulk edits on every run, independent of backup timing.
+    - plex_bulk_edit_batch_size: 100
+    - schedule: hourly(0)
       assets_for_all: false
+      show_missing_assets: false
       metadata_backup:
         path: backup/formula1_backup.yml
         sync_tags: true
         add_blank_entries: false
-      
+
+    ## Library metadata
+    metadata_files:
+    - file: config/metadata/formula1_2026.yml
+      schedule: daily
+
 #####################################
 #       Global Configuration        #
 #####################################
-## Global Settings
 settings:
   run_order:
   - operations
@@ -211,8 +201,10 @@ settings:
   - collections
   - overlays
   cache: true
-  cache_expiration: 2           # Cache files expiration in days
-  asset_directory:              # config/assets
+  # Cache files expiration in days
+  cache_expiration: 2
+  # Default assist directories "config/assets"
+  asset_directory:
   - config/assets
   asset_folders: false
   asset_depth: 1
@@ -223,62 +215,59 @@ settings:
   show_missing_assets: false
   show_missing_season_assets: false
   show_missing_episode_assets: false
-  show_asset_not_needed: true
+  show_asset_not_needed: false
   sync_mode: sync
   minimum_items: 2
   default_collection_order: release
   delete_below_minimum: true
   delete_not_scheduled: false
-  run_again_delay: 2
   missing_only_released: false
   only_filter_missing: false
-  show_unmanaged: true
-  show_unconfigured: true
+  show_unmanaged: false
+  show_unconfigured: false
   show_filtered: false
   show_unfiltered: false
   show_options: false
   show_missing: false
-  save_report: true
+  save_report: false
   playlist_report: false
   tvdb_language: eng
-  ignore_ids:
-  ignore_imdb_ids:
   item_refresh_delay: 0
-  playlist_sync_to_user: 
-  playlist_exclude_users:
   verify_ssl: true
-  custom_repo:
   check_nightly: false
   overlay_artwork_filetype: jpg
   overlay_artwork_quality: 95
+  # Settings not required to be activated unless used
+  auto_sort_hubs:
+  run_again_delay: 0
+  ignore_ids:
+  ignore_imdb_ids:
+  playlist_sync_to_users:
+  playlist_exclude_users:
+  custom_repo:
 
-## Plex Media Server
-plex:                            # REQUIRED for script to run
-  url: http://172.20.0.1:32400
-  token: <<plextoken>>
+## Plex Media Server (REQUIRED for Kometa to run)
+plex:
+  url: http://192.168.50.4:32400
+  token: <<plex_token>>
   timeout: 360
   db_cache: 8192
   clean_bundles: false
   empty_trash: false
-  optimize: true
+  optimize: false
   verify_ssl:
 
-## TMDb API
-tmdb:                            # TMDb API REQUIRED for script to run
-  apikey: <<tmdbkey>>
+## TMDb API (REQUIRED for Kometa to run)
+tmdb:
+  apikey: <<tmdb_apikey>>
   language: en
   region: US
   cache_expiration: 30
 
-## Tautulli
-tautulli:
-  url: http://tautulli:8181
-  apikey: <<tautullikey>>
-
-## Radarr
-radarr:                          # Used for automate downloading Movies
-  url: http://radarr:7878
-  token: <<radarrtoken>>
+## Radarr for automated ARR stacks
+radarr:
+  url: http://192.168.50.4:7878
+  token: <<radarr_token>>
   add_missing: false
   add_existing: true
   root_folder_path: /data/movies
@@ -293,10 +282,10 @@ radarr:                          # Used for automate downloading Movies
   monitor_existing: false
   ignore_cache: false
 
-## Sonarr
-sonarr:                          # Used for automate downloading TV Shows
-  url: http://sonarr:8989
-  token: <<sonarrtoken>>
+## Sonarr for automated ARR stacks
+sonarr:
+  url: http://192.168.50.4:8989
+  token: <<sonarr_token>>
   add_missing: false
   add_existing: true
   root_folder_path: /data/series
@@ -313,9 +302,3 @@ sonarr:                          # Used for automate downloading TV Shows
   upgrade_existing: false
   monitor_existing: false
   ignore_cache: false
-
-## mDBlist
-mdblist:                        # MDbList API for ratings
-  apikey: <<mdblistkey>>
-  cache_expiration: 60
-

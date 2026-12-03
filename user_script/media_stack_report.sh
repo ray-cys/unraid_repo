@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.16.0"
+readonly SCRIPT_VERSION="3.17.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -507,6 +507,13 @@ weekly_media_report() {
        ! jq --slurpfile health "$producer_dir/health" --slurpfile integrity "$producer_dir/integrity" --slurpfile cleanup "$producer_dir/cleanup" \
          '.mediaProducers={health:$health[0],integrity:$integrity[0],cleanup:$cleanup[0]}' "$input" >"$producer_dir/input";then
         rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1
+    fi
+    if [[ -f /boot/config/plugins/user.scripts/scripts/media_torrent_management/script ]];then
+        if ! stack_report_read_producer "${TORRENT_MOVEMENT_FILE:-/mnt/vault/cloud/logs/script/user_scripts_status/media_torrent_management.json}" 'select(.schema==1 and .name=="media_torrent_management" and (.runs|type)=="array")|{schema,trackingSince,epoch,droppedBeforeEpoch,runs}' "$producer_dir/torrent" ||
+           ! jq --slurpfile torrent "$producer_dir/torrent" '.torrentMovement=$torrent[0]' "$producer_dir/input" >"$producer_dir/torrent-input";then
+            rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1
+        fi
+        mv "$producer_dir/torrent-input" "$producer_dir/input"
     fi
     local current_integrity="${MEDIA_INTEGRITY_RECEIPT_FILE%/*}/media_integrity_priority.json"
     if [[ -f "$current_integrity" && ! -L "$current_integrity" ]];then
@@ -1353,6 +1360,32 @@ if shown<email_total_groups:
     email_lines += ["",f"Email includes {shown} of {email_total_groups} review entries/groups. {email_total_groups-shown} additional entries/groups are retained with details in weekly-report.txt. All installed producers share the item/byte budget."]
 if not all_blocks:
     footer.insert(0,"No actionable findings recorded. This does not certify unprocessed items or disabled operations.")
+# Completed units only: interrupted rsync units are never counted as proven movement.
+def torrent_movement_summary(wrapper):
+    if not isinstance(wrapper,dict): return [],False
+    snapshot=wrapper.get("snapshot")
+    if wrapper.get("status")!="available" or not isinstance(snapshot,dict):
+        return ["", "TORRENT MOVEMENT (7 DAYS)", "Awaiting measured movement evidence; earlier transfers are not reconstructed."],False
+    def valid(v): return isinstance(v,int) and not isinstance(v,bool) and v>=0
+    try:
+        rows=snapshot["runs"]
+        if not isinstance(rows,list) or len(rows)>512 or not valid(snapshot.get("trackingSince")): raise ValueError()
+        selected={}
+        for row in rows:
+            if not isinstance(row,dict) or not isinstance(row.get("id"),str) or not all(valid(row.get(k)) for k in ("epoch","files","bytes","replacedDestinationBytes")): raise ValueError()
+            if row["epoch"]>now+300: raise ValueError()
+            if row["epoch"]>=cutoff: selected[row["id"]]=row
+        values=list(selected.values()); files=sum(x["files"] for x in values); size=sum(x["bytes"] for x in values)
+        growth=size-sum(x["replacedDestinationBytes"] for x in values)
+        partial=snapshot["trackingSince"]>cutoff or snapshot.get("droppedBeforeEpoch",0)>=cutoff or any(x.get("status") in ("RUNNING","FAILED") or x.get("partialTransferUncounted") for x in values)
+        lines=["", "TORRENT MOVEMENT (7 DAYS)", f"Completed transfers: {files:,} file(s), {size/1073741824:.2f} GiB.", f"Logical destination change: {growth/1073741824:+.2f} GiB after replacing existing files; physical allocation may differ."]
+        if partial: lines.append("Coverage is partial: tracking began during this week or a run is unfinished/failed. Totals include confirmed completed units only.")
+        return lines,bool(files or size)
+    except (KeyError,TypeError,ValueError):
+        return ["", "TORRENT MOVEMENT (7 DAYS)", "Movement receipt invalid; totals unverified. Existing transfers are unchanged."],True
+movement_lines,movement_notify=torrent_movement_summary(data.get("torrentMovement"))
+footer+=movement_lines
+email_lines+=movement_lines
 full_body="\n".join(header+[line for block in all_blocks for line in block]+footer)
 body="\n".join(email_lines+(["", "RECORDED COUNTS AND EVIDENCE SCOPE"]+scope_lines if scope_lines else [])+["", "Reference: weekly-report.txt retains detailed evidence and coverage. Corrective actions remain with the owning application/script."])
 if len(body.encode())>24000:
@@ -1362,10 +1395,10 @@ next_due = saved.get("nextDue", next_review()) if saved.get("scheduleKey")==sche
 due = now >= next_due
 new_state = { "schema":1, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
              "renderer":(sys.argv[9] if len(sys.argv)>9 else "not supplied"), "lastEvidenceAt":scan, "kometaEvidenceOk":not bool(kometa_problem),
-             "metafusionEvidenceOk":not mf_partial,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-summary-v2","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
+             "metafusionEvidenceOk":not mf_partial,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-summary-v2","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1","torrent-movement-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
 if due:
     new_state["lastReportAt"] = now
-print(json.dumps({"state":new_state,"due":due,"send":due and (bool(mf_blocks or blocks or job_blocks or kometa_problem) or media_notify or protection_notify),"actionable":active+mf_active+job_active+media_active+protection_active,"resolved":resolved+job_resolved+media_resolved,
+print(json.dumps({"state":new_state,"due":due,"send":due and (bool(mf_blocks or blocks or job_blocks or kometa_problem) or media_notify or protection_notify or movement_notify),"actionable":active+mf_active+job_active+media_active+protection_active,"resolved":resolved+job_resolved+media_resolved,
                   "metafusionOpen":mf_active,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,
                   "coverageWarnings":int(bool(kometa_problem))+int(mf_partial)+job_partial+media_partial+protection_partial,"partial":partial or mf_partial or bool(kometa_problem) or bool(job_partial) or bool(media_partial) or bool(protection_partial),"verifiedMediaUpdates":updates_completed,"body":body,"fullBody":full_body,"preview":preview=="true"}))
 PYWEEKLY

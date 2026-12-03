@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.31.0"
+readonly SCRIPT_VERSION="1.32.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -991,7 +991,7 @@ notify_unraid() {
 # Report verified copy and follow-up protection separately; no payload actions.
 vault_completion_message() {
     local notification_message
-    notification_message="Vault backup: VERIFIED"$'\n'"Generation: $GENERATION_NAME"$'\n'"Copied and SHA-256 verified: $FILES_VERIFIED file(s), $(human_bytes "$BYTES_TRANSFERRED")."$'\n'"Retention: $RETENTION_RESULT"$'\n'"Restore check: $RESTORE_DRILL_RESULT. $RESTORE_DRILL_SUMMARY"
+    notification_message="Vault backup: VERIFIED"$'\n'"Generation: $GENERATION_NAME"$'\n'"Copied and SHA-256 verified: $FILES_VERIFIED file(s), $(human_bytes "$BYTES_TRANSFERRED")."$'\n'"Retention: $RETENTION_RESULT"$'\n'"Restore check: $RESTORE_DRILL_RESULT$(if [[ "$RESTORE_DRILL_RESULT" != OK && "$RESTORE_DRILL_RESULT" != PASSED ]];then printf ': %s' "$RESTORE_DRILL_SUMMARY";fi)"
     if [[ -n "$REMOTE_SHUTDOWN_SKIPPED_REASON" ]];then
         notification_message+=$'\n'"ISS shutdown: $SHUTDOWN_RESULT — $REMOTE_SHUTDOWN_SKIPPED_REASON; ISS remains available."
     elif (( REMOTE_SHUTDOWN_FAILED != 0 ));then notification_message+=$'\n'"ISS shutdown: FAILED; verified backup retained."
@@ -999,9 +999,7 @@ vault_completion_message() {
     if [[ "$RESTORE_DRILL_RESULT" == FAILED || "$RESTORE_DRILL_RESULT" == WARNING || "$RECOVERY_CAPTURE_WARNING" == true || "$RETENTION_RESULT" == FAILED || "$REMOTE_SHUTDOWN_FAILED" != 0 || ( -n "$REMOTE_SHUTDOWN_SKIPPED_REASON" && "$SHUTDOWN_RESULT" != deferred ) ]];then
         notification_message="NEEDS ATTENTION: backup copy verified; follow-up protection or shutdown needs review."$'\n'"$notification_message"$'\n'"Recommended next step: review the failed check above; the verified generation is retained."
     fi
-    notification_message+=$'\n'"Recovery inventory: $RECOVERY_SUMMARY"
-    notification_message+=$'\n'"Performance: source manifest $((VAULT_PROFILE_MANIFEST_MS/1000))s; transfer $((VAULT_PROFILE_TRANSFER_MS/1000))s; ISS SHA-256 verification $((VAULT_PROFILE_VERIFY_MS/1000))s (attempts included)."
-    notification_message+=$'\n'"Saved generation: $REMOTE_FINAL"
+    if [[ "$RECOVERY_CAPTURE_WARNING" == true ]];then notification_message+=$'\n'"Recovery inventory: $RECOVERY_SUMMARY";fi
     printf '%s\n' "$notification_message"
 }
 

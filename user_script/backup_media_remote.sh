@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.16.0"
+readonly SCRIPT_VERSION="2.17.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_media_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -2634,7 +2634,7 @@ send_final_notification() {
     if [[ "$backup_failed" != 0 ]];then
         body+="Needs attention: one or more copy jobs failed. Completed jobs remain valid; failed jobs require review before the next guarded retry."$'\n'
     fi
-    body+="Restore check: $MD_STATUS. $MD_SUMMARY"$'\n'
+    body+="Restore check: $MD_STATUS$(if [[ "$MD_STATUS" != OK && "$MD_STATUS" != PASSED ]];then printf ': %s' "$MD_SUMMARY";fi)"$'\n'
     body+="Retention: $RETENTION_RESULT"$'\n'
     body+=$'\n'
 
@@ -2665,12 +2665,7 @@ send_final_notification() {
             body+="[FAILED] ${label}: exit=${code} (${RESULT_REASON[$label]:-Unknown failure})"$'\n'
         fi
 
-        body+="  $(if [[ "$DRY_RUN" == true ]];then printf "Planned copy";else printf "Copied";fi): $(bytes_to_human "$transferred"); ${files} file(s). $(if [[ "$DRY_RUN" == true ]];then printf "Would remove from mirror";else printf "Removed from mirror";fi): ${deleted} entry/entries."$'\n'
-        if [[ "$code" == 0 && "$DRY_RUN" != true ]];then
-            body+="  Verification: rsync verified transferred data; unchanged files were not fully rehashed."$'\n'
-        elif [[ "$DRY_RUN" == true ]];then body+="  Preview only; no transfer or removal applied."$'\n';fi
-        if [ "$free" -gt 0 ];then body+="  ISS free space: $(bytes_to_human "$free")"$'\n';fi
-
+        body+="  $(if [[ "$DRY_RUN" == true ]];then printf Planned;else printf Copied;fi): $(bytes_to_human "$transferred"), ${files} file(s); mirror removals: ${deleted}."$'\n'
         if [ "$code" -ne 0 ]; then
             raw_log="${RAW_LOG_BY_LABEL[$label]:-}"
 
@@ -2709,7 +2704,7 @@ send_final_notification() {
     if [[ "$backup_failed" != 0 || "$level" != normal ]];then
         body+=$'\n'"Recommended next step: review the failed job, restore check or shutdown condition above; successful copies are retained."
     fi
-    body+=$'\n'"Performance: $MP_SUMMARY"
+    if [[ "$DRY_RUN" == true ]];then body+=$'\n'"Preview only; no transfer or removal applied.";else body+=$'\n'"Transferred data verified by rsync; unchanged files not fully rehashed.";fi
     body+=$'\n'"Detailed copy/verification evidence: ${LOG_FILE}"
 
     notify_unraid \
