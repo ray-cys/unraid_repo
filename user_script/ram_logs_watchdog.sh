@@ -1,11 +1,28 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.7.0"
+readonly SCRIPT_VERSION="3.7.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'ram_logs_watchdog.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Keep dedicated RAM-log storage ready and preserve bounded recent logs on persistent
+#   storage for diagnosis.
+# WORKFLOW: Check RAM-log readiness and capacity, checkpoint logs to vault, verify retained
+#   archives periodically, and use the clean-stop hook for a final archive. After power loss,
+#   preserve the last completed checkpoint. Discover installed RAM-log consumers from bind
+#   mounts; pre-Docker preparation can use the last complete inventory. Boot preparation also
+#   validates and restores the persistent quiet-SSH syslog include; stock SSH/PAM and rsyslog
+#   configuration files are not edited.
+# COORDINATION: Boot preparation supports applications using RAM-log mounts; backup_health_audit
+#   and host_health_watchdog independently check checkpoint/execution freshness.
+# LIMITS: Keep only the configured latest two archives. Sudden power loss cannot capture logs
+#   written after the last checkpoint; old logs are never restored into live RAM logs.
+# REPORTING: Report readiness, checkpoint/archive failures and recovery rather than every
+#   healthy checkpoint.
+# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
     php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$@" <<'PATH_DISCOVERY_PHP'
@@ -135,23 +152,6 @@ pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INF
 
 pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"' <<<"${1:-}" 2>/dev/null) || detail='Path discovery unavailable';if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line WARNING discovery "Path discovery deferred: $detail; no guessed mapping will be used" >&2;else printf 'Path discovery deferred: %s; no guessed mapping will be used.\n' "$detail" >&2;fi; }
 # END SHARED PATH DISCOVERY
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Keep dedicated RAM-log storage ready and preserve bounded recent logs on persistent
-#   storage for diagnosis.
-# WORKFLOW: Check RAM-log readiness and capacity, checkpoint logs to vault, verify retained
-#   archives periodically, and use the clean-stop hook for a final archive. After power loss,
-#   preserve the last completed checkpoint. Discover installed RAM-log consumers from bind
-#   mounts; pre-Docker preparation can use the last complete inventory. Boot preparation also
-#   validates and restores the persistent quiet-SSH syslog include; stock SSH/PAM and rsyslog
-#   configuration files are not edited.
-# COORDINATION: Boot preparation supports applications using RAM-log mounts; backup_health_audit
-#   and host_health_watchdog independently check checkpoint/execution freshness.
-# LIMITS: Keep only the configured latest two archives. Sudden power loss cannot capture logs
-#   written after the last checkpoint; old logs are never restored into live RAM logs.
-# REPORTING: Report readiness, checkpoint/archive failures and recovery rather than every
-#   healthy checkpoint.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
-# END CURRENT OPERATIONAL PURPOSE
 
 discover_ramlog_apps() {
     local boot_only="${1:-false}" paths snapshot="$STATUS_DIR/ram-log-bindings.json" next

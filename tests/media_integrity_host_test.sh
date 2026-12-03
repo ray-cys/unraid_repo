@@ -7,7 +7,7 @@ source "$repo/user_script/media_integrity_audit.sh"
 fixture=$(mktemp -d /tmp/media-integrity-host-test.XXXXXX)
 trap 'rm -rf -- "$fixture"' EXIT
 STATE_DIR="$fixture/state";STATUS_DIR="$fixture/status";TMP_DIR="$fixture/tmp"
-mkdir -p "$STATE_DIR" "$STATUS_DIR" "$TMP_DIR"
+mkdir -p "$STATE_DIR" "$STATE_DIR/state" "$STATE_DIR/reports" "$STATUS_DIR" "$TMP_DIR"
 STATE_FILE="$STATE_DIR/state.json.gz";PREVIOUS_STATE_FILE="$STATE_DIR/state.previous.json.gz"
 LOG_FILE="$STATE_DIR/audit.log";STATE_EXPORT_LOCK="$fixture/export.lock"
 NOTIFY_BIN="$fixture/notify"
@@ -28,11 +28,11 @@ unpack_state "$STATE_FILE"
 printf '#!/bin/sh\nexit 1\n' >"$NOTIFY_BIN";chmod 755 "$NOTIFY_BIN"
 WORKER_FINISHED=true;MODE=scan
 write_report OK fixture
-[[ -f "$STATE_DIR/pending-notification.json" ]]
+[[ -f "$STATE_DIR/state/pending-notification.json" ]]
 jq -e '.notification=="failed"' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
 printf '#!/bin/sh\nprintf "sent\\n" >>"%s/calls"\n' "$fixture" >"$NOTIFY_BIN"
 write_report OK fixture
-[[ ! -e "$STATE_DIR/pending-notification.json" ]]
+[[ ! -e "$STATE_DIR/state/pending-notification.json" ]]
 write_report OK fixture
 [[ $(wc -l <"$fixture/calls") == 1 ]]
 MODE=inventory;write_report INVENTORY_ONLY fixture
@@ -76,10 +76,10 @@ write_report OK 'Repeated verified observation'
 jq '.actions[("b"*64)]=(.actions[("a"*64)]+{reason:"Another verified native replacement"})' "$RECOVERY_FILE" >"$fixture/new-recovery";mv "$fixture/new-recovery" "$RECOVERY_FILE"
 printf '#!/bin/sh\nexit 1\n' >"$NOTIFY_BIN"
 write_report OK 'Completion delivery failure'
-[[ -f "$STATE_DIR/pending-notification.json" ]]
+[[ -f "$STATE_DIR/state/pending-notification.json" ]]
 printf '#!/bin/sh\nprintf "sent\\n" >>"%s/calls"\n' "$fixture" >"$NOTIFY_BIN"
 write_report OK 'Completion delivery retry'
-[[ $(wc -l <"$fixture/calls") == 5 && ! -e "$STATE_DIR/pending-notification.json" ]]
+[[ $(wc -l <"$fixture/calls") == 5 && ! -e "$STATE_DIR/state/pending-notification.json" ]]
 write_report OK 'Duplicate completion poll'
 [[ $(wc -l <"$fixture/calls") == 5 ]]
 # A guard probe must release its shared lock immediately, never for the scan.
@@ -138,7 +138,7 @@ jq '.displayedFindingIds' "$STATUS_DIR/media_integrity_audit.json" >"$fixture/sh
 old_calls=$(wc -l <"$fixture/calls")
 write_report WARNING 'Same findings second scheduled run'
 [[ $(wc -l <"$fixture/calls") == "$old_calls" ]]
-jq '.sentAt=0' "$STATE_DIR/notified.json" >"$fixture/receipt";mv "$fixture/receipt" "$STATE_DIR/notified.json"
+jq '.sentAt=0' "$STATE_DIR/state/notified.json" >"$fixture/receipt";mv "$fixture/receipt" "$STATE_DIR/state/notified.json"
 write_report WARNING 'Weekly reminder opportunity'
 jq -e --slurpfile first "$fixture/shown-first" '[.displayedFindingIds[]|select(. as $id|($first[0]|index($id))==null)]|length==4' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
 printf 'Priority incidents remain visible; separate audit evidence and weekly-only omitted-row rotation passed\n'

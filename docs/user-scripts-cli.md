@@ -262,7 +262,7 @@ Daily coverage and warm-run evidence: [details](host-health-warm-runs.md).
 | `--check-config` | Validate configuration only. |
 | `--diagnostics` | Read-only environment diagnostics. |
 | `--state-status` | Inspect schema compatibility. |
-| `--state-backups` | List available migration/rollback state backups. |
+| `--state-backups` | List available recovery/rollback state backups. |
 | `--rollback-state BACKUP_ID` | Restore one explicit state backup after creating a safety backup; no monitoring. |
 | `--self-test` | Run repository fixtures from a complete checkout; not a live disk test. |
 | `--test-notification` | Send one fixed test notification; no monitoring. |

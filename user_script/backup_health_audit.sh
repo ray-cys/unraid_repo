@@ -1,11 +1,28 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.24.0"
+readonly SCRIPT_VERSION="1.24.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Check whether configured backup protection and recovery evidence are current and
+#   internally consistent.
+# WORKFLOW: Read execution receipts, manifests, backup/verification freshness, deployed-code
+#   evidence and the installed native schedule; distinguish execution from successful
+#   protection. Resolve appdata/boot sources from verified producer records instead of repeating
+#   destination paths. Publish the common overdue-work view and inspect recorded monitoring
+#   freshness; storage documentation remains in GitHub.
+# COORDINATION: Consumes the backup producers, restore drill, RAM-log checkpoints and deployment
+#   registry. Retries eligible failed producer notifications without repeating the backup
+#   itself.
+# LIMITS: Metadata checks do not rehash every archive, wake ISS, restore applications or prove
+#   bootability. Unknown or missing evidence remains explicit.
+# REPORTING: Report new or changed warnings and 24-hour reminders. All zero-finding runs,
+#   including recovery, remain silent; current evidence stays in the saved report.
+# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_backup_artifact_valid() {
     local root="$1" artifact="$2" kind="$3" expected
@@ -53,22 +70,6 @@ pd_backup_root() {
     printf '%s\n' "$root"
 }
 # END SHARED PATH DISCOVERY
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Check whether configured backup protection and recovery evidence are current and
-#   internally consistent.
-# WORKFLOW: Read execution receipts, manifests, backup/verification freshness, deployed-code
-#   evidence and the installed native schedule; distinguish execution from successful
-#   protection. Resolve appdata/boot sources from verified producer records instead of repeating
-#   destination paths.
-# COORDINATION: Consumes the backup producers, restore drill, RAM-log checkpoints and deployment
-#   registry. Retries eligible failed producer notifications without repeating the backup
-#   itself.
-# LIMITS: Metadata checks do not rehash every archive, wake ISS, restore applications or prove
-#   bootability. Unknown or missing evidence remains explicit.
-# REPORTING: Report new or changed warnings and 24-hour reminders. All zero-finding runs,
-#   including recovery, remain silent; current evidence stays in the saved report.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
-# END CURRENT OPERATIONAL PURPOSE
 # Execution audit: consistent receipt snapshots and bounded completion read-back
 # avoid false interruption alerts when a worker exits during the audit.
 # shellcheck disable=SC2034

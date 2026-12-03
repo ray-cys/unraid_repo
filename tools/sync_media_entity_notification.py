@@ -9,5 +9,5 @@ for name in ('media_health_monitor','media_cleanup','media_integrity_audit'):
  block=a+code.rstrip()+'\n'+b
  if a in s:s=s[:s.index(a)]+block+s[s.index(b)+len(b):]
  else:
-  pos=s.index('\nmedia_ops_notify() {');s=s[:pos]+'\n'+block+s[pos:]
+  pos=s.index('# END EMBEDDED OPERATIONS CONTRACT')+len('# END EMBEDDED OPERATIONS CONTRACT');s=s[:pos]+'\n'+block+s[pos:]
  p.write_text(s)

@@ -23,7 +23,7 @@ guide = [
     'Live secret configuration can legitimately make installed hashes differ.',
     '',
     'Backup producers create protection; audits inspect evidence; restore drills sample',
-    'restorability. Media monitoring, cleanup, integrity and metadata audits have distinct',
+    'restorability. Media monitoring, cleanup, integrity and weekly stack reporting have distinct',
     'ownership and share maintenance/recovery guards. The daily and frequent host monitors',
     'share finding lifecycles. Docker recovery and native updates honour producer leases.',
     '',

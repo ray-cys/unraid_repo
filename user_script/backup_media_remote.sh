@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.18.2"
+readonly SCRIPT_VERSION="2.18.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_media_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -22,11 +22,9 @@ fi
 #   rather than requiring identical rsync versions. Shutdown acknowledgement and observed
 #   shutdown are separate results. Reconstruct Write is skipped when ISS has no parity; unknown
 #   resource evidence restricts concurrency. Priority is not a hard bandwidth or CPU limit.
-# REPORTING: Report transfer, verification and shutdown outcomes; retain failed delivery
-#   evidence for retry. Send one deduplicated startup notice at the first real transfer attempt
-#   after readiness/preflight; final delivery remains independent. Include restore sample
-#   outcomes and measurement coverage in the existing final notification; no additional success
-#   email.
+# REPORTING: Send a deduplicated transfer-start notice and a concise final result covering copy,
+#   verification, restore sample and shutdown. Keep detailed performance measurements in
+#   logs/receipts; failed delivery remains eligible for retry.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 # COMPLETION EVIDENCE: schema-2 last-success and last-attempt receipts retain per-job

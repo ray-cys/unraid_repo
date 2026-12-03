@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.15.2"
+readonly SCRIPT_VERSION="1.15.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -10,9 +10,9 @@ fi
 # PURPOSE: Monitor fast-changing host conditions and syslog without repeating daily SMART
 #   maintenance or waking disks solely for temperature checks.
 # WORKFLOW: Process bounded resumable syslog input and probe mounts, memory, capacity/inodes,
-#   native temperatures, GPU device/driver availability, LAN and monitoring freshness; persist confirmed findings and shared
-#   host status. Honour FCP-marked ordinary ignores dynamically while critical events and
-#   independent probes remain active.
+#   native temperatures, LAN, Intel GPU/device evidence and monitoring freshness; persist
+#   confirmed findings and shared host status. Honour FCP-marked ordinary ignores dynamically
+#   while critical events and independent probes remain active.
 # COORDINATION: Shares lifecycle evidence with host_health_monitor, checks external Raspberry Pi
 #   observer freshness and consumes central execution/checkpoint evidence. Supplies read-only
 #   startup observations and retries pending host_startup_audit notification delivery.

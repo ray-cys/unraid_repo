@@ -1,11 +1,34 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.39.2"
+readonly SCRIPT_VERSION="3.39.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Monitor Sonarr, Radarr and SABnzbd health, downloads and imports, and reconcile
+#   issues using exact current evidence.
+# WORKFLOW: Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and
+#   run bounded policy recovery: eligible import retries/searches, proven redundant handling,
+#   replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing
+#   media meets minimum accepted policy, retaining independent upgrade goals; group related
+#   review entries without merging identities. Discover supported API contracts and retain exact
+#   native pack identities while visible. Discover SAB category paths and Arr namespace
+#   mappings; unavailable mappings hold path-dependent automation without suppressing API health
+#   collection.
+# COORDINATION: Coordinates with media_cleanup and media_integrity_audit using application
+#   leases, action budgets and recovery holds. Appdata maintenance defers dependent checks;
+#   expected four-hour SAB batching is not a stalled-download error.
+# LIMITS: No title-only import proof or blanket dismissal. Mutations use configured four-hour
+#   action windows; uncertain ownership or required pack media prevents rejection. Historical
+#   warnings remain distinct from active faults.
+# REPORTING: Group new/changed/reminder/restored and automated-action results. Weekly backlog
+#   review retains two reports; acknowledgement/dismissal commands are documented separately.
+#   Rejection reports distinguish download-client disposition from native Arr recycling; library
+#   media remains unchanged by rejection.
+# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
     php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$@" <<'PATH_DISCOVERY_PHP'
@@ -149,29 +172,6 @@ pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INF
 
 pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"' <<<"${1:-}" 2>/dev/null) || detail='Path discovery unavailable';if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line WARNING discovery "Path discovery deferred: $detail; no guessed mapping will be used" >&2;else printf 'Path discovery deferred: %s; no guessed mapping will be used.\n' "$detail" >&2;fi; }
 # END SHARED PATH DISCOVERY
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Monitor Sonarr, Radarr and SABnzbd health, downloads and imports, and reconcile
-#   issues using exact current evidence.
-# WORKFLOW: Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and
-#   run bounded policy recovery: eligible import retries/searches, proven redundant handling,
-#   replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing
-#   media meets minimum accepted policy, retaining independent upgrade goals; group related
-#   review entries without merging identities. Discover supported API contracts and retain exact
-#   native pack identities while visible. Discover SAB category paths and Arr namespace
-#   mappings; unavailable mappings hold path-dependent automation without suppressing API health
-#   collection.
-# COORDINATION: Coordinates with media_cleanup and media_integrity_audit using application
-#   leases, action budgets and recovery holds. Appdata maintenance defers dependent checks;
-#   expected four-hour SAB batching is not a stalled-download error.
-# LIMITS: No title-only import proof or blanket dismissal. Mutations use configured four-hour
-#   action windows; uncertain ownership or required pack media prevents rejection. Historical
-#   warnings remain distinct from active faults.
-# REPORTING: Group new/changed/reminder/restored and automated-action results. Weekly backlog
-#   review retains two reports; acknowledgement/dismissal commands are documented separately.
-#   Rejection reports distinguish download-client disposition from native Arr recycling; library
-#   media remains unchanged by rejection.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
-# END CURRENT OPERATIONAL PURPOSE
 
 monitor_discover_paths() {
     local paths
@@ -756,8 +756,124 @@ usr_ops_log_line() {
     printf '%s\n' "$line"
 }
 
+
+usr_ops_notify() {
+    local -a args=("$@")
+    local i importance=normal summary='' message='' index=-1 status=UPDATE
+    for ((i=0;i<${#args[@]};i++));do
+        case "${args[$i]}" in
+          -i) importance="${args[$((i+1))]:-normal}";;
+          -d) summary="${args[$((i+1))]:-}";;
+          -m) index=$((i+1));message="${args[$index]:-}";;
+        esac
+    done
+    case "$importance" in alert|warning) status=ATTENTION;;esac
+    if [[ "$message" != 'Status: '* ]];then
+        message="Status: $status"$'\n'"Summary: $summary"$'\n\n'"Actions and findings:"$'\n'"${message:-$summary}"
+        if ((index>=0));then args[$index]="$message";else args+=(-m "$message");fi
+    fi
+    # Every notifier has a termination escalation, including legacy callers.
+    if [[ "${args[0]##*/}" == timeout ]];then
+        if [[ " ${args[*]} " != *' --kill-after'* ]];then args=("${args[0]}" --kill-after=5 "${args[@]:1}");fi
+    else args=(timeout --signal=TERM --kill-after=5 30 "${args[@]}");fi
+    local delivery_rc=0
+    "${args[@]}" || delivery_rc=$?
+    return "$delivery_rc"
+}
+
+usr_ops_execution_record() (
+    local phase="$1" started="$2" pid="$3" rc="${4:-0}" process_start root="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}" file tmp now boot old='{}' status
+    [[ "${OPS_SCRIPT_ID:-}" =~ ^[a-z0-9_]+$ && ! -L "$root" ]] || return 1
+    mkdir -p "$root" || return 1;file="$root/$OPS_SCRIPT_ID.json"
+    [[ ! -L "$file" ]] || return 1
+    if [[ -f "$file" ]];then old=$(jq -c 'select(.schema==1)' "$file") || old='{}';fi
+    [[ -n "$old" ]] || old='{}'
+    now=$(date +%s);boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || printf unknown)
+    process_start=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}')
+    [[ "$phase" != finish ]] || process_start=$(jq -r '.processStart // ""' <<<"$old")
+    status=RUNNING;[[ "$phase" != finish ]] || { status=COMPLETED;((rc==0)) || status=FAILED; }
+    tmp=$(mktemp "$root/.execution.XXXXXX") || return 1;trap 'rm -f -- "$tmp"' EXIT
+    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
+      '$old+{schema:1,name:$name,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
+       if $status!="RUNNING" then .finishedAt=$at|.durationSeconds=($at-$started)|.lastCompletedAt=$at|if $rc==0 then .lastSuccessAt=$at else . end
+       else .previousRun={startedAt:$old.startedAt,finishedAt:$old.finishedAt,status:$old.executionStatus,exitCode:$old.lastExitCode,durationSeconds:$old.durationSeconds}|.finishedAt=null|.durationSeconds=null|.lastExitCode=null end' >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file" || return 1
+    local persistent="${USR_OPS_EXECUTION_PERSISTENT_ROOT:-/mnt/vault/cloud/logs/script/user_scripts_status/execution}" fd export_fd
+    mountpoint -q "${USR_OPS_VAULT_MOUNT:-/mnt/vault}" || return 0
+    [[ ! -L "$persistent" && $(realpath -m "$persistent") == "$persistent" ]] || return 1
+    exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}";flock -s -n "$export_fd" || return 0
+    mkdir -p "$persistent" || return 1
+    tmp=$(mktemp "$persistent/.execution.XXXXXX") || return 1
+    cp "$file" "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$persistent/$OPS_SCRIPT_ID.json"
+)
+
+usr_ops_supervise() {
+    local script="$1" started pid='' interrupted='' rc=0 receipt_fd record_owner=false
+    # Repository/fixture executions must never publish production evidence.
+    # Explicit test roots opt into supervision for isolated regression checks.
+    case "$script" in
+      /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;;
+      *) if [[ -z "${USR_OPS_EXECUTION_ROOT:-}" ]];then USR_OPS_SUPERVISED="$OPS_SCRIPT_ID" /bin/bash "$script";return $?;fi;;
+    esac
+    local execution_root="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}"
+    if [[ ! -L "$execution_root" ]] && mkdir -p "$execution_root";then
+        exec {receipt_fd}>"$execution_root/$OPS_SCRIPT_ID.lock"
+        flock -n "$receipt_fd" && record_owner=true
+    fi
+    # Register forwarding before launch or receipt I/O. Background Bash may
+    # inherit ignored SIGINT, so interactive cancellation uses its TERM cleanup.
+    trap 'interrupted=TERM;[[ -z "$pid" ]] || kill -TERM "$pid" 2>/dev/null || true' TERM HUP
+    trap 'interrupted=INT;[[ -z "$pid" ]] || kill -TERM "$pid" 2>/dev/null || true' INT
+    started=$(date +%s)
+    USR_OPS_SUPERVISED="$OPS_SCRIPT_ID" OPS_RUN_ID="${OPS_RUN_ID:-${started}_$$}" /bin/bash "$script" &
+    pid=$!
+    [[ -z "$interrupted" ]] || kill -TERM "$pid" 2>/dev/null || true
+    [[ "$record_owner" != true ]] || usr_ops_execution_record start "$started" "$pid" || printf 'Execution receipt unavailable for %s; workflow continues.\n' "$OPS_SCRIPT_ID" >&2
+    wait "$pid" || rc=$?
+    # A signal can interrupt wait while the producer is still restoring state.
+    if kill -0 "$pid" 2>/dev/null;then wait "$pid" || rc=$?;fi
+    if [[ "$interrupted" == INT ]];then rc=130;elif [[ "$interrupted" == TERM ]];then rc=143;fi
+    [[ "$record_owner" != true ]] || usr_ops_execution_record finish "$started" "$pid" "$rc" || printf 'Completion receipt unavailable for %s (exit=%s).\n' "$OPS_SCRIPT_ID" "$rc" >&2
+    trap - TERM HUP INT
+    return "$rc"
+}
+# END EMBEDDED OPERATIONS CONTRACT
+
 # BEGIN MEDIA NOTIFICATION PRESENTATION
 # Presentation only. Delivery, severity, journals and automation remain producer-owned.
+media_ops_notify() {
+    local -a media_args=("$@")
+    local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
+    for ((i=0;i<${#media_args[@]};i++));do
+      case "${media_args[$i]}" in
+        -i) media_importance="${media_args[$((i+1))]:-normal}";;
+        -d) media_summary="${media_args[$((i+1))]:-}";;
+        -m) media_index=$((i+1));media_message="${media_args[$media_index]:-}";;
+      esac
+    done
+    # Modern issue pages and intentionally complete weekly chunks already have
+    # their own semantic renderer. Never truncate or reinterpret those bodies.
+    if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
+       [[ "$media_message" != 'MEDIA CLEANUP REPORT'* && "$media_message" != 'MEDIA INTEGRITY REPORT'* && "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
+      media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
+        def short($n): if length>$n then .[0:$n]+"…" else . end;
+        ($raw|split("\n")|map(select(length>0))) as $lines |
+        ($lines|map(select(test("^(Action:|Recovery:|No .* (started|performed|changed)|.* (preserved|retained|restored|skipped|not attempted))";"i")))|.[0:3]|join(" ")) as $actions |
+        "Finding: "+($summary|short(220))+"\n"+($raw|short(1000))+
+        "\nAction taken: "+(if $actions!="" then ($actions|short(500)) else "No additional corrective action is asserted by this notice." end)+
+        "\nRecommended next step: "+(if $importance=="normal" then "No intervention indicated unless a pending condition is listed above."
+          elif $profile=="media_cleanup" then "Review the stated blocker; the next daily run retries eligible work."
+          elif $profile=="media_integrity_audit" then "Review the verifier/storage evidence; an unverified check alone does not authorize replacement."
+          elif $profile=="media_plex_dbrepair" then "Review the database result and final Plex/container state before another maintenance attempt."
+          else "Review the affected application or workflow and its stated blocker." end)') || media_rendered="$media_message"
+      if ((media_index>=0));then media_args[$media_index]="$media_rendered";else media_args+=(-m "$media_rendered");fi
+    fi
+    usr_ops_notify "${media_args[@]}"
+}
+
+# A central cleanup event remains an exact independent journal/delivery record.
+# This renderer does not merge identities or infer that deferred work succeeded.
+# END MEDIA NOTIFICATION PRESENTATION
 # BEGIN MEDIA ENTITY NOTIFICATION
 # Presentation only: exact identity groups, latest issue outcome and independent
 # delivery records. A cleared warning is never promoted to a verified import.
@@ -848,119 +964,6 @@ monitor_entity_text() {
 }
 # END MEDIA ENTITY NOTIFICATION
 
-media_ops_notify() {
-    local -a media_args=("$@")
-    local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
-    for ((i=0;i<${#media_args[@]};i++));do
-      case "${media_args[$i]}" in
-        -i) media_importance="${media_args[$((i+1))]:-normal}";;
-        -d) media_summary="${media_args[$((i+1))]:-}";;
-        -m) media_index=$((i+1));media_message="${media_args[$media_index]:-}";;
-      esac
-    done
-    # Modern issue pages and intentionally complete weekly chunks already have
-    # their own semantic renderer. Never truncate or reinterpret those bodies.
-    if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
-       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
-       [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
-      media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
-        def short($n): if length>$n then .[0:$n]+"…" else . end;
-        ($raw|split("\n")|map(select(length>0))) as $lines |
-        ($lines|map(select(test("^(Action:|Recovery:|No .* (started|performed|changed)|.* (preserved|retained|restored|skipped|not attempted))";"i")))|.[0:3]|join(" ")) as $actions |
-        "Finding: "+($summary|short(220))+"\n"+($raw|short(1000))+
-        "\nAction taken: "+(if $actions!="" then ($actions|short(500)) else "No additional corrective action is asserted by this notice." end)+
-        "\nRecommended next step: "+(if $importance=="normal" then "No intervention indicated unless a pending condition is listed above."
-          elif $profile=="media_cleanup" then "Review the stated blocker; the next daily run retries eligible work."
-          elif $profile=="media_integrity_audit" then "Review the verifier/storage evidence; an unverified check alone does not authorize replacement."
-          elif $profile=="media_plex_dbrepair" then "Review the database result and final Plex/container state before another maintenance attempt."
-          else "Review the affected application or workflow and its stated blocker." end)') || media_rendered="$media_message"
-      if ((media_index>=0));then media_args[$media_index]="$media_rendered";else media_args+=(-m "$media_rendered");fi
-    fi
-    usr_ops_notify "${media_args[@]}"
-}
-
-# END MEDIA NOTIFICATION PRESENTATION
-
-usr_ops_notify() {
-    local -a args=("$@")
-    local i importance=normal summary='' message='' index=-1 status=UPDATE
-    for ((i=0;i<${#args[@]};i++));do
-        case "${args[$i]}" in
-          -i) importance="${args[$((i+1))]:-normal}";;
-          -d) summary="${args[$((i+1))]:-}";;
-          -m) index=$((i+1));message="${args[$index]:-}";;
-        esac
-    done
-    case "$importance" in alert|warning) status=ATTENTION;;esac
-    if [[ "$message" != 'Status: '* ]];then
-        message="Status: $status"$'\n'"Summary: $summary"$'\n\n'"Actions and findings:"$'\n'"${message:-$summary}"
-        if ((index>=0));then args[$index]="$message";else args+=(-m "$message");fi
-    fi
-    # Every notifier has a termination escalation, including legacy callers.
-    if [[ "${args[0]##*/}" == timeout ]];then
-        if [[ " ${args[*]} " != *' --kill-after'* ]];then args=("${args[0]}" --kill-after=5 "${args[@]:1}");fi
-    else args=(timeout --signal=TERM --kill-after=5 30 "${args[@]}");fi
-    local delivery_rc=0
-    "${args[@]}" || delivery_rc=$?
-    return "$delivery_rc"
-}
-
-usr_ops_execution_record() (
-    local phase="$1" started="$2" pid="$3" rc="${4:-0}" process_start root="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}" file tmp now boot old='{}' status
-    [[ "${OPS_SCRIPT_ID:-}" =~ ^[a-z0-9_]+$ && ! -L "$root" ]] || return 1
-    mkdir -p "$root" || return 1;file="$root/$OPS_SCRIPT_ID.json"
-    [[ ! -L "$file" ]] || return 1
-    if [[ -f "$file" ]];then old=$(jq -c 'select(.schema==1)' "$file") || old='{}';fi
-    [[ -n "$old" ]] || old='{}'
-    now=$(date +%s);boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || printf unknown)
-    process_start=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}')
-    [[ "$phase" != finish ]] || process_start=$(jq -r '.processStart // ""' <<<"$old")
-    status=RUNNING;[[ "$phase" != finish ]] || { status=COMPLETED;((rc==0)) || status=FAILED; }
-    tmp=$(mktemp "$root/.execution.XXXXXX") || return 1;trap 'rm -f -- "$tmp"' EXIT
-    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
-      '$old+{schema:1,name:$name,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
-       if $status!="RUNNING" then .finishedAt=$at|.durationSeconds=($at-$started)|.lastCompletedAt=$at|if $rc==0 then .lastSuccessAt=$at else . end
-       else .previousRun={startedAt:$old.startedAt,finishedAt:$old.finishedAt,status:$old.executionStatus,exitCode:$old.lastExitCode,durationSeconds:$old.durationSeconds}|.finishedAt=null|.durationSeconds=null|.lastExitCode=null end' >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file" || return 1
-    local persistent="${USR_OPS_EXECUTION_PERSISTENT_ROOT:-/mnt/vault/cloud/logs/script/user_scripts_status/execution}" fd export_fd
-    mountpoint -q "${USR_OPS_VAULT_MOUNT:-/mnt/vault}" || return 0
-    [[ ! -L "$persistent" && $(realpath -m "$persistent") == "$persistent" ]] || return 1
-    exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}";flock -s -n "$export_fd" || return 0
-    mkdir -p "$persistent" || return 1
-    tmp=$(mktemp "$persistent/.execution.XXXXXX") || return 1
-    cp "$file" "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$persistent/$OPS_SCRIPT_ID.json"
-)
-
-usr_ops_supervise() {
-    local script="$1" started pid='' interrupted='' rc=0 receipt_fd record_owner=false
-    # Repository/fixture executions must never publish production evidence.
-    # Explicit test roots opt into supervision for isolated regression checks.
-    case "$script" in
-      /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;;
-      *) if [[ -z "${USR_OPS_EXECUTION_ROOT:-}" ]];then USR_OPS_SUPERVISED="$OPS_SCRIPT_ID" /bin/bash "$script";return $?;fi;;
-    esac
-    local execution_root="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}"
-    if [[ ! -L "$execution_root" ]] && mkdir -p "$execution_root";then
-        exec {receipt_fd}>"$execution_root/$OPS_SCRIPT_ID.lock"
-        flock -n "$receipt_fd" && record_owner=true
-    fi
-    # Register forwarding before launch or receipt I/O. Background Bash may
-    # inherit ignored SIGINT, so interactive cancellation uses its TERM cleanup.
-    trap 'interrupted=TERM;[[ -z "$pid" ]] || kill -TERM "$pid" 2>/dev/null || true' TERM HUP
-    trap 'interrupted=INT;[[ -z "$pid" ]] || kill -TERM "$pid" 2>/dev/null || true' INT
-    started=$(date +%s)
-    USR_OPS_SUPERVISED="$OPS_SCRIPT_ID" OPS_RUN_ID="${OPS_RUN_ID:-${started}_$$}" /bin/bash "$script" &
-    pid=$!
-    [[ -z "$interrupted" ]] || kill -TERM "$pid" 2>/dev/null || true
-    [[ "$record_owner" != true ]] || usr_ops_execution_record start "$started" "$pid" || printf 'Execution receipt unavailable for %s; workflow continues.\n' "$OPS_SCRIPT_ID" >&2
-    wait "$pid" || rc=$?
-    # A signal can interrupt wait while the producer is still restoring state.
-    if kill -0 "$pid" 2>/dev/null;then wait "$pid" || rc=$?;fi
-    if [[ "$interrupted" == INT ]];then rc=130;elif [[ "$interrupted" == TERM ]];then rc=143;fi
-    [[ "$record_owner" != true ]] || usr_ops_execution_record finish "$started" "$pid" "$rc" || printf 'Completion receipt unavailable for %s (exit=%s).\n' "$OPS_SCRIPT_ID" "$rc" >&2
-    trap - TERM HUP INT
-    return "$rc"
-}
-# END EMBEDDED OPERATIONS CONTRACT
 # BEGIN STORAGE LAYOUT
 # LOG_DIR/STATE_DIR settings remain owner-root handles.
 # Category directories only; never migrate or delete producer data at runtime.
@@ -1766,7 +1769,7 @@ SAB_WARNINGS=""
 SAB_STATUS=""
 SAB_SERVER_STATS=""
 
-# Component scan health. The legacy *_SCAN_OK values continue to represent the
+# Component scan health. The *_SCAN_OK values represent the
 # queue/history data required by the existing import and stranded-file checks.
 SONARR_SCAN_OK=false
 RADARR_SCAN_OK=false
@@ -1900,7 +1903,6 @@ DOWNLOAD_LEDGER_ISSUE_COUNT=0
 DOWNLOAD_LEDGER_NOT_REACHED_COUNT=0
 DOWNLOAD_LEDGER_VANISHED_COUNT=0
 DOWNLOAD_LEDGER_IMPORT_MISSING_COUNT=0
-DOWNLOAD_LEDGER_HISTORICAL_RETIRED_COUNT=0
 DOWNLOAD_LEDGER_RECONCILIATION_CHECKED_COUNT=0
 DOWNLOAD_LEDGER_RECONCILIATION_PENDING_COUNT=0
 DOWNLOAD_LEDGER_RECONCILED_COUNT=0
@@ -4688,7 +4690,7 @@ restore_valid_state_backup() {
                 return 1
             }
             mv -f -- "$restore_tmp" "$STATE_FILE" || return 1
-            log "Restored state from readable backup generation ${generation}; schema migration will validate it"
+            log "Restored state from readable backup generation ${generation}; current schema validation will check it"
             return 0
         fi
     done
@@ -4751,349 +4753,9 @@ initialize_state() {
         fi
     fi
 
-    # Schema migrations are one-time. Normal runs use the transaction working
-    # copy and should not rewrite the vault merely to reapply defaults.
-    if validate_state_schema "$STATE_FILE"; then
-        return 0
-    fi
-
-    ###########################################################################
-    # RECOVERY STATE NORMALIZATION
-    #
-    # Existing state is upgraded in place. Completion-only ledger records that
-    # predate the discovery window are not enrolled. Any active historical
-    # false-positive created from such a record is retired silently here so it
-    # cannot generate either another reminder or a mass resolution email.
-    ###########################################################################
-
-    local migrate_tmp
-
-    migrate_tmp="$TMP_DIR/state.migrate.json"
-
-    if jq \
-        --argjson migrationNow "$START_TIME" \
-        --argjson discoverySeconds "$((DOWNLOAD_LEDGER_DISCOVERY_HOURS * 3600))" \
-        '
-        .version = 17
-        |
-        .issues = (.issues // {})
-        |
-        .issues |= with_entries(
-            .value |= (
-                .transitionTimestamps = (
-                    .transitionTimestamps
-                    // []
-                )
-                |
-                .flappingUntil = (.flappingUntil // 0)
-                |
-                .flappingStartedAt = (.flappingStartedAt // 0)
-                |
-                .flapNotifiedAt = (.flapNotifiedAt // 0)
-                |
-                .lastNotifiedAt = (
-                    if (.lastNotifiedAt // 0) > 0
-                    then .lastNotifiedAt
-                    elif (.notifiedSignature // "") != ""
-                    then $migrationNow
-                    else 0
-                    end
-                )
-                |
-                .reminderCount = (.reminderCount // 0)
-                |
-                .ackId = (.ackId // "")
-                |
-                .acknowledgedSignature = (
-                    .acknowledgedSignature
-                    // ""
-                )
-                |
-                .acknowledgedAt = (.acknowledgedAt // 0)
-                |
-                .acknowledgementNote = (
-                    .acknowledgementNote
-                    // ""
-                )
-            )
-        )
-        |
-        .sabProgress = (.sabProgress // {})
-        |
-        .downloadLedger = (.downloadLedger // {})
-        |
-        .downloadDismissalBatches = (.downloadDismissalBatches // {})
-        |
-        .issues as $issues
-        |
-        .downloadLedger |= with_entries(
-            .key as $id
-            |
-            .value |= (
-                . as $record
-                |
-                ($issues["FLOW:DOWNLOAD:" + $id] // {}) as $issue
-                |
-                (
-                    (($record.arrGrabbedAt // 0) > 0)
-                    or (($record.arrQueueLastSeen // 0) > 0)
-                    or (($record.sabQueuedAt // 0) > 0)
-                    or (($record.sabQueueLastSeen // 0) > 0)
-                ) as $liveEvidence
-                |
-                (
-                    (($issue.classification // "") == "DOWNLOAD_FLOW_IMPORT_MISSING")
-                    and (($issue.firstSeen // 0) > 0)
-                    and (($record.sabCompletedAt // 0) > 0)
-                    and (($issue.firstSeen - $record.sabCompletedAt) >= 0)
-                    and (($issue.firstSeen - $record.sabCompletedAt) <= $discoverySeconds)
-                ) as $credibleExistingIssue
-                |
-                (
-                    if (($record.flowEnrolled | type) == "boolean")
-                    then $record.flowEnrolled
-                    elif $liveEvidence
-                    then true
-                    elif $credibleExistingIssue
-                    then true
-                    elif (($record.sabCompletedAt // 0) >= ($migrationNow - $discoverySeconds))
-                    then true
-                    else false
-                    end
-                ) as $enrolled
-                |
-                .flowEnrolled = $enrolled
-                |
-                .flowEnrolledAt = (
-                    if $enrolled
-                    then
-                        if (($record.flowEnrolledAt // 0) > 0)
-                        then $record.flowEnrolledAt
-                        elif (($issue.firstSeen // 0) > 0)
-                        then $issue.firstSeen
-                        elif (($record.lastSeen // 0) > 0)
-                        then $record.lastSeen
-                        else $migrationNow
-                        end
-                    else 0
-                    end
-                )
-                |
-                .flowEnrollmentReason = (
-                    if $enrolled
-                    then
-                        if (($record.flowEnrollmentReason // "") != "")
-                        then $record.flowEnrollmentReason
-                        elif $liveEvidence
-                        then "observed-live"
-                        elif $credibleExistingIssue
-                        then "migrated-active"
-                        else "recent-completion"
-                        end
-                    else "historical-completion"
-                    end
-                )
-                |
-                .targets = (.targets // {})
-                |
-                .originalWarning = (.originalWarning // "")
-                |
-                .arrReconciledAt = (.arrReconciledAt // 0)
-                |
-                .reconciliationKind = (.reconciliationKind // "")
-                |
-                .reconciliationClassification = (
-                    .reconciliationClassification // ""
-                )
-                |
-                .reconciliationSeverity = (
-                    .reconciliationSeverity // "INFO"
-                )
-                |
-                .reconciliationDetail = (.reconciliationDetail // "")
-                |
-                .reconciliationEvidence = (
-                    .reconciliationEvidence // ""
-                )
-                |
-                .reconciliationFingerprint = (
-                    .reconciliationFingerprint // ""
-                )
-                |
-                .reconciliationCandidateFingerprint = (
-                    .reconciliationCandidateFingerprint // ""
-                )
-                |
-                .reconciliationCandidateRuns = (
-                    .reconciliationCandidateRuns // 0
-                )
-                |
-                .reconciliationCandidateFirstSeenAt = (
-                    .reconciliationCandidateFirstSeenAt // 0
-                )
-                |
-                .reconciliationCandidateLastSeenAt = (
-                    .reconciliationCandidateLastSeenAt // 0
-                )
-                |
-                .reconciliationLastCheckedAt = (
-                    .reconciliationLastCheckedAt // 0
-                )
-                |
-                .reconciliationNotifiedAt = (
-                    .reconciliationNotifiedAt // 0
-                )
-                |
-                .manuallyDismissedAt = (.manuallyDismissedAt // 0)
-                |
-                .manualDismissalReason = (
-                    .manualDismissalReason // ""
-                )
-                |
-                .manualDismissalAckId = (
-                    .manualDismissalAckId // ""
-                )
-                |
-                .manualDismissalPreviousClassification = (
-                    .manualDismissalPreviousClassification // ""
-                )
-                |
-                .manualDismissalNotifiedAt = (
-                    .manualDismissalNotifiedAt // 0
-                )
-                |
-                .manualDismissalBatchId = (
-                    .manualDismissalBatchId // ""
-                )
-            )
-        )
-        |
-        .downloadLedger as $ledger
-        |
-        .issues |= with_entries(
-            .key as $issueKey
-            |
-            ($issueKey | ltrimstr("FLOW:DOWNLOAD:")) as $downloadId
-            |
-            if
-                ($issueKey | startswith("FLOW:DOWNLOAD:"))
-                and ((.value.active // false) == true)
-                and ((.value.classification // "") == "DOWNLOAD_FLOW_IMPORT_MISSING")
-                and (($ledger[$downloadId].sabCompletedAt // 0) > 0)
-                and ($ledger[$downloadId].flowEnrolled == false)
-            then
-                .value |= (
-                    .active = false
-                    |
-                    .resolvedAt = $migrationNow
-                    |
-                    .lastSeen = $migrationNow
-                    |
-                    .notifiedSignature = ""
-                    |
-                    .lastNotifiedAt = 0
-                    |
-                    .reminderCount = 0
-                    |
-                    .acknowledgedSignature = ""
-                    |
-                    .acknowledgedAt = 0
-                    |
-                    .acknowledgementNote = ""
-                    |
-                    .historicalRetiredAt = $migrationNow
-                    |
-                    .historicalRetiredReason = "SAB completion predates exact-ledger discovery window"
-                )
-            else .
-            end
-        )
-        |
-        .sabServerStats = (.sabServerStats // {})
-        |
-        .apiCapabilities = (.apiCapabilities // {})
-        |
-        .historyCursors = (.historyCursors // {})
-        |
-        .monitor = (
-            {
-                lastStartedAt: 0,
-                lastCompletedAt: 0,
-                lastStatus: "unknown",
-                lastExitCode: 0,
-                lastPhase: "startup",
-                lastError: "",
-                lastDetailedSummaryAt: 0,
-                phaseTimings: {},
-                notification: {
-                    failed: false,
-                    reason: "",
-                    lastFailureAt: 0,
-                    lastSuccessAt: 0
-                }
-            }
-            * (.monitor // {})
-        )
-        |
-        .monitor.notification = (
-            {
-                failed: false,
-                reason: "",
-                lastFailureAt: 0,
-                lastSuccessAt: 0
-            }
-            * (.monitor.notification // {})
-        )
-        |
-        .monitor.lastExitCode = (.monitor.lastExitCode // 0)
-        |
-        .monitor.lastPhase = (.monitor.lastPhase // "startup")
-        |
-        .monitor.lastError = (.monitor.lastError // "")
-        |
-        .monitor.lastDetailedSummaryAt = (
-            .monitor.lastDetailedSummaryAt // 0
-        )
-        |
-        .monitor.phaseTimings = (.monitor.phaseTimings // {})
-        |
-        .telemetry = (
-            .telemetry
-            // {
-                version: 1,
-                patterns: {}
-            }
-        )
-        |
-        .telemetry.version = 1
-        |
-        .telemetry.patterns = (.telemetry.patterns // {})
-        ' \
-        "$STATE_FILE" >"$migrate_tmp" &&
-       save_state "$migrate_tmp"
-    then
-
-        DOWNLOAD_LEDGER_HISTORICAL_RETIRED_COUNT=$(jq -r \
-            --argjson migrationNow "$START_TIME" \
-            '[
-                .issues[]?
-                | select((.historicalRetiredAt // 0) == $migrationNow)
-            ]
-            | length' \
-            "$STATE_FILE")
-
-        [[ "$DOWNLOAD_LEDGER_HISTORICAL_RETIRED_COUNT" =~ ^[0-9]+$ ]] || \
-            DOWNLOAD_LEDGER_HISTORICAL_RETIRED_COUNT=0
-
-        if (( DOWNLOAD_LEDGER_HISTORICAL_RETIRED_COUNT > 0 )); then
-            log "Silently retired ${DOWNLOAD_LEDGER_HISTORICAL_RETIRED_COUNT} historical download-flow issue(s) from before ledger monitoring"
-        fi
-
-    else
-
-        log "ERROR: Unable to migrate state file to schema version 17"
-        exit 3
-    fi
+    if validate_state_schema "$STATE_FILE"; then return 0; fi
+    log "ERROR: Unsupported monitor state schema. Existing state retained; use the matching script version or a separately reviewed migration. No state upgrade or action replay was performed."
+    exit 3
 }
 
 save_state() {
@@ -19485,7 +19147,6 @@ log "Workflow issues: $DOWNLOAD_LEDGER_ISSUE_COUNT"
 log "  Grab did not reach SAB: $DOWNLOAD_LEDGER_NOT_REACHED_COUNT"
 log "  SAB job vanished: $DOWNLOAD_LEDGER_VANISHED_COUNT"
 log "  SAB completion missing Arr terminal event: $DOWNLOAD_LEDGER_IMPORT_MISSING_COUNT"
-log "Historical pre-monitor issues retired: $DOWNLOAD_LEDGER_HISTORICAL_RETIRED_COUNT"
 log "Automatic reconciliation checks: $DOWNLOAD_LEDGER_RECONCILIATION_CHECKED_COUNT"
 log "Reconciliation awaiting confirmation: $DOWNLOAD_LEDGER_RECONCILIATION_PENDING_COUNT"
 log "Automatically reconciled this run: $DOWNLOAD_LEDGER_RECONCILED_COUNT"

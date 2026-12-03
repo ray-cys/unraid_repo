@@ -1,11 +1,31 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.9.0"
+readonly SCRIPT_VERSION="3.9.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_torrent_management.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Prepare completed configured qBittorrent payloads and move them into their final Plex
+#   locations, with a separate bounded VueTorrent refresh.
+# WORKFLOW: Check active torrent ownership, remove configured unwanted source files, normalize
+#   confidently identified JAV codes before rsync, then move completed payloads. Incoming same-
+#   name files replace destination names; uncertain codes retain their names. Discover
+#   download/category and active alternate-WebUI locations from native settings and Docker
+#   mounts.
+# COORDINATION: Works with the qBittorrent completion/category workflow and Plex agent naming.
+#   Mover guards protect movement; source preparation happens before files reach the array.
+#   Publish one bounded rolling movement receipt for media_stack_report; no extra destination
+#   scan is needed.
+# LIMITS: Incomplete downloads and unconfigured categories are not bulk-cleaned. No title
+#   scraping, duplicate-name suffixes or original-name archive is added. VueTorrent staging is
+#   validated separately.
+# REPORTING: Console-only action, timing and backlog reporting; no direct email. The weekly
+#   media_stack_report consumes confirmed transfer totals and logical destination change;
+#   failed/partial units remain explicitly uncounted.
+# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
     php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$@" <<'PATH_DISCOVERY_PHP'
@@ -149,22 +169,6 @@ pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INF
 
 pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"' <<<"${1:-}" 2>/dev/null) || detail='Path discovery unavailable';if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line WARNING discovery "Path discovery deferred: $detail; no guessed mapping will be used" >&2;else printf 'Path discovery deferred: %s; no guessed mapping will be used.\n' "$detail" >&2;fi; }
 # END SHARED PATH DISCOVERY
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Prepare completed configured qBittorrent payloads and move them into their final Plex
-#   locations, with a separate bounded VueTorrent refresh.
-# WORKFLOW: Check active torrent ownership, remove configured unwanted source files, normalize
-#   confidently identified JAV codes before rsync, then move completed payloads. Incoming same-
-#   name files replace destination names; uncertain codes retain their names. Discover
-#   download/category and active alternate-WebUI locations from native settings and Docker
-#   mounts.
-# COORDINATION: Works with the qBittorrent completion/category workflow and Plex agent naming.
-#   Mover guards protect movement; source preparation happens before files reach the array.
-# LIMITS: Incomplete downloads and unconfigured categories are not bulk-cleaned. No title
-#   scraping, duplicate-name suffixes or original-name archive is added. VueTorrent staging is
-#   validated separately.
-# REPORTING: Console-only action, timing and backlog reporting; no email notifications.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
-# END CURRENT OPERATIONAL PURPOSE
 
 torrent_discover_paths() {
     VUETORRENT_TARGET="";VUETORRENT_DIR="";VUETORRENT_PATH_REASON=""

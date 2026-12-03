@@ -1,11 +1,31 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.20.2"
+MC_VERSION="1.20.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Coordinate daily Arr deletion/unmonitoring, retirement, proven SAB residue cleanup
+#   and quarantine retention in one workflow.
+# WORKFLOW: Run Arr, SAB and quarantine phases sequentially. Verify exact identities and native
+#   writes; quarantine eligible sidecars/payloads, remove empty folders with rmdir and retain
+#   incomplete action journals. Select tested Arr API adapters and preserve fresh unrelated
+#   tags; only configured lifecycle tags are managed. Discover native Arr library scopes and SAB
+#   folders through current settings and Docker mounts; unknown mappings defer affected cleanup.
+# COORDINATION: Consumes media_health_monitor pack plans and media_integrity_audit recovery
+#   holds; shared leases/action budgets prevent conflicting media changes. Replaces three
+#   separately scheduled cleanup jobs.
+# LIMITS: Whole-item retirement uses the configured 30-day hold and native record removal with
+#   deleteFiles=false; partial season deletion does not retire a surviving series. Unknown
+#   ownership, active work and Mover defer unsafe cleanup.
+# REPORTING: Deliver one daily grouped account of actions, blockers, failures and recovery. A
+#   verified retirement or completed folder cleanup closes prior attention in the same outcome.
+#   File disposition distinguishes script-managed quarantine, no file movement and unverified
+#   native recycling; retained details keep original observation times.
+# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
     php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$@" <<'PATH_DISCOVERY_PHP'
@@ -171,26 +191,6 @@ pd_translate() {
       [.roots[]|select(.native as $r|$path==$r or ($path|startswith($r+"/")))]|sort_by(.native|length)|last as $m|select($m!=null)|$m.host+($path|ltrimstr($m.native))' <<<"$json"
 }
 # END SHARED PATH DISCOVERY
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Coordinate daily Arr deletion/unmonitoring, retirement, proven SAB residue cleanup
-#   and quarantine retention in one workflow.
-# WORKFLOW: Run Arr, SAB and quarantine phases sequentially. Verify exact identities and native
-#   writes; quarantine eligible sidecars/payloads, remove empty folders with rmdir and retain
-#   incomplete action journals. Select tested Arr API adapters and preserve fresh unrelated
-#   tags; only configured lifecycle tags are managed. Discover native Arr library scopes and SAB
-#   folders through current settings and Docker mounts; unknown mappings defer affected cleanup.
-# COORDINATION: Consumes media_health_monitor pack plans and media_integrity_audit recovery
-#   holds; shared leases/action budgets prevent conflicting media changes. Replaces three
-#   separately scheduled cleanup jobs.
-# LIMITS: Whole-item retirement uses the configured 30-day hold and native record removal with
-#   deleteFiles=false; partial season deletion does not retire a surviving series. Unknown
-#   ownership, active work and Mover defer unsafe cleanup.
-# REPORTING: Deliver one daily grouped account of actions, blockers, failures and recovery. A
-#   verified retirement or completed folder cleanup closes prior attention in the same outcome.
-#   File disposition distinguishes script-managed quarantine, no file movement and unverified
-#   native recycling; retained details keep original observation times.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
-# END CURRENT OPERATIONAL PURPOSE
 
 mc_discover_paths() {
     local module="$1" paths app container base key
@@ -498,106 +498,6 @@ usr_ops_log_line() {
     printf '%s\n' "$line"
 }
 
-# BEGIN MEDIA NOTIFICATION PRESENTATION
-# Presentation only. Delivery, severity, journals and automation remain producer-owned.
-# BEGIN MEDIA ENTITY NOTIFICATION
-# Cleanup retains every raw event for delivery and full-evidence receipts.
-# Only the accepted email body is grouped; file disposition remains explicit.
-mc_entity_email_body() {
-    jq -r '
-      "MEDIA CLEANUP REPORT\n"+
-      (map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|min)+
-      (if (map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|min)!=(map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|max) then " to "+(map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|max) else "" end)+
-      " — recorded actions and outstanding attention\n"+
-      "Arr entries removed: "+([.[]|select(.presentation.workflow=="retirement" and .presentation.outcome=="completed")|.entityRow.key]|unique|length|tostring)+
-      " | Retirement holds started: "+([.[]|select(.presentation.workflow=="retirement-start" and .presentation.outcome=="pending")|.entityRow.key]|unique|length|tostring)+"\n\n"+
-      ([.[]|select(.message!="")|.message]|join("\n\n"))+
-      "\n\nFile handling: sidecars and completed downloads use script-managed quarantine. SABnzbd has no native recycle bin. No library media moved by retirement; native Arr bin not used. Permanent purge is listed separately."' "$1"
-}
-# END MEDIA ENTITY NOTIFICATION
-
-media_ops_notify() {
-    local -a media_args=("$@")
-    local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
-    for ((i=0;i<${#media_args[@]};i++));do
-      case "${media_args[$i]}" in
-        -i) media_importance="${media_args[$((i+1))]:-normal}";;
-        -d) media_summary="${media_args[$((i+1))]:-}";;
-        -m) media_index=$((i+1));media_message="${media_args[$media_index]:-}";;
-      esac
-    done
-    # Modern issue pages and intentionally complete weekly chunks already have
-    # their own semantic renderer. Never truncate or reinterpret those bodies.
-    if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
-       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
-       [[ "$media_message" != 'MEDIA CLEANUP REPORT'* && "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
-      media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
-        def short($n): if length>$n then .[0:$n]+"…" else . end;
-        ($raw|split("\n")|map(select(length>0))) as $lines |
-        ($lines|map(select(test("^(Action:|Recovery:|No .* (started|performed|changed)|.* (preserved|retained|restored|skipped|not attempted))";"i")))|.[0:3]|join(" ")) as $actions |
-        "Finding: "+($summary|short(220))+"\n"+($raw|short(1000))+
-        "\nAction taken: "+(if $actions!="" then ($actions|short(500)) else "No additional corrective action is asserted by this notice." end)+
-        "\nRecommended next step: "+(if $importance=="normal" then "No intervention indicated unless a pending condition is listed above."
-          elif $profile=="media_cleanup" then "Review the stated blocker; the next daily run retries eligible work."
-          elif $profile=="media_integrity_audit" then "Review the verifier/storage evidence; an unverified check alone does not authorize replacement."
-          elif $profile=="media_plex_dbrepair" then "Review the database result and final Plex/container state before another maintenance attempt."
-          else "Review the affected application or workflow and its stated blocker." end)') || media_rendered="$media_message"
-      if ((media_index>=0));then media_args[$media_index]="$media_rendered";else media_args+=(-m "$media_rendered");fi
-    fi
-    usr_ops_notify "${media_args[@]}"
-}
-
-# A central cleanup event remains an exact independent journal/delivery record.
-# This renderer does not merge identities or infer that deferred work succeeded.
-# Rendering is read-only. Each source ID and complete message remains an
-# independent delivery record; exact entities or one producer event group share
-# a heading. Native message chunks are reassembled before selecting action lines.
-mc_cleanup_report_jq() {
-    cat <<'CLEANUP_REPORT_JQ'
-def stable_unique: reduce .[] as $v ([]; if index($v)==null then .+[$v] else . end);
-def compact_lines:
-  split("\n") | map(gsub("^\\s+|\\s+$";"")) |
-  map(select(length>0 and (test("^(SABnzbd Cleanup v|Working folders:|Protected/skipped:|Purge backlog:|Index:|Current index:|Full receipt:|Full report:|Media path:|Removed empty directory with rmdir:|Largest purged files:|Showing |Run:|State:|Log:|202[0-9][- /])";"i")|not))) |
-  map(if test("^- Quarantined ") then
-        sub(": /.*$"; " — moved to download quarantine")
-      elif test("^- .* /mnt/") then sub(" /mnt/.*$";" (details retained in receipt)")
-      elif test("^/mnt/| -> /mnt/|^Recovered interrupted actions: 0|^Exceptions and preserved items:$") then empty
-      elif test("^Completed downloads:.*quarantined 0 payload|^Quarantine purge:.*purged 0 payload|^Backup cleanup:.*removed 0 NZB.*0 application") then empty
-      elif test("^- (movies|series)/.* - ") then "Purged metadata from: "+(capture("^- (?<folder>(?:movies|series)/.*)/[^/]+ - ").folder)
-      elif test("^Backup cleanup:") then sub("^Backup cleanup: [A-Z_]+; ";"Expired backup files: ")
-      elif test("^Completed downloads:") then sub("^Completed downloads: [A-Z_]+; ";"Download quarantine: ")
-      elif test("^Quarantine purge:") then sub("^Quarantine purge: [A-Z_]+; ";"Permanent purge: ")
-      else (if length>700 then .[0:700]+"… (full diagnostics retained)" else . end) end) | stable_unique;
-def report_group:
-  . as $g | $g[0] as $e |
-  (any(.[];.importance=="alert" or .importance=="warning")) as $attention |
-  (sort_by(.sourceOffset) | map(.originalMessage) | join("")) as $raw |
-  ([.[]|select(.presentation.schema==1)]|length>0) as $structured |
-  (if $structured then
-      [.[]|select(.presentation.schema==1)|.presentation |
-        select((.workflow!="tags" or (any($g[];.presentation.workflow=="retirement-start" or (.presentation.workflow=="retirement" and .presentation.outcome=="completed"))|not)) and (.workflow!="retirement-start" or (any($g[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not))) |
-        (if .workflow=="retirement" then .finding+" "+.action else .action end), (if (.outcome=="pending" or .outcome=="partial") and .nextStep!="None." then .nextStep else empty end),
-        (if .workflow==null then .disposition.text else empty end)]
-    else ($raw|compact_lines) end | map(select(type=="string" and length>0)) | stable_unique) as $actions |
-  (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "Completed downloads and backup cleanup" elif $e.module=="quarantine" then "Permanent quarantine purge" else $e.subject end) as $label |
-  "- ["+($e.entityRow.app // $e.module)+"] "+$label+
-  (if $attention then " — NEEDS ATTENTION" elif (any(.[];.presentation.outcome=="pending" or .presentation.outcome=="partial") and (any(.[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not)) then " — pending" else "" end)+
-  "\n  "+($actions|if length==0 then ($e.description // "Outcome recorded; detailed evidence retained.") else join("\n  ") end);
-CLEANUP_REPORT_JQ
-}
-mc_email_events() {
-    jq "$(mc_cleanup_report_jq)"'
-      . as $state | [.events[] | . as $e |
-        (.presentation.entity // {}) as $entity |
-        (if ($entity.id|type)=="number" then ($entity.app|ascii_downcase)+":"+($entity.id|tostring)
-         elif (.eventGroup // "")!="" then .module+":"+.eventGroup else "event:"+.id end) as $key |
-        .+{originalMessage:.message,consumed:(.message|length),sourceOffset:(.sourceOffset // 0),
-           entityRow:{key:$key,app:($entity.app // .module),label:($entity.label // .subject)}}] |
-      group_by(.entityRow.key) |
-      sort_by([if any(.[];.importance=="alert" or .importance=="warning") then 0 else 1 end,([.[].epoch]|min)]) |
-      map((report_group) as $text | to_entries | map(.value+{message:(if .key==0 then $text else "" end)})) | add // []'
-}
-# END MEDIA NOTIFICATION PRESENTATION
 
 usr_ops_notify() {
     local -a args=("$@")
@@ -679,6 +579,107 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+
+# BEGIN MEDIA NOTIFICATION PRESENTATION
+# Presentation only. Delivery, severity, journals and automation remain producer-owned.
+media_ops_notify() {
+    local -a media_args=("$@")
+    local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
+    for ((i=0;i<${#media_args[@]};i++));do
+      case "${media_args[$i]}" in
+        -i) media_importance="${media_args[$((i+1))]:-normal}";;
+        -d) media_summary="${media_args[$((i+1))]:-}";;
+        -m) media_index=$((i+1));media_message="${media_args[$media_index]:-}";;
+      esac
+    done
+    # Modern issue pages and intentionally complete weekly chunks already have
+    # their own semantic renderer. Never truncate or reinterpret those bodies.
+    if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
+       [[ "$media_message" != 'MEDIA CLEANUP REPORT'* && "$media_message" != 'MEDIA INTEGRITY REPORT'* && "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
+      media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
+        def short($n): if length>$n then .[0:$n]+"…" else . end;
+        ($raw|split("\n")|map(select(length>0))) as $lines |
+        ($lines|map(select(test("^(Action:|Recovery:|No .* (started|performed|changed)|.* (preserved|retained|restored|skipped|not attempted))";"i")))|.[0:3]|join(" ")) as $actions |
+        "Finding: "+($summary|short(220))+"\n"+($raw|short(1000))+
+        "\nAction taken: "+(if $actions!="" then ($actions|short(500)) else "No additional corrective action is asserted by this notice." end)+
+        "\nRecommended next step: "+(if $importance=="normal" then "No intervention indicated unless a pending condition is listed above."
+          elif $profile=="media_cleanup" then "Review the stated blocker; the next daily run retries eligible work."
+          elif $profile=="media_integrity_audit" then "Review the verifier/storage evidence; an unverified check alone does not authorize replacement."
+          elif $profile=="media_plex_dbrepair" then "Review the database result and final Plex/container state before another maintenance attempt."
+          else "Review the affected application or workflow and its stated blocker." end)') || media_rendered="$media_message"
+      if ((media_index>=0));then media_args[$media_index]="$media_rendered";else media_args+=(-m "$media_rendered");fi
+    fi
+    usr_ops_notify "${media_args[@]}"
+}
+
+# A central cleanup event remains an exact independent journal/delivery record.
+# This renderer does not merge identities or infer that deferred work succeeded.
+# Rendering is read-only. Each source ID and complete message remains an
+# independent delivery record; exact entities or one producer event group share
+# a heading. Native message chunks are reassembled before selecting action lines.
+mc_cleanup_report_jq() {
+    cat <<'CLEANUP_REPORT_JQ'
+def stable_unique: reduce .[] as $v ([]; if index($v)==null then .+[$v] else . end);
+def compact_lines:
+  split("\n") | map(gsub("^\\s+|\\s+$";"")) |
+  map(select(length>0 and (test("^(SABnzbd Cleanup v|Working folders:|Protected/skipped:|Purge backlog:|Index:|Current index:|Full receipt:|Full report:|Media path:|Removed empty directory with rmdir:|Largest purged files:|Showing |Run:|State:|Log:|202[0-9][- /])";"i")|not))) |
+  map(if test("^- Quarantined ") then
+        sub(": /.*$"; " — moved to download quarantine")
+      elif test("^- .* /mnt/") then sub(" /mnt/.*$";" (details retained in receipt)")
+      elif test("^/mnt/| -> /mnt/|^Recovered interrupted actions: 0|^Exceptions and preserved items:$") then empty
+      elif test("^Completed downloads:.*quarantined 0 payload|^Quarantine purge:.*purged 0 payload|^Backup cleanup:.*removed 0 NZB.*0 application") then empty
+      elif test("^- (movies|series)/.* - ") then "Purged metadata from: "+(capture("^- (?<folder>(?:movies|series)/.*)/[^/]+ - ").folder)
+      elif test("^Backup cleanup:") then sub("^Backup cleanup: [A-Z_]+; ";"Expired backup files: ")
+      elif test("^Completed downloads:") then sub("^Completed downloads: [A-Z_]+; ";"Download quarantine: ")
+      elif test("^Quarantine purge:") then sub("^Quarantine purge: [A-Z_]+; ";"Permanent purge: ")
+      else (if length>700 then .[0:700]+"… (full diagnostics retained)" else . end) end) | stable_unique;
+def report_group:
+  . as $g | $g[0] as $e |
+  (any(.[];.importance=="alert" or .importance=="warning")) as $attention |
+  (sort_by(.sourceOffset) | map(.originalMessage) | join("")) as $raw |
+  ([.[]|select(.presentation.schema==1)]|length>0) as $structured |
+  (if $structured then
+      [.[]|select(.presentation.schema==1)|.presentation |
+        select((.workflow!="tags" or (any($g[];.presentation.workflow=="retirement-start" or (.presentation.workflow=="retirement" and .presentation.outcome=="completed"))|not)) and (.workflow!="retirement-start" or (any($g[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not))) |
+        (if .workflow=="retirement" then .finding+" "+.action else .action end), (if (.outcome=="pending" or .outcome=="partial") and .nextStep!="None." then .nextStep else empty end),
+        (if .workflow==null then .disposition.text else empty end)]
+    else ($raw|compact_lines) end | map(select(type=="string" and length>0)) | stable_unique) as $actions |
+  (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "Completed downloads and backup cleanup" elif $e.module=="quarantine" then "Permanent quarantine purge" else $e.subject end) as $label |
+  "- ["+($e.entityRow.app // $e.module)+"] "+$label+
+  (if $attention then " — NEEDS ATTENTION" elif (any(.[];.presentation.outcome=="pending" or .presentation.outcome=="partial") and (any(.[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not)) then " — pending" else "" end)+
+  "\n  "+($actions|if length==0 then ($e.description // "Outcome recorded; detailed evidence retained.") else join("\n  ") end);
+CLEANUP_REPORT_JQ
+}
+mc_email_events() {
+    jq "$(mc_cleanup_report_jq)"'
+      . as $state | [.events[] | . as $e |
+        (.presentation.entity // {}) as $entity |
+        (if ($entity.id|type)=="number" then ($entity.app|ascii_downcase)+":"+($entity.id|tostring)
+         elif (.eventGroup // "")!="" then .module+":"+.eventGroup else "event:"+.id end) as $key |
+        .+{originalMessage:.message,consumed:(.message|length),sourceOffset:(.sourceOffset // 0),
+           entityRow:{key:$key,app:($entity.app // .module),label:($entity.label // .subject)}}] |
+      group_by(.entityRow.key) |
+      sort_by([if any(.[];.importance=="alert" or .importance=="warning") then 0 else 1 end,([.[].epoch]|min)]) |
+      map((report_group) as $text | to_entries | map(.value+{message:(if .key==0 then $text else "" end)})) | add // []'
+}
+# END MEDIA NOTIFICATION PRESENTATION
+# BEGIN MEDIA ENTITY NOTIFICATION
+# Cleanup retains every raw event for delivery and full-evidence receipts.
+# Only the accepted email body is grouped; file disposition remains explicit.
+mc_entity_email_body() {
+    jq -r '
+      "MEDIA CLEANUP REPORT\n"+
+      (map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|min)+
+      (if (map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|min)!=(map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|max) then " to "+(map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|max) else "" end)+
+      " — recorded actions and outstanding attention\n"+
+      "Arr entries removed: "+([.[]|select(.presentation.workflow=="retirement" and .presentation.outcome=="completed")|.entityRow.key]|unique|length|tostring)+
+      " | Retirement holds started: "+([.[]|select(.presentation.workflow=="retirement-start" and .presentation.outcome=="pending")|.entityRow.key]|unique|length|tostring)+"\n\n"+
+      ([.[]|select(.message!="")|.message]|join("\n\n"))+
+      "\n\nFile handling: sidecars and completed downloads use script-managed quarantine. SABnzbd has no native recycle bin. No library media moved by retirement; native Arr bin not used. Permanent purge is listed separately."' "$1"
+}
+# END MEDIA ENTITY NOTIFICATION
+
 # BEGIN STORAGE LAYOUT
 # LOG_DIR/STATE_DIR settings remain owner-root handles.
 # Category directories only; never migrate or delete producer data at runtime.
@@ -891,21 +892,11 @@ mc_outbox_ready() {
     [[ ! -L "$state" ]] || return 1
     if [[ ! -e "$state" ]]; then
         tmp=$(mktemp "$MC_ROOT/.outbox.XXXXXX") || return 1
-        # Honor an already-sent legacy/module report on migration day.
-        local sent="" f value today=$(date +%F)
-        for f in "$MC_ROOT/state/arr/notification-state.json" "$MC_ROOT/state/sab/notification-state.json" "$MC_ROOT/state/quarantine/notification-state.json"; do
-            [[ -f "$f" ]] || continue
-            value=$(jq -r '.lastSentAt // ""' "$f") || return 1
-            [[ "${value:0:10}" != "$today" ]] || sent="$today"
-        done
-        jq -cn --arg sent "$sent" '{schema:1,events:[],lastSentDate:$sent}' >"$tmp" && mc_publish "$tmp" "$state" || return 1
+        printf '%s\n' '{"schema":1,"events":[],"lastSentDate":"","topics":{},"delivered":{}}' >"$tmp" && mc_publish "$tmp" "$state" || return 1
     fi
     jq -e '.schema==1 and (.events|type)=="array" and all(.events[]; (.id|type)=="string" and (.message|type)=="string")' "$state" >/dev/null || return 1
-    jq -e '((.topics // {})|type)=="object" and ((.delivered // {})|type)=="object"' "$state" >/dev/null || return 1
-    if jq -e '.topics==null or .delivered==null' "$state" >/dev/null; then
-      tmp=$(mktemp "$MC_ROOT/.outbox.XXXXXX") || return 1
-      jq -c '.topics //= {} | .delivered //= {}' "$state" >"$tmp" && mc_publish "$tmp" "$state" || return 1
-    fi
+    jq -e '(.topics|type)=="object" and (.delivered|type)=="object"' "$state" >/dev/null
+
 }
 
 # Native notify-compatible collector. Each accepted body is durable before the
@@ -920,7 +911,7 @@ mc_collect() (
     done
     case "$importance" in normal|warning|alert) ;; *) importance=warning;;esac
     [[ -n "$message" ]] || message=$description
-    work=$(mktemp /tmp/media-cleanup-legacy.XXXXXX) || return 1
+    work=$(mktemp /tmp/media-cleanup-notice.XXXXXX) || return 1
     trap 'rm -f -- "$work" "$work.message"' EXIT
     printf '%s' "$message" >"$work.message"
     jq -n --arg module "$module" --arg importance "$importance" --arg subject "$subject" --arg description "$description" \
@@ -1990,21 +1981,9 @@ ops_notification_state() {
         tmp=$(mktemp "${LOG_DIR}/.notify-state.XXXXXX") || return 1
         printf '%s\n' '{"version":1,"outbox":[],"attention":{},"topics":{}}' >"$tmp" && mv -f -- "$tmp" "$OPS_NOTIFICATION_STATE" || return 1
     fi
-    jq -e 'type=="object" and ((.outbox // [])|type)=="array" and ((.topics // {})|type)=="object"' "$OPS_NOTIFICATION_STATE" >/dev/null || return 1
-    if jq -e '.outbox==null or .topics==null or any(.outbox[]?; .topic==null or .kind==null or ((.message // "")|utf8bytelength)>8000)' "$OPS_NOTIFICATION_STATE" >/dev/null; then
-        local topic=sab-cleanup
-        [[ "$OPS_SCRIPT_NAME" != quarantine_lifecycle ]] || topic=lifecycle
-        tmp=$(mktemp "$LOG_DIR/.notify-migration.XXXXXX") || return 1
-        jq --arg topic "$topic" '
-          .outbox //= [] | .topics //= {}
-          | .outbox |= [ .[] | .topic //= $topic
-            | .kind //= (if .description=="Quarantine review required" then "attention" else "action" end)
-            | if (.message|utf8bytelength)>8000 then
-                . as $event | range(0;(.message|length);2000) as $offset
-                | $event + {id:($event.id+":part"+($offset|tostring)),offset:(($event.offset // 0)+$offset),message:$event.message[$offset:$offset+2000]}
-              else . end ]
-        ' "$OPS_NOTIFICATION_STATE" >"$tmp" && mv -f -- "$tmp" "$OPS_NOTIFICATION_STATE" || return 1
-    fi
+    jq -e '.version==1 and (.outbox|type)=="array" and (.topics|type)=="object" and
+      all(.outbox[];has("topic") and has("kind") and (.message|type)=="string" and (.message|utf8bytelength)<=8000)' "$OPS_NOTIFICATION_STATE" >/dev/null
+
 }
 
 
@@ -2064,7 +2043,7 @@ ops_flush_notifications() {
     ' "$OPS_NOTIFICATION_STATE" >"$selected" || return 1
     sent=$(jq 'length' "$selected")
     if ((sent==0)); then
-        rm -f -- "$selected"; ops_log ERROR "Queued legacy report exceeds the notification byte budget; report preserved for review."; return 1
+        rm -f -- "$selected"; ops_log ERROR "Queued report exceeds the notification byte budget; report preserved for review."; return 1
     fi
     body=$(jq -r 'map(.render)|join("\n\n----------\n\n")' "$selected")
     importance=$(jq -r 'if any(.[];.effectiveImportance=="alert") then "alert" elif any(.[];.effectiveImportance=="warning") then "warning" else "normal" end' "$selected")
@@ -7713,7 +7692,7 @@ PURGE_RECEIPT_RETENTION_DAYS=365
 PURGE_RECEIPT_DIR="$MC_ROOT/receipts/sab/purge-receipts"
 
 # Refuse to overlap Unraid Mover. The process pattern matches current and
-# legacy Unraid mover entry points and is shared with mover_audit.sh.
+# supported Unraid mover entry points; standalone mover checks share the same policy.
 MOVER_GUARD_ENABLED="${MOVER_GUARD_ENABLED:-true}"
 MOVER_PROCESS_PATTERN="${MOVER_PROCESS_PATTERN:-(^|/)(mover|mover\.old)( |$)|mover\.php}"
 

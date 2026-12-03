@@ -69,4 +69,4 @@ for name in inventory:
         declared = set(re.findall(r'^((?:usr_ops_|usr_scripts_)[A-Za-z0-9_]+)\(\)', code, re.M))
         assert referenced <= declared, (name, referenced - declared)
     assert 'RELEASE HISTORY' not in code
-print('All 18 scripts have current-purpose documentation, descriptions and reachable standalone helpers; heredoc payloads remain intact')
+print('All installed scripts have current-purpose documentation, descriptions and reachable standalone helpers; heredoc payloads remain intact')

@@ -10,7 +10,7 @@ For release numbers and public code hashes, see [the version inventory](../user_
 Live secret configuration can legitimately make installed hashes differ.
 
 Backup producers create protection; audits inspect evidence; restore drills sample
-restorability. Media monitoring, cleanup, integrity and metadata audits have distinct
+restorability. Media monitoring, cleanup, integrity and weekly stack reporting have distinct
 ownership and share maintenance/recovery guards. The daily and frequent host monitors
 share finding lifecycles. Docker recovery and native updates honour producer leases.
 
@@ -57,11 +57,11 @@ Source: [backup_cache_appdata.sh](../user_script/backup_cache_appdata.sh).
 
 **Purpose.** Create verified Docker appdata archives, including configured directories without a container owner, and optionally mirror additional shares.
 
-**Workflow.** Discover Plex backup sources from server settings and installed Docker mounts, estimate space, stop required container owners, archive and validate each directory, then restore its containers. Publish the completed generation before deleting the previous successful generation. Publish the verified generation location for dependent backup consumers.
+**Workflow.** Discover appdata owners and Plex database-backup sources from installed Docker mounts and server settings, estimate space, stop required owners, then archive, verify and recover each owner. Retain one verified generation. A complete verified staging copy can replace the previous vault generation before transfer; interrupted handovers retain that staged recovery copy and journal.
 
 **Coordination.** A whole-run backup lease defers dependent monitoring and updates. Successful completion requests an ISS copy through backup_vault_remote; backup_health_audit and backup_restore_drill inspect its evidence.
 
-**Limits.** Only the configured appdata root, discovered Plex backup sources and explicit extras are backed up; exclusions are intentional. Missing or ambiguous expected sources stop preflight. Prior successful protection is retained if a replacement cannot be completed. Container recovery takes priority over continuing archives.
+**Limits.** Only the configured appdata root, discovered Plex backup sources and explicit extras are backed up; exclusions are intentional. Missing or ambiguous expected sources stop preflight. A verified staged copy protects an interrupted space-constrained handover. Container recovery takes priority over continuing archives.
 
 **Reporting.** Report archive results, non-container directories, space, container recovery and finalization; unsuccessful runs do not publish ISS completion requests.
 
@@ -72,7 +72,7 @@ Source: [backup_health_audit.sh](../user_script/backup_health_audit.sh).
 
 **Purpose.** Check whether configured backup protection and recovery evidence are current and internally consistent.
 
-**Workflow.** Read execution receipts, manifests, backup/verification freshness, deployed-code evidence and the installed native schedule; distinguish execution from successful protection. Resolve appdata/boot sources from verified producer records instead of repeating destination paths.
+**Workflow.** Read execution receipts, manifests, backup/verification freshness, deployed-code evidence and the installed native schedule; distinguish execution from successful protection. Resolve appdata/boot sources from verified producer records instead of repeating destination paths. Publish the common overdue-work view and inspect recorded monitoring freshness; storage documentation remains in GitHub.
 
 **Coordination.** Consumes the backup producers, restore drill, RAM-log checkpoints and deployment registry. Retries eligible failed producer notifications without repeating the backup itself.
 
@@ -93,7 +93,7 @@ Source: [backup_media_remote.sh](../user_script/backup_media_remote.sh).
 
 **Limits.** This is a mirror: source removals can propagate. Compatibility uses available features rather than requiring identical rsync versions. Shutdown acknowledgement and observed shutdown are separate results. Reconstruct Write is skipped when ISS has no parity; unknown resource evidence restricts concurrency. Priority is not a hard bandwidth or CPU limit.
 
-**Reporting.** Report transfer, verification and shutdown outcomes; retain failed delivery evidence for retry. Send one deduplicated startup notice at the first real transfer attempt after readiness/preflight; final delivery remains independent. Include restore sample outcomes and measurement coverage in the existing final notification; no additional success email.
+**Reporting.** Send a deduplicated transfer-start notice and a concise final result covering copy, verification, restore sample and shutdown. Keep detailed performance measurements in logs/receipts; failed delivery remains eligible for retry.
 
 
 ## backup-vault-remote
@@ -177,7 +177,7 @@ Source: [host_health_watchdog.sh](../user_script/host_health_watchdog.sh).
 
 **Purpose.** Monitor fast-changing host conditions and syslog without repeating daily SMART maintenance or waking disks solely for temperature checks.
 
-**Workflow.** Process bounded resumable syslog input and probe mounts, memory, capacity/inodes, native temperatures, LAN and monitoring freshness; persist confirmed findings and shared host status. Honour FCP-marked ordinary ignores dynamically while critical events and independent probes remain active.
+**Workflow.** Process bounded resumable syslog input and probe mounts, memory, capacity/inodes, native temperatures, LAN, Intel GPU/device evidence and monitoring freshness; persist confirmed findings and shared host status. Honour FCP-marked ordinary ignores dynamically while critical events and independent probes remain active.
 
 **Coordination.** Shares lifecycle evidence with host_health_monitor, checks external Raspberry Pi observer freshness and consumes central execution/checkpoint evidence. Supplies read-only startup observations and retries pending host_startup_audit notification delivery.
 
@@ -222,11 +222,11 @@ Source: [media_integrity_audit.sh](../user_script/media_integrity_audit.sh).
 
 **Purpose.** Check configured media for genuine corruption with bounded, resumable verification and optional Arr-native replacement.
 
-**Workflow.** Use Bazarr FFprobe/FFmpeg/Python for cached inventory and beginning/middle/end primary-stream samples with Intel VAAPI/software fallback. Deep-check suspicious files and native replacements using software; retain separate sample/full coverage and confirming-run evidence. Classify unsupported/resource/protocol outcomes separately from corruption. Discover worker/download host mappings while preserving the configured library scope; API-only ticks reuse verified records.
+**Workflow.** Use Bazarr FFprobe/FFmpeg/Python for cached inventory and beginning/middle/end primary-stream samples. Prefer verified Intel VAAPI for eligible video, use software fallback and CPU audio, and deep-check suspicious files and native replacements with independent controlled GPU/software confirmation. Track sampled and fully decoded coverage separately. Tool, resource and protocol limitations do not establish corruption; worker/download mappings come from current native mounts.
 
-**Coordination.** Coordinates backup, Mover/array load, Bazarr availability and Plex transcodes; shares recovery follow-up and holds with media_health_monitor and media_cleanup. Native recovery discovers supported Arr APIs; ordinary user tags are preserved and explicit protection tags veto recovery.
+**Coordination.** Coordinates backup, Mover/array load, Bazarr availability and active Plex playback transcodes; verified background analysis may continue; shares recovery follow-up and holds with media_health_monitor and media_cleanup. Native recovery discovers supported Arr APIs; ordinary user tags are preserved and explicit protection tags veto recovery.
 
-**Limits.** Automatic recovery is disabled by default. If enabled, exact Arr identities and repeated evidence gate replacement; the original stays in place and Arr owns import/recycling. A successful import alone does not prove integrity.
+**Limits.** Automatic Arr-native recovery is enabled in the current configuration and remains controlled by AUTO_RECOVERY_ENABLED. Repeated controlled proof and exact monitored Arr identities gate native release selection; decoder disagreement, unknown ownership or inadequate proof prevents replacement. Originals remain in place and Arr owns import/recycling. A successful import alone does not prove integrity.
 
 **Reporting.** Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and weekly unresolved findings while successful routine checks stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit; configured retention is not movement proof.
 
@@ -235,15 +235,15 @@ Source: [media_integrity_audit.sh](../user_script/media_integrity_audit.sh).
 
 Source: [media_stack_report.sh](../user_script/media_stack_report.sh).
 
-**Purpose.** Review media application findings, health, integrity, cleanup, Plex database maintenance, backup/restore protection and media-container updates in one weekly report.
+**Purpose.** Review media application findings, health, integrity, cleanup, torrent movement, Plex maintenance, backup/restore protection and media-container updates in one weekly report.
 
-**Workflow.** Read bounded native findings, watchdog catalogues, health state and maintenance, backup, restore and update receipts. Group similar reasons with counts, examples and next steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid. Discover the MetaFusion export through its installed bind mount; unknown paths remain unverified.
+**Workflow.** Read bounded native findings, watchdog catalogues, health state and maintenance, backup, restore and update receipts. Group similar reasons with counts, examples and next steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid. Discover the MetaFusion export through its installed bind mount; unknown paths remain unverified. Read the torrent manager rolling receipt for seven-day completed files/bytes and logical destination change after replacements; mark incomplete coverage and never equate these totals with physical allocated space.
 
 **Coordination.** Producers retain urgent alerts and corrective actions. The report consumes local completion/verification evidence without waking ISS, scanning media or running updates; backup/update coordination protects only active reporting and its renderer.
 
 **Limits.** Stale and unsupported evidence stays unverified. Backup execution, verified copy and sampled restore are separate results. Only completed coordinator-verified installations count as updated; candidate age does not prove a continuous lock.
 
-**Reporting.** Send one bounded weekly grouped review; reserve space for each owner and rotate overflow details. Report actual actions, unresolved outcomes and coverage limits; healthy unchanged evidence remains quiet.
+**Reporting.** Send one bounded weekly grouped review; reserve space for each owner and rotate overflow details. Report actual actions, unresolved outcomes and coverage limits; healthy unchanged evidence without measured movement remains quiet.
 
 
 ## media-plex-dbrepair
@@ -269,11 +269,11 @@ Source: [media_torrent_management.sh](../user_script/media_torrent_management.sh
 
 **Workflow.** Check active torrent ownership, remove configured unwanted source files, normalize confidently identified JAV codes before rsync, then move completed payloads. Incoming same-name files replace destination names; uncertain codes retain their names. Discover download/category and active alternate-WebUI locations from native settings and Docker mounts.
 
-**Coordination.** Works with the qBittorrent completion/category workflow and Plex agent naming. Mover guards protect movement; source preparation happens before files reach the array.
+**Coordination.** Works with the qBittorrent completion/category workflow and Plex agent naming. Mover guards protect movement; source preparation happens before files reach the array. Publish one bounded rolling movement receipt for media_stack_report; no extra destination scan is needed.
 
 **Limits.** Incomplete downloads and unconfigured categories are not bulk-cleaned. No title scraping, duplicate-name suffixes or original-name archive is added. VueTorrent staging is validated separately.
 
-**Reporting.** Console-only action, timing and backlog reporting; no email notifications.
+**Reporting.** Console-only action, timing and backlog reporting; no direct email. The weekly media_stack_report consumes confirmed transfer totals and logical destination change; failed/partial units remain explicitly uncounted.
 
 
 ## ram-logs-watchdog
@@ -303,7 +303,7 @@ Source: [system_update_coordinator.sh](../user_script/system_update_coordinator.
 
 **Limits.** Unraid OS updates are notification-only. Direct Plex playback and queued downloads do not inherently block updates; active transcodes, post-processing or protected maintenance can. Uncertain outcomes are reconciled, not blindly replayed; image rollback cannot reverse database migrations.
 
-**Reporting.** Group installed, failed and genuinely pending/deferred updates; omit up-to-date items. Critical/uncertain installation outcomes bypass ordinary batching.
+**Reporting.** Group installed, failed and genuinely pending/deferred updates; omit up-to-date items. Successful updates include observed before/after versions and build revisions; unavailable versions are explicit. One outcome group per application replaces intermediate event repetition. Critical/uncertain outcomes bypass ordinary batching; delivery keeps each underlying event ID until accepted. Detailed references stay in one overwritten report.
 
 
 ## host-startup-audit

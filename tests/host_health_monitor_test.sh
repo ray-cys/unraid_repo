@@ -7,7 +7,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../user_script/host_health_monitor.sh
 source "$REPO_ROOT/user_script/host_health_monitor.sh"
 
-readonly REGRESSION_FIXTURE_COUNT=127
+readonly REGRESSION_FIXTURE_COUNT=128
 
 self_test_result() {
     local passed="$1" name="$2" detail="${3:-}"
@@ -642,25 +642,21 @@ run_regression_tests() (
         "$STATE_SCHEMA_FORMAT" > "$STATE_SCHEMA_MANIFEST_FILE"
     chmod 600 "$STATE_SCHEMA_MANIFEST_FILE"
     RUN_EPOCH=1787200000
-    if ensure_state_schema_manifest; then
+    if ! ensure_state_schema_manifest &&
+       [[ "$(state_manifest_value "$STATE_SCHEMA_MANIFEST_FILE" state_schema)" == "1" &&
+          "$(<"$STATE_DIR/known.state")" == "known-v1-state" ]] &&
+       create_state_backup "manual-review" 1 3 2
+    then
         migration_backup_id="$STATE_BACKUP_RESULT_ID"
+        self_test_result 1 "Retired schema rejected without rewriting state; explicit recovery snapshot remains available"
     else
         migration_backup_id=""
-    fi
-    if validate_state_backup_id "$migration_backup_id" &&
-       [[ "$(state_manifest_value "$STATE_SCHEMA_MANIFEST_FILE" state_schema)" == "2" &&
-          "$(<"$STATE_BACKUP_DIR/$migration_backup_id/state/known.state")" == \
-          "known-v1-state" ]]
-    then
-        self_test_result 1 "Schema-v1 migration with pre-migration backup"
-    else
-        self_test_result 0 "Schema-v1 migration with pre-migration backup" \
-            "backup=$migration_backup_id status=$STATE_SCHEMA_STATUS"
+        self_test_result 0 "Retired schema rejected without rewriting state; explicit recovery snapshot remains available"
     fi
 
     backup_output="$(list_state_backups)"
     if [[ "$backup_output" == *"$migration_backup_id"* &&
-          "$backup_output" == *"reason=migration-v1-to-v2"* &&
+          "$backup_output" == *"reason=manual-review"* &&
           "$(backup_metadata_value \
               "$STATE_BACKUP_DIR/$migration_backup_id/backup.meta" \
               source_state_schema)" == "1" ]]
@@ -2121,14 +2117,16 @@ run_regression_tests() (
         mkdir -m 700 "$STATE_DIR/smart_selftest"
         printf 'native-result
 ' > "$STATE_DIR/smart_selftest/stable_id.snapshot"
-        ensure_state_layout &&
-        [[ "$(<"$SMART_COVERAGE_FILE")" == coverage-preserved && "$(<"$NOTIFICATION_JOURNAL_FILE")" == notification-preserved &&
-           "$(<"$MONITOR_RECEIPT_FILE")" == receipt-preserved && "$(<"$SMART_SELFTEST_DIR/stable_id.snapshot")" == native-result &&
-           ! -e "$STATE_DIR/risk_prev.log" && ! -e "$STATE_DIR/smart_coverage.tsv" && -f "$STATE_DIR/custom.notes" &&
-           "$(state_manifest_value "$STATE_SCHEMA_MANIFEST_FILE" layout_schema)" == 1 ]] || exit 1
-        ensure_state_layout && [[ "$(find "$STATE_BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d | wc -l)" == 1 ]]
-    ); then self_test_result 1 "Backed-up layout migration preserves counters, receipts and alerts, removes only retired files, and is idempotent"
-    else self_test_result 0 "Backed-up layout migration preserves counters, receipts and alerts, removes only retired files, and is idempotent"; fi
+        ! ensure_state_layout &&
+        [[ "$(<"$STATE_DIR/smart_coverage.tsv")" == coverage-preserved &&
+           "$(<"$STATE_DIR/notification_lifecycle.state")" == notification-preserved &&
+           "$(<"$MONITOR_RECEIPT_FILE")" == receipt-preserved &&
+           "$(<"$STATE_DIR/smart_selftest/stable_id.snapshot")" == native-result &&
+           -f "$STATE_DIR/risk_prev.log" && -f "$STATE_DIR/custom.notes" &&
+           ! -e "$SMART_COVERAGE_FILE" && ! -e "$NOTIFICATION_JOURNAL_FILE" &&
+           ! -d "$STATE_BACKUP_DIR" ]]
+    ); then self_test_result 1 "Retired flat layout rejected while counters, receipts, custom files and alerts remain untouched"
+    else self_test_result 0 "Retired flat layout rejected while counters, receipts, custom files and alerts remain untouched"; fi
 
     if (
         local STATE_DIR="$fixture_dir/layout-conflict" RUN_DIR="$fixture_dir/layout-conflict-run"
@@ -2278,8 +2276,8 @@ run_regression_tests() (
         printf '2\n' > "$STATE_DIR/device_identity_schema.version"
         for label in one two three four; do create_state_backup "$label" 2 3 2 || exit 1; done
         prune_state_backups && [[ "$(find "$STATE_BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d | wc -l)" == 2 ]]
-    ); then self_test_result 1 "State migration and rollback backups retain only the latest two after a successful run"
-    else self_test_result 0 "State migration and rollback backups retain only the latest two after a successful run"; fi
+    ); then self_test_result 1 "State recovery and rollback backups retain only the latest two after a successful run"
+    else self_test_result 0 "State recovery and rollback backups retain only the latest two after a successful run"; fi
 
     if (
         ! ata_host_counter_bytes '241 Total_LBAs_Written 0x0032 100 100 000 Old_age Always - 100' writes &&
@@ -2288,6 +2286,22 @@ run_regression_tests() (
         [[ "${CUR_ATTR['/dev/sdz|ssd_percent_used']}" == 8 ]]
     ); then self_test_result 1 "Ambiguous LBA units are withheld and standardized numbers are decimal-normalized"
     else self_test_result 0 "Ambiguous LBA units are withheld and standardized numbers are decimal-normalized"; fi
+
+    if (
+        local DEVICE_ID_SCHEMA_FILE="$fixture_dir/identity-current.version"
+        local TEMP_HISTORY_FILE="$fixture_dir/identity-history.tsv"
+        local SATA_LINK_HISTORY_FILE='' SMART_ATTR_HISTORY_FILE='' TBW_HISTORY_FILE=''
+        local BTRFS_DEV_HIST_FILE='' BTRFS_DEV_PREV_FILE='' IO_ERROR_HISTORY_FILE=''
+        local -a DISCOVERED_DISKS=(/dev/sdz)
+        collector_atomic_write_text(){ printf '%s' "$2" >"$1"; }
+        write_state_schema_manifest(){ return 0; }
+        ensure_device_identity_schema && [[ "$(cat "$DEVICE_ID_SCHEMA_FILE")" == 2 ]] || exit 1
+        printf '3\n' >"$DEVICE_ID_SCHEMA_FILE"
+        ! ensure_device_identity_schema && [[ "$(cat "$DEVICE_ID_SCHEMA_FILE")" == 3 ]] || exit 1
+        rm "$DEVICE_ID_SCHEMA_FILE";printf 'preserved-device-history\n' >"$TEMP_HISTORY_FILE"
+        ! ensure_device_identity_schema && [[ ! -e "$DEVICE_ID_SCHEMA_FILE" && "$(cat "$TEMP_HISTORY_FILE")" == preserved-device-history ]]
+    ); then self_test_result 1 "Stable identity bootstrap accepts new state and preserves unsupported or unversioned histories"
+    else self_test_result 0 "Stable identity bootstrap accepts new state and preserves unsupported or unversioned histories"; fi
 
     if (( SELF_TEST_TOTAL != REGRESSION_FIXTURE_COUNT )); then
         SELF_TEST_FAILED=$((SELF_TEST_FAILED + 1))

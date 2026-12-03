@@ -1,11 +1,30 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.12.2"
+readonly SCRIPT_VERSION="1.12.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Exercise selected backup extraction and content checks in isolated temporary staging
+#   without replacing live applications.
+# WORKFLOW: Select eligible completed archives using coverage history, verify and extract within
+#   resource limits, inspect expected database/configuration contents, record coverage and
+#   remove temporary payloads. When called by backup_media_remote, restore a bounded
+#   movies/series sample from ISS to isolated Hubble staging, compare SHA-256 with stable source
+#   files and remove test copies. Resolve local archive roots from verified producer records;
+#   explicit remote-generation roots remain independently usable on ISS.
+# COORDINATION: Uses appdata/boot recovery evidence locally or a completed ISS generation when
+#   called by backup_vault_remote; backup_health_audit tracks drill freshness. The media mode
+#   reuses the calling mirror backup lease and notification; it never wakes ISS or replaces
+#   archive-drill freshness evidence.
+# LIMITS: A sample passing does not certify every archive, a running restored application or a
+#   bootable server. Live appdata and container state are not replaced.
+# REPORTING: Report selected restore-check outcomes and failures with durable completion
+#   evidence.
+# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_backup_artifact_valid() {
     local root="$1" artifact="$2" kind="$3" expected
@@ -53,25 +72,6 @@ pd_backup_root() {
     printf '%s\n' "$root"
 }
 # END SHARED PATH DISCOVERY
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Exercise selected backup extraction and content checks in isolated temporary staging
-#   without replacing live applications.
-# WORKFLOW: Select eligible completed archives using coverage history, verify and extract within
-#   resource limits, inspect expected database/configuration contents, record coverage and
-#   remove temporary payloads. When called by backup_media_remote, restore a bounded
-#   movies/series sample from ISS to isolated Hubble staging, compare SHA-256 with stable source
-#   files and remove test copies. Resolve local archive roots from verified producer records;
-#   explicit remote-generation roots remain independently usable on ISS.
-# COORDINATION: Uses appdata/boot recovery evidence locally or a completed ISS generation when
-#   called by backup_vault_remote; backup_health_audit tracks drill freshness. The media mode
-#   reuses the calling mirror backup lease and notification; it never wakes ISS or replaces
-#   archive-drill freshness evidence.
-# LIMITS: A sample passing does not certify every archive, a running restored application or a
-#   bootable server. Live appdata and container state are not replaced.
-# REPORTING: Report selected restore-check outcomes and failures with durable completion
-#   evidence.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
-# END CURRENT OPERATIONAL PURPOSE
 clearLog=true
 
 ###############################################################################

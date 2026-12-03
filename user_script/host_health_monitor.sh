@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.7.2"
+readonly SCRIPT_VERSION="3.7.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -160,7 +160,7 @@ fi
 # Measured wear, writes, temperature and error history support actionable trends.
 # Unknown endurance ratings remain unknown; no failure-date estimate is produced.
 # State uses devices/, filesystems/, notifications/, history/ and runtime/ folders.
-# Root receipt/config/schema paths are stable. Two migration backups are retained.
+# Current categorized state and receipts are stable; two recovery snapshots are retained.
 # --help documents supported diagnostics and state administration; --health-status
 # reads the current shared host-health receipt without running probes or notifying.
 
@@ -257,8 +257,6 @@ NOTIFICATION_TIMEOUT_SECONDS=30                 # Maximum wall time for notify/l
 COMMAND_KILL_GRACE_SECONDS=5                    # Grace period before forcibly killing a timed-out command
 COLLECTOR_SLOW_SECONDS=300                      # Log a collector as slow after this duration (0=disable)
 COLLECTOR_FAILURE_NOTIFICATIONS=1               # Add a warning finding when a collector times out/fails
-
-# === Phase 15 Soak Evidence ===
 
 # === Paths / Integration ===
 LOG_DIR="/mnt/vault/cloud/logs/script/host_health_monitor" # Deployed run logs and persistent state
@@ -558,7 +556,7 @@ NOTIFICATION_LAST_SUCCESS_EPOCH=0
 NOTIFICATION_LAST_SUCCESS_SEVERITY="normal"
 NOTIFICATION_CURRENT_SEVERITY="normal"
 NOTIFICATION_DECISION="SEND"
-NOTIFICATION_REASON="legacy every-run delivery"
+NOTIFICATION_REASON="notification policy not evaluated"
 NOTIFICATION_NEW_COUNT=0
 NOTIFICATION_CHANGED_COUNT=0
 NOTIFICATION_RESOLVED_COUNT=0
@@ -632,7 +630,7 @@ BTRFS_SCRUB_STATE_DIR="$STATE_DIR/filesystems/scrubs"               # Per-pool s
 BTRFS_DEV_PREV_FILE="$STATE_DIR/filesystems/btrfs_counters.tsv"            # Previous Btrfs per-device counters and capture metadata
 SYSLOG_CURSOR_STATE_FILE="$STATE_DIR/runtime/syslog_cursor.state"            # Persistent inode/line cursor for incremental syslog reads
 DEVICE_ID_MAP_FILE="$STATE_DIR/devices/identity.tsv"             # Stable ID to current /dev path inventory
-DEVICE_ID_SCHEMA_FILE="$STATE_DIR/devices/identity.version"   # One-time /dev history migration marker
+DEVICE_ID_SCHEMA_FILE="$STATE_DIR/devices/identity.version"   # Stable device identity schema
 STATE_SCHEMA_MANIFEST_FILE="$STATE_DIR/state_schema.manifest"       # Coordinated persisted-format versions
 SATA_LINK_HISTORY_FILE="$STATE_DIR/history/sata_links.tsv" # SATA link instability events (alert context)
 NOTIFICATION_JOURNAL_FILE="$STATE_DIR/notifications/lifecycle.tsv" # Last successfully delivered canonical finding set
@@ -1168,7 +1166,7 @@ ensure_external_config_template() {
     [[ ! -e "$EXTERNAL_CONFIG_FILE" && ! -L "$EXTERNAL_CONFIG_FILE" ]] || return 0
     content="# Disk Health Monitor v${SCRIPT_VERSION} external overrides
 # Location is fixed inside STATE_DIR so the configuration shares state path,
-# permission, migration-backup, and rollback protection.
+# permission, recovery-snapshot, and rollback protection.
 #
 # Syntax: one KEY=VALUE per line. This file is parsed as data, not sourced.
 # LOG_DIR and LOCK_FILE are bootstrap settings and cannot be overridden here.
@@ -1389,7 +1387,7 @@ state_directory_has_payload() {
     local entry
 
     while IFS= read -r -d '' entry; do
-        [[ "$entry" == "$STATE_BACKUP_DIR" ]] && continue
+        [[ "$entry" == "$STATE_BACKUP_DIR" || "$entry" == "$EXTERNAL_CONFIG_FILE" || "$entry" == "$STATE_SCHEMA_MANIFEST_FILE" ]] && continue
         [[ -d "$entry" ]] &&
             ! find "$entry" -mindepth 1 -print -quit 2>/dev/null | grep -q . &&
             continue
@@ -1618,104 +1616,25 @@ rollback_state_backup() {
     return 0
 }
 
-migrate_state_schema() {
-    local from_state="$1" from_history="$2" from_identity="$3"
-    local backup_id
-
-    if [[ "$from_state" != "1" || "$from_history" != "$HISTORY_SCHEMA_VERSION" ||
-          ! "$from_identity" =~ ^[0-9]+$ ||
-          "$from_identity" -gt "$DEVICE_ID_SCHEMA_VERSION" ]]
-    then
-        log "STATE" "ERROR" \
-            "No safe migration path from state=$from_state history=$from_history identity=$from_identity"
-        return 1
-    fi
-    create_state_backup \
-        "migration-v${from_state}-to-v${STATE_SCHEMA_VERSION}" \
-        "$from_state" "$from_history" "$from_identity" || return 1
-    backup_id="$STATE_BACKUP_RESULT_ID"
-    if ! write_state_schema_manifest "$from_identity"; then
-        log "STATE" "ERROR" \
-            "State migration manifest update failed; original backup is $backup_id"
-        return 1
-    fi
-    log "STATE" "INFO" \
-        "Migrated state schema v$from_state to v$STATE_SCHEMA_VERSION (rollback backup: $backup_id)"
-    return 0
-}
-
-# Managed state layout. Public receipt/config/schema paths stay stable.
-# Every relocation is backed up first; interrupted moves are safely resumable.
+# Create the current directory structure only for a new empty state tree.
+# Older populated layouts are never imported, rewritten or pruned automatically.
 ensure_state_layout() {
-    local layout=0 rc=0 from_state=0 from_history="$HISTORY_SCHEMA_VERSION" from_identity=0
-    local old new pair directory
-    if [[ -e "$STATE_SCHEMA_MANIFEST_FILE" ]]; then
+    local layout=0 rc=0 directory
+    if [[ -e "$STATE_SCHEMA_MANIFEST_FILE" ]];then
         inspect_state_schema_manifest || rc=$?
-        case "$rc" in 0|10|40) ;; *) return 1 ;; esac
+        ((rc==0)) || { log STATE ERROR 'Unsupported state schema; existing files retained. Restore the matching script version before continuing.';return 1; }
         layout=$(state_manifest_value "$STATE_SCHEMA_MANIFEST_FILE" layout_schema 2>/dev/null || printf 0)
     fi
-    [[ "$layout" =~ ^[0-9]+$ ]] && (( layout <= 1 )) || {
-        log STATE ERROR 'Unsupported state layout; existing files preserved'; return 1;
-    }
-    if (( layout == 1 )); then return 0; fi
-    if state_directory_has_payload; then
-        from_state=$(state_manifest_value "$STATE_SCHEMA_MANIFEST_FILE" state_schema 2>/dev/null || printf 0)
-        from_identity=$(state_manifest_value "$STATE_SCHEMA_MANIFEST_FILE" identity_schema 2>/dev/null || printf 0)
-        create_state_backup layout-v1 "$from_state" "$from_history" "$from_identity" || return 1
+    [[ "$layout" =~ ^[0-9]+$ ]] && ((layout<=1)) || { log STATE ERROR 'Unsupported state layout; files retained';return 1; }
+    ((layout!=1)) || return 0
+    if state_directory_has_payload;then
+        log STATE ERROR 'Unversioned populated state layout; files retained without conversion. Use the matching script version or a separately reviewed migration.'
+        return 1
     fi
-    for directory in devices devices/cooldowns filesystems history notifications runtime; do
+    for directory in devices devices/cooldowns filesystems history notifications runtime;do
         ensure_private_dir "$STATE_DIR/$directory" || return 1
     done
-    local -a relocations=(
-        "smart_baselines.json|$SMART_BASELINES_FILE"
-        "smart_coverage.tsv|$SMART_COVERAGE_FILE"
-        "smart_test_schedule.json|$SMART_TEST_TRACKING_FILE"
-        "docker_scrub_schedule.json|$DOCKER_SCRUB_TRACKING_FILE"
-        "smart_long_processed.log|$SMART_LONG_STATE_FILE"
-        "smart_long_last.log|$SMART_LONG_LAST_POH_FILE"
-        "smart_last_test.log|$SMART_LAST"
-        "smart_selftest|$SMART_SELFTEST_DIR"
-        "counters_last.log|$NVME_STATE_FILE"
-        "smart_prev_attrs.log|$PREV_ATTR_FILE"
-        "cmd_timeout_last.log|$CMD_TIMEOUT_LAST_FILE"
-        "new_alerts_seen.log|$ALERT_NEW_SEEN_FILE"
-        "cmd_timeout|$CMD_TIMEOUT_STATE_DIR"
-        "unsafe_shutdown|$UNSAFE_SDWN_STATE_DIR"
-        "btrfs_scrub_status|$BTRFS_SCRUB_STATE_DIR"
-        "btrfs_device_stats.prev|$BTRFS_DEV_PREV_FILE"
-        "syslog_cursor.state|$SYSLOG_CURSOR_STATE_FILE"
-        "device_identity_map.log|$DEVICE_ID_MAP_FILE"
-        "device_identity_schema.version|$DEVICE_ID_SCHEMA_FILE"
-        "notification_lifecycle.state|$NOTIFICATION_JOURNAL_FILE"
-        "notification_recovery.state|$NOTIFICATION_RECOVERY_STATE_FILE"
-        "sata_link_downshift_history.log|$SATA_LINK_HISTORY_FILE"
-        "io_error_history.log|$IO_ERROR_HISTORY_FILE"
-        "btrfs_device_stats_history.log|$BTRFS_DEV_HIST_FILE"
-        "tbw_history.log|$TBW_HISTORY_FILE"
-        "smart_attr_history.log|$SMART_ATTR_HISTORY_FILE"
-        "temp_history.log|$TEMP_HISTORY_FILE"
-    )
-    for pair in "${relocations[@]}"; do
-        old="$STATE_DIR/${pair%%|*}"; new="${pair#*|}"
-        [[ -e "$old" || -L "$old" ]] || continue
-        validate_symlink_free_path "$old" && validate_symlink_free_path "$new" || return 1
-        [[ "$old" != "$new" ]] || continue
-        if [[ -e "$new" ]]; then
-            if [[ -f "$old" && -f "$new" ]] && cmp -s -- "$old" "$new"; then rm -- "$old"
-            elif [[ -d "$old" && -d "$new" ]] && ! find "$new" -mindepth 1 -print -quit | grep -q .; then rmdir -- "$new"; mv -- "$old" "$new"
-            else log STATE ERROR "Conflicting layout sources: $old and $new; neither overwritten"; return 1; fi
-        else mv -- "$old" "$new" || return 1; fi
-    done
-    # Only confirmed retired producers are removed, after the complete backup.
-    for old in risk_prev.log risk_spikes.log soak_runs.tsv xfs_proc_stats_history.log xfs_proc_stats_prev.log smart_selftest_history.log replacement_events.log; do
-        [[ ! -e "$STATE_DIR/$old" ]] || rm -- "$STATE_DIR/$old" || return 1
-    done
-    # Old path-keyed USB-boot snapshot; current drive snapshots use stable IDs.
-    if [[ -f "$SMART_SELFTEST_DIR/sdl.snapshot" && ! -L "$SMART_SELFTEST_DIR/sdl.snapshot" ]]; then
-        rm -- "$SMART_SELFTEST_DIR/sdl.snapshot" || return 1
-    fi
-    write_state_schema_manifest "$(current_identity_schema)" || return 1
-    log STATE INFO 'State layout migrated: devices, filesystems, notifications, history and runtime; receipt/config paths preserved'
+    write_state_schema_manifest "$(current_identity_schema)"
 }
 
 prune_state_backups() {
@@ -1768,20 +1687,13 @@ ensure_state_schema_manifest() {
                     "Device identity schema $identity_schema is newer than supported $DEVICE_ID_SCHEMA_VERSION"
                 return 1
             fi
-            if state_directory_has_payload; then
-                create_state_backup \
-                    "adoption-to-v${STATE_SCHEMA_VERSION}" 0 \
-                    "$HISTORY_SCHEMA_VERSION" "$identity_schema" || return 1
+            if state_directory_has_payload;then
+                log STATE ERROR 'Unversioned state retained; use matching script or reviewed migration'
+                return 1
             fi
             write_state_schema_manifest "$identity_schema" || return 1
             log "STATE" "INFO" \
-                "Registered existing state as schema $STATE_SCHEMA_VERSION (history=$HISTORY_SCHEMA_VERSION identity=$identity_schema)"
-            ;;
-        40)
-            state_schema="$(state_manifest_value "$STATE_SCHEMA_MANIFEST_FILE" state_schema 2>/dev/null || true)"
-            history_schema="$(state_manifest_value "$STATE_SCHEMA_MANIFEST_FILE" history_schema 2>/dev/null || true)"
-            identity_schema="$(state_manifest_value "$STATE_SCHEMA_MANIFEST_FILE" identity_schema 2>/dev/null || true)"
-            migrate_state_schema "$state_schema" "$history_schema" "$identity_schema" || return 1
+                "Initialized state schema $STATE_SCHEMA_VERSION (history=$HISTORY_SCHEMA_VERSION identity=$identity_schema)"
             ;;
         *)
             log "STATE" "ERROR" \
@@ -2346,11 +2258,10 @@ initialize_runtime() {
     hm_storage_guard || return 1
     usr_ops_storage_prepare "$LOG_DIR" || { hm_emergency false 'Disk monitor log directory could not be initialized.'; return 1; }
     ensure_private_dir "$STATE_DIR" || return 1
-    # Inspect the root manifest before creating/rearranging structured state.
-    # New child paths do not exist yet when migrating a legacy flat layout.
+    # Validate the schema before initializing current directories; existing state is not converted.
     local schema_rc=0
     inspect_state_schema_manifest || schema_rc=$?
-    case "$schema_rc" in 0|10|40) ;; *) return 1 ;; esac
+    case "$schema_rc" in 0|10) ;; *) return 1 ;; esac
     ensure_state_layout || return 1
     validate_managed_state_paths || return 1
     ensure_state_schema_manifest || return 1
@@ -2378,11 +2289,6 @@ initialize_runtime() {
     ensure_private_dir "$SMART_CACHE_DIR" || return 1
     COLLECTOR_EVENT_FILE="$RUN_DIR/collector_events.tsv"
     secure_create_file "$COLLECTOR_EVENT_FILE" || return 1
-
-    # Remove cache files produced by older versions; this version never reuses
-    # SMART output across runs.
-    find /tmp -maxdepth 1 -type f -name 'health_smart_cache_*.txt' \
-        -delete 2>/dev/null || true
 
     for state_file in \
         "${STATE_FILES_ALERT_RUNTIME[@]}" \
@@ -3943,101 +3849,22 @@ runtime_seen_key() {
     fi
 }
 
-migrate_device_identity_histories() {
-    local current_version="" file temp_file disk identity legacy_name stable_name directory
-    local migration_failed=0
-    local -a files=(
-        "$TEMP_HISTORY_FILE"
-        "$SATA_LINK_HISTORY_FILE"
-
-        "$SMART_ATTR_HISTORY_FILE"
-        "$TBW_HISTORY_FILE"
-        "$BTRFS_DEV_HIST_FILE"
-        "$BTRFS_DEV_PREV_FILE"
-        "$IO_ERROR_HISTORY_FILE"
-    )
-
+# New installations register stable identities; existing history is never converted.
+ensure_device_identity_schema() {
+    local current_version="" file
     [[ -r "$DEVICE_ID_SCHEMA_FILE" ]] && read -r current_version < "$DEVICE_ID_SCHEMA_FILE" || true
     [[ "$current_version" == "$DEVICE_ID_SCHEMA_VERSION" ]] && return 0
-
-    if (( ${#DISCOVERED_DISKS[@]} == 0 )); then
-        log "STATE" "WARN" \
-            "Deferring stable identity migration because no data disks were discovered"
+    if [[ -n "$current_version" ]];then
+        log STATE ERROR "Unsupported device identity schema $current_version; histories retained"
         return 1
     fi
-
-    log "STATE" "INFO" \
-        "Migrating persisted device references to stable identity schema v$DEVICE_ID_SCHEMA_VERSION"
-
-    for file in "${files[@]}"; do
-        [[ -s "$file" ]] || continue
-        temp_file="$(state_temp_file "$file")" || {
-            migration_failed=1
-            continue
-        }
-        cp -p -- "$file" "$temp_file" 2>/dev/null || {
-            rm -f -- "$temp_file" 2>/dev/null || true
-            migration_failed=1
-            continue
-        }
-
-        for disk in "${DISCOVERED_DISKS[@]}"; do
-            identity="${DEVICE_ID_BY_PATH[$disk]:-}"
-            [[ -n "$identity" ]] || continue
-            sed -E \
-                -e "s#${disk}(p?[0-9]+)#${identity}@\\1#g" \
-                -e "s#${disk}([^A-Za-z0-9]|$)#${identity}\\1#g" \
-                "$temp_file" > "${temp_file}.next" 2>/dev/null || {
-                    migration_failed=1
-                    rm -f -- "${temp_file}.next" 2>/dev/null || true
-                    break
-                }
-            mv -f -- "${temp_file}.next" "$temp_file" || {
-                migration_failed=1
-                break
-            }
-        done
-
-        if (( migration_failed == 0 )); then
-            collector_atomic_commit "$temp_file" "$file" || migration_failed=1
-        else
-            rm -f -- "$temp_file" "${temp_file}.next" 2>/dev/null || true
-            break
-        fi
+    for file in "$TEMP_HISTORY_FILE" "$SATA_LINK_HISTORY_FILE" "$SMART_ATTR_HISTORY_FILE" \
+        "$TBW_HISTORY_FILE" "$BTRFS_DEV_HIST_FILE" "$BTRFS_DEV_PREV_FILE" "$IO_ERROR_HISTORY_FILE";do
+        [[ ! -s "$file" ]] || { log STATE ERROR 'Unversioned device history retained; identity conversion is not performed';return 1; }
     done
-
-    # Migrate per-device cooldown and self-test filenames where a legacy file
-    # exists. The file contents themselves remain unchanged.
-    if (( migration_failed == 0 )); then
-        for disk in "${DISCOVERED_DISKS[@]}"; do
-            identity="${DEVICE_ID_BY_PATH[$disk]:-}"
-            [[ -n "$identity" ]] || continue
-            legacy_name=$(safe_state_name "$disk")
-            stable_name=$(safe_state_name "$identity")
-
-            for directory in "$UNSAFE_SDWN_STATE_DIR" "$CMD_TIMEOUT_STATE_DIR"; do
-                if [[ -e "$directory/${legacy_name}.lastwarn" && ! -e "$directory/${stable_name}.lastwarn" ]]; then
-                    mv -f -- "$directory/${legacy_name}.lastwarn" "$directory/${stable_name}.lastwarn" 2>/dev/null || true
-                fi
-            done
-
-            if [[ -e "$SMART_SELFTEST_DIR/${disk##*/}.snapshot" && ! -e "$SMART_SELFTEST_DIR/${stable_name}.snapshot" ]]; then
-                mv -f -- \
-                    "$SMART_SELFTEST_DIR/${disk##*/}.snapshot" \
-                    "$SMART_SELFTEST_DIR/${stable_name}.snapshot" 2>/dev/null || true
-            fi
-        done
-    fi
-
-    if (( migration_failed == 1 )); then
-        log "STATE" "WARN" "Stable identity history migration was incomplete; it will retry next run"
-        return 1
-    fi
-
-    collector_atomic_write_text \
-        "$DEVICE_ID_SCHEMA_FILE" "${DEVICE_ID_SCHEMA_VERSION}"$'\n' || return 1
-    write_state_schema_manifest "$DEVICE_ID_SCHEMA_VERSION" || return 1
-    log "STATE" "INFO" "Stable identity history migration completed"
+    (( ${#DISCOVERED_DISKS[@]} > 0 )) || return 1
+    collector_atomic_write_text "$DEVICE_ID_SCHEMA_FILE" "${DEVICE_ID_SCHEMA_VERSION}"$'\n' || return 1
+    write_state_schema_manifest "$DEVICE_ID_SCHEMA_VERSION"
 }
 
 # Enumerate the inventory captured once by main().
@@ -8922,7 +8749,7 @@ Usage:
   host_health_monitor.sh                 Run normal monitoring
   host_health_monitor.sh --check-config  Validate configuration only
   host_health_monitor.sh --state-status  Inspect state-schema compatibility
-  host_health_monitor.sh --state-backups List migration and rollback backups
+  host_health_monitor.sh --state-backups List recovery and rollback backups
   host_health_monitor.sh --rollback-state BACKUP_ID
                                        Restore one explicit state backup and exit
   host_health_monitor.sh --health-status             Read coordinated host/disk status; no scan or notification.
@@ -9189,10 +9016,10 @@ collect_inventory_phase() {
     cache_lsblk_all
     discover_device_inventory || return 1
     if collector_current_state_writable; then
-        migrate_device_identity_histories || true
+        ensure_device_identity_schema || return 1
     else
         log "STATE" "WARN" \
-            "Deferred stable-identity migration because inventory collection was incomplete"
+            "Device identity registration deferred because inventory collection was incomplete"
     fi
     load_persistent_state || return 1
     parity_state || true
@@ -9329,7 +9156,7 @@ hh_fast_receipt_owns() {
 # BEGIN DISK HOST HEALTH
 # shellcheck shell=bash
 # shellcheck disable=SC2034 # Shared collector freshness map is consumed by lifecycle code.
-# Daily state bootstrap: fail before configuration migration or state creation
+# Daily state bootstrap: fail before configuration loading or state creation
 # when the persistent pool is absent/read-only. Emergency evidence stays in RAM.
 hm_emergency() {
     local healthy="$1" detail="$2" root="${HM_RAM_ROOT:-/run}" value tmp old=0 now boot

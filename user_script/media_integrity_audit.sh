@@ -1,11 +1,35 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.2.2"
+readonly SCRIPT_VERSION="4.2.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Check configured media for genuine corruption with bounded, resumable verification
+#   and optional Arr-native replacement.
+# WORKFLOW: Use Bazarr FFprobe/FFmpeg/Python for cached inventory and beginning/middle/end
+#   primary-stream samples. Prefer verified Intel VAAPI for eligible video, use software
+#   fallback and CPU audio, and deep-check suspicious files and native replacements with
+#   independent controlled GPU/software confirmation. Track sampled and fully decoded coverage
+#   separately. Tool, resource and protocol limitations do not establish corruption;
+#   worker/download mappings come from current native mounts.
+# COORDINATION: Coordinates backup, Mover/array load, Bazarr availability and active Plex
+#   playback transcodes; verified background analysis may continue; shares recovery follow-up
+#   and holds with media_health_monitor and media_cleanup. Native recovery discovers supported
+#   Arr APIs; ordinary user tags are preserved and explicit protection tags veto recovery.
+# LIMITS: Automatic Arr-native recovery is enabled in the current configuration and remains
+#   controlled by AUTO_RECOVERY_ENABLED. Repeated controlled proof and exact monitored Arr
+#   identities gate native release selection; decoder disagreement, unknown ownership or
+#   inadequate proof prevents replacement. Originals remain in place and Arr owns
+#   import/recycling. A successful import alone does not prove integrity.
+# REPORTING: Group required replacement, actions, blockers and verified completion; report
+#   truthful coverage/progress and weekly unresolved findings while successful routine checks
+#   stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit;
+#   configured retention is not movement proof.
+# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
     php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$@" <<'PATH_DISCOVERY_PHP'
@@ -149,28 +173,6 @@ pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INF
 
 pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"' <<<"${1:-}" 2>/dev/null) || detail='Path discovery unavailable';if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line WARNING discovery "Path discovery deferred: $detail; no guessed mapping will be used" >&2;else printf 'Path discovery deferred: %s; no guessed mapping will be used.\n' "$detail" >&2;fi; }
 # END SHARED PATH DISCOVERY
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Check configured media for genuine corruption with bounded, resumable verification
-#   and optional Arr-native replacement.
-# WORKFLOW: Use Bazarr FFprobe/FFmpeg/Python for cached inventory and beginning/middle/end
-#   primary-stream samples with Intel VAAPI/software fallback. All-stream deep checks add CPU witnesses; retain
-#   separate sample/full coverage and confirming-run evidence. Classify
-#   unsupported/resource/protocol outcomes separately from corruption. Discover worker/download
-#   host mappings while preserving the configured library scope; API-only ticks reuse verified
-#   records.
-# COORDINATION: Coordinates backup, Mover/array load, Bazarr availability and Plex transcodes;
-#   shares recovery follow-up and holds with media_health_monitor and media_cleanup. Native
-#   recovery discovers supported Arr APIs; ordinary user tags are preserved and explicit
-#   protection tags veto recovery.
-# LIMITS: Automatic recovery is enabled after validation. Exact Arr identities and
-#   repeated evidence gate replacement; the original stays in place and Arr owns
-#   import/recycling. A successful import alone does not prove integrity.
-# REPORTING: Group required replacement, actions, blockers and verified completion; report
-#   truthful coverage/progress and weekly unresolved findings while successful routine checks
-#   stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit;
-#   configured retention is not movement proof.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
-# END CURRENT OPERATIONAL PURPOSE
 
 integrity_discover_paths() {
     local worker sab
@@ -379,7 +381,7 @@ arrayStarted=true
 # sends one grouped operational notification, retried if delivery fails. A failed
 # attention email remains in one pending outbox and retries while still relevant.
 #
-# OPTIONAL ARR RECOVERY (OFF): two distinct confirming runs on one unchanged
+# CONFIGURED ARR RECOVERY: two distinct confirming runs on one unchanged
 # version, fresh <=48h evidence and matching decoder runtime. Keep the original
 # and Arr file record in place. Use native interactive release search, exact IDs,
 # current profile/quality/revision/language/score rules and Usenet only. Select
@@ -397,8 +399,8 @@ arrayStarted=true
 # STATE / LOGS / CLI
 # ------------------
 # Own /mnt/vault/cloud/logs/script/media_integrity_audit: one compressed JSON state,
-# one previous validated state, required recovery.json intent/hold journal,
-# an overwritten latest-report.txt, notification
+# one previous validated state; state/recovery.json holds replacement intents.
+# reports/latest-report.txt is overwritten; notification
 # outbox/receipt and a 1 MiB log with two backups (30-day backup retention).
 # Checkpoint at most once per minute and at completion; incomplete last ranges
 # may be repeated after interruption. Never create a shadow vault under RAM.
@@ -422,75 +424,6 @@ usr_ops_log_line() {
     printf '%s\n' "$line"
 }
 
-# BEGIN MEDIA NOTIFICATION PRESENTATION
-# Presentation only. Delivery, severity, journals and automation remain producer-owned.
-# BEGIN MEDIA ENTITY NOTIFICATION
-# Integrity presentation only; exact path identity and all evidence records remain
-# producer-owned. A warning clearing does not prove successful media decoding.
-media_entity_jq() {
-cat <<'MEDIAENTITY'
-def media_entity_text:
-  . as $records |
-  "- ["+($records[0].app // "Media")+"] "+($records[0].label // "Unidentified item")+
-  (if any(.[];.status=="review") then " — NEEDS ATTENTION" elif any(.[];.status=="pending") then " — pending" else " — completed" end)+
-  ($records|group_by(.scope)|map(
-    . as $scope |
-    (if (.[0].scope // "")!="" then "\n  "+.[0].scope else "" end)+
-    "\n  Finding: "+([.[].reason|select(.!="")]|unique|join("; "))+
-    "\n  Action: "+([.[].action|select(.!=null and .!="")]|unique|join(" "))+
-    (if any(.[];.status!="completed") then "\n  Next step: "+([.[]|select(.status!="completed")|.next|select(.!=null and .!="")]|unique|join(" ")) else "" end)+
-    (if any(.[];.status=="review") then "\n  Reference: "+([.[]|select(.status=="review")|.reference|select(.!=null and .!="")]|unique|join(", ")) else "" end))|join("\n"));
-
-MEDIAENTITY
-}
-
-# Cleanup retains every raw event for delivery and full-evidence receipts.
-# Only the accepted email body is grouped; file disposition remains explicit.
-mc_entity_email_body() {
-    jq -r '
-      "MEDIA CLEANUP REPORT\n"+
-      (map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|min)+
-      (if (map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|min)!=(map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|max) then " to "+(map(.observedAt // (.epoch|strflocaltime("%Y-%m-%d")) | .[0:10])|max) else "" end)+
-      " — recorded actions and outstanding attention\n"+
-      "Arr entries removed: "+([.[]|select(.presentation.workflow=="retirement" and .presentation.outcome=="completed")|.entityRow.key]|unique|length|tostring)+
-      " | Retirement holds started: "+([.[]|select(.presentation.workflow=="retirement-start" and .presentation.outcome=="pending")|.entityRow.key]|unique|length|tostring)+"\n\n"+
-      ([.[]|select(.message!="")|.message]|join("\n\n"))+
-      "\n\nFile handling: sidecars and completed downloads use script-managed quarantine. SABnzbd has no native recycle bin. No library media moved by retirement; native Arr bin not used. Permanent purge is listed separately."' "$1"
-}
-# END MEDIA ENTITY NOTIFICATION
-
-media_ops_notify() {
-    local -a media_args=("$@")
-    local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
-    for ((i=0;i<${#media_args[@]};i++));do
-      case "${media_args[$i]}" in
-        -i) media_importance="${media_args[$((i+1))]:-normal}";;
-        -d) media_summary="${media_args[$((i+1))]:-}";;
-        -m) media_index=$((i+1));media_message="${media_args[$media_index]:-}";;
-      esac
-    done
-    # Modern issue pages and intentionally complete weekly chunks already have
-    # their own semantic renderer. Never truncate or reinterpret those bodies.
-    if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
-       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
-       [[ "$media_message" != 'MEDIA INTEGRITY REPORT'* && "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
-      media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
-        def short($n): if length>$n then .[0:$n]+"…" else . end;
-        ($raw|split("\n")|map(select(length>0))) as $lines |
-        ($lines|map(select(test("^(Action:|Recovery:|No .* (started|performed|changed)|.* (preserved|retained|restored|skipped|not attempted))";"i")))|.[0:3]|join(" ")) as $actions |
-        "Finding: "+($summary|short(220))+"\n"+($raw|short(1000))+
-        "\nAction taken: "+(if $actions!="" then ($actions|short(500)) else "No additional corrective action is asserted by this notice." end)+
-        "\nRecommended next step: "+(if $importance=="normal" then "No intervention indicated unless a pending condition is listed above."
-          elif $profile=="media_cleanup" then "Review the stated blocker; the next daily run retries eligible work."
-          elif $profile=="media_integrity_audit" then "Review the verifier/storage evidence; an unverified check alone does not authorize replacement."
-          elif $profile=="media_plex_dbrepair" then "Review the database result and final Plex/container state before another maintenance attempt."
-          else "Review the affected application or workflow and its stated blocker." end)') || media_rendered="$media_message"
-      if ((media_index>=0));then media_args[$media_index]="$media_rendered";else media_args+=(-m "$media_rendered");fi
-    fi
-    usr_ops_notify "${media_args[@]}"
-}
-
-# END MEDIA NOTIFICATION PRESENTATION
 
 usr_ops_notify() {
     local -a args=("$@")
@@ -572,6 +505,64 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+
+# BEGIN MEDIA NOTIFICATION PRESENTATION
+# Presentation only. Delivery, severity, journals and automation remain producer-owned.
+media_ops_notify() {
+    local -a media_args=("$@")
+    local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
+    for ((i=0;i<${#media_args[@]};i++));do
+      case "${media_args[$i]}" in
+        -i) media_importance="${media_args[$((i+1))]:-normal}";;
+        -d) media_summary="${media_args[$((i+1))]:-}";;
+        -m) media_index=$((i+1));media_message="${media_args[$media_index]:-}";;
+      esac
+    done
+    # Modern issue pages and intentionally complete weekly chunks already have
+    # their own semantic renderer. Never truncate or reinterpret those bodies.
+    if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
+       [[ "$media_message" != 'MEDIA CLEANUP REPORT'* && "$media_message" != 'MEDIA INTEGRITY REPORT'* && "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
+      media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
+        def short($n): if length>$n then .[0:$n]+"…" else . end;
+        ($raw|split("\n")|map(select(length>0))) as $lines |
+        ($lines|map(select(test("^(Action:|Recovery:|No .* (started|performed|changed)|.* (preserved|retained|restored|skipped|not attempted))";"i")))|.[0:3]|join(" ")) as $actions |
+        "Finding: "+($summary|short(220))+"\n"+($raw|short(1000))+
+        "\nAction taken: "+(if $actions!="" then ($actions|short(500)) else "No additional corrective action is asserted by this notice." end)+
+        "\nRecommended next step: "+(if $importance=="normal" then "No intervention indicated unless a pending condition is listed above."
+          elif $profile=="media_cleanup" then "Review the stated blocker; the next daily run retries eligible work."
+          elif $profile=="media_integrity_audit" then "Review the verifier/storage evidence; an unverified check alone does not authorize replacement."
+          elif $profile=="media_plex_dbrepair" then "Review the database result and final Plex/container state before another maintenance attempt."
+          else "Review the affected application or workflow and its stated blocker." end)') || media_rendered="$media_message"
+      if ((media_index>=0));then media_args[$media_index]="$media_rendered";else media_args+=(-m "$media_rendered");fi
+    fi
+    usr_ops_notify "${media_args[@]}"
+}
+
+# A central cleanup event remains an exact independent journal/delivery record.
+# This renderer does not merge identities or infer that deferred work succeeded.
+# END MEDIA NOTIFICATION PRESENTATION
+# BEGIN MEDIA ENTITY NOTIFICATION
+# Integrity presentation only; exact path identity and all evidence records remain
+# producer-owned. A warning clearing does not prove successful media decoding.
+media_entity_jq() {
+cat <<'MEDIAENTITY'
+def media_entity_text:
+  . as $records |
+  "- ["+($records[0].app // "Media")+"] "+($records[0].label // "Unidentified item")+
+  (if any(.[];.status=="review") then " — NEEDS ATTENTION" elif any(.[];.status=="pending") then " — pending" else " — completed" end)+
+  ($records|group_by(.scope)|map(
+    . as $scope |
+    (if (.[0].scope // "")!="" then "\n  "+.[0].scope else "" end)+
+    "\n  Finding: "+([.[].reason|select(.!="")]|unique|join("; "))+
+    "\n  Action: "+([.[].action|select(.!=null and .!="")]|unique|join(" "))+
+    (if any(.[];.status!="completed") then "\n  Next step: "+([.[]|select(.status!="completed")|.next|select(.!=null and .!="")]|unique|join(" ")) else "" end)+
+    (if any(.[];.status=="review") then "\n  Reference: "+([.[]|select(.status=="review")|.reference|select(.!=null and .!="")]|unique|join(", ")) else "" end))|join("\n"));
+
+MEDIAENTITY
+}
+# END MEDIA ENTITY NOTIFICATION
+
 # BEGIN STORAGE LAYOUT
 # LOG_DIR/STATE_DIR settings remain owner-root handles.
 # Category directories only; never migrate or delete producer data at runtime.
@@ -1799,7 +1790,7 @@ recovery_rebase_bad_import() {
        failedReleases:(($old.failedReleases // [])+[{guid:$old.selected.guid,title:$old.selected.title}]),
        priorVersions:((($old.priorVersions // [])+[{fileId:$old.fileId,identity:$old.identity,path:$old.path,selected:$old.selected,downloadId:$old.downloadId}])|.[-2:]),
        events:$old.events,retryAt:$retry,status:"retry_wait",selected:null,downloadId:null,selectionAt:0})' --arg id "$id" --slurpfile new "$fresh" --argjson retry "$((now+RECOVERY_RETRY_SECONDS))" || return 1
-    recovery_set "$id" retry_wait 'Imported replacement independently failed two software confirmation runs. Exact current ownership/profile reconfirmed; one alternative may be selected after the four-hour cooldown. Failed release excluded; current library media retained for Arr-native replacement.'
+    recovery_set "$id" retry_wait 'Imported replacement independently failed two controlled confirmation runs. Exact current ownership/profile reconfirmed; one alternative may be selected after the four-hour cooldown. Failed release excluded; current library media retained for Arr-native replacement.'
 }
 
 recovery_retention() {
@@ -3122,7 +3113,7 @@ main() {
         'Wednesday/Sunday 07:00 SGT, two-hour deadline including pauses, up to four decoder threads with adaptive reduction.' \
         'GPU sampling: auto-discovered Intel VAAPI render device, actual hardware-frame proof, CPU fallback; yields GPU to Plex playback transcodes.' \
         'Healthy files: 30-second beginning/middle/end primary-stream samples; rotating middle position on later 180-day cycles. Sample coverage is not full verification.' \
-        'Suspicious files and imported replacements: deeper resumable decoding and independent confirmation. Originals remain untouched; recovery stays opt-in.' \
+        'Suspicious files and imported replacements: deeper resumable decoding and independent confirmation. Originals remain untouched; recovery follows AUTO_RECOVERY_ENABLED.' \
         'Plex playback/remote backups reduce threads; CPU, memory or storage pressure pauses/resumes inside the same deadline. Mount, Mover/parity and decoder-maintenance safeguards remain.' \
         '--evidence-status summarises normal-scan/decoding evidence separately from report generation; no media reads.' \
         '--status reads only saved receipts. --inventory-only stats library paths and saves inventory; no decoding or normal email.' \
@@ -3141,7 +3132,7 @@ main() {
          evidenceStatus:(if .evidenceSchema!=2 then "LEGACY_UNCLASSIFIED" elif (.lastRealScanAt // 0)==0 then "AWAITING_NORMAL_SCAN" else "NORMAL_SCAN_RECORDED" end),
          coverageStatus:(.coverageStatus // "UNCLASSIFIED"),fullyVerified:(.coverage.fullyVerified // .progress.overall.verified // 0),knownFiles:(.coverage.knownFiles // .progress.overall.total // 0),
          sampledCurrent:(.coverage.sampledCurrent // 0),sampleRemaining:(.coverage.sampleRemaining // .coverage.knownFiles // 0),pendingVerification:(.coverage.pendingVerification // .progress.overall.awaitingVerification // 0),lastRun:.progress.run,
-         recoveryEnabled,action:"Run/report success does not certify pending media. Scheduled scans retain guards; native replacement remains opt-in."}' "$receipt";return $?;;
+         recoveryEnabled,action:"Run/report success does not certify pending media. Scheduled scans retain guards; native replacement follows AUTO_RECOVERY_ENABLED."}' "$receipt";return $?;;
       --status) [[ ! -f "$STATUS_DIR/media_integrity_audit.json" ]] || jq . "$STATUS_DIR/media_integrity_audit.json";return 0;;
       --inventory-only) MODE=inventory;;
       --recovery-status) recovery_valid || return 1; jq --argjson enabled "$AUTO_RECOVERY_ENABLED" '{schema,workflow,recoveryEnabled:$enabled,actions:[.actions|to_entries[]|{id:.key,app:.value.app,path:.value.path,status:.value.status,reason:.value.reason,parentId:.value.parentId,fileId:.value.fileId,targets:.value.targets,selected:.value.selected.title,downloadId:.value.downloadId,replacementFiles:.value.replacementFiles,replacementVerifiedAt:.value.replacementVerifiedAt,verificationTargetAt:.value.verificationTargetAt,verificationDeadlineAt:.value.verificationDeadlineAt,attempts:.value.attempts,events:.value.events}]}' "$RECOVERY_FILE";return 0;;

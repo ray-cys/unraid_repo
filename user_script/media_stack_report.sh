@@ -1,11 +1,32 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.18.2"
+readonly SCRIPT_VERSION="3.18.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Review media application findings, health, integrity, cleanup, torrent movement, Plex
+#   maintenance, backup/restore protection and media-container updates in one weekly report.
+# WORKFLOW: Read bounded native findings, watchdog catalogues, health state and maintenance,
+#   backup, restore and update receipts. Group similar reasons with counts, examples and next
+#   steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid.
+#   Discover the MetaFusion export through its installed bind mount; unknown paths remain
+#   unverified. Read the torrent manager rolling receipt for seven-day completed files/bytes and
+#   logical destination change after replacements; mark incomplete coverage and never equate
+#   these totals with physical allocated space.
+# COORDINATION: Producers retain urgent alerts and corrective actions. The report consumes local
+#   completion/verification evidence without waking ISS, scanning media or running updates;
+#   backup/update coordination protects only active reporting and its renderer.
+# LIMITS: Stale and unsupported evidence stays unverified. Backup execution, verified copy and
+#   sampled restore are separate results. Only completed coordinator-verified installations
+#   count as updated; candidate age does not prove a continuous lock.
+# REPORTING: Send one bounded weekly grouped review; reserve space for each owner and rotate
+#   overflow details. Report actual actions, unresolved outcomes and coverage limits; healthy
+#   unchanged evidence without measured movement remains quiet.
+# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
     php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$@" <<'PATH_DISCOVERY_PHP'
@@ -147,25 +168,6 @@ pd_record() {
 
 pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INFO discovery "$*";else printf 'INFO: %s\n' "$*";fi; }
 # END SHARED PATH DISCOVERY
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Review media application findings, health, integrity, cleanup, Plex database
-#   maintenance, backup/restore protection and media-container updates in one weekly report.
-# WORKFLOW: Read bounded native findings, watchdog catalogues, health state and maintenance,
-#   backup, restore and update receipts. Group similar reasons with counts, examples and next
-#   steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid.
-#   Discover the MetaFusion export through its installed bind mount; unknown paths remain
-#   unverified.
-# COORDINATION: Producers retain urgent alerts and corrective actions. The report consumes local
-#   completion/verification evidence without waking ISS, scanning media or running updates;
-#   backup/update coordination protects only active reporting and its renderer.
-# LIMITS: Stale and unsupported evidence stays unverified. Backup execution, verified copy and
-#   sampled restore are separate results. Only completed coordinator-verified installations
-#   count as updated; candidate age does not prove a continuous lock.
-# REPORTING: Send one bounded weekly grouped review; reserve space for each owner and rotate
-#   overflow details. Report actual actions, unresolved outcomes and coverage limits; healthy
-#   unchanged evidence remains quiet.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
-# END CURRENT OPERATIONAL PURPOSE
 
 stack_discover_findings() {
     local paths
@@ -199,40 +201,6 @@ usr_ops_log_line() {
     printf '%s\n' "$line"
 }
 
-# BEGIN MEDIA NOTIFICATION PRESENTATION
-# Presentation only. Delivery, severity, journals and automation remain producer-owned.
-media_ops_notify() {
-    local -a media_args=("$@")
-    local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
-    for ((i=0;i<${#media_args[@]};i++));do
-      case "${media_args[$i]}" in
-        -i) media_importance="${media_args[$((i+1))]:-normal}";;
-        -d) media_summary="${media_args[$((i+1))]:-}";;
-        -m) media_index=$((i+1));media_message="${media_args[$media_index]:-}";;
-      esac
-    done
-    # Modern issue pages and intentionally complete weekly chunks already have
-    # their own semantic renderer. Never truncate or reinterpret those bodies.
-    if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
-       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
-       [[ "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
-      media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
-        def short($n): if length>$n then .[0:$n]+"…" else . end;
-        ($raw|split("\n")|map(select(length>0))) as $lines |
-        ($lines|map(select(test("^(Action:|Recovery:|No .* (started|performed|changed)|.* (preserved|retained|restored|skipped|not attempted))";"i")))|.[0:3]|join(" ")) as $actions |
-        "Finding: "+($summary|short(220))+"\n"+($raw|short(1000))+
-        "\nAction taken: "+(if $actions!="" then ($actions|short(500)) else "No additional corrective action is asserted by this notice." end)+
-        "\nRecommended next step: "+(if $importance=="normal" then "No intervention indicated unless a pending condition is listed above."
-          elif $profile=="media_cleanup" then "Review the stated blocker; the next daily run retries eligible work."
-          elif $profile=="media_integrity_audit" then "Review the verifier/storage evidence; an unverified check alone does not authorize replacement."
-          elif $profile=="media_plex_dbrepair" then "Review the database result and final Plex/container state before another maintenance attempt."
-          else "Review the affected application or workflow and its stated blocker." end)') || media_rendered="$media_message"
-      if ((media_index>=0));then media_args[$media_index]="$media_rendered";else media_args+=(-m "$media_rendered");fi
-    fi
-    usr_ops_notify "${media_args[@]}"
-}
-
-# END MEDIA NOTIFICATION PRESENTATION
 
 usr_ops_notify() {
     local -a args=("$@")
@@ -325,6 +293,44 @@ usr_ops_supervise() {
     return "$rc"
 }
 # END EMBEDDED OPERATIONS CONTRACT
+
+# BEGIN MEDIA NOTIFICATION PRESENTATION
+# Presentation only. Delivery, severity, journals and automation remain producer-owned.
+media_ops_notify() {
+    local -a media_args=("$@")
+    local i media_index=-1 media_importance=normal media_summary='' media_message='' media_rendered
+    for ((i=0;i<${#media_args[@]};i++));do
+      case "${media_args[$i]}" in
+        -i) media_importance="${media_args[$((i+1))]:-normal}";;
+        -d) media_summary="${media_args[$((i+1))]:-}";;
+        -m) media_index=$((i+1));media_message="${media_args[$media_index]:-}";;
+      esac
+    done
+    # Modern issue pages and intentionally complete weekly chunks already have
+    # their own semantic renderer. Never truncate or reinterpret those bodies.
+    if [[ "$media_message" != *'Finding:'* || "$media_message" != *'Recommended next step:'* ]] &&
+       [[ "$media_message" != *$'\n  Findings:'* || "$media_message" != *$'\n  Next step:'* ]] &&
+       [[ "$media_message" != 'MEDIA CLEANUP REPORT'* && "$media_message" != 'MEDIA INTEGRITY REPORT'* && "$media_message" != 'Updates in this email:'* && "$media_message" != 'MEDIA STACK WEEKLY REVIEW'* ]];then
+      media_rendered=$(jq -nr --arg profile "${OPS_SCRIPT_ID:-media}" --arg importance "$media_importance" --arg summary "$media_summary" --arg raw "$media_message" '
+        def short($n): if length>$n then .[0:$n]+"…" else . end;
+        ($raw|split("\n")|map(select(length>0))) as $lines |
+        ($lines|map(select(test("^(Action:|Recovery:|No .* (started|performed|changed)|.* (preserved|retained|restored|skipped|not attempted))";"i")))|.[0:3]|join(" ")) as $actions |
+        "Finding: "+($summary|short(220))+"\n"+($raw|short(1000))+
+        "\nAction taken: "+(if $actions!="" then ($actions|short(500)) else "No additional corrective action is asserted by this notice." end)+
+        "\nRecommended next step: "+(if $importance=="normal" then "No intervention indicated unless a pending condition is listed above."
+          elif $profile=="media_cleanup" then "Review the stated blocker; the next daily run retries eligible work."
+          elif $profile=="media_integrity_audit" then "Review the verifier/storage evidence; an unverified check alone does not authorize replacement."
+          elif $profile=="media_plex_dbrepair" then "Review the database result and final Plex/container state before another maintenance attempt."
+          else "Review the affected application or workflow and its stated blocker." end)') || media_rendered="$media_message"
+      if ((media_index>=0));then media_args[$media_index]="$media_rendered";else media_args+=(-m "$media_rendered");fi
+    fi
+    usr_ops_notify "${media_args[@]}"
+}
+
+# A central cleanup event remains an exact independent journal/delivery record.
+# This renderer does not merge identities or infer that deferred work succeeded.
+# END MEDIA NOTIFICATION PRESENTATION
+
 # BEGIN STORAGE LAYOUT
 # LOG_DIR/STATE_DIR settings remain owner-root handles.
 # Category directories only; never migrate or delete producer data at runtime.

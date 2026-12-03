@@ -1,11 +1,24 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.5.2"
+readonly SCRIPT_VERSION="3.5.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_boot_disk.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Create a restorable backup of the Unraid boot device and its configuration.
+# WORKFLOW: Select a supported native backup method or direct ZIP fallback, validate the archive
+#   and checksum, then publish it before applying retention. Publish the verified boot-backup
+#   location for dependent audits, restore drills and ISS copies.
+# COORDINATION: backup_health_audit checks completion evidence; backup_vault_remote copies
+#   completed backups to ISS; backup_restore_drill checks selected restore contents.
+# LIMITS: This protects boot configuration, not Docker appdata or media. A validated archive is
+#   not proof that replacement hardware will boot.
+# REPORTING: Report backup outcomes and failures with bounded diagnostics; retain failed
+#   notification delivery for retry.
+# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_backup_artifact_valid() {
     local root="$1" artifact="$2" kind="$3" expected
@@ -40,19 +53,6 @@ pd_publish_backup() {
     local rc=$?;rm -f "$next" "$next.new";exec {fd}>&-;return "$rc"
 }
 # END SHARED PATH DISCOVERY
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Create a restorable backup of the Unraid boot device and its configuration.
-# WORKFLOW: Select a supported native backup method or direct ZIP fallback, validate the archive
-#   and checksum, then publish it before applying retention. Publish the verified boot-backup
-#   location for dependent audits, restore drills and ISS copies.
-# COORDINATION: backup_health_audit checks completion evidence; backup_vault_remote copies
-#   completed backups to ISS; backup_restore_drill checks selected restore contents.
-# LIMITS: This protects boot configuration, not Docker appdata or media. A validated archive is
-#   not proof that replacement hardware will boot.
-# REPORTING: Report backup outcomes and failures with bounded diagnostics; retain failed
-#   notification delivery for retry.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
-# END CURRENT OPERATIONAL PURPOSE
 clearLog=true
 
 ###############################################################################

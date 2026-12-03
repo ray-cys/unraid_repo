@@ -1,11 +1,30 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.16.2"
+readonly SCRIPT_VERSION="3.16.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Create verified Docker appdata archives, including configured directories without a
+#   container owner, and optionally mirror additional shares.
+# WORKFLOW: Discover appdata owners and Plex database-backup sources from installed Docker
+#   mounts and server settings, estimate space, stop required owners, then archive, verify and
+#   recover each owner. Retain one verified generation. A complete verified staging copy can
+#   replace the previous vault generation before transfer; interrupted handovers retain that
+#   staged recovery copy and journal.
+# COORDINATION: A whole-run backup lease defers dependent monitoring and updates. Successful
+#   completion requests an ISS copy through backup_vault_remote; backup_health_audit and
+#   backup_restore_drill inspect its evidence.
+# LIMITS: Only the configured appdata root, discovered Plex backup sources and explicit extras
+#   are backed up; exclusions are intentional. Missing or ambiguous expected sources stop
+#   preflight. A verified staged copy protects an interrupted space-constrained handover.
+#   Container recovery takes priority over continuing archives.
+# REPORTING: Report archive results, non-container directories, space, container recovery and
+#   finalization; unsuccessful runs do not publish ISS completion requests.
+# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_backup_artifact_valid() {
     local root="$1" artifact="$2" kind="$3" expected
@@ -40,25 +59,6 @@ pd_publish_backup() {
     local rc=$?;rm -f "$next" "$next.new";exec {fd}>&-;return "$rc"
 }
 # END SHARED PATH DISCOVERY
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Create verified Docker appdata archives, including configured directories without a
-#   container owner, and optionally mirror additional shares.
-# WORKFLOW: Discover Plex backup sources from server settings and installed Docker mounts,
-#   estimate space, stop required container owners, archive and validate each directory, then
-#   restore its containers. Publish the completed generation before deleting the previous
-#   successful generation. Publish the verified generation location for dependent backup
-#   consumers.
-# COORDINATION: A whole-run backup lease defers dependent monitoring and updates. Successful
-#   completion requests an ISS copy through backup_vault_remote; backup_health_audit and
-#   backup_restore_drill inspect its evidence.
-# LIMITS: Only the configured appdata root, discovered Plex backup sources and explicit extras
-#   are backed up; exclusions are intentional. Missing or ambiguous expected sources stop
-#   preflight. Prior successful protection is retained if a replacement cannot be completed.
-#   Container recovery takes priority over continuing archives.
-# REPORTING: Report archive results, non-container directories, space, container recovery and
-#   finalization; unsuccessful runs do not publish ISS completion requests.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
-# END CURRENT OPERATIONAL PURPOSE
 clearLog=true
 
 ###############################################################################
