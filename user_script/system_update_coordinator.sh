@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.14.0"
+readonly SCRIPT_VERSION="1.14.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -1374,9 +1374,15 @@ NATIVE_CAPTURE_PHP
 # it never dispatches an installer, bypasses a window or marks the old job verified.
 request_unapplied_retry() {
     local id="$1" name identity candidate before current proof
+    if jq -e --arg id "$id" '.jobs[$id].kind=="docker" and .jobs[$id].status=="COMPLETED"' "$STATE_FILE" >/dev/null;then
+        SUMMARY='Original update already verified; no retry queued';log INFO "$SUMMARY";return 0
+    fi
     jq -e --arg id "$id" '.jobs[$id] as $j|$j.kind=="docker" and $j.status=="ATTENTION" and $j.nativeExit==0 and $j.installerFinishedVerified==true and ($j.retryOf // "")=="" and ($j.noOpRetryApprovedAt // 0)==0' "$STATE_FILE" >/dev/null || return 1
     native_installer_idle || return 1
-    if job_verified "$id";then return 1;fi
+    if job_verified "$id";then
+        SUMMARY='Approved image is already installed and ready; no retry queued; normal follow-up verification continues'
+        log INFO "$SUMMARY";return 0
+    fi
     [[ "$VERIFY_REASON" == image_not_applied ]] || return 1
     name=$(jq -r --arg id "$id" '.jobs[$id].name' "$STATE_FILE")
     identity=$(jq -r --arg id "$id" '.jobs[$id].identity' "$STATE_FILE")

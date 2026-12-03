@@ -34,4 +34,13 @@ if request_unapplied_retry child;then exit 1;fi
 mutate '.jobs.child.status="COMPLETED" | .jobs.child.verifiedAt=100'
 record_verified_installation child
 jq -e '.jobs.old.status=="CLOSED_BY_OPERATOR" and .jobs.child.status=="COMPLETED"' "$STATE_FILE" >/dev/null
+# Idempotent retry requests for an already verified install do not fail or replay.
+request_unapplied_retry child
+[[ "$SUMMARY" == *'already verified; no retry queued'* ]]
+# A pending job whose approved image has since arrived also needs no reinstall.
+mutate '.jobs.arrived=(.jobs.old+{status:"ATTENTION",retryOf:null,noOpRetryApprovedAt:0})'
+local_digest=new
+jq '.id="container-new"|.imageId="image-new"' "$f/native" >"$f/next";mv "$f/next" "$f/native"
+request_unapplied_retry arrived
+[[ "$SUMMARY" == *'already installed and ready; no retry queued'* ]]
 printf 'Unchanged-image classification, third-image hold, configuration proof, one-shot retry and linked verified closure passed\n'
