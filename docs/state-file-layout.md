@@ -58,3 +58,9 @@ The reviewed one-time mapping is `tools/storage_layout.json`; `tools/migrate_sto
 The deployment validates public/private script patches and snapshots the scripts, descriptions, deployment registry and critical moved state. Same-filesystem renames preserve file contents, owner, mode and inode; conflicting destinations, symlinks, unexpected changes or cross-filesystem moves stop the operation. A private migration journal records original/current locations and supports rollback before jobs resume. Log payloads are moved, not duplicated into a second large log store. No current checkpoint is reset or action replayed.
 
 The operations-state backup export preserves the new relative folders and excludes logs, caches, reports and archives. Required journals still gate export completion. Restore state together with the matching script/application versions. Earlier backup generations retain their original layout; use their matching script versions or review the migration mapping before resuming automation. Historical notification text can retain paths valid at the original observation time; FILES.md shows current locations.
+
+Configured `/mnt/user/SHARE/...` roots also support Unraid's native exclusive-share
+alias. The directory initializer resolves the actual pool, requires the same
+`SHARE/...` suffix on a mounted `/mnt/<pool>`, and creates categories at that
+verified destination. It refuses unrelated redirects and absent mounts. No
+compatibility symlink or second copy of state is created.
