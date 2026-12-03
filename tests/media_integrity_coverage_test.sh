@@ -15,7 +15,7 @@ jq -n --argjson now "$now" '{schema:1,files:{
  },lastActivity:{attempt:{path:"series/Blocked/Season 01/a.mkv",epoch:$now,kind:"read_error",nextOffset:0},success:{path:"movies/Partial/a.mkv",epoch:$now,kind:"decode_range_passed",nextOffset:600,duration:7200}}}' >"$TMP_DIR/state.json"
 jq -n --argjson now "$now" '{startedAt:$now,mode:"scan",uniqueFilesAttempted:3,uniqueFilesOpened:2,uniqueMetadataPassed:1,uniqueFilesDecoded:1,uniqueFilesPartiallyDecoded:1,uniqueFilesCompleted:0,inventoryByLibrary:{movies:{status:"complete",files:3},series:{status:"partial",files:2},formula1:{status:"not_started",files:0}}}' >"$TMP_DIR/stats.json"
 coverage_summary
-jq -e '.overall=={total:6,verified:2,partial:1,metadataOnly:1,attemptedUnverified:1,untouched:1,deferred:1,blocked:1,periodicDue:1,workRemaining:5,awaitingVerification:4}' "$TMP_DIR/coverage-summary.json" >/dev/null
+jq -e '.overall=={total:6,verified:2,partial:1,metadataOnly:1,attemptedUnverified:1,untouched:1,deferred:1,blocked:1,periodicDue:1,workRemaining:5,awaitingVerification:4,sampledCurrent:1,sampleRemaining:5}' "$TMP_DIR/coverage-summary.json" >/dev/null
 jq -e '(.libraries[]|select(.name=="series")|.inventory.status)=="partial" and (.directories|.total==6 and .complete==1 and .inProgress==4 and .untouched==1 and .pending==5 and .blocked==1 and .deferred==1) and .run.uniqueFilesAttempted==3 and (.lastActivity.attempt.path|contains("Blocked")) and (.body|contains("next saved offset=600 s of 7200 s"))' "$TMP_DIR/coverage-summary.json" >/dev/null
 # Large folder inventories produce bounded examples, never a huge email.
 jq '.files=(reduce range(0;1000) as $i ({}; .["movies/Folder\($i)/file.mkv"]={})) | del(.lastActivity)' "$TMP_DIR/state.json" >"$fixture/new";mv "$fixture/new" "$TMP_DIR/state.json"

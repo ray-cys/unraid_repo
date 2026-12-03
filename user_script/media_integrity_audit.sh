@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.14.0"
+readonly SCRIPT_VERSION="3.0.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -152,8 +152,9 @@ pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"'
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Check configured media for genuine corruption with bounded, resumable verification
 #   and optional Arr-native replacement.
-# WORKFLOW: Use Bazarr-provided FFprobe/FFmpeg/Python for quick inventory and planned decode
-#   ranges; retain per-file/version coverage and confirming-run evidence. Classify
+# WORKFLOW: Use Bazarr FFprobe/FFmpeg/Python for cached inventory and beginning/middle/end
+#   primary-stream samples. Deep-check suspicious files and native replacements; retain
+#   separate sample/full coverage and confirming-run evidence. Classify
 #   unsupported/resource/protocol outcomes separately from corruption. Discover worker/download
 #   host mappings while preserving the configured library scope; API-only ticks reuse verified
 #   records.
@@ -337,30 +338,28 @@ arrayStarted=true
 #
 # PROCESS / COVERAGE
 # ------------------
-# Inventory regular video files without following symlinks. New/changed files
-# receive a bounded stream/container probe, with up to 25% of the run (30 minutes)
-# front-loaded for broad new-file coverage before expensive decoding. Deep work decodes every selected
-# video and audio stream in successive, overlapping ten-minute media ranges;
-# save the next range so long files resume on a later scheduled run. This is full
-# planned-range coverage, NOT a single linear read, checksum baseline, subtitle
-# check, visual-quality test, or proof that every Plex client plays the file.
-# Size/mtime/ctime/inode changes invalidate progress. Unchanged successful files
-# become due again after 180 days; metadata alone cannot rule out later bit rot.
-# Prefer new/changed work with a 60% share, reserving 40% for older periodic work
-# when both lanes have work. In-progress files resume before starting more files.
+# Inventory regular video files without following symlinks. Cache exact file
+# identities and metadata; spend at most one minute front-loading new probes.
+# Healthy files receive 30-second primary video/audio checks at beginning,
+# middle and end. Save each passed position; rotate the middle position after
+# 180 days. Sampling never advances full-decode offsets or authorizes replacement.
+# Suspicious files and exact imported replacements use resumable overlapping
+# deep ranges with existing independent stream/error confirmation safeguards.
+# File identity changes invalidate cached results. Sampling can miss faults
+# outside checked intervals; decodable but visually poor encodes may still pass.
 #
 # BOUNDS / COORDINATION
 # ---------------------
-# Wednesday and Sunday 07:00 Singapore time; at most two hours per run.
-# Single User Scripts custom cron: 0 7 * * 0,3.
-# Use two video decoder threads, one audio/filter thread, nice 15, idle-class I/O
-# and a 2 GiB per-decoder virtual-address-space limit. This is not a container RAM
-# limit. Slow ranges shrink after timeout; timeouts/resource limits are unverified,
-# not corruption. One worker at a time; interrupted ranges never advance.
-# Actual kernel I/O stalls may outlast termination requests. Missing mounts/API,
-# Mover, active parity, backups, Bazarr maintenance or Plex playback transcodes defer/stop
-# read work. A paused parity operation with mdResync=0 does not imply active I/O.
-# No long-held backup lock: appdata backup never waits two hours for this audit.
+# Wednesday/Sunday 07:00 Singapore; one User Scripts cron: 0 7 * * 0,3.
+# Original two-hour deadline includes inventory, pauses and verification. Normal
+# samples have a 90-second file slice; deep work gets 120 seconds before rotation.
+# One worker, up to four video threads, one audio/filter thread, nice 15 and
+# best-effort I/O priority 7; 2 GiB per-decoder virtual-address-space limit.
+# Plex playback/remote backups reduce threads to one. Measured CPU/memory/storage
+# pressure pauses incomplete work; cleared guards resume within the same deadline.
+# Missing mounts, array/Mover/parity and decoder/appdata maintenance stay protected.
+# Interrupted ranges get no credit. Timeouts are audit limitations, not corruption.
+# Kernel I/O stalls may outlast termination requests; no long-held backup lock.
 #
 # FINDINGS / RECOVERY / NOTIFICATIONS
 # ----------------------------------
@@ -749,15 +748,18 @@ NOTIFY_BIN="${NOTIFY_BIN:-/usr/local/emhttp/webGui/scripts/notify}"
 MAX_RUNTIME_SECONDS=7200
 # Retry safe transient blockers inside this same invocation, never another cron.
 GUARD_RETRY_SECONDS=30
-GUARD_WAIT_SECONDS=3600
+GUARD_WAIT_SECONDS=$MAX_RUNTIME_SECONDS
 GUARD_ATTEMPTS=0
 GUARD_WAITED_SECONDS=0
-QUICK_PASS_MAX_SECONDS=120
-VIDEO_THREADS=2
+QUICK_PASS_MAX_SECONDS=60
+# Broad coverage first. Sampling never grants full-decode/replacement proof.
+SAMPLE_MEDIA_SECONDS=30
+SAMPLE_FILE_WALL_SECONDS=90
+VIDEO_THREADS=4
 DECODER_MEMORY_MIB=2048
 SEGMENT_MEDIA_SECONDS=600
 SEGMENT_WALL_SECONDS=600
-FILE_SLICE_SECONDS=900
+FILE_SLICE_SECONDS=120
 RECHECK_DAYS=180
 SETTLE_SECONDS=600
 MAX_STATE_BYTES=$((64*1024*1024))
@@ -859,13 +861,58 @@ plex_playback_transcode_guard() {
     ((count==0)) || return 1
 }
 
+worker_control() {
+    local mode="$1" threads="${2:-1}"
+    [[ "$WORKER_TOKEN" =~ ^[a-f0-9-]{36}$ ]] || return 1
+    timeout 6 docker exec --user 99:100 "$BAZARR_CONTAINER" python3 -c '
+import json,os,sys
+p="/tmp/media-integrity-audit."+sys.argv[1]+".control.json"
+t=p+".new"
+if sys.argv[2]=="remove":
+ for file in (p,t):
+  try:os.unlink(file)
+  except FileNotFoundError:pass
+ sys.exit(0)
+fd=os.open(t,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
+with os.fdopen(fd,"w") as f:json.dump({"mode":sys.argv[2],"threads":int(sys.argv[3])},f)
+os.replace(t,p)
+' "$WORKER_TOKEN" "$mode" "$threads" >/dev/null 2>&1
+}
+
+# Read host counters only; never benchmark or scan library media here.
+integrity_resource_pressure() {
+    local mem cpu io total idle busy
+    RESOURCE_PRESSURE=normal
+    mem=$(awk '/^MemAvailable:/{a=$2}/^MemTotal:/{t=$2}END{if(t>0)print 100*a/t;else print -1}' /proc/meminfo)
+    if awk -v m="$mem" 'BEGIN{exit !(m>=0 && m<5)}';then RESOURCE_PRESSURE=pause;return;fi
+    read -r cpu total idle < <(awk '/^cpu /{t=0;for(i=2;i<=9;i++)t+=$i;printf "cpu %.0f %.0f\n",t,$5+$6;exit}' /proc/stat)
+    if [[ "${INTEGRITY_CPU_TOTAL:-}" =~ ^[0-9]+$ ]] && (( total>INTEGRITY_CPU_TOTAL ));then
+        busy=$((100*(total-INTEGRITY_CPU_TOTAL-idle+INTEGRITY_CPU_IDLE)/(total-INTEGRITY_CPU_TOTAL)))
+        if ((busy>=97));then RESOURCE_PRESSURE=pause
+        elif ((busy>=80));then RESOURCE_PRESSURE=reduced;fi
+    fi
+    INTEGRITY_CPU_TOTAL=$total;INTEGRITY_CPU_IDLE=$idle
+    if [[ -r /proc/pressure/io ]];then
+        io=$(awk '/^full /{for(i=2;i<=NF;i++)if($i~/^avg10=/){sub(/^avg10=/,"",$i);print $i;exit}}' /proc/pressure/io)
+        if awk -v n="${io:-0}" 'BEGIN{exit !(n>=20)}';then RESOURCE_PRESSURE=pause
+        elif [[ "$RESOURCE_PRESSURE" == normal ]] && awk -v n="${io:-0}" 'BEGIN{exit !(n>=5)}';then RESOURCE_PRESSURE=reduced;fi
+    fi
+    if [[ "$RESOURCE_PRESSURE" == normal ]] && awk -v m="$mem" 'BEGIN{exit !(m>=0 && m<10)}';then RESOURCE_PRESSURE=reduced;fi
+}
+
 workload_guard() {
     local info values active position lock lease now processes container
-    GUARD_REASON=""
+    GUARD_REASON="";WORKLOAD_THROTTLED=false
     mountpoint -q /mnt/user && mountpoint -q "$VAULT_MOUNT" || { GUARD_REASON='Required user/vault mount unavailable'; return 1; }
     [[ -d "$MEDIA_HOST_ROOT" && ! -L "$MEDIA_HOST_ROOT" ]] || { GUARD_REASON='Media root unavailable or symlinked'; return 1; }
     for lock in "$ARR_BACKUP_GATE" "${BACKUP_LOCK_FILES[@]}"; do
-        probe_lock "$lock" || { GUARD_REASON="Backup/maintenance lock active: ${lock##*/}"; return 1; }
+        if ! probe_lock "$lock";then
+            # Appdata can stop the decoder container; remote reads only compete
+            # for resources and therefore reduce audit speed instead of vetoing it.
+            case "$lock" in "$ARR_BACKUP_GATE"|/tmp/backup_cache_appdata.lock)
+                GUARD_REASON="Backup/maintenance lock active: ${lock##*/}";return 1;;
+              *) WORKLOAD_THROTTLED=true;;esac
+        fi
     done
     if pgrep -f '(^|/)(mover|mover\.old)([[:space:]]|$)|mover\.php' >/dev/null; then GUARD_REASON='Unraid Mover is active'; return 1; fi
     values=$(timeout 5 /usr/local/sbin/mdcmd status 2>/dev/null) || { GUARD_REASON='Array/parity state unavailable'; return 1; }
@@ -892,14 +939,17 @@ workload_guard() {
         if grep -Eq '[[:space:]]Plex Transcoder([[:space:]]|$)' <<<"$processes";then
             local playback_rc=0
             plex_playback_transcode_guard "$container" || playback_rc=$?
-            if ((playback_rc==1));then GUARD_REASON="Plex playback transcode active: $container";return 1
+            if ((playback_rc==1));then WORKLOAD_THROTTLED=true
             elif ((playback_rc!=0));then GUARD_REASON="Plex playback workload unverified: $container";return 1;fi
-            if [[ "${PLEX_BACKGROUND_REPORTED:-}" != *"|$container|"* ]];then
+            if ((playback_rc==0)) && [[ "${PLEX_BACKGROUND_REPORTED:-}" != *"|$container|"* ]];then
                 log INFO "Plex background transcoder allowed: $container; live sessions show no playback transcoding; audit retains low CPU/I/O priority"
                 PLEX_BACKGROUND_REPORTED="${PLEX_BACKGROUND_REPORTED:-}|$container|"
             fi
         fi
     done
+    integrity_resource_pressure
+    if [[ "$RESOURCE_PRESSURE" == pause ]];then GUARD_REASON='Host CPU/memory/storage pressure';return 1;fi
+    [[ "$RESOURCE_PRESSURE" != reduced ]] || WORKLOAD_THROTTLED=true
 }
 
 wait_for_scan_slot() {
@@ -908,12 +958,15 @@ wait_for_scan_slot() {
     while ! workload_guard;do
         GUARD_ATTEMPTS=$((GUARD_ATTEMPTS+1))
         case "$GUARD_REASON" in
-          'Plex transcoder active:'*|'Plex playback transcode active:'*|'Backup/maintenance lock active:'*|'Unraid Mover is active'|'Active parity/check/rebuild I/O'|'Bazarr maintenance lease active/unverified') ;;
+          'Backup/maintenance lock active:'*|'Unraid Mover is active'|'Active parity/check/rebuild I/O'|'Bazarr maintenance lease active/unverified'|'Host CPU/memory/storage pressure') ;;
           *) return 1;;
         esac
         remaining=$((invocation_started+MAX_RUNTIME_SECONDS-$(date +%s)))
         if (( $(date +%s)>=deadline || remaining<120 ));then return 1;fi
-        log INFO "Scan deferred within invocation: $GUARD_REASON; retry=$GUARD_ATTEMPTS; remaining budget=${remaining}s"
+        if ((GUARD_ATTEMPTS==1 || GUARD_ATTEMPTS%10==0)) || [[ "${PREVIOUS_WAIT_REASON:-}" != "$GUARD_REASON" ]];then
+            log INFO "Scan paused within invocation: $GUARD_REASON; retry=$GUARD_ATTEMPTS; remaining budget=${remaining}s"
+            PREVIOUS_WAIT_REASON="$GUARD_REASON"
+        fi
         sleep "$GUARD_RETRY_SECONDS"
         GUARD_WAITED_SECONDS=$((GUARD_WAITED_SECONDS+GUARD_RETRY_SECONDS))
         app_update_requested integrity && { GUARD_REASON='Coordinated application update requested during wait';return 1; }
@@ -1068,14 +1121,14 @@ coverage_summary() {
     jq -n --slurpfile state "$TMP_DIR/state.json" --slurpfile stats "$TMP_DIR/stats.json" \
       --arg root "$MEDIA_HOST_ROOT" --argjson libraries "$libraries" --argjson now "$(date +%s)" --argjson days "$RECHECK_DAYS" '
       def tally:
-        reduce .[] as $r ({total:0,verified:0,partial:0,metadataOnly:0,attemptedUnverified:0,untouched:0,deferred:0,blocked:0,periodicDue:0,workRemaining:0};
-          .total+=1 | .[$r.bucket]+=1 | .deferred+=(if $r.deferred then 1 else 0 end) |
+        reduce .[] as $r ({total:0,verified:0,partial:0,metadataOnly:0,attemptedUnverified:0,untouched:0,deferred:0,blocked:0,periodicDue:0,workRemaining:0,sampledCurrent:0};
+          .total+=1 | .[$r.bucket]+=1 | .sampledCurrent+=(if $r.sampleCurrent then 1 else 0 end) | .deferred+=(if $r.deferred then 1 else 0 end) |
           .blocked+=(if $r.blocked then 1 else 0 end) | .periodicDue+=(if $r.periodicDue then 1 else 0 end) |
           .workRemaining+=(if $r.bucket!="verified" or $r.periodicDue then 1 else 0 end)) |
-        .awaitingVerification=(.total-.verified);
+        .awaitingVerification=(.total-.verified)|.sampleRemaining=(.total-.sampledCurrent);
       [$state[0].files|to_entries[]|.key as $path|.value as $f|
         (($f.verifiedAt // 0)>0 and $f.coverage=="all_planned_segments_decoded" and $f.verificationPolicy==2 and $f.issue==null and $f.auditIssue==null and ($f.replacementPending // false)==false) as $verified |
-        {path:$path,library:($path|split("/")[0]),directory:($path|split("/")|.[0:-1]|join("/")),
+        {sampleCurrent:((($f.sample.verifiedAt // 0)>0 and $now-$f.sample.verifiedAt<$days*86400 or ($verified and $now-$f.verifiedAt<$days*86400)) and $f.issue==null and $f.auditIssue==null and ($f.replacementPending // false)==false),path:$path,library:($path|split("/")[0]),directory:($path|split("/")|.[0:-1]|join("/")),
          bucket:(if $verified then "verified" elif ($f.offset // 0)>0 then "partial" elif ($f.probeAt // 0)>0 then "metadataOnly" elif ($f.lastAttemptAt // 0)>0 or ($f.verifiedAt // 0)>0 or ($f.previousVerifiedAt // 0)>0 then "attemptedUnverified" else "untouched" end),
          deferred:(($f.notBefore // 0)>$now),blocked:($f.issue!=null or $f.auditIssue!=null),lastAttemptAt:($f.lastAttemptAt // 0),
          periodicDue:($f.cycleLane=="old" or (($f.verifiedAt // 0)>0 and $now-$f.verifiedAt>=$days*86400))}] as $rows |
@@ -1087,16 +1140,17 @@ coverage_summary() {
       {schema:1,capacity:($state[0].capacity // {status:"collecting",samples:0,unknownDurations:null,attention:false}),mediaRoot:($state[0].hostRoot // $root),overall:$overall,libraries:$byLibrary,lastActivity:($state[0].lastActivity // {}),
        run:{startedAt:($stats[0].startedAt // null),finishedAt:($stats[0].finishedAt // null),mode:($stats[0].mode // "not_recorded"),
         uniqueFilesAttempted:($stats[0].uniqueFilesAttempted // null),uniqueFilesOpened:($stats[0].uniqueFilesOpened // null),uniqueMetadataPassed:($stats[0].uniqueMetadataPassed // null),
-        uniqueFilesDecoded:($stats[0].uniqueFilesDecoded // null),uniqueFilesPartiallyDecoded:($stats[0].uniqueFilesPartiallyDecoded // null),uniqueFilesCompleted:($stats[0].uniqueFilesCompleted // null)},
-       directories:{total:($folders|length),complete:([$folders[]|select(.status=="complete")]|length),inProgress:([$folders[]|select(.status=="in_progress")]|length),
+        uniqueFilesDecoded:($stats[0].uniqueFilesDecoded // null),uniqueFilesPartiallyDecoded:($stats[0].uniqueFilesPartiallyDecoded // null),uniqueFilesCompleted:($stats[0].uniqueFilesCompleted // null),sampleFilesPassed:($stats[0].sampleFilesPassed // 0),sampleRangesPassed:($stats[0].sampleRangesPassed // 0)},
+       directories:{sampleComplete:([$folders[]|select(.counts.sampleRemaining==0)]|length),samplePending:([$folders[]|select(.counts.sampleRemaining>0)]|length),total:($folders|length),complete:([$folders[]|select(.status=="complete")]|length),inProgress:([$folders[]|select(.status=="in_progress")]|length),
         untouched:([$folders[]|select(.status=="untouched")]|length),blocked:([$folders[]|select(.counts.blocked>0)]|length),deferred:([$folders[]|select(.counts.deferred>0)]|length),
         pending:([$folders[]|select(.counts.workRemaining>0)]|length),
         recent:([$folders[]|select(.lastAttemptAt>0)]|sort_by(-.lastAttemptAt,.path)|.[0:3]),
+        samplePendingExamples:([$folders[]|select(.counts.sampleRemaining>0)]|sort_by(.lastAttemptAt,.path)|.[0:3]),
         pendingExamples:([$folders[]|select(.counts.workRemaining>0)]|sort_by(.lastAttemptAt,.path)|.[0:3]),
         blockedExamples:([$folders[]|select(.counts.blocked>0)]|sort_by(.path)|.[0:3])}} |
       def shown:if .==null then "not recorded" else tostring end;
       def counts_line:
-        "total="+(.total|tostring)+"; fully verified="+(.verified|tostring)+"; partial decode="+(.partial|tostring)+"; metadata only="+(.metadataOnly|tostring)+
+        "total="+(.total|tostring)+"; sample checks current="+(.sampledCurrent|tostring)+"; awaiting samples="+(.sampleRemaining|tostring)+"; fully verified="+(.verified|tostring)+"; partial decode="+(.partial|tostring)+"; metadata only="+(.metadataOnly|tostring)+
         "; attempted/unverified="+(.attemptedUnverified|tostring)+"; untouched="+(.untouched|tostring)+"; work remaining="+(.workRemaining|tostring)+
         "; deferred="+(.deferred|tostring)+"; blocked="+(.blocked|tostring)+"; periodic due="+(.periodicDue|tostring);
       def activity_line($label;$record):
@@ -1110,7 +1164,8 @@ coverage_summary() {
         "Overall files: "+(.overall|counts_line),
         "Deferred, blocked and periodic-due counts overlap coverage categories. Work remaining counts each file once.",
         "Measured capacity: "+.capacity.status+"; representative runs="+(.capacity.samples|tostring)+"/3 minimum; schedule=Wednesday/Sunday 07:00 Singapore; two hours per run.",
-        "Known-duration backlog estimate: "+(if .capacity.knownBacklogDaysLowerBound!=null then ((.capacity.knownBacklogDaysLowerBound|ceil)|tostring)+" days or more at measured net progress" else "not yet available" end)+"; pending files with unknown duration="+(.capacity.unknownDurations|shown)+". This is not a full-library completion promise.",
+        (if (.capacity.status|startswith("sampling")) then "Measured sample capacity: "+(if .capacity.measuredSampleFilesPerWeek!=null then (.capacity.measuredSampleFilesPerWeek|floor|tostring)+" files/week from recent regular runs" else "collecting representative regular runs" end)+". Sampled positions and full decoding are separate evidence."
+         else "Known-duration backlog estimate: "+(if .capacity.knownBacklogDaysLowerBound!=null then ((.capacity.knownBacklogDaysLowerBound|ceil)|tostring)+" days or more at measured net progress" else "not yet available" end)+"; pending files with unknown duration="+(.capacity.unknownDurations|shown)+". This is not a full-library completion promise." end),
         "Per-library saved coverage:"]+
         [.libraries[]|"- "+.name+": inventory="+(.inventory.status|gsub("_";" "))+"; "+(.counts|counts_line)]+
         [activity_line("Last attempted file";.lastActivity.attempt),activity_line("Last successful check";.lastActivity.success),activity_line("Last passed decode";.lastActivity.decoded),
@@ -1159,7 +1214,7 @@ render_report() {
       [$jobs[]|select(.value.status=="required" or .value.status=="blocked" or .value.status=="review" or .value.status=="retry_wait" or (.value.status=="verifying" and $now>=(.value.verificationAttentionAt // ((.value.importedAt // .value.startedAt)+86400))))] as $attention |
       (if $status=="FAILED" then "FAILED" elif ($issues|length)>0 or ($attention|length)>0 or $note!="" or $progress[0].capacity.attention==true then "WARNING" else $status end) as $effective |
       {schema:1,name:"media_integrity_audit",progress:($progress[0]|del(.body)),status:$effective,epoch:$now,mode:$mode,recoveryEnabled:$enabled,stats:$stats[0],
-       coverage:{knownFiles:$progress[0].overall.total,fullyVerified:$progress[0].overall.verified,
+       coverage:{sampledCurrent:$progress[0].overall.sampledCurrent,sampleRemaining:$progress[0].overall.sampleRemaining,knownFiles:$progress[0].overall.total,fullyVerified:$progress[0].overall.verified,
         pendingVerification:$progress[0].overall.awaitingVerification,
         oldestPendingObservedAt:([$state[0].files[]|select((.verifiedAt // 0)==0)|.observedAt // empty]|min),
         pendingAgeUnknown:([$state[0].files[]|select((.verifiedAt // 0)==0 and (.observedAt // 0)==0)]|length)},
@@ -1167,8 +1222,8 @@ render_report() {
        auditAttention:($progress[0].capacity.attention==true or $note!="" or ($stats[0].inventoryErrors // 0)>0 or ($stats[0].inventoryComplete==false and ($stats[0].targeted // false)!=true)),recoveryActions:($jobs|length),recoveryAttention:($attention|length),replacementCandidates:($candidates|length),activeFindings:($issues|length),actionableFindings:($actionable|length),recoveries:([$jobs[]|select(.value.status=="recovered")]|length),
        findingKeys:[$actionable|sort_by(.value.issue.id)[]|.value.issue.id+":"+.value.issue.kind+":"+(.value.issue.confirmed|tostring)+":"+((.value.issue.confirmedRuns // 0)>=2|tostring)],
        recoveryAttentionKeys:[$attention[].notice],displayedFindingIds:[$displayed[].value.issue.id],noticeKeys:([$notices[:$max][].notice]+[$reclassified[:$max][].notice]),
-       summary:("Media integrity: "+$effective+"; findings="+($issues|length|tostring)+"; replacement candidates="+($candidates|length|tostring)+"; replacement updates="+($notices|length|tostring)+"; fully verified="+($progress[0].overall.verified|tostring)+"/"+($progress[0].overall.total|tostring)),
-       emailBody:(["Finding: Media integrity "+$effective+"; confirmed replacement candidates="+($candidates|length|tostring)+"; other actionable findings="+(($actionable|length)-($candidates|length)|tostring),
+       summary:("Media integrity: "+$effective+"; findings="+($issues|length|tostring)+"; replacement candidates="+($candidates|length|tostring)+"; replacement updates="+($notices|length|tostring)+"; sample checks current="+($progress[0].overall.sampledCurrent|tostring)+"/"+($progress[0].overall.total|tostring)),
+       emailBody:(["MEDIA INTEGRITY REPORT — "+$effective+"; confirmed replacement candidates="+($candidates|length|tostring)+"; other actionable findings="+(($actionable|length)-($candidates|length)|tostring),
         "Run: "+$mode+"; "+$reason,
         "Automatic replacement: "+(if $enabled then "enabled with exact-target safeguards" else "disabled; originals retained" end)+". This audit does not move/delete library media."]+
         (if $note!="" then ["Needs attention: "+$note[0:300]] else [] end)+
@@ -1180,18 +1235,19 @@ render_report() {
           action:(if replacement_candidate then "Corruption confirmed; replacement still requires the recovery setting and exact Arr safeguards." else "Finding retained; no replacement authorized by this check." end),
           next:(if replacement_candidate then (if $enabled then "Follow the guarded replacement workflow." else "Review confirmed corruption before enabling recovery." end) elif .value.issue.kind=="read_error" then "Check storage, mount and drive health." elif .value.issue.kind=="decode_error" then "Await an independent confirming scan." else "Review the verifier/container/stream evidence; this finding alone does not authorize replacement." end),reference:.value.issue.id}])|group_by(.key)|sort_by([if any(.[];.status=="review" and (.action|startswith("Corruption confirmed"))) then 0 elif any(.[];.status=="review") then 1 elif any(.[];.status=="pending") then 2 else 3 end,.[0].key])|map(media_entity_text))+
         ["", "SCAN PROGRESS",
-        "Metadata probes passed: "+(($progress[0].run.uniqueMetadataPassed // "not recorded")|tostring)+"; files with passed decode ranges="+(($progress[0].run.uniqueFilesDecoded // "not recorded")|tostring)+"; fully verified this run="+(($progress[0].run.uniqueFilesCompleted // "not recorded")|tostring),
-        "Decode work: "+(($stats[0].decodeWallSeconds // 0|floor)|tostring)+"s wall time; "+(($stats[0].mediaSecondsDecoded // 0|floor)|tostring)+"s media decoded. Guard wait: "+($guardWait|tostring)+"s.",
-        "Coverage: fully verified="+($progress[0].overall.verified|tostring)+"/"+($progress[0].overall.total|tostring)+"; remaining="+($progress[0].overall.workRemaining|tostring)+". Metadata checks alone do not prove full decode integrity.",
-        "Folders: complete="+($progress[0].directories.complete|tostring)+"; pending="+($progress[0].directories.pending|tostring)+"; blocked="+($progress[0].directories.blocked|tostring),
+        "Files passing sample checks this run: "+(($stats[0].sampleFilesPassed // 0)|tostring)+"; sample ranges passed="+(($stats[0].sampleRangesPassed // 0)|tostring)+"; deep ranges passed="+(($stats[0].segmentsPassed // 0)|tostring)+"; full verifications="+(($stats[0].cyclesCompleted // 0)|tostring),
+        "Decode work: "+(($stats[0].decodeWallSeconds // 0|floor)|tostring)+"s wall time; "+(($stats[0].mediaSecondsDecoded // 0|floor)|tostring)+"s media decoded. Paused/waiting: "+((($stats[0].pauseWallSeconds // 0|floor)+$guardWait)|tostring)+"s.",
+        "Sample coverage: "+($progress[0].overall.sampledCurrent|tostring)+"/"+($progress[0].overall.total|tostring)+" current; awaiting sample checks="+($progress[0].overall.sampleRemaining|tostring)+". Unchecked positions remain unverified.",
+        "Folders: sample checks current="+($progress[0].directories.sampleComplete|tostring)+"; awaiting samples="+($progress[0].directories.samplePending|tostring)+"; with findings="+($progress[0].directories.blocked|tostring),
         "Last attempted file: "+(($progress[0].lastActivity.attempt.path // "not recorded")|.[0:180])]+
-        [$progress[0].libraries[]|"Library "+.name+": fully verified="+(.counts.verified|tostring)+"/"+(.counts.total|tostring)+"; remaining="+(.counts.workRemaining|tostring)]+
+        [$progress[0].libraries[]|"Library "+.name+": sample checks current="+(.counts.sampledCurrent|tostring)+"/"+(.counts.total|tostring)+"; awaiting samples="+(.counts.sampleRemaining|tostring)]+
         [$progress[0].directories.recent[:2][]|"Recent folder: "+.path[0:160]+"; "+.status]+
-        [$progress[0].directories.pendingExamples[:2][]|"Pending folder: "+.path[0:160]+"; remaining="+(.counts.workRemaining|tostring)]+
+        [$progress[0].directories.samplePendingExamples[:2][]|"Pending sample folder: "+.path[0:160]+"; remaining="+(.counts.sampleRemaining|tostring)]+
         ["\nRecommended next step: "+(if $effective=="FAILED" then "Review the failed audit stage above; successful prior coverage and recovery journals remain retained." else "Follow the per-item next steps; successful unchanged checks remain silent." end),
          "Showing "+($displayed|length|tostring)+"/"+($actionable|length|tostring)+" actionable findings and "+([$notices[:$max][]]|length|tostring)+" replacement updates. Detailed ranges, stream evidence and remaining records are retained in latest-report.txt."]|join("\n")),
        body:(["Media integrity audit: "+$effective,"Automatic replacement: "+(if $enabled then "ENABLED" else "DISABLED; original files remain unchanged" end),
         "Run: "+$mode+"; "+$reason,"Finding categories: replacement candidates="+($candidates|length|tostring)+"; audit/review findings="+(($issues|length)-($candidates|length)|tostring),"Checks passed: quick="+(($stats[0].quickPassed // 0)|tostring)+"; ranges="+(($stats[0].segmentsPassed // 0)|tostring)+"; full planned-range cycles="+(($stats[0].cyclesCompleted // 0)|tostring),
+        "Sample coverage: current="+($progress[0].overall.sampledCurrent|tostring)+"; remaining="+($progress[0].overall.sampleRemaining|tostring)+". Sampling is not full verification.",
         "Coverage: known files="+($progress[0].overall.total|tostring)+"; fully decoded current versions="+($progress[0].overall.verified|tostring)+"; pending current-cycle verification="+($progress[0].overall.awaitingVerification|tostring),
         $progress[0].body,"Original files and monitoring are retained until native Arr replacement. Arr owns imports and recycling; this script never moves/deletes library media or forces import.",
         "State note: "+$note,"", "Replacement actions and results:"]+
@@ -1239,11 +1295,11 @@ render_report() {
     if [[ "$MODE" == scan && "$WORKER_FINISHED" == true && "$status" != FAILED && "$status" != DEFERRED ]] && jq -e '.inventoryComplete==true and (.validationOnly // false)==false' "$TMP_DIR/stats.json" >/dev/null;then completed="$now";fi
     local progress_completed=0
     [[ ! -f "$STATUS_DIR/media_integrity_audit.json" ]] || progress_completed=$(jq -r '.lastProgressScanAt // 0' "$STATUS_DIR/media_integrity_audit.json")
-    if [[ "$MODE" == scan && "$WORKER_FINISHED" == true && "$status" != FAILED ]] && jq -e '.inventoryComplete==true and ((.segmentsPassed // 0)>0 or (.quickPassed // 0)>0)' "$TMP_DIR/stats.json" >/dev/null;then progress_completed="$now";fi
+    if [[ "$MODE" == scan && "$WORKER_FINISHED" == true && "$status" != FAILED ]] && jq -e '.inventoryComplete==true and ((.segmentsPassed // 0)>0 or (.sampleRangesPassed // 0)>0 or (.quickPassed // 0)>0)' "$TMP_DIR/stats.json" >/dev/null;then progress_completed="$now";fi
     local stalled=0
     [[ ! -f "$STATUS_DIR/media_integrity_audit.json" ]] || stalled=$(jq -r '.stalledCompletedRuns // 0' "$STATUS_DIR/media_integrity_audit.json")
     if [[ "$MODE" == scan && "$WORKER_FINISHED" == true && "$status" != DEFERRED && "$status" != FAILED ]];then
-      if jq -e '.coverage.pendingVerification>0 and (.stats.segmentsPassed // 0)==0 and (.stats.cyclesCompleted // 0)==0 and (.stats.quickPassed // 0)==0' "$temp" >/dev/null;then stalled=$((stalled+1));else stalled=0;fi
+      if jq -e '.coverage.pendingVerification>0 and (.stats.segmentsPassed // 0)==0 and (.stats.sampleRangesPassed // 0)==0 and (.stats.cyclesCompleted // 0)==0 and (.stats.quickPassed // 0)==0' "$temp" >/dev/null;then stalled=$((stalled+1));else stalled=0;fi
     fi
     jq --argjson stalled "$stalled" '.stalledCompletedRuns=$stalled' "$temp" >"$temp.next" && mv "$temp.next" "$temp" || return 1
     local delivery=suppressed;((sent==0)) || delivery=sent;[[ ! -f "$STATE_DIR/pending-notification.json" ]] || delivery=failed
@@ -1877,8 +1933,8 @@ def run_process(args,fd,seconds,beat,memory_mib):
             selector.register(ACTIVE.stdout,selectors.EVENT_READ,'out');selector.register(ACTIVE.stderr,selectors.EVENT_READ,'err')
             while selector.get_map() or ACTIVE.poll() is None:
                 beat()
-                if STOP or time.monotonic()-started>=seconds:
-                    stopped='cancelled' if STOP else 'timeout';kill_child(ACTIVE)
+                if STOP or CONTROL_MODE=='pause' or time.monotonic()-started>=seconds:
+                    stopped='cancelled' if STOP else 'paused' if CONTROL_MODE=='pause' else 'timeout';kill_child(ACTIVE)
                 for key,_ in selector.select(0.5):
                     data=os.read(key.fileobj.fileno(),65536)
                     if not data:selector.unregister(key.fileobj);continue
@@ -1893,6 +1949,8 @@ def run_process(args,fd,seconds,beat,memory_mib):
             for pipe in (ACTIVE.stdout,ACTIVE.stderr):
                 if pipe:pipe.close()
         ACTIVE=None
+
+CONTROL_MODE='run'
 
 # Policy 4: probe diagnostics never prove corruption. Successful decoding still
 # requires positive frames and complete range progress; unknown stderr is reviewed.
@@ -1923,6 +1981,7 @@ def complete_progress(result,expected,video=True):
     return bool(times and max(times)>0 and max(times)>=expected-tolerance and (not video or (frames and max(frames)>0)))
 
 def classify(result,stage='decode',codecs=()):
+    if result.get('stop')=='paused':return 'paused'
     if result['stop']:return result['stop']
     text=result['err'].lower()
     if result['code']<0 or result['code'] in (126,127,137,139,143):return 'unverified_process_exit'
@@ -1949,16 +2008,25 @@ def validate_state(state,cfg):
         if (not isinstance(path,str) or path.startswith('/') or os.path.normpath(path)!=path or path.split('/')[0] not in cfg['libraries']
                 or not isinstance(entry,dict) or not isinstance(entry.get('identity'),list) or len(entry['identity'])!=5):
             raise ValueError('invalid state file identity/path')
-        for field in ('offset','verifiedAt','probeAt','notBefore','chunkSeconds','seekWarmupSeconds'):
+        for field in ('offset','verifiedAt','probeAt','notBefore','chunkSeconds','seekWarmupSeconds','reviewResumeOffset'):
             value=entry.get(field,0)
             if not isinstance(value,(int,float)) or not math.isfinite(value) or value<0:raise ValueError('invalid numeric progress')
+        sample=entry.get('sample')
+        if sample is not None:
+            if (not isinstance(sample,dict) or sample.get('policy')!=1 or not isinstance(sample.get('cycle'),int) or sample['cycle']<0
+                or not isinstance(sample.get('plan'),list) or not 1<=len(sample['plan'])<=3 or not isinstance(sample.get('passed'),list)
+                or any(not isinstance(v,(int,float)) or not math.isfinite(v) or v<0 for v in sample['plan']+sample['passed'])
+                or len(set(sample['plan']))!=len(sample['plan']) or len(set(sample['passed']))!=len(sample['passed'])
+                or not set(sample['passed'])<=set(sample['plan']) or not isinstance(sample.get('verifiedAt'),(int,float))
+                or not math.isfinite(sample['verifiedAt']) or sample['verifiedAt']<0
+                or (sample['verifiedAt']>0 and set(sample['passed'])!=set(sample['plan']))):raise ValueError('invalid sample coverage')
     return state
 
 class Audit:
     def __init__(self,cfg,state):
         self.cfg=cfg;self.state=validate_state(state,cfg);self.start=time.monotonic();self.deadline=self.start+cfg['budgetSeconds']
-        self.active_range=None;self.active_stage=None
-        self.runEpoch=int(time.time());self.last_heartbeat=0;self.last_checkpoint=0;self.dirty=True
+        self.active_range=None;self.active_stage=None;self.sample_active=False;self.sample_range=None;self.file_deadline=None;self.control_checked=-math.inf;self.control_threads=cfg['threads']
+        self.runEpoch=int(cfg.get('invocationEpoch',time.time()));self.last_heartbeat=0;self.last_checkpoint=0;self.dirty=True
         self.state.update(hostRoot=cfg['hostRoot'],libraries=cfg['libraries'])
         self.state.setdefault('resolved',[]);self.state.setdefault('runs',[])
         if self.state.get('toolset') and self.state['toolset']!=cfg['toolset']:
@@ -1980,12 +2048,18 @@ class Audit:
                 entry.pop('coverage',None)
         self.stats={'startedAt':int(time.time()),'inventoryComplete':False,'inventoryFiles':0,'inventoryErrors':0,'symlinksSkipped':0,
                     'unsupportedImages':0,'newChanged':0,'quickPassed':0,'segmentsPassed':0,'cyclesCompleted':0,
-                    'decodeWallSeconds':0.0,'mediaSecondsDecoded':0.0,'reason':'','mode':cfg['mode']}
+                    'decodeWallSeconds':0.0,'mediaSecondsDecoded':0.0,'pauseWallSeconds':0.0,'sampleRangesPassed':0,'sampleFilesPassed':0,'throttledChecks':0,'reason':'','mode':cfg['mode'],'invocationId':cfg.get('invocationId')}
         self.found=set();self.seen=set()
         self.initial_progress={p:(float(e.get('duration',0)) if e.get('verifiedAt',0)>0 and self.runEpoch-e['verifiedAt']<cfg['recheckDays']*86400 else float(e.get('offset',0))) for p,e in self.state['files'].items()}
-        self.run_paths={name:set() for name in ('attempted','opened','probed','ranges','completed')}
+        self.run_paths={name:set() for name in ('attempted','opened','probed','ranges','completed','sampled')}
         self.stats['inventoryByLibrary']={name:{'status':'not_started','files':0} for name in cfg['libraries']}
+        previous=self.state.get('invocation') or {}
+        if cfg.get('invocationId') and previous.get('id')==cfg['invocationId']:
+            self.stats.update(previous.get('stats',{}))
+            self.run_paths={name:set(previous.get('paths',{}).get(name,[])) for name in self.run_paths}
+
     def progress_counts(self):
+        self.stats['sampleFilesPassed']=len(self.run_paths.get('sampled',set()))
         for key,name in (('uniqueFilesAttempted','attempted'),('uniqueFilesOpened','opened'),('uniqueMetadataPassed','probed'),('uniqueFilesDecoded','ranges'),('uniqueFilesCompleted','completed')):
             self.stats[key]=len(self.run_paths[name])
         self.stats['uniqueFilesPartiallyDecoded']=len(self.run_paths['ranges']-self.run_paths['completed'])
@@ -1998,7 +2072,29 @@ class Audit:
         self.state.setdefault('lastActivity',{})['success']=record
         if kind!='metadata_probe_passed':self.state['lastActivity']['decoded']=record
         self.dirty=True
+    def read_control(self):
+        global CONTROL_MODE
+        if time.monotonic()-self.control_checked<1:return
+        self.control_checked=time.monotonic()
+        token=self.cfg.get('controlToken')
+        if not token:return
+        try:
+            with open('/tmp/media-integrity-audit.'+token+'.control.json') as f:c=json.load(f)
+            if c.get('mode') not in ('run','pause') or not isinstance(c.get('threads'),int) or not 1<=c['threads']<=self.cfg['threads']:raise ValueError('invalid control')
+            CONTROL_MODE=c['mode'];self.control_threads=c['threads']
+        except (OSError,ValueError,TypeError):CONTROL_MODE='pause'
+    def wait_slot(self):
+        self.read_control();start=time.monotonic()
+        while CONTROL_MODE=='pause' and not self.stopped():
+            self.checkpoint();self.beat()
+            if CONTROL_MODE!='pause':break
+            time.sleep(min(1,self.remaining()))
+        waited=time.monotonic()-start
+        self.stats['pauseWallSeconds']+=waited
+        if self.file_deadline:self.file_deadline+=waited
+        return not self.stopped()
     def beat(self):
+        self.read_control()
         if time.monotonic()-self.last_heartbeat>=10:
             emit({'type':'heartbeat','elapsed':int(time.monotonic()-self.start)})
             self.last_heartbeat=time.monotonic()
@@ -2007,7 +2103,10 @@ class Audit:
     def checkpoint(self,force=False):
         if not force and (not self.dirty or time.monotonic()-self.last_checkpoint<60):return
         self.progress_counts()
-        self.state['lastRun']=dict(self.stats,elapsedSeconds=int(time.monotonic()-self.start))
+        self.state['lastRun']=dict(self.stats,elapsedSeconds=max(0,int(time.time())-self.runEpoch))
+        if self.cfg.get('invocationId'):
+            self.state['invocation']={'id':self.cfg['invocationId'],'stats':dict(self.stats),'paths':{k:sorted(v) for k,v in self.run_paths.items()}}
+
         raw=json.dumps(self.state,separators=(',',':')).encode()
         if len(raw)>self.cfg['maxStateBytes']:raise ValueError('state exceeds configured byte limit; previous checkpoint retained')
         payload=base64.b64encode(gzip.compress(raw,compresslevel=3,mtime=0)).decode()
@@ -2137,8 +2236,8 @@ class Audit:
             return identity(os.fstat(fd))==entry['identity'] and identity(os.stat(os.path.join(self.cfg['root'],path),follow_symlinks=False))==entry['identity']
         except OSError:return False
     def run_tool(self,args,fd,seconds):
-        if self.stopped():return {'code':-1,'out':'','err':'','stop':'cancelled','wall':0}
-        return run_process(args,fd,min(seconds,max(1,self.remaining()-2)),self.beat,self.cfg['memoryMiB'])
+        if not self.wait_slot():return {'code':-1,'out':'','err':'','stop':'cancelled','wall':0}
+        return run_process(args,fd,min(seconds,max(.1,self.remaining()-2),max(.1,self.file_deadline-time.monotonic()) if self.file_deadline else seconds),self.beat,self.cfg['memoryMiB'])
     def probe(self,path,entry,fd):
         self.active_stage='probe'
         args=['ffprobe','-v','error','-protocol_whitelist','file','-show_entries',
@@ -2147,6 +2246,7 @@ class Audit:
         if not self.unchanged(path,entry,fd):
             entry['notBefore']=int(time.time())+300;return False
         if kind!='passed':
+            if kind in ('paused','cancelled'):return False
             if kind not in ('cancelled','timeout'):self.issue(path,entry,kind,result['err'])
             else:self.issue(path,entry,'unverified_timeout','FFprobe exceeded its time budget; no corruption conclusion')
             return False
@@ -2219,6 +2319,7 @@ class Audit:
             self.stats['decodeWallSeconds']+=result['wall']
             if not self.unchanged(path,entry,fd):return 'changed',evidence,None
             kind=classify(result,codecs=[stream.get('codec')])
+            if kind in ('paused','cancelled'):return kind,evidence,None
             complete=complete_progress(result,expected,video=stream['type']=='video')
             evidence.append(dict(stream,index=stream['index'],primary=stream['index'] in primary,exit=result['code'],kind=kind,complete=complete,expectedSeconds=expected,seek=seek,length=length,evidence=result['err'][-1200:]))
             if kind=='decode_error':failures.append((stream,failure_signature(result['err'])))
@@ -2236,26 +2337,33 @@ class Audit:
 
     def segment(self,path,entry,fd):
         self.active_stage='decode'
-        offset=float(entry.get('offset',0));duration=entry['duration']
+        offset=float(self.sample_range[0] if self.sample_active else entry.get('offset',0));duration=entry['duration']
         for slot in ('issue','auditIssue'):
             incident=entry.get(slot) or {}
-            if incident and not entry.get('replacementPending') and incident.get('stage')!='probe':
+            if incident and not self.sample_active and not entry.get('replacementPending') and incident.get('stage')!='probe':
                 failed=incident.get('failedRange')
                 if not failed:
                     start=float(incident.get('offset') or 0)
                     end=max([float(v.get('seek',start))+float(v.get('length',0)) for v in incident.get('streamEvidence',[])] or [min(duration,start+self.cfg['segmentSeconds'])])
                     failed={'start':start,'end':min(duration,end)};incident['failedRange']=failed
+                if offset<failed['start']:entry.setdefault('reviewResumeOffset',float(entry.get('offset',0)))
                 if offset<failed['start'] or offset>=failed['end']:offset=failed['start'];entry['offset']=offset
 
-        span=min(float(entry.get('chunkSeconds',self.cfg['segmentSeconds'])),duration-offset)
+        span=min(float(self.sample_range[1] if self.sample_active else entry.get('chunkSeconds',self.cfg['segmentSeconds'])),duration-offset)
         if span<=0:return 'complete'
         self.active_range={'start':offset,'end':offset+span}
         seek=max(0,offset-max(2,min(30,float(entry.get("seekWarmupSeconds",2)))));length=span+offset-seek
         args=['ffmpeg','-hide_banner','-nostdin','-v','error','-xerror','-max_error_rate','0','-nostats','-stats_period','5',
-              '-protocol_whitelist','file','-threads:v',str(self.cfg['threads']),'-threads:a','1',
+              '-protocol_whitelist','file','-threads:v',str(self.control_threads),'-threads:a','1',
               '-ss',str(seek),'-i',f'/proc/self/fd/{fd}','-t',str(length)]
-        for index in entry['video']+entry['audio']:args+=['-map',f'0:{index}']
-        args+=['-sn','-dn','-filter_threads','1','-filter_complex_threads','1','-threads',str(self.cfg['threads']),
+        selected=entry['video']+entry['audio']
+        if self.sample_active:
+            selected=[]
+            for kind_name in ('video','audio'):
+                group=[v for v in entry.get('streamDetails',[]) if v['type']==kind_name]
+                if group:selected.append(next((v['index'] for v in group if v.get('default')),group[0]['index']))
+        for index in selected:args+=['-map',f'0:{index}']
+        args+=['-sn','-dn','-fps_mode:v','passthrough','-enc_time_base:v','demux','-filter_threads','1','-filter_complex_threads','1','-threads',str(self.control_threads),
                '-progress','pipe:1','-f','null','/dev/null']
         result=self.run_tool(args,fd,self.cfg['segmentWallSeconds']);kind=classify(result,codecs=[v.get('codec') for v in entry.get('streamDetails',[])])
         if kind=='unverified_tool_error' and not entry.get('streamDetails') and self.remaining()>25:
@@ -2263,6 +2371,7 @@ class Audit:
         self.active_stage='decode'
         self.stats['decodeWallSeconds']+=result['wall']
         if not self.unchanged(path,entry,fd):return 'changed'
+        if kind=='paused':return 'paused'
         if kind in ('cancelled','timeout'):
             if kind=='timeout' and self.remaining()>5:
                 entry['chunkSeconds']=max(15,span/2);self.issue(path,entry,'unverified_timeout','Decode range timed out; range size reduced, offset unchanged',offset)
@@ -2276,7 +2385,7 @@ class Audit:
             again=self.run_tool(retry,fd,self.cfg['segmentWallSeconds']);self.stats['decodeWallSeconds']+=again['wall']
             if not self.unchanged(path,entry,fd):return 'changed'
             again_kind=classify(again,codecs=[v.get('codec') for v in entry.get('streamDetails',[])])
-            if again_kind in ('cancelled','timeout'):return again_kind
+            if again_kind in ('paused','cancelled','timeout'):return again_kind
             consistent=again_kind=='decode_error' and failure_signature(result['err'])==failure_signature(again['err'])
             if again_kind=='passed':
                 # A successful context retry must pass the same positive frame /
@@ -2288,7 +2397,7 @@ class Audit:
             else:
                 if consistent:
                     outcome,details,key=self.normal_confirmation(path,entry,fd,retry,offset,span)
-                    if outcome=='changed':return 'changed'
+                    if outcome in ('changed','paused','cancelled'):return outcome
                     self.issue(path,entry,outcome,result['err'],offset,outcome=='decode_error',key)
                     entry[self.last_issue_slot]['streamEvidence']=details
                     entry[self.last_issue_slot]['confirmationMethod']='normal-isolated-streams-v1'
@@ -2310,6 +2419,12 @@ class Audit:
             self.issue(path,entry,'unverified_short_decode','Decoded output ended before the planned range; duration/header review required',offset)
             return 'issue'
         if result['err'].strip():entry['advisory']={'kind':'nonfatal_decode_diagnostic','evidence':result['err'][-3000:],'observedAt':int(time.time())}
+        if self.sample_active:
+            if self.control_threads<self.cfg['threads']:self.stats['throttledChecks']+=1
+            self.run_paths['ranges'].add(path);self.stats['sampleRangesPassed']+=1
+            self.stats['mediaSecondsDecoded']+=span
+            self.activity(path,entry,'sample_range_passed');self.dirty=True
+            return 'sample_passed'
         rewind=None
         for slot in ('issue','auditIssue'):
             old=entry.get(slot)
@@ -2322,6 +2437,15 @@ class Audit:
                 old['cleanRechecks']=old.get('cleanRechecks',0)+1;old['cleanUntil']=failed['start']
                 if old['cleanRechecks']>=2:self.resolve(path,entry,'Two complete unchanged-file rechecks covered the entire original failed interval; remaining file coverage is tracked separately',slot)
                 else:rewind=failed['start'] if rewind is None else min(rewind,failed['start'])
+        # A sample can fail near EOF before the prefix was ever decoded. Recheck
+        # that interval, then return to the saved continuous prefix; never promote
+        # a successful tail-only review into whole-file verification.
+        if 'reviewResumeOffset' in entry and not entry.get('issue') and not entry.get('auditIssue'):
+            entry['offset']=min(float(entry.pop('reviewResumeOffset')),expected_end)
+            entry['notBefore']=0;self.dirty=True
+            self.run_paths['ranges'].add(path);self.stats['segmentsPassed']+=1;self.stats['mediaSecondsDecoded']+=span
+            self.activity(path,entry,'failed_interval_rechecked_prefix_pending')
+            return 'next'
         entry['offset']=expected_end;entry['notBefore']=0
         entry['healthyRangeStreak']=entry.get('healthyRangeStreak',0)+1
         if entry['healthyRangeStreak']>=3 and not entry.get('issue') and not entry.get('auditIssue'):
@@ -2336,6 +2460,34 @@ class Audit:
             self.run_paths['completed'].add(path);self.activity(path,entry,'full_cycle_passed')
             self.stats['cyclesCompleted']+=1;return 'complete'
         return 'recheck' if rewind is not None else 'next'
+    def sample_work(self,path,entry,fd):
+        # These are decoder observations, never continuous/full-file coverage.
+        now=int(time.time());old=entry.get('sample') or {}
+        cycle=int(old.get('cycle',0))+(1 if old.get('verifiedAt') and now-old['verifiedAt']>=self.cfg['recheckDays']*86400 else 0)
+        duration=entry['duration'];span=min(float(self.cfg.get('sampleSeconds',30)),duration)
+        fraction=.5 if cycle==0 else .15+.7*(int(hashlib.sha256((path+':'+str(cycle)).encode()).hexdigest()[:8],16)/0xffffffff)
+        plan=sorted(set(round(max(0,min(duration-span,v)),3) for v in (0,duration*fraction-span/2,duration-span)))
+        if old.get('cycle')!=cycle or old.get('plan')!=plan or old.get('policy')!=1:
+            old={'policy':1,'cycle':cycle,'plan':plan,'passed':[],'verifiedAt':0}
+        entry['sample']=old
+        self.sample_active=True
+        try:
+            for offset in plan:
+                if offset in old['passed']:continue
+                if self.stopped() or time.monotonic()>=self.file_deadline:break
+                self.sample_range=(offset,span)
+                outcome=self.segment(path,entry,fd)
+                if outcome=='sample_passed':old['passed'].append(offset);self.attempt(path,entry,'sample_range_passed');self.checkpoint()
+                else:
+                    if outcome in ('timeout','retry'):entry['notBefore']=int(time.time())+86400
+                    return outcome
+            if len(old['passed'])==len(plan):
+                old['verifiedAt']=int(time.time());self.run_paths['sampled'].add(path);self.activity(path,entry,'sample_cycle_passed');return 'sample_cycle_passed'
+            # Fair rotation after bounded slice; no timeout/corruption allegation.
+            entry['notBefore']=int(time.time())+60
+            return 'sample_slice_pending'
+        finally:
+            self.sample_active=False;self.sample_range=None
     def work(self,path,probe_only=False):
         self.run_paths['attempted'].add(path)
         entry=self.state['files'][path];entry['lastAttemptAt']=int(time.time());entry.pop('deferredReason',None);self.dirty=True
@@ -2345,12 +2497,15 @@ class Audit:
             self.attempt(path,entry,'deferred_recent_change')
             return
         fd=None;start=time.monotonic();outcome='interrupted_or_unverified'
+        sampling=self.cfg.get('sampling',False) and not self.cfg.get('targeted') and path not in self.cfg.get('recoveryPriority',[]) and path not in self.cfg.get('evidencePaths',[]) and not entry.get('replacementPending') and not entry.get('issue') and not entry.get('auditIssue')
+        self.file_deadline=start+(self.cfg.get('sampleFileWallSeconds',90) if sampling else self.cfg['fileSliceSeconds'])
         try:
             fd=self.open_file(path,entry);self.run_paths['opened'].add(path)
             if not entry.get('probeAt') and not self.probe(path,entry,fd):
                 if not self.retry_transient(entry) or not self.probe(path,entry,fd):return
             if probe_only:outcome='metadata_probe_passed';return
-            while not self.stopped() and time.monotonic()-start<self.cfg['fileSliceSeconds']:
+            if sampling:outcome=self.sample_work(path,entry,fd);return
+            while not self.stopped() and time.monotonic()<self.file_deadline:
                 outcome=self.segment(path,entry,fd)
                 self.attempt(path,entry,outcome)
                 self.checkpoint()
@@ -2367,6 +2522,7 @@ class Audit:
             if outcome=='interrupted_or_unverified' and entry.get('issue'):outcome=entry['issue']['kind']
             self.attempt(path,entry,outcome)
             if fd is not None:os.close(fd)
+            self.file_deadline=None
             self.checkpoint()
     def capacity_metrics(self):
         files=self.state['files'];now=int(time.time())
@@ -2381,7 +2537,7 @@ class Audit:
     def finish(self):
         self.progress_counts()
         now=int(time.time());files=self.state['files'];stats=self.stats
-        stats.update(elapsedSeconds=int(time.monotonic()-self.start),finishedAt=now,
+        stats.update(elapsedSeconds=max(0,now-self.runEpoch),finishedAt=now,
                      pendingInitial=sum(not f.get('verifiedAt') and f.get('cycleLane')!='old' for f in files.values()),
                      pendingPeriodic=sum(f.get('cycleLane')=='old' or (bool(f.get('verifiedAt')) and now-f['verifiedAt']>=self.cfg['recheckDays']*86400) for f in files.values()),
                      activeFindings=sum(bool(f.get('issue'))+bool(f.get('auditIssue')) for f in files.values()),
@@ -2391,12 +2547,21 @@ class Audit:
         if self.cfg['mode']=='scan' and not self.cfg.get('targeted'):
             duration_known=sum(float(f.get('duration',0)) for f in files.values())
             outstanding=sum(max(0,float(f.get('duration',0))-float(f.get('offset',0))) for f in files.values() if not f.get('verifiedAt') or now-f.get('verifiedAt',0)>=self.cfg['recheckDays']*86400)
-            stats['budgetSeconds']=self.cfg['budgetSeconds']
+            stats['budgetSeconds']=self.cfg.get('invocationBudgetSeconds',self.cfg['budgetSeconds'])
             stats['netMediaSeconds']=sum(max(0,(float(e.get('duration',0)) if e.get('verifiedAt') else float(e.get('offset',0)))-self.initial_progress.get(p,0)) for p,e in files.items() if not e.get('issue') and not e.get('auditIssue'))
             stats['capacity']={'knownDurationSeconds':duration_known,'knownRemainingSeconds':outstanding,'unknownDurations':sum(not f.get('duration') for f in files.values()),'fullyVerified':sum(bool(f.get('verifiedAt')) for f in files.values())}
-            history=[r for r in self.state.get('capacityRuns',[]) if r.get('finishedAt',0)!=now]
+            history=[r for r in self.state.get('capacityRuns',[]) if r.get('finishedAt',0)!=now and (not self.cfg.get('invocationId') or r.get('invocationId')!=self.cfg['invocationId'])]
             self.state['capacityRuns']=(history+[dict(stats)])[-6:]
-        self.capacity_metrics()
+        if self.cfg.get('sampling'):
+            passed=sum(not f.get('issue') and not f.get('auditIssue') and not f.get('replacementPending') and
+                ((bool((f.get('sample') or {}).get('verifiedAt')) and now-(f.get('sample') or {})['verifiedAt']<self.cfg['recheckDays']*86400) or
+                 (bool(f.get('verifiedAt')) and now-f['verifiedAt']<self.cfg['recheckDays']*86400)) for f in files.values())
+            stats['sampling']=True;stats['sampledCurrent']=passed;stats['sampleRemaining']=len(files)-passed
+            regular=[r for r in self.state.get('capacityRuns',[]) if r.get('sampling') and r.get('budgetSeconds',0)>=3600 and not r.get('failed')][-3:]
+            stalled=len(regular)>=3 and stats['sampleRemaining']>0 and all(r.get('sampleFilesPassed',0)==0 and r.get('segmentsPassed',0)==0 for r in regular)
+            rate=sum(r.get('sampleFilesPassed',0) for r in regular)/len(regular)*2 if regular else 0
+            self.state['capacity']={'status':'sampling_stalled' if stalled else 'sampling_first','attention':stalled,'sampledCurrent':passed,'sampleRemaining':stats['sampleRemaining'],'fullDecodeIsSeparate':True,'samples':len(regular),'measuredSampleFilesPerWeek':rate if len(regular)>=3 else None}
+        else:self.capacity_metrics()
         self.state['runs']=(self.state['runs']+[dict(stats)])[-12:]
         self.state['toolset']=self.cfg['toolset'];self.dirty=True;self.checkpoint(True)
         emit({'type':'complete','stats':stats})
@@ -2413,11 +2578,20 @@ class Audit:
                 self.work(path,probe_only=True);self.checkpoint()
         spent={'new':0.0,'old':0.0}
         while not self.stopped():
+            if not self.wait_slot():break
             now=int(time.time());new=[];old=[]
             for path in self.found:
                 if path in self.cfg.get('evidencePaths',[]):continue
                 f=self.state['files'][path]
                 if f.get('notBefore',0)>now:continue
+                if self.cfg.get('sampling') and not f.get('issue') and not f.get('auditIssue') and path not in self.cfg.get('recoveryPriority',[]) and not f.get('replacementPending'):
+                    passed=(f.get('sample') or {}).get('verifiedAt',0)
+                    if passed and now-passed<self.cfg['recheckDays']*86400:continue
+                    # Reserve the old lane for baseline backlog and periodic
+                    # samples, so fresh imports get priority without starving it.
+                    fresh=not passed and now-f.get('observedAt',0)<=2*86400
+                    (new if fresh else old).append(path)
+                    continue
                 if f.get('issue') or f.get('auditIssue'):new.append(path)
                 elif not f.get('verifiedAt'):
                     (old if f.get('cycleLane')=='old' else new).append(path)
@@ -2425,7 +2599,7 @@ class Audit:
             if not new and not old:break
             def order(path):
                 f=self.state['files'][path]
-                return (path not in self.cfg.get('recoveryPriority',[]),not bool(f.get('offset',0)),f.get('lastAttemptAt',0),f.get('verifiedAt',0),path)
+                return (path not in self.cfg.get('recoveryPriority',[]),not bool(f.get('issue') or f.get('auditIssue')),not bool(f.get('offset',0)),f.get('lastAttemptAt',0),f.get('verifiedAt',0),path)
             new.sort(key=order);old.sort(key=order)
             lane='new' if new and (not old or spent['new']<=0.6*sum(spent.values())) else 'old'
             eligible=new if lane=='new' else old
@@ -2477,8 +2651,9 @@ def main():
         emit({'type':'failure','reason':type(error).__name__+': '+str(error)[:300]});sys.exit(1)
     finally:
         kill_child(ACTIVE)
-        try:os.unlink(pidfile)
-        except FileNotFoundError:pass
+        for file in (pidfile,pidfile.replace('.json','.control.json')):
+            try:os.unlink(file)
+            except FileNotFoundError:pass
 if __name__=='__main__':main()
 
 PYWORKER
@@ -2509,9 +2684,10 @@ main() {
       --version) printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION";return 0;;
       --help|-h) printf '%s\n' 'Usage: bash script [--version|--status|--evidence-status|--inventory-only|--recovery-status|--recover-only|--help]' \
         'Default: Wednesday/Sunday scan through Bazarr. Recovery is disabled by configuration; no installation or Docker changes.' \
-        'Wednesday/Sunday 07:00 SGT, two-hour runtime, two video threads, low CPU/I/O priority.' \
-        'Quick probes and resumable overlapping decode ranges are separate evidence; pending files remain unverified.' \
-        'Missing mounts, maintenance, active parity/Mover/backups or active Plex playback transcoding defer/stop work; background analysis is allowed after live-session verification.' \
+        'Wednesday/Sunday 07:00 SGT, two-hour deadline including pauses, up to four decoder threads with adaptive reduction.' \
+        'Healthy files: 30-second beginning/middle/end primary-stream samples; rotating middle position on later 180-day cycles. Sample coverage is not full verification.' \
+        'Suspicious files and imported replacements: deeper resumable decoding and independent confirmation. Originals remain untouched; recovery stays opt-in.' \
+        'Plex playback/remote backups reduce threads; CPU, memory or storage pressure pauses/resumes inside the same deadline. Mount, Mover/parity and decoder-maintenance safeguards remain.' \
         '--evidence-status summarises normal-scan/decoding evidence separately from report generation; no media reads.' \
         '--status reads only saved receipts. --inventory-only stats library paths and saves inventory; no decoding or normal email.' \
         'AUTO_RECOVERY_ENABLED=false: observe for several weeks before changing it. No CLI option bypasses the switch.' \
@@ -2527,7 +2703,7 @@ main() {
          normalScanAt:(if .evidenceSchema==2 then (.lastRealScanAt // 0) else 0 end),decodeProgressAt:(.lastDecodeProgressAt // 0),
          evidenceStatus:(if .evidenceSchema!=2 then "LEGACY_UNCLASSIFIED" elif (.lastRealScanAt // 0)==0 then "AWAITING_NORMAL_SCAN" else "NORMAL_SCAN_RECORDED" end),
          coverageStatus:(.coverageStatus // "UNCLASSIFIED"),fullyVerified:(.coverage.fullyVerified // .progress.overall.verified // 0),knownFiles:(.coverage.knownFiles // .progress.overall.total // 0),
-         pendingVerification:(.coverage.pendingVerification // .progress.overall.awaitingVerification // 0),lastRun:.progress.run,
+         sampledCurrent:(.coverage.sampledCurrent // 0),sampleRemaining:(.coverage.sampleRemaining // .coverage.knownFiles // 0),pendingVerification:(.coverage.pendingVerification // .progress.overall.awaitingVerification // 0),lastRun:.progress.run,
          recoveryEnabled,action:"Run/report success does not certify pending media. Scheduled scans retain guards; native replacement remains opt-in."}' "$receipt";return $?;;
       --status) [[ ! -f "$STATUS_DIR/media_integrity_audit.json" ]] || jq . "$STATUS_DIR/media_integrity_audit.json";return 0;;
       --inventory-only) MODE=inventory;;
@@ -2543,7 +2719,7 @@ main() {
     RUN_REPORT_WRITTEN=false
     trap finish EXIT
     for command in docker jq flock timeout gzip base64 sha256sum find stat mountpoint pgrep iconv curl sync df; do command -v "$command" >/dev/null || { FAILURE_REASON="Required host command unavailable: $command";return 1; };done
-    for flag in "$MAX_RUNTIME_SECONDS" "$VIDEO_THREADS" "$DECODER_MEMORY_MIB" "$SEGMENT_MEDIA_SECONDS" "$SEGMENT_WALL_SECONDS" "$FILE_SLICE_SECONDS" "$RECHECK_DAYS" "$MAX_STATE_BYTES"; do
+    for flag in "$SAMPLE_MEDIA_SECONDS" "$SAMPLE_FILE_WALL_SECONDS" "$MAX_RUNTIME_SECONDS" "$VIDEO_THREADS" "$DECODER_MEMORY_MIB" "$SEGMENT_MEDIA_SECONDS" "$SEGMENT_WALL_SECONDS" "$FILE_SLICE_SECONDS" "$RECHECK_DAYS" "$MAX_STATE_BYTES"; do
         [[ "$flag" =~ ^[1-9][0-9]*$ ]] || return 2
     done
     [[ "$AUTO_RECOVERY_ENABLED" == true || "$AUTO_RECOVERY_ENABLED" == false ]] || return 2
@@ -2599,6 +2775,8 @@ main() {
     if [[ "$MODE" == recover ]] && ! jq -e '.paths|length>0' "$TMP_DIR/recovery-schedule.json" >/dev/null;then
         write_report OK 'Bounded native recovery follow-up; no imported replacement awaiting decoder work';return $?
     fi
+    while :;do
+    WORKER_FINISHED=false;TRANSPORT_RC=0;failure=false;chunk_expected=0;chunk_bytes=0;GUARD_REASON=""
     toolset=$(timeout 12 docker exec --user 99:100 "$BAZARR_CONTAINER" sh -c \
       'set -e; command -v python3 >/dev/null; command -v ffprobe >/dev/null; command -v ffmpeg >/dev/null; command -v nice >/dev/null; command -v ionice >/dev/null; ffmpeg -version | sed -n "1p"; ffprobe -version | sed -n "1p"') || {
         write_report FAILED 'Bazarr tool runtime unavailable; no media file was checked';return 1; }
@@ -2606,21 +2784,23 @@ main() {
     if ((worker_budget<60)); then write_report DEFERRED 'Preflight/recovery consumed the scan budget; coverage resumes on the next schedule';return 0;fi
     if [[ "$MODE" == recover ]];then worker_budget=$((worker_budget<75 ? worker_budget : 75));SEGMENT_WALL_SECONDS=30;FILE_SLICE_SECONDS=35;fi
     libraries=$(printf '%s\n' "${LIBRARY_SUBDIRS[@]}" | jq -Rsc 'split("\n")|map(select(length>0))')
+    WORKER_TOKEN=$(cat /proc/sys/kernel/random/uuid)
+    worker_control run "$VIDEO_THREADS" || { write_report DEFERRED 'Worker control unavailable; no decoder started';return 0; }
     input="$TMP_DIR/input.json"
     if [[ -f "$RECOVERY_FILE" ]]; then cp "$RECOVERY_FILE" "$TMP_DIR/recovery-input.json";else printf '{"schema":1,"actions":{}}' >"$TMP_DIR/recovery-input.json";fi
     jq -n --slurpfile state "$TMP_DIR/state.json" --slurpfile recovery "$TMP_DIR/recovery-input.json" --slurpfile schedule "$TMP_DIR/recovery-schedule.json" --arg root "$MEDIA_CONTAINER_ROOT" --arg hostRoot "$MEDIA_HOST_ROOT" \
       --argjson libraries "$libraries" --arg toolset "$toolset" --arg mode "$MODE" \
+      --argjson invocationBudget "$MAX_RUNTIME_SECONDS" --arg invocation "${OPS_RUN_ID:-${invocation_started}_$$}" --argjson invocationEpoch "$invocation_started" --arg token "$WORKER_TOKEN" --argjson sample "$SAMPLE_MEDIA_SECONDS" --argjson sampleWall "$SAMPLE_FILE_WALL_SECONDS" \
       --argjson targeted "$( [[ "$MODE" == recover ]] && printf true || printf false )" --argjson budget "$worker_budget" --argjson quick "$QUICK_PASS_MAX_SECONDS" --argjson threads "$VIDEO_THREADS" --argjson memory "$DECODER_MEMORY_MIB" \
       --argjson segment "$SEGMENT_MEDIA_SECONDS" --argjson wall "$SEGMENT_WALL_SECONDS" --argjson slice "$FILE_SLICE_SECONDS" \
       --argjson recheck "$RECHECK_DAYS" --argjson settle "$SETTLE_SECONDS" --argjson max "$MAX_STATE_BYTES" \
       '{state:$state[0],config:{root:$root,hostRoot:$hostRoot,libraries:$libraries,toolset:$toolset,mode:$mode,
-       targeted:$targeted,budgetSeconds:$budget,quickBudgetSeconds:$quick,threads:$threads,memoryMiB:$memory,segmentSeconds:$segment,segmentWallSeconds:$wall,
+       invocationBudgetSeconds:$invocationBudget,invocationId:$invocation,invocationEpoch:$invocationEpoch,sampling:true,sampleSeconds:$sample,sampleFileWallSeconds:$sampleWall,controlToken:$token,targeted:$targeted,budgetSeconds:$budget,quickBudgetSeconds:$quick,threads:$threads,memoryMiB:$memory,segmentSeconds:$segment,segmentWallSeconds:$wall,
        fileSliceSeconds:$slice,recheckDays:$recheck,settleSeconds:$settle,maxStateBytes:$max,recoveryPriority:$schedule[0].paths,evidencePaths:$schedule[0].evidencePaths,recheckAfter:($schedule[0].recheckAfter // {})}}' >"$input" || return 1
     program=$(worker_program) || return 1
-    WORKER_TOKEN=$(cat /proc/sys/kernel/random/uuid)
     mkfifo "$TMP_DIR/events" || return 1
     (
-      exec docker exec -i --user 99:100 "$BAZARR_CONTAINER" nice -n 15 ionice -c 3 python3 -c "$program" "$WORKER_TOKEN" <"$input"
+      exec docker exec -i --user 99:100 "$BAZARR_CONTAINER" nice -n 15 ionice -c 2 -n 7 python3 -c "$program" "$WORKER_TOKEN" <"$input"
     ) >"$TMP_DIR/events" 2>"$TMP_DIR/worker.stderr" &
     WORKER_PID=$!
     exec {event_fd}<"$TMP_DIR/events"
@@ -2664,10 +2844,19 @@ main() {
         if (( $(date +%s)-last_guard>=15 )); then
             last_guard=$(date +%s)
             if (( last_guard-last_log>=600 )) && [[ -f "$TMP_DIR/stats.json" ]]; then
-                log INFO "Checkpoint: $(jq -r '"quick="+((.quickPassed // 0)|tostring)+"; ranges="+((.segmentsPassed // 0)|tostring)+"; cycles="+((.cyclesCompleted // 0)|tostring)' "$TMP_DIR/stats.json")"
+                log INFO "Checkpoint: $(jq -r '"quick="+((.quickPassed // 0)|tostring)+"; sampled="+((.sampleFilesPassed // 0)|tostring)+"; sample-ranges="+((.sampleRangesPassed // 0)|tostring)+"; ranges="+((.segmentsPassed // 0)|tostring)+"; cycles="+((.cyclesCompleted // 0)|tostring)' "$TMP_DIR/stats.json")"
                 last_log="$last_guard"
             fi
-            if [[ -z "$GUARD_REASON" ]] && ! workload_guard; then log INFO "Work deferred: $GUARD_REASON";cancel_worker;fi
+            local previous_guard="$GUARD_REASON" control_mode=run control_threads="$VIDEO_THREADS"
+            if app_update_requested integrity;then
+                GUARD_REASON='Coordinated application update requested; committed coverage retained'
+                log INFO "$GUARD_REASON";cancel_worker
+            elif ! workload_guard;then
+                control_mode=pause
+                [[ "$previous_guard" == "$GUARD_REASON" ]] || log INFO "Decode paused within remaining run budget: $GUARD_REASON"
+            elif [[ -n "$previous_guard" ]];then log INFO 'Decode resumed within original run deadline';fi
+            [[ "${WORKLOAD_THROTTLED:-false}" != true ]] || control_threads=1
+            if [[ "$GUARD_REASON" != 'Coordinated application update requested;'* ]] && ! worker_control "$control_mode" "$control_threads";then log INFO 'Worker/container control unavailable; retaining committed progress';cancel_worker;fi
         fi
         if (( $(date +%s)-started>MAX_RUNTIME_SECONDS+90 )); then failure=true;GUARD_REASON='Worker exceeded supervisor deadline; cancellation requested';cancel_worker;break;fi
     done
@@ -2678,6 +2867,7 @@ main() {
     if kill -0 "$WORKER_PID" 2>/dev/null; then kill "$WORKER_PID" 2>/dev/null || true; sleep 1;kill -KILL "$WORKER_PID" 2>/dev/null || true;fi
     wait "$WORKER_PID" 2>/dev/null || TRANSPORT_RC=$?
     WORKER_PID=""
+    worker_control remove 1 || true
     # Planned container maintenance may terminate docker exec before the next
     # guard poll. Recheck dependencies before classifying that as a script fault.
     if [[ -z "$GUARD_REASON" && ( "$WORKER_FINISHED" != true || "$TRANSPORT_RC" != 0 ) ]]; then workload_guard || true;fi
@@ -2691,6 +2881,20 @@ main() {
         if jq -e '.activeFindings>0 or .inventoryErrors>0 or (.inventoryComplete!=true and (.targeted // false)!=true)' "$TMP_DIR/stats.json" >/dev/null; then status=WARNING;fi
         [[ "$MODE" != inventory ]] || status=INVENTORY_ONLY
     fi
+    if [[ "$MODE" == scan && "$status" == DEFERRED ]] && (( $(date +%s)-invocation_started<MAX_RUNTIME_SECONDS-120 ));then
+        case "$GUARD_REASON" in
+          'Backup/maintenance lock active:'*|'Bazarr stopped or exact media bind mount unverified'|'Bazarr inspection unavailable'|'Bazarr maintenance lease active/unverified')
+            log INFO "Decoder interrupted by maintenance; preserving coverage and waiting within original deadline: $GUARD_REASON"
+            if wait_for_scan_slot;then
+                load_state || { status=FAILED;reason='Committed restart checkpoint could not be validated';break; }
+                rm -f "$TMP_DIR/events"
+                log INFO 'Decoder runtime available again; resuming committed sampling/decode progress'
+                continue
+            fi;;
+        esac
+    fi
+    break
+    done
     if [[ "$MODE" == recover && "$status" != FAILED ]];then
         RECOVERY_ALLOW_GRAB=false;RECOVERY_MAX_SECONDS=20;recovery_process || RECOVERY_NOTE='Replacement verification follow-up incomplete; exact job remains protected'
     fi

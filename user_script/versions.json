@@ -54,16 +54,16 @@
       "sha256": "c071af6bff1d63d49f9d0be8d5022c52b747ea3ec6e827525e46fc453537673e"
     },
     "media_integrity_audit": {
-      "version": "2.14.0",
-      "sha256": "2c6a297a5fe2c0c57e073f1d138ecfb036cdf400a42952bf26aa985ba0e6145a"
+      "version": "3.0.0",
+      "sha256": "322797279307ff0d642e9023aff3ecb19b04433d7cece1320c8e4b08e12a9a5d"
     },
     "media_plex_dbrepair": {
       "version": "3.6.7",
       "sha256": "5980b5de5534b503cd7899d125f69867c9de4d16c2636eb348aed372c4d8e39c"
     },
     "media_stack_report": {
-      "version": "3.15.0",
-      "sha256": "5e9039dfed679ab5efa90babf96e9f2cef2585a6c9086a9314f8a2b10288d199"
+      "version": "3.15.1",
+      "sha256": "b60db739586eb03eacbd8f194b171446084e67414f1d65d45057057a5e3cfeae"
     },
     "media_torrent_management": {
       "version": "3.8.0",

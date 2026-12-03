@@ -15,6 +15,11 @@ free_bytes=$((20*1024*1024*1024))
 if recovery_capacity_ready 107374182400 true;then exit 1;fi
 RECOVERY_ROOT=http://fixture/api/v3;RECOVERY_KEY=fixture;RECOVERY_DEADLINE=0
 printf 0 >"$fixture/attempts"
+# HTTP retry fixture assumes compatibility/maintenance proof; those guards have
+# independent contract tests. No real API or mutation is used.
+arr_contract_assert_current(){ return 0; }
+monitor_mutation_gate(){ return 0; }
+recovery_window_open(){ return 0; }
 fixture_mode=retry
 curl() {
  local output="" previous="" n

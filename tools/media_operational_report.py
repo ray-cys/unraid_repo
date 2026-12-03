@@ -76,13 +76,16 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
                     coverage(label,'Unsupported integrity receipt/coverage schema.');continue
                 cov=obj['coverage'];stats=obj.get('stats',{});progress=obj.get('progress',{})
                 attention=obj.get('actionableFindings');candidate=obj.get('replacementCandidates');recoveries=obj.get('recoveries')
-                summary.append('Integrity coverage: known='+count(cov,'knownFiles')+'; fully verified='+count(cov,'fullyVerified')+'; pending verification='+count(cov,'pendingVerification')+'. Incomplete coverage is not proof of corruption.')
+                if 'sampledCurrent' in cov:
+                    summary.append('Integrity sampling: current='+count(cov,'sampledCurrent')+'; awaiting samples='+count(cov,'sampleRemaining')+'; fully decoded='+count(cov,'fullyVerified')+'. Sample checks do not certify unchecked positions.')
+                else:
+                    summary.append('Integrity coverage: known='+count(cov,'knownFiles')+'; fully verified='+count(cov,'fullyVerified')+'; pending verification='+count(cov,'pendingVerification')+'. Incomplete coverage is not proof of corruption.')
                 active+=int(attention) if number(attention) else 0
                 summary.append('Integrity current findings='+integer(attention)+'; eligible replacement candidates='+integer(candidate)+'; producer-retained recovered actions='+integer(recoveries)+' (not weekly totals).')
                 lines=['',f'[{label}] VERIFICATION AND REPLACEMENT',
                     'Automatic replacement: '+('ENABLED' if obj.get('recoveryEnabled') is True else 'DISABLED; original files retained')+'.',
                     'Latest observation: '+stamp(at)+'; last real scan: '+stamp(obj.get('lastRealScanAt',0))+'; last decode progress: '+stamp(obj.get('lastDecodeProgressAt',0))+'.',
-                    'Latest run checks: quick='+count(stats,'quickPassed')+'; decoded ranges='+count(stats,'segmentsPassed')+'; full cycles='+count(stats,'cyclesCompleted')+'.',
+                    'Latest run checks: files passing samples='+count(stats,'sampleFilesPassed')+'; sample ranges='+count(stats,'sampleRangesPassed')+'; deep ranges='+count(stats,'segmentsPassed')+'; full cycles='+count(stats,'cyclesCompleted')+'.',
                     'Recovery attention='+count(obj,'recoveryAttention')+'; candidate eligibility comes only from the integrity producer. No replacement is initiated by reporting.']
                 if isinstance(progress,dict):
                     for library in progress.get('libraries',[])[:6]:
