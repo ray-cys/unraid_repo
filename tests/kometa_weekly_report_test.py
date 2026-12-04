@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as temp:
     run_log(4);scan();assert state['maintenance']['issues'][example['id']]['resolvedAt']==fixed
     print('Catalogue context/redaction, repeat grouping, summary deduplication, skipped-scope protection and two-run recovery passed')
     def report(at,saved,catalogue=cat,partial=False):
-        value={'metafusion':{'status':'available','snapshot':{'schema_version':2,'kind':'summary','open_count':0,'open_by_reason':{},'issue_groups':{},'provider_field_gaps':0,'generated_at':dt.datetime.fromtimestamp(at,dt.timezone.utc).isoformat(),'run':{'run_id':'empty','status':'completed','finished_at':dt.datetime.fromtimestamp(at,dt.timezone.utc).isoformat()}}},'saved':saved,'catalogue':{**catalogue,'lastScanAt':at-10},'gap':partial,'backlog':False}
+        value={'metafusion':{'status':'available','snapshot':{'schema_version':2,'kind':'summary','open_count':0,'open_by_reason':{},'issue_groups':{},'provider_field_gaps':0,'actionable_count':0,'new_actionable_count':0,'actionable_examples':[],'generated_at':dt.datetime.fromtimestamp(at,dt.timezone.utc).isoformat(),'run':{'run_id':'empty','status':'completed','finished_at':dt.datetime.fromtimestamp(at,dt.timezone.utc).isoformat()}}},'saved':saved,'catalogue':{**catalogue,'lastScanAt':at-10},'gap':partial,'backlog':False}
         return json.loads(subprocess.check_output([sys.executable,'-c',reporter,str(at),'Asia/Singapore','7','11','55','20','false'],input=json.dumps(value).encode()))
     start=report(now,{})
     assert not start['due'] and not start['send']

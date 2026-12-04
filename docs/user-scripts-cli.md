@@ -404,6 +404,13 @@ Prefix options with `us media_stack_report`. The existing Kometa Python runtime
 renders the report read-only, with ImageMaid as fallback. Fallback omits Kometa
 configuration attribution. `KOMETA_CONTAINER`, `REPORT_FALLBACK_CONTAINER` and
 `STACK_REPORT_RENDERER_LOCK_DIR` configure existing workers and their update leases.
+`media_stack_report` is the sole weekly media notification owner. The health monitor
+keeps its read-only review CLI and immediate new/changed incident and action mail.
+Integrity and Plex DBRepair retain immediate failures, meaningful changes and
+verified actions; unchanged findings have no separate seven-day repeat timer.
+MetaFusion attention uses native actionable counts/title examples; passive provider
+waits remain diagnostic-only. Missing/unsupported evidence is still reported.
+
 The cron remains `55 3,7,11,15,19,23 * * *`; email remains weekly, with retry.
 MetaFusion input is compact schema 2 only: open totals, grouped reasons,
 provider field gaps, current-run changes and extraction coverage. Current-run

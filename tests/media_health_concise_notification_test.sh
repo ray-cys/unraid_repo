@@ -29,9 +29,7 @@ rendered=$(notification_record_text '{"classification":"DOWNLOAD_FLOW_REVIEW_REQ
 [[ "$rendered" == *'historical outcome remains unverified'* ]]
 rendered=$(notification_record_text '{"classification":"ARR_API_UNREACHABLE","severity":"ERROR"}')
 [[ "$rendered" != *'recorded application event'* ]]
-# Weekly report chunks retain their complete supplied body.
-record=$(jq -nc '{event:"weekly",detail:"Part 1\nAll original weekly evidence\nFinal line"}');rendered=$(notification_record_text "$record")
-[[ "$rendered" == *$'Part 1\nAll original weekly evidence\nFinal line'* ]]
+
 # Sending a grouped page remains one accepted delivery with one ack per record.
 mark_notified(){ printf '%s\n' "$1" >>"$fixture/acks"; };monitor_outbox_ack(){ :; }
 notify(){ printf '%s' "$3" >"$fixture/email"; };MONITOR_OUTBOX_ACTIVE=false
@@ -40,7 +38,7 @@ send_notification_page "$fixture/page" 1 1 1
 [[ $(wc -l <"$fixture/acks") -eq 1 ]]
 grep -q 'Updates in this email: 1' "$fixture/email"
 ! grep -Eq 'Info: 1|Warnings: 0|Errors: 0|Runtime:|Monitor schedule:|Workflow progress: 0' "$fixture/email"
-printf 'Concise finding/action/next-step mail, exact automation snapshots, event labels, full weekly parts and delivery acknowledgements passed\n'
+printf 'Concise finding/action/next-step mail, exact automation snapshots, event labels and delivery acknowledgements passed\n'
 
 record=$(jq -nc '{source:"Radarr",title:"Movie",classification:"CF_REJECT_RENAME_CONFLICT",severity:"WARNING",detail:"Arr detail: Custom Format AfterRename comparison unavailable"}')
 rendered=$(notification_record_text "$record")

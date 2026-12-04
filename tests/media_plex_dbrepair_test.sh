@@ -356,7 +356,11 @@ CONTAINERS_SUCCESSFUL=1
 RUN_HAS_ISSUE=1
 RUN_HIGHEST_SEVERITY=warning
 update_notifications
+jq '.attention.lastNotifiedEpoch=1' "$NOTIFICATION_STATE_FILE" >"$TEST_ROOT/aged-notification";mv "$TEST_ROOT/aged-notification" "$NOTIFICATION_STATE_FILE"
 update_notifications
+STATUS_DIR="$TEST_ROOT/status"
+write_status_receipt WARNING 'fixture warning'
+jq -e '.details|contains("database verification outcome unrecognized")' "$STATUS_DIR/media_plex_dbrepair.json" >/dev/null || fail 'weekly producer receipt lost the exact finding'
 [[ "$(wc -l <"$MOCK_NOTIFY_COUNT" | tr -d '[:space:]')" -eq 1 ]] ||
     fail "unchanged warning was not deduplicated"
 

@@ -12,6 +12,7 @@ now=int(dt.datetime(2026,12,2,4,tzinfo=dt.timezone.utc).timestamp())
 def stamp(age=0): return dt.datetime.fromtimestamp(now-age,dt.timezone.utc).isoformat()
 native=dict(schema_version=2,kind='summary',generated_at=stamp(100),open_count=17,
     open_by_reason={'source_missing':16,'ownership_collision':1},provider_field_gaps=16,
+    actionable_count=1,new_actionable_count=1,actionable_examples=[{'finding_id':'owner-id','reason_code':'ownership_collision','title':'Example Movie','library':'Movies','last_checked_at':stamp(100)}],
     issue_groups={'source_missing':{'count':16,'examples':['field-id']},'ownership_collision':{'count':1,'examples':['owner-id']}},
     run=dict(run_id='r1',status='completed',finished_at=stamp(100),mode='kometa',
         changes={'new':1,'persistent':16,'resolved':3,'not_rechecked':0},libraries={'Movies':{'status':'success'}},
@@ -27,7 +28,7 @@ assert r['metafusionChanges']['resolved']==3 and r['resolved']==0
 for text in ('17 open','source_missing','ownership_collision','owner-id','not weekly totals','provider field gaps=16'):
     assert text in r['fullBody'],text
 assert 'metafusionResolved' not in r and 'metafusionReadback' not in r
-zero=copy.deepcopy(native);zero.update(open_count=0,open_by_reason={},issue_groups={},provider_field_gaps=0)
+zero=copy.deepcopy(native);zero.update(open_count=0,open_by_reason={},issue_groups={},provider_field_gaps=0,actionable_count=0,new_actionable_count=0,actionable_examples=[])
 assert not report(zero)['send'] # Latest-run resolved count alone does not send all-clear email.
 for key,value in [('schema_version',1),('schema_version',3),('kind','detail'),('open_count',True),('open_count',0),('provider_field_gaps',18),('open_by_reason',[]),('issue_groups',[])]:
     bad=copy.deepcopy(native);bad[key]=value
@@ -48,7 +49,7 @@ assert 'historical' in report(stale)['body'] and not report(stale)['state']['met
 bad=copy.deepcopy(native);bad['run']['status']='incomplete'
 assert 'incomplete' in report(bad)['body']
 assert not report(wrapper={'status':'missing'})['state']['metafusionEvidenceOk']
-unknown=copy.deepcopy(native);unknown.update(open_count=1,open_by_reason={'future_reason':1},provider_field_gaps=0,issue_groups={'future_reason':{'count':1,'examples':['future-id']}})
+unknown=copy.deepcopy(native);unknown.update(open_count=1,open_by_reason={'future_reason':1},provider_field_gaps=0,actionable_count=1,new_actionable_count=0,actionable_examples=[{'finding_id':'future-id','reason_code':'future_reason','title':'Future Movie','library':'Movies','last_checked_at':stamp(100)}],issue_groups={'future_reason':{'count':1,'examples':['future-id']}})
 assert 'future_reason' in report(unknown)['body']
 # New state is built from current fields, without retaining obsolete tracking.
 state={**saved,'obsoleteTracking':{'unused':'value'}}
@@ -75,3 +76,23 @@ assert 'Coverage is partial' in movement_report()['body']
 data['torrentMovement']['snapshot']['runs'][0]['bytes']='invalid'
 assert 'receipt invalid' in movement_report()['body']
 print('Weekly movement totals, negative logical growth and incomplete/invalid coverage passed')
+
+# Current native actionability controls attention; passive-only exports are quiet.
+passive=copy.deepcopy(native)
+passive.update(open_count=6145,open_by_reason={'source_missing':6136,'awaiting_provider_episode':9},provider_field_gaps=6136,actionable_count=0,new_actionable_count=0,actionable_examples=[],issue_groups={})
+p=report(passive)
+assert not p['send'] and p['actionable']==0 and p['metafusionOpen']==6145
+assert 'field-id' not in p['body'] and 'Native issue groups:' not in p['body']
+x=copy.deepcopy(native)
+x.update(open_count=6155,open_by_reason={'source_missing':6136,'awaiting_provider_episode':9,'different':10},provider_field_gaps=6136,actionable_count=10,new_actionable_count=0,
+ actionable_examples=[{'finding_id':'one','reason_code':'different','title':'Same Movie','library':'Movies','last_checked_at':stamp(100)},{'finding_id':'two','reason_code':'different','title':'Same Movie','library':'Movies','last_checked_at':stamp(100)}])
+xr=report(x)
+assert xr['actionable']==10 and xr['metafusionNewActionable']==0 and xr['metafusionOpen']==6155
+assert xr['body'].count('[MetaFusion] Same Movie')==1 and 'Additional actionable findings' in xr['body']
+assert 'provider field gaps=6136' not in xr['body'] and 'Native issue groups:' not in xr['body']
+for field,value in [('actionable_count',True),('new_actionable_count',2),('actionable_examples',None)]:
+ bad=copy.deepcopy(native);bad[field]=value
+ assert not report(bad)['state']['metafusionEvidenceOk']
+bad=copy.deepcopy(native);del bad['actionable_count']
+assert not report(bad)['state']['metafusionEvidenceOk']
+print('Native actionable-only counts, passive quiet weeks, grouped titles, bounded examples and unsupported contract preservation passed')

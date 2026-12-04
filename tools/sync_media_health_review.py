@@ -1,4 +1,4 @@
-"""Embed historical review/reporting into the standalone media monitor."""
+"""Embed historical reconciliation and review CLI into the standalone media monitor."""
 from pathlib import Path
 r=Path(__file__).resolve().parents[1];p=r/'user_script/media_health_monitor.sh';s=p.read_text()
 a='# BEGIN EMBEDDED MEDIA HEALTH REVIEW\n';b='# END EMBEDDED MEDIA HEALTH REVIEW\n'

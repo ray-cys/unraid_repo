@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly VERSION="3.7.3"
+readonly VERSION="3.7.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_plex_dbrepair.sh %s\n' "$VERSION"
@@ -18,7 +18,8 @@ fi
 #   update. Interrupted operations retain recovery evidence; a running container alone does not
 #   prove database health.
 # REPORTING: Report database findings, changes, advisories requiring review and recovery
-#   failures in operational language; harmless check banners do not become warnings.
+#   failures in operational language; harmless check banners do not become warnings. Unchanged
+#   findings are reviewed by media_stack_report; no separate weekly reminder is sent.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 clearLog=true
@@ -271,7 +272,6 @@ LOG_KEEP=2
 REPORT_DIR="${LOG_DIR}/reports"
 REPORT_RETENTION_DAYS=180
 NOTIFICATION_STATE_FILE="$LOG_DIR/state/notification-state.json"
-NOTIFICATION_REMINDER_DAYS=7
 NOTIFY_BIN="/usr/local/emhttp/webGui/scripts/notify"
 
 STATUS_DIR="/mnt/vault/cloud/logs/script/user_scripts_status"
@@ -468,11 +468,13 @@ prune_reports() {
 }
 
 write_status_receipt() {
-    local status="$1" summary="$2" now tmp
+    local status="$1" summary="$2" now tmp detail=""
     now="$(date +%s)"
     mkdir -p -- "$STATUS_DIR" 2>/dev/null || return 0
     tmp="$(mktemp "${STATUS_DIR}/.media_plex_dbrepair.XXXXXX")" || return 0
+    (( ${#RESULT_ORDER[@]}==0 )) || detail="$(build_notification_text)"
     if jq -n \
+        --arg detail "${detail:0:12000}" \
         --arg name "media_plex_dbrepair" \
         --arg status "$status" \
         --arg summary "$summary" \
@@ -480,7 +482,7 @@ write_status_receipt() {
         --arg report "$RUN_REPORT_FILE" \
         --argjson epoch "$now" \
         --argjson duration "$((now - START_EPOCH))" \
-        '{name:$name,status:$status,summary:$summary,log:$log,report:$report,epoch:$epoch,duration_seconds:$duration}' \
+        '{name:$name,status:$status,summary:$summary,details:$detail,log:$log,report:$report,epoch:$epoch,duration_seconds:$duration}' \
         >"$tmp"; then
         mv -f -- "$tmp" "${STATUS_DIR}/media_plex_dbrepair.json"
     else
@@ -518,7 +520,6 @@ validate_configuration() {
     [[ "$DBREPAIR_PATH" == "$DBREPAIR_INSTALL_DIR"/* ]] || return 1
     [[ "$DBREPAIR_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]] || return 1
     [[ "$REPORT_RETENTION_DAYS" =~ ^[1-9][0-9]*$ ]] || return 1
-    [[ "$NOTIFICATION_REMINDER_DAYS" =~ ^[1-9][0-9]*$ ]] || return 1
     [[ "$CONTAINER_START_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]] || return 1
     [[ "$PLEX_START_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]] || return 1
     docker info >/dev/null 2>&1 || {
@@ -1265,7 +1266,6 @@ update_notifications() {
     if [[ -n "$signature" ]]; then
         if ((last_notified==0)) || [[ "$signature" != "$previous_signature" ||
               "$RUN_HIGHEST_SEVERITY" != "$previous_severity" ]] ||
-           (( now - last_notified >= NOTIFICATION_REMINDER_DAYS * 86400 )) ||
            (( RUN_HAS_REPAIR == 1 )); then
             should_notify=1
         fi
@@ -1284,7 +1284,7 @@ update_notifications() {
                 NOTIFICATION_FAILED=1
             fi
         else
-            log INFO "Unchanged DBRepair warning notification suppressed until reminder interval"
+            log INFO "Unchanged DBRepair finding retained for media_stack_report; duplicate notification suppressed"
             if ! save_attention_state "$signature" "$RUN_HIGHEST_SEVERITY" "$last_notified"; then
                 error "DBRepair notification state could not be saved"
                 NOTIFICATION_FAILED=1

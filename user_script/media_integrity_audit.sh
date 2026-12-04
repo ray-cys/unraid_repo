@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.2.3"
+readonly SCRIPT_VERSION="4.2.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -25,9 +25,9 @@ fi
 #   inadequate proof prevents replacement. Originals remain in place and Arr owns
 #   import/recycling. A successful import alone does not prove integrity.
 # REPORTING: Group required replacement, actions, blockers and verified completion; report
-#   truthful coverage/progress and weekly unresolved findings while successful routine checks
-#   stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit;
-#   configured retention is not movement proof.
+#   truthful coverage/progress and delegate unchanged unresolved findings to media_stack_report
+#   while successful routine checks stay quiet. Native Arr recycle-bin movement remains
+#   explicitly unverified by this audit; configured retention is not movement proof.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
@@ -376,7 +376,7 @@ arrayStarted=true
 # later schedules rather than consuming the same run repeatedly.
 # All run summaries/progress/recoveries remain in local reports. Active
 # findings, unexpected failures, state fallback or incomplete/overdue recovery
-# trigger grouped attention email. Same evidence reminds at most weekly; progress
+# trigger grouped attention email. Unchanged findings are reviewed by media_stack_report; progress
 # alone and healthy ordinary scans stay quiet. Verified replacement completion
 # sends one grouped operational notification, retried if delivery fails. A failed
 # attention email remains in one pending outbox and retries while still relevant.
@@ -853,7 +853,6 @@ RECOVERY_MAX_ACTIVE=3
 PRIORITY_RUNTIME_SECONDS=1800
 CONFIRMATION_DELAY_SECONDS=1800
 RECOVERY_DEADLINE=0
-NOTIFICATION_REMINDER_SECONDS=604800
 
 recovery_window_open() {
     local hour minute
@@ -1242,7 +1241,7 @@ coverage_summary() {
 }
 
 render_report() {
-    local status="$1" reason="$2" now temp body importance=normal previous="" last=0 signature attention=false sent=0
+    local status="$1" reason="$2" now temp body importance=normal previous="" signature attention=false sent=0
     now=$(date +%s)
     if [[ -f "$STATE_FILE" ]] && ! unpack_state "$STATE_FILE";then
         status=FAILED;reason='Current checkpoint invalid; prior validated evidence retained; no healthy result inferred'
@@ -1338,9 +1337,9 @@ render_report() {
     # Only external notification presentation is concise.
     body=$(jq -r .emailBody "$temp") || return 1
     signature=$(jq -c '{status,findingKeys,recoveryAttentionKeys,capacityKey:.progress.capacity.status,gpuStatus:.stats.gpuStatus,note:$note,reason:$reason}' --arg note "$RECOVERY_NOTE" --arg reason "$( [[ "$status" != FAILED ]] || printf '%s' "$reason" )" "$temp"|sha256sum|awk '{print $1}')
-    previous=$(jq -r '.signature // ""' "$TMP_DIR/delivery.json");last=$(jq -r '.sentAt // 0' "$TMP_DIR/delivery.json")
+    previous=$(jq -r '.signature // ""' "$TMP_DIR/delivery.json")
     jq -e '.auditAttention==true or .actionableFindings>0 or .recoveryAttention>0 or .status=="FAILED" or (.status=="WARNING" and .activeFindings==0)'  "$temp" >/dev/null && attention=true
-    if [[ "$MODE" != inventory ]] && { jq -e '.noticeKeys|length>0' "$temp" >/dev/null || [[ "$attention" == true && ( "$signature" != "$previous" || $((now-last)) -ge NOTIFICATION_REMINDER_SECONDS ) ]]; };then
+    if [[ "$MODE" != inventory ]] && { jq -e '.noticeKeys|length>0' "$temp" >/dev/null || [[ "$attention" == true && ( "$signature" != "$previous" ) ]]; };then
         [[ "$attention" != true ]] || importance=warning;[[ "$status" != FAILED ]] || importance=alert
         jq -n --arg body "$body" --arg signature "$signature" --argjson epoch "$now" '{schema:1,body:$body,signature:$signature,epoch:$epoch}' >"$STATE_DIR/state/pending-notification.json.new" && mv "$STATE_DIR/state/pending-notification.json.new" "$STATE_DIR/state/pending-notification.json" || return 1
         if [[ -x "$NOTIFY_BIN" ]] && integrity_notify timeout 30 "$NOTIFY_BIN" -i "$importance" -s 'Media Integrity Audit' -d "$(jq -r .summary "$temp")" -m "$body";then

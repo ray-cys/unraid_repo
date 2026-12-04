@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.39.3"
+readonly SCRIPT_VERSION="3.39.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -26,7 +26,8 @@ fi
 # REPORTING: Group new/changed/reminder/restored and automated-action results. Weekly backlog
 #   review retains two reports; acknowledgement/dismissal commands are documented separately.
 #   Rejection reports distinguish download-client disposition from native Arr recycling; library
-#   media remains unchanged by rejection.
+#   media remains unchanged by rejection. Unchanged backlog is included by media_stack_report;
+#   no separate weekly report or recurring backlog email is produced.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
@@ -885,7 +886,6 @@ def mh_final:
   map(sort_by([(.queuedAt // 0),._order])|last);
 def mh_status:
   if (.event // "new")|IN("resolved","completed","reconciled","dismissed","batch-dismissed") then "outcome"
-  elif .event=="weekly" then "report"
   elif .severity=="ERROR" then "review"
   elif (.severity=="WARNING" and ((.automation.reason // ""|test("Eligible|Verified candidate|window|budget|grace|stable observations";"i"))|not)) then "review"
   elif .classification=="CF_REJECT_RENAME_CONFLICT" then "review"
@@ -910,8 +910,7 @@ monitor_entity_groups() {
         (if $app=="Sonarr" then (.title // ""|sub(" - [Ss][0-9]+[Ee][0-9]+.*$";"")) else (.title // "Unidentified item") end) as $label |
         ([try (.title|capture("(?<scope>[Ss][0-9]+[Ee][0-9]+(?:[Ee-][0-9]+)*)").scope) catch ""]|first // "") as $scope |
         .+{media:{app:$app,label:$label,scope:$scope,downloadId:$id,
-          key:(if .event=="weekly" then "weekly:"+(.issueKey // .signature // "")
-            elif ($series|length)==1 then "sonarr:series:"+($series[0]|tostring)
+          key:(if ($series|length)==1 then "sonarr:series:"+($series[0]|tostring)
             elif ($movies|length)==1 then "radarr:movie:"+($movies[0]|tostring)
             elif $id!="" then "download:"+$app+":"+$id
             else "issue:"+(.issueKey // .signature // ($r|tojson)) end)}}) |
@@ -921,9 +920,6 @@ monitor_entity_groups() {
 }
 monitor_entity_text() {
     local group="$1" row text rendered="$TMP_DIR/entity-rendered.jsonl"
-    if jq -e 'length==1 and .[0].event=="weekly"' <<<"$group" >/dev/null;then
-      notification_record_text "$(jq -c '.[0]' <<<"$group")";return $?
-    fi
     : >"$rendered"
     # Render the latest transition only; all originals still receive independent
     # ACKs after this page is accepted. Older blocked stages cannot inflate counts.
@@ -1468,15 +1464,12 @@ GROUP_NOTIFICATION_ITEM_MAX_CHARS=4000
 # ---------------------------------------------------------------------------
 
 # New or materially changed issues still notify immediately. Unchanged active
-# errors/warnings receive at most three daily reminders, then remain visible in
-# state/logs without further reminder email. Resolution reporting is unchanged.
-REMINDERS_ENABLED=true
+# errors/warnings remain visible in state and the consolidated weekly report.
+# Resolution reporting is unchanged.
+REMINDERS_ENABLED=false
 
-# Weekly backlog review: Sunday 19:00 Singapore, using the existing five-minute
-# schedule. Empty healthy reports are suppressed; only two human-readable files
-# are retained. Pending delivery resumes before another weekly report is created.
-WEEKLY_MEDIA_REVIEW_ENABLED=true
-WEEKLY_MEDIA_REVIEW_KEEP_REPORTS=2
+# Unchanged backlog is reviewed by media_stack_report; new/changed operational
+# findings and verified actions retain immediate grouped notification.
 TARGET_SATISFACTION_RECONCILE_ENABLED=true
 # Explicit native control tags block automation; routing/request tags do not.
 # Unknown tag IDs or an unavailable native tag catalogue still fail closed.
@@ -6191,8 +6184,6 @@ mark_notified() {
             end
         elif ($key|startswith("REVIEW:ARCHIVE:")) then
             .monitor.historicalReviewArchive[($key|ltrimstr("REVIEW:ARCHIVE:"))].notifiedAt=$now
-        elif ($key|startswith("REVIEW:WEEKLY:")) then
-            .monitor.weeklyReview.acceptedParts[$key]=$signature
         elif ($key|startswith("AUTO:EVENT:")) then
             .monitor.automationNotifications[($key|ltrimstr("AUTO:EVENT:"))]=$signature
         elif ($key|startswith("PACK:ACTION:")) then
@@ -7507,7 +7498,7 @@ resolve_missing_issues() {
             | to_entries[]
             | select(.value.active == true)
             # Reporting is checked after the ordinary lifecycle snapshot.
-            | select(if $only!="" then .key==$only else .key!="Monitor:weekly-review" end)
+            | select($only=="" or .key==$only)
         ' "$STATE_FILE"
     )
 
@@ -7785,8 +7776,7 @@ notification_record_text() {
        elif $event=="progress" then "Await verified completion; review any cleanup or processing blocker shown above."
        else "Review the stated finding; detailed evidence is retained in the monitor state and logs." end) as $next |
       "- ["+(.source // "Unknown"|short(60))+"] "+(.title // "Unknown"|short(240))+"\n  "+$label+
-      (if $event=="weekly" then "\n  "+$detail else
-       "\n  Finding: "+(if $finding=="" then $class else $finding end)+
+      ("\n  Finding: "+(if $finding=="" then $class else $finding end)+
        (if ($class|test("^(ARR_DOWNLOAD_FAILED_HISTORY|SAB_DOWNLOAD_FAILED_.*|SAB_ERROR|SAB_WARNING)$")) then "\n  Evidence: recorded application event; not proof of a current failure."
         elif $class=="DOWNLOAD_FLOW_REVIEW_REQUIRED" then "\n  Evidence: historical outcome remains unverified." else "" end)+
        "\n  Action taken: "+(if $actions!="" then $actions
@@ -7801,7 +7791,7 @@ notification_record_text() {
        (if (.ackId // "")!="" then "\n  Reference: "+.ackId else "" end)+
        (if (.age // "0"|tostring)!="0" and (.age // ""|tostring)!="" then " | Tracked issue age: "+(.age|tostring)+"h" else "" end)+
        (if (.queuedAt // 0)>0 then "\n  Observed/queued: "+(.queuedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z")) else "" end)
-       end)
+       )
     ' <<<"$record"
 }
 
@@ -14265,14 +14255,13 @@ review_archive_events() {
     local row id signature detail
     while IFS= read -r row;do
       id=$(jq -r .id <<<"$row");signature=$(jq -r '(.archivedAt|tostring)' <<<"$row")
-      detail=$(jq -r '"Download ID: "+.id+"\nAction: archived historical attempt with UNKNOWN outcome; no import or cancellation was inferred.\nReason: "+.reason+"\nOriginal classification: "+.issue.classification+"\nOriginal warning: "+.issue.message+"\nOriginal Ack ID: "+(.issue.ackId // "not captured")+"\nArr/SAB/media changes: none. Evidence retained in state.json; weekly review includes the archival."' <<<"$row")
+      detail=$(jq -r '"Download ID: "+.id+"\nAction: archived historical attempt with UNKNOWN outcome; no import or cancellation was inferred.\nReason: "+.reason+"\nOriginal classification: "+.issue.classification+"\nOriginal warning: "+.issue.message+"\nOriginal Ack ID: "+(.issue.ackId // "not captured")+"\nArr/SAB/media changes: none. Evidence retained in state.json; media_stack_report includes the archival."' <<<"$row")
       queue_group_notification "REVIEW:ARCHIVE:$id" "$signature" "$(jq -r .app <<<"$row")" "$(jq -r .title <<<"$row")" DOWNLOAD_FLOW_ARCHIVED_UNKNOWN INFO 0 "$detail" archived
     done < <(jq -c '(.monitor.historicalReviewArchive // {})[]|select((.notifiedAt // 0)<.archivedAt and (.reopenedAt // 0)==0)' "$STATE_FILE")
 }
 process_historical_review_archive() {
     local next="$TMP_DIR/review-state.next" candidates="$TMP_DIR/review-archive-candidates.jsonl" record="$TMP_DIR/review-archive-record.json" row id age count at fp old runs checked
-    jq --argjson now "$START_TIME" '.monitor.weeklyReview.enrolledAt //= $now |
-      .monitor.historicalReviewArchive //= {} |
+    jq --argjson now "$START_TIME" '.monitor.historicalReviewArchive //= {} |
       .monitor.historicalReviewArchive|=with_entries(select(.value.archivedAt>=$now-180*86400 or (.value.notifiedAt // 0)==0)) |
       .monitor.reviewAbsence //= {} | .monitor.reviewAbsence|=with_entries(select(.value.at>=$now-5400))' "$STATE_FILE" >"$next" && save_state "$next" || return 1
     # Positive reappearance reopens the attempt even if another collector failed.
@@ -14319,117 +14308,6 @@ process_historical_review_archive() {
         del(.monitor.reviewAbsence[$id])' "$STATE_FILE" >"$next" && save_state "$next" || return 1
     done <"$candidates"
     review_archive_events
-}
-
-review_weekly_due_period() {
-    local now="$1" day midnight due
-    day=$(TZ=Asia/Singapore date -d "@$now" +%u);midnight=$(TZ=Asia/Singapore date -d "$(TZ=Asia/Singapore date -d "@$now" +%F) 00:00:00" +%s)
-    due=$((midnight-(day%7)*86400+19*3600));((due<=now)) || due=$((due-7*86400))
-    printf '%s\t%s\n' "$(TZ=Asia/Singapore date -d "@$due" +%F)" "$due"
-}
-review_report_build() {
-    local json="$1" text="$2" empty="$TMP_DIR/review-empty-automation.json" automation="${AUTOMATION_STATE_FILE:-$STATE_DIR/state/automation-actions.json}"
-    printf '{"actions":{}}' >"$empty";[[ -r "$automation" && ! -L "$automation" ]] || automation="$empty"
-    jq --argjson now "$START_TIME" --argjson archiveDays "$HISTORICAL_REVIEW_ARCHIVE_DAYS" --argjson keepReports "$WEEKLY_MEDIA_REVIEW_KEEP_REPORTS" --slurpfile automation "$automation" '
-      def groupissues:sort_by([.app,.title,.classification])|group_by([.app,.title,.classification])|map({app:.[0].app,title:.[0].title,classification:.[0].classification,severity:(if any(.[];.severity=="ERROR") then "ERROR" elif any(.[];.severity=="WARNING") then "WARNING" else "INFO" end),attempts:.});
-      . as $s|[.issues|to_entries[]|select(.value.active==true)|. as $entry|.value+
-        {key:$entry.key,ageHours:((($now-(.value.firstSeen // $now))/3600)|floor),acknowledged:((.value.acknowledgedSignature // "")!="" and .value.acknowledgedSignature==.value.signature),
-         lastAutomaticCheck:($s.monitor.policyHolds[($entry.key|split(":")|last)].reason // $s.downloadLedger[($entry.key|ltrimstr("FLOW:DOWNLOAD:"))].targetSatisfactionLastReason // $s.downloadLedger[($entry.key|ltrimstr("FLOW:DOWNLOAD:"))].reconciliationLastReason // "Await the next configured action window; no action is inferred"),
-         nextAction:(if .value.classification=="DOWNLOAD_FLOW_REVIEW_REQUIRED" then
-           (if (($s.downloadLedger[($entry.key|ltrimstr("FLOW:DOWNLOAD:"))].targets // {})|length)==0 then "Exact identities are unavailable; related attempts are grouped only for presentation. Unknown-outcome archival requires "+($archiveDays|tostring)+" inactive days and repeated healthy absence checks. No speculative redownload."
-            else "Recheck every exact target against minimum accepted quality/score; two positive scans retire only the obsolete attempt. Existing media and future upgrade monitoring remain unchanged." end) elif .value.classification=="ARR_DOWNLOAD_FAILED_HISTORY" then "Recorded manual/native failure event. No retry is inferred from this history event." else "Review the recorded reason. Existing guarded automation continues; no profile, permission or identity override." end)}] as $issues|
-      {schema:1,generatedAt:$now,keepReports:$keepReports,activeErrors:([$issues[]|select(.severity=="ERROR")]|length),activeWarnings:([$issues[]|select(.severity=="WARNING")]|length),
-       reviewGroups:([$issues[]|select(.severity=="ERROR" or .severity=="WARNING")]|groupissues|length),
-       groups:([$issues[]|select(.severity=="ERROR" or .severity=="WARNING")]|groupissues),
-       information:([$issues[]|select(.severity=="INFO")]|groupissues),
-       archivedUnknown:([(.monitor.historicalReviewArchive // {})[]|select((.reopenedAt // 0)==0)]|length),
-       archivedThisWeek:[(.monitor.historicalReviewArchive // {})[]|select(.archivedAt>=$now-7*86400 and (.reopenedAt // 0)==0)|{id,app,title,archivedAt,reason}],
-       reconciledThisWeek:[.downloadLedger[]?|select((.arrReconciledAt // 0)>=$now-7*86400)|{id,app,title,kind:.reconciliationKind,evidence:.reconciliationEvidence}],
-       automationThisWeek:[$automation[0].actions[]?|select(.startedAt>=$now-7*86400)|{app,kind,targetId,status,outcome,nativeMessage}],
-       newInformationalEvents:([$issues[]|select(.severity=="INFO" and .firstSeen>=$now-7*86400)]|length)}' "$STATE_FILE" >"$json" || return 1
-    TZ=Asia/Singapore jq -r '
-      def groups($items):$items[]|"\n["+.severity+"] "+.app+" / "+.title+"\nClassification: "+.classification+"; recorded attempts: "+(.attempts|length|tostring)+
-        "\nReasons: "+([.attempts[].message]|unique|join("; "))+"\n"+([.attempts[]|"- Ack ID: "+(.ackId // "unknown")+"; age="+(.ageHours|tostring)+"h; acknowledged="+(.acknowledged|tostring)+"; reminders sent="+(.reminderCount // 0|tostring)+"; last observed="+(.lastSeen|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+"\n  Issue: "+.key+"\n  Last automatic check: "+.lastAutomaticCheck+"\n  Next action: "+.nextAction]|join("\n"));
-      "MEDIA HEALTH WEEKLY REVIEW\nGenerated: "+(.generatedAt|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+
-      "\nCurrent actionable backlog: errors="+(.activeErrors|tostring)+"; warnings="+(.activeWarnings|tostring)+
-      "; related groups="+(.reviewGroups|tostring)+"\nIncludes acknowledged issues and issues whose reminder allowance has expired.\nRepeated titles are grouped for presentation only; individual IDs remain independent.\n" ,
-      "ACTIVE ERRORS / WARNINGS",groups(.groups),
-      "\nINFORMATIONAL HISTORY (separate from the actionable backlog)",groups(.information),
-      "\nAUTOMATIC RECONCILIATION THIS WEEK",(.reconciledThisWeek[]|"- "+.app+" / "+.title+"; download="+.id+"; outcome="+.kind+"; "+.evidence),
-      "\nAUTOMATION COMMANDS THIS WEEK",(.automationThisWeek[]|"- "+.app+" / "+.kind+"; target="+(.targetId|tostring)+"; command="+.status+"; outcome="+(.outcome // "unverified")+"; "+(.nativeMessage // "")),
-      "\nARCHIVED HISTORICAL ATTEMPTS: outcome UNKNOWN; no successful import/cancellation inferred",
-      ("Retained archived unknown attempts: "+(.archivedUnknown|tostring)),
-      (.archivedThisWeek[]|"- "+.app+" / "+.title+"; download="+.id+"; "+.reason),
-      "\nReport actions: saved this review and queued its complete numbered parts for grouped notification. No Arr/SAB/media changes were performed by reporting.\nOnly the latest "+(.keepReports|tostring)+" weekly report files are retained. Historical evidence has its separate bounded state retention."' "$json" >"$text"
-}
-review_queue_weekly_parts() {
-    local file="$1" period="$2" signature="$3" index=0 chunk total detail size="${GROUP_NOTIFICATION_ITEM_MAX_CHARS:-4000}"
-    [[ "$size" =~ ^[1-9][0-9]*$ ]] || return 1
-    ((size<=2000)) || size=2000
-    local chunks="$TMP_DIR/weekly-review-parts.jsonl"
-    jq -Rnc --argjson size "$size" --rawfile body "$file" '[range(0;($body|length);$size) as $i|$body[$i:$i+$size]]|to_entries[]|{index:.key,text:.value}' >"$chunks" || return 1
-    total=$(wc -l <"$chunks"|tr -d ' ');REVIEW_WEEKLY_PARTS_QUEUED=0;REVIEW_WEEKLY_PARTS_MISSING=0
-    while IFS= read -r chunk;do
-      index=$(jq -r .index <<<"$chunk") || return 1
-      [[ "$index" =~ ^[0-9]+$ ]] || return 1
-      if jq -e --arg key "REVIEW:WEEKLY:$period:$index" --arg sig "$signature" '.monitor.weeklyReview.acceptedParts[$key]==$sig' "$STATE_FILE" >/dev/null;then continue;fi
-      REVIEW_WEEKLY_PARTS_MISSING=$((REVIEW_WEEKLY_PARTS_MISSING+1))
-      runtime_budget_allows_optional_phase weekly-review-delivery || break
-      # A sentinel preserves trailing newlines at part boundaries through Bash
-      # command substitution; all report characters reach the durable outbox.
-      detail=$(jq -r '.text+"\u0001"' <<<"$chunk") || return 1;detail=${detail%$'\001'}
-      queue_group_notification "REVIEW:WEEKLY:$period:$index" "$signature" Monitor "Weekly media health review $period ($((index+1))/$total)" MEDIA_HEALTH_WEEKLY_REVIEW INFO 0 "$detail" weekly || return 1
-      REVIEW_WEEKLY_PARTS_QUEUED=$((REVIEW_WEEKLY_PARTS_QUEUED+1))
-    done <"$chunks"
-}
-review_prune_weekly_reports() {
-    local dir="$1" count=0 p reports=()
-    mapfile -t reports < <(find "$dir" -maxdepth 1 -type f -name 'media-health-review-????-??-??.txt' -printf '%f\n'|sort -r)
-    for p in "${reports[@]}";do count=$((count+1));((count<=WEEKLY_MEDIA_REVIEW_KEEP_REPORTS)) || rm -f -- "$dir/$p" || return 1;done
-}
-process_weekly_media_review() {
-    [[ "${WEEKLY_MEDIA_REVIEW_ENABLED:-true}" == true ]] || return 0
-    local period due enrolled prepared file signature current delivered next="$TMP_DIR/weekly-review-state.next" dir="$STATE_DIR/reports/weekly-reports" json="$TMP_DIR/weekly-review.json" text="$TMP_DIR/weekly-review.txt" pending
-    pending=$(jq '[.monitor.notification.outbox[]?|select(.issueKey|startswith("REVIEW:WEEKLY:"))]|length' "$STATE_FILE")
-    ((pending==0)) || return 0
-    current=$(jq -r '.monitor.weeklyReview.current.period // ""' "$STATE_FILE");delivered=$(jq -r '.monitor.weeklyReview.lastDeliveredPeriod // ""' "$STATE_FILE")
-    if [[ -n "$current" && "$current" != "$delivered" ]];then
-      file=$(jq -r .monitor.weeklyReview.current.path "$STATE_FILE");signature=$(jq -r .monitor.weeklyReview.current.sha256 "$STATE_FILE")
-      [[ "$file" == "$dir/media-health-review-$current.txt" && -f "$file" && ! -L "$file" && ! -L "$dir" && $(sha256sum "$file"|cut -d ' ' -f1) == "$signature" ]] || return 1
-      review_queue_weekly_parts "$file" "$current" "$signature" || return 1
-      ((REVIEW_WEEKLY_PARTS_MISSING==0)) || return 0
-      jq --arg period "$current" --argjson now "$START_TIME" '.monitor.weeklyReview.lastDeliveredPeriod=$period|.monitor.weeklyReview.current.deliveredAt=$now' "$STATE_FILE" >"$next" && save_state "$next" || return 1
-    fi
-    IFS=$'\t' read -r period due < <(review_weekly_due_period "$START_TIME")
-    enrolled=$(jq -r '.monitor.weeklyReview.enrolledAt // 0' "$STATE_FILE");((enrolled>0 && due>=enrolled)) || return 0
-    prepared=$(jq -r '.monitor.weeklyReview.lastPreparedPeriod // ""' "$STATE_FILE");[[ "$prepared" != "$period" ]] || return 0
-    [[ ! -L "$dir" ]] || return 1
-    if [[ -d "$dir" && ! -f "$dir/.owner" ]] && [[ -n $(find "$dir" -mindepth 1 -maxdepth 1 -print -quit) ]];then return 1;fi
-    mkdir -p "$dir" || return 1
-    [[ ! -L "$dir/.owner" ]] || return 1
-    [[ -e "$dir/.owner" ]] || printf 'media-health-weekly-review-v1\n' >"$dir/.owner"
-    [[ $(cat "$dir/.owner") == media-health-weekly-review-v1 ]] || return 1
-    file="$dir/media-health-review-$period.txt";[[ ! -L "$file" ]] || return 1
-    if [[ ! -f "$file" ]];then
-      review_report_build "$json" "$text" || return 1
-      if jq -e '.activeErrors==0 and .activeWarnings==0 and (.archivedThisWeek|length)==0 and (.reconciledThisWeek|length)==0 and (.automationThisWeek|length)==0 and .newInformationalEvents==0' "$json" >/dev/null;then
-        jq --arg period "$period" '.monitor.weeklyReview.lastPreparedPeriod=$period|.monitor.weeklyReview.skippedEmpty=true' "$STATE_FILE" >"$next" && save_state "$next";return $?
-      fi
-      [[ ! -L "$dir/.weekly-report.tmp" ]] || return 1
-      cp "$text" "$dir/.weekly-report.tmp" && sync -f "$dir/.weekly-report.tmp" && mv "$dir/.weekly-report.tmp" "$file" || return 1
-    fi
-    signature=$(sha256sum "$file"|cut -d ' ' -f1)
-    # Persist the report identity BEFORE enqueueing parts. Interruption resumes
-    # the same immutable snapshot and skips already accepted parts on every run.
-    jq --arg period "$period" --arg file "$file" --arg hash "$signature" --argjson now "$START_TIME" '
-      .monitor.weeklyReview.lastPreparedPeriod=$period|.monitor.weeklyReview.current={period:$period,path:$file,sha256:$hash,generatedAt:$now}|
-      .monitor.weeklyReview.retainedPeriods=(([$period]+(.monitor.weeklyReview.retainedPeriods // []))|unique|sort|reverse|.[:2])|
-      .monitor.weeklyReview.retainedPeriods as $keep|
-      .monitor.weeklyReview.acceptedParts=((.monitor.weeklyReview.acceptedParts // {})|with_entries(select(.key as $k|any($keep[];. as $period|$k|startswith("REVIEW:WEEKLY:"+$period+":")))))|
-      .monitor.weeklyReview.skippedEmpty=false' "$STATE_FILE" >"$next" && save_state "$next" || return 1
-    review_prune_weekly_reports "$dir" || return 1
-    review_queue_weekly_parts "$file" "$period" "$signature" || return 1
-    log "Weekly media-health review queued; retained latest $WEEKLY_MEDIA_REVIEW_KEEP_REPORTS report files"
 }
 
 policy_record_hold() {
@@ -18715,8 +18593,6 @@ end_monitor_phase "service-collection"
 # UNIFIED HEALTH / QUEUE PROCESSING
 ###############################################################################
 
-review_enrollment="$TMP_DIR/review-enrollment.json"
-jq --argjson now "$START_TIME" '.monitor.weeklyReview.enrolledAt //= $now' "$STATE_FILE" >"$review_enrollment" && save_state "$review_enrollment"
 start_monitor_phase "automation-controls"
 automation_prepare || log 'WARNING: Automation controls unavailable; new actions held'
 end_monitor_phase "automation-controls"
@@ -18955,18 +18831,7 @@ start_monitor_phase "lifecycle-resolution"
 resolve_missing_issues
 end_monitor_phase "lifecycle-resolution"
 
-# Reporting is a state snapshot; it may include retained issues during API outages.
-if runtime_budget_allows_optional_phase weekly-media-review;then
-    local_review_summary=$(jq -r '[.issues[]|select(.active and (.severity=="WARNING" or .severity=="ERROR"))]|"Review backlog: "+(length|tostring)+" individual warning/error record(s); "+(group_by([.app,.title,.classification])|length|tostring)+" related presentation group(s). Use --review-status for exact blockers and dates"' "$STATE_FILE")
-    log "$local_review_summary"
-    process_weekly_media_review || record_normalized_issue 'Monitor:weekly-review' Monitor 'Weekly media health review unavailable' MONITOR_WEEKLY_REVIEW WARNING reporting \
-      'Report generation/delivery checkpoint requires review; existing reports and issue evidence retained' 0 'No Arr/SAB/media action was performed by reporting.'
-else
-    mark_seen 'Monitor:weekly-review'
-fi
-# Resolve this self-health issue only after this run's report check, preventing
-# a repeated report failure from generating a false restored/raised transition.
-resolve_missing_issues 'Monitor:weekly-review'
+# Weekly backlog reporting is owned by media_stack_report.
 
 ###############################################################################
 # SEND ONE GROUPED NOTIFICATION

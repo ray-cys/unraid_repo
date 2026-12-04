@@ -64,6 +64,9 @@ jq -e '.status=="WARNING" and .recoveryAttention==1 and (.body|contains("Search 
 printf '{"inventoryComplete":true,"quickPassed":100,"segmentsPassed":99}' >"$TMP_DIR/stats.json"
 write_report WARNING 'More progress with unchanged finding'
 [[ $(wc -l <"$fixture/calls") == 3 ]]
+jq '.sentAt=1' "$STATE_DIR/state/notified.json" >"$fixture/aged-notice";mv "$fixture/aged-notice" "$STATE_DIR/state/notified.json"
+write_report WARNING 'Unchanged finding after seven days'
+[[ $(wc -l <"$fixture/calls") == 3 ]]
 # Verified replacements generate one grouped completion email, then deduplicate.
 jq '.actions[].status="recovered"' "$RECOVERY_FILE" >"$fixture/new-recovery";mv "$fixture/new-recovery" "$RECOVERY_FILE"
 jq '.files[].issue=null' "$fixture/new-state" | gzip -c >"$STATE_FILE"

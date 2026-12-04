@@ -1,4 +1,4 @@
-"""Read-only historical review: exact file policy, unknown archival and durable weekly reports."""
+"""Read-only historical review: exact file policy, unknown archival and the review CLI."""
 from pathlib import Path
 import shutil,subprocess,tempfile,json
 R=Path(__file__).resolve().parents[1]
@@ -100,11 +100,9 @@ jq '.monitor.reviewAbsence.test={runs:1,at:2000000000}' "$STATE_FILE" >"$TMP_DIR
 SAB_QUEUE_OK=false;process_historical_review_archive
 jq -e '.monitor.reviewAbsence==null' "$STATE_FILE" >/dev/null;SAB_QUEUE_OK=true
 printf '20-day unknown archival, no false success, positive reappearance and outage reset passed\n'
-# Weekly reports include exhausted/acknowledged warnings and group display only.
+# Review CLI includes acknowledged and reminder-exhausted warnings.
 START_TIME=$(TZ=Asia/Singapore date -d '2026-11-29 19:05:00' +%s)
 jq -n --argjson now "$START_TIME" '{monitor:{weeklyReview:{enrolledAt:($now-86400)},notification:{outbox:{}}},issues:{a:{active:true,app:"Sonarr",title:"Same release",classification:"DOWNLOAD_FLOW_REVIEW_REQUIRED",severity:"WARNING",message:"Unknown attempt A",ackId:"one",firstSeen:($now-86400),lastSeen:$now,reminderCount:3,signature:"same",acknowledgedSignature:"same"},b:{active:true,app:"Sonarr",title:"Same release",classification:"DOWNLOAD_FLOW_REVIEW_REQUIRED",severity:"WARNING",message:"Unknown attempt B",ackId:"two",firstSeen:($now-86400),lastSeen:$now,reminderCount:3}},downloadLedger:{}}' >"$STATE_FILE"
-review_report_build "$2/report.json" "$2/report.txt"
-jq -e '.activeWarnings==2 and (.groups|length)==1 and (.groups[0].attempts|length)==2 and .groups[0].attempts[0].acknowledged==true' "$2/report.json" >/dev/null
 # Saved-state CLI groups presentation but retains exact ACK IDs and performs no APIs/writes.
 cp "$STATE_FILE" "$2/status.before"
 review_print_status "$STATE_FILE" >"$2/status.txt"
@@ -114,42 +112,7 @@ grep -q 'Ack ID: one' "$2/status.txt";grep -q 'Ack ID: two' "$2/status.txt"
 # Precise policy eligibility holds survive into both grouped views.
 policy_record_hold Sonarr download-id 'Blocked: native post-processing is still active'
 jq -e '.monitor.policyHolds["download-id"].reason=="Blocked: native post-processing is still active"' "$STATE_FILE" >/dev/null
-# Long details must survive numbered email parts without truncation.
-jq --arg long "$(printf 'Detailed reason %.0s' {1..800})" '.issues.a.message=$long' "$STATE_FILE" >"$TMP_DIR/next";mv "$TMP_DIR/next" "$STATE_FILE"
-: >"$2/queued";process_weekly_media_review
-file="$STATE_DIR/weekly-reports/media-health-review-2026-11-29.txt"
-[[ -f "$file" ]]
-jq -jrs '[.[]|select(.event=="weekly")|.detail]|join("")' "$2/queued" >"$2/joined"
-# Reassembled delivery must reproduce every report byte exactly.
-cmp "$file" "$2/joined" || { wc -c "$file" "$2/joined"; diff -u "$file" "$2/joined" | tail -n 30; exit 1; }
-# Existing pending delivery prevents another report or repeat enqueue.
-count=$(wc -l <"$2/queued");process_weekly_media_review;[[ $(wc -l <"$2/queued") == "$count" ]]
-# Simulate an interruption after the first accepted part; resume only missing parts.
-first=$(jq -sc 'map(select(.event=="weekly"))[0]' "$2/queued")
-mark_notified "$(jq -r .key <<<"$first")" "$(jq -r .signature <<<"$first")" weekly
-jq '.monitor.notification.outbox={}' "$STATE_FILE" >"$TMP_DIR/next";mv "$TMP_DIR/next" "$STATE_FILE"
-: >"$2/queued";process_weekly_media_review
-jq -se --arg first "$(jq -r .key <<<"$first")" 'all(.[];.key!=$first)' "$2/queued" >/dev/null
-# Acknowledge through the real mark_notified callback, then drain the fixture outbox.
-while IFS= read -r row;do mark_notified "$(jq -r .key <<<"$row")" "$(jq -r .signature <<<"$row")" weekly;done < <(jq -c 'select(.event=="weekly")' "$2/queued")
-jq '.monitor.notification.outbox={}' "$STATE_FILE" >"$TMP_DIR/next";mv "$TMP_DIR/next" "$STATE_FILE"
-process_weekly_media_review
-jq -e '.monitor.weeklyReview.lastDeliveredPeriod=="2026-11-29"' "$STATE_FILE" >/dev/null
-# Keep exactly two weekly report files over successive weeks.
-for date in '2026-12-06 19:05:00' '2026-12-13 19:05:00';do
- START_TIME=$(TZ=Asia/Singapore date -d "$date" +%s);: >"$2/queued";process_weekly_media_review
- while IFS= read -r row;do mark_notified "$(jq -r .key <<<"$row")" "$(jq -r .signature <<<"$row")" weekly;done < <(jq -c 'select(.event=="weekly")' "$2/queued")
- jq '.monitor.notification.outbox={}' "$STATE_FILE" >"$TMP_DIR/next";mv "$TMP_DIR/next" "$STATE_FILE";process_weekly_media_review
-done
-[[ $(find "$STATE_DIR/weekly-reports" -maxdepth 1 -name '*.txt'|wc -l) == 2 ]]
-[[ ! -f "$file" ]]
-# Healthy empty weeks are quiet and create no report file.
-START_TIME=$(TZ=Asia/Singapore date -d '2026-12-20 19:05:00' +%s)
-jq '.issues={}|.downloadLedger={}|.monitor.historicalReviewArchive={}' "$STATE_FILE" >"$2/next";mv "$2/next" "$STATE_FILE"
-: >"$2/queued";process_weekly_media_review
-[[ ! -s "$2/queued" && ! -f "$STATE_DIR/weekly-reports/media-health-review-2026-12-20.txt" ]]
-jq -e '.monitor.weeklyReview.skippedEmpty==true' "$STATE_FILE" >/dev/null
-printf 'Weekly grouping, acknowledged/exhausted backlog, complete email parts, durable acknowledgement and two-report retention passed\n'
+printf 'Exact policy reconciliation, historical archival, preserved ACK IDs and review CLI passed\n'
 '''
  result=subprocess.run([shutil.which('bash'),'-c',code,'fixture',str(R),str(t)],capture_output=True,text=True)
  print(result.stdout,end='');print(result.stderr,end='');assert result.returncode==0, f'Review fixtures failed: {result.returncode}'

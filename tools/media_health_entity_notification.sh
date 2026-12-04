@@ -8,7 +8,6 @@ def mh_final:
   map(sort_by([(.queuedAt // 0),._order])|last);
 def mh_status:
   if (.event // "new")|IN("resolved","completed","reconciled","dismissed","batch-dismissed") then "outcome"
-  elif .event=="weekly" then "report"
   elif .severity=="ERROR" then "review"
   elif (.severity=="WARNING" and ((.automation.reason // ""|test("Eligible|Verified candidate|window|budget|grace|stable observations";"i"))|not)) then "review"
   elif .classification=="CF_REJECT_RENAME_CONFLICT" then "review"
@@ -33,8 +32,7 @@ monitor_entity_groups() {
         (if $app=="Sonarr" then (.title // ""|sub(" - [Ss][0-9]+[Ee][0-9]+.*$";"")) else (.title // "Unidentified item") end) as $label |
         ([try (.title|capture("(?<scope>[Ss][0-9]+[Ee][0-9]+(?:[Ee-][0-9]+)*)").scope) catch ""]|first // "") as $scope |
         .+{media:{app:$app,label:$label,scope:$scope,downloadId:$id,
-          key:(if .event=="weekly" then "weekly:"+(.issueKey // .signature // "")
-            elif ($series|length)==1 then "sonarr:series:"+($series[0]|tostring)
+          key:(if ($series|length)==1 then "sonarr:series:"+($series[0]|tostring)
             elif ($movies|length)==1 then "radarr:movie:"+($movies[0]|tostring)
             elif $id!="" then "download:"+$app+":"+$id
             else "issue:"+(.issueKey // .signature // ($r|tojson)) end)}}) |
@@ -44,9 +42,6 @@ monitor_entity_groups() {
 }
 monitor_entity_text() {
     local group="$1" row text rendered="$TMP_DIR/entity-rendered.jsonl"
-    if jq -e 'length==1 and .[0].event=="weekly"' <<<"$group" >/dev/null;then
-      notification_record_text "$(jq -c '.[0]' <<<"$group")";return $?
-    fi
     : >"$rendered"
     # Render the latest transition only; all originals still receive independent
     # ACKs after this page is accepted. Older blocked stages cannot inflate counts.

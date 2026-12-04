@@ -4,7 +4,7 @@ from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 s=(root/'user_script/media_stack_report.sh').read_text();program=s.split("<<'PYWEEKLY'\n",1)[1].split('\nPYWEEKLY\n',1)[0]
 now=1795971000;manifest='a'*64;generation='/mnt/vault/backup/cache_backup/backup_example'
-base={'saved':{'schema':1,'scheduleKey':'Asia/Singapore/7/11/55','nextDue':now-1,'lastReportAt':now-8*86400},'catalogue':{'schema':1,'lastScanAt':now,'trackingSince':now-8*86400,'issues':{},'runs':[]},'metafusion':{'status':'available','snapshot':{'schema_version':2,'kind':'summary','open_count':0,'open_by_reason':{},'issue_groups':{},'provider_field_gaps':0,'generated_at':now,'run':{'run_id':'r','status':'completed','finished_at':now,'libraries':{}}}}}
+base={'saved':{'schema':1,'scheduleKey':'Asia/Singapore/7/11/55','nextDue':now-1,'lastReportAt':now-8*86400},'catalogue':{'schema':1,'lastScanAt':now,'trackingSince':now-8*86400,'issues':{},'runs':[]},'metafusion':{'status':'available','snapshot':{'schema_version':2,'kind':'summary','open_count':0,'open_by_reason':{},'issue_groups':{},'provider_field_gaps':0,'actionable_count':0,'new_actionable_count':0,'actionable_examples':[],'generated_at':now,'run':{'run_id':'r','status':'completed','finished_at':now,'libraries':{}}}}}
 def receipt(name,**kw):return dict(name=name,status='OK',epoch=now-100,summary='Producer completed',duration_seconds=100,**kw)
 producers={'plex':receipt('media_plex_dbrepair',summaryx='ignored'),'mediaBackup':receipt('backup_media_remote',copy='OK',verification='rsync_transfer_verified',shutdown='offline_observed'),
 'mediaSuccess':dict(schema=2,name='backup_media_remote',status='OK',copy='OK',verification='rsync_transfer_verified',epoch=now-200,runId='r1',policySha256=manifest,jobs=[{'name':'Media','exitCode':0}]),
@@ -19,7 +19,7 @@ def render(p=producers,saved=None):
  return json.loads(subprocess.check_output([sys.executable,'-c',program,str(now),'Asia/Singapore','7','11','55','20','false'],input=json.dumps(data).encode()))
 r=render();assert r['send'] and r['verifiedMediaUpdates']==1
 for text in ('repaired=1','successful jobs=1','not a full mirror rehash','not exported by this backup receipt','matches the delivered request','not-due/skipped sample is not a newly passed test','producer-selected restore sample','VERIFICATION PENDING','PROLONGED CANDIDATE','Candidate age is not continuous-lock duration'):
- assert text in r['body'],text
+ assert text in r['fullBody'],text
 assert 'secret123' not in r['body']
 p=copy.deepcopy(producers);p['vaultAck']['requestId']='old:'+manifest
 assert 'Pending ISS protection' in render(p)['body']
@@ -34,7 +34,7 @@ assert 'PROLONGED CANDIDATE' not in render(p)['body']
 p=copy.deepcopy(producers);p['updates']['items'][0]['holds']['at']=now-7200
 assert 'no continuing lock is inferred' in render(p)['body']
 p=copy.deepcopy(producers);p['updates']['items'][0]['holds']['reasons']='invalid'
-r=render(p);assert 'Malformed update journal' in r['body'] and '[Restore drill]' in r['body']
+r=render(p);assert 'Malformed update journal' in r['body'] and '[Restore drill]' in r['fullBody']
 # Failed delivery can retry the same report; after acceptance older installs are not new.
 saved=copy.deepcopy(base['saved']);saved['lastReportAt']=now-50
 assert render(saved=saved)['verifiedMediaUpdates']==0

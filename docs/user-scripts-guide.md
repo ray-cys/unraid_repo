@@ -213,7 +213,7 @@ Source: [media_health_monitor.sh](../user_script/media_health_monitor.sh).
 
 **Limits.** No title-only import proof or blanket dismissal. Mutations use configured four-hour action windows; uncertain ownership or required pack media prevents rejection. Historical warnings remain distinct from active faults.
 
-**Reporting.** Group new/changed/reminder/restored and automated-action results. Weekly backlog review retains two reports; acknowledgement/dismissal commands are documented separately. Rejection reports distinguish download-client disposition from native Arr recycling; library media remains unchanged by rejection.
+**Reporting.** Group new/changed/reminder/restored and automated-action results. Weekly backlog review retains two reports; acknowledgement/dismissal commands are documented separately. Rejection reports distinguish download-client disposition from native Arr recycling; library media remains unchanged by rejection. Unchanged backlog is included by media_stack_report; no separate weekly report or recurring backlog email is produced.
 
 
 ## media-integrity-audit
@@ -228,7 +228,7 @@ Source: [media_integrity_audit.sh](../user_script/media_integrity_audit.sh).
 
 **Limits.** Automatic Arr-native recovery is enabled in the current configuration and remains controlled by AUTO_RECOVERY_ENABLED. Repeated controlled proof and exact monitored Arr identities gate native release selection; decoder disagreement, unknown ownership or inadequate proof prevents replacement. Originals remain in place and Arr owns import/recycling. A successful import alone does not prove integrity.
 
-**Reporting.** Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and weekly unresolved findings while successful routine checks stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit; configured retention is not movement proof.
+**Reporting.** Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and delegate unchanged unresolved findings to media_stack_report while successful routine checks stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit; configured retention is not movement proof.
 
 
 ## media-stack-report
@@ -237,13 +237,13 @@ Source: [media_stack_report.sh](../user_script/media_stack_report.sh).
 
 **Purpose.** Review media application findings, health, integrity, cleanup, torrent movement, Plex maintenance, backup/restore protection and media-container updates in one weekly report.
 
-**Workflow.** Read bounded native findings, watchdog catalogues, health state and maintenance, backup, restore and update receipts. Group similar reasons with counts, examples and next steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid. Discover the MetaFusion export through its installed bind mount; unknown paths remain unverified. Read the torrent manager rolling receipt for seven-day completed files/bytes and logical destination change after replacements; mark incomplete coverage and never equate these totals with physical allocated space.
+**Workflow.** Read bounded native findings, watchdog catalogues, health state and maintenance, backup, restore and update receipts. Group similar reasons with counts, examples and next steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid. Discover the MetaFusion export through its installed bind mount; unknown paths remain unverified. Read the torrent manager rolling receipt for seven-day completed files/bytes and logical destination change after replacements; mark incomplete coverage and never equate these totals with physical allocated space. Use MetaFusion native actionable counts and title examples; passive provider waits are diagnostic-only.
 
-**Coordination.** Producers retain urgent alerts and corrective actions. The report consumes local completion/verification evidence without waking ISS, scanning media or running updates; backup/update coordination protects only active reporting and its renderer.
+**Coordination.** Producers retain urgent alerts and corrective actions. The report consumes local completion/verification evidence without waking ISS, scanning media or running updates; backup/update coordination protects only active reporting and its renderer. Owns the sole weekly notification for media health, integrity and Plex database maintenance; producers retain immediate new/changed incident and verified-action delivery.
 
 **Limits.** Stale and unsupported evidence stays unverified. Backup execution, verified copy and sampled restore are separate results. Only completed coordinator-verified installations count as updated; candidate age does not prove a continuous lock.
 
-**Reporting.** Send one bounded weekly grouped review; reserve space for each owner and rotate overflow details. Report actual actions, unresolved outcomes and coverage limits; healthy unchanged evidence without measured movement remains quiet.
+**Reporting.** Send one bounded Sunday weekly review focused on actionable findings, blocked automation, meaningful completed actions and evidence gaps. Group repeated titles/reasons and retain two full reports. Routine healthy diagnostics remain in those reports; passive provider waits do not make an attention email.
 
 
 ## media-plex-dbrepair
@@ -258,7 +258,7 @@ Source: [media_plex_dbrepair.sh](../user_script/media_plex_dbrepair.sh).
 
 **Limits.** This is database maintenance, not a replacement for appdata backups or a Docker image update. Interrupted operations retain recovery evidence; a running container alone does not prove database health.
 
-**Reporting.** Report database findings, changes, advisories requiring review and recovery failures in operational language; harmless check banners do not become warnings.
+**Reporting.** Report database findings, changes, advisories requiring review and recovery failures in operational language; harmless check banners do not become warnings. Unchanged findings are reviewed by media_stack_report; no separate weekly reminder is sent.
 
 
 ## media-torrent-management

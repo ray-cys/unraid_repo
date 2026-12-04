@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.18.3"
+readonly SCRIPT_VERSION="3.18.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -15,16 +15,20 @@ fi
 #   Discover the MetaFusion export through its installed bind mount; unknown paths remain
 #   unverified. Read the torrent manager rolling receipt for seven-day completed files/bytes and
 #   logical destination change after replacements; mark incomplete coverage and never equate
-#   these totals with physical allocated space.
+#   these totals with physical allocated space. Use MetaFusion native actionable counts and
+#   title examples; passive provider waits are diagnostic-only.
 # COORDINATION: Producers retain urgent alerts and corrective actions. The report consumes local
 #   completion/verification evidence without waking ISS, scanning media or running updates;
-#   backup/update coordination protects only active reporting and its renderer.
+#   backup/update coordination protects only active reporting and its renderer. Owns the sole
+#   weekly notification for media health, integrity and Plex database maintenance; producers
+#   retain immediate new/changed incident and verified-action delivery.
 # LIMITS: Stale and unsupported evidence stays unverified. Backup execution, verified copy and
 #   sampled restore are separate results. Only completed coordinator-verified installations
 #   count as updated; candidate age does not prove a continuous lock.
-# REPORTING: Send one bounded weekly grouped review; reserve space for each owner and rotate
-#   overflow details. Report actual actions, unresolved outcomes and coverage limits; healthy
-#   unchanged evidence without measured movement remains quiet.
+# REPORTING: Send one bounded Sunday weekly review focused on actionable findings, blocked
+#   automation, meaningful completed actions and evidence gaps. Group repeated titles/reasons
+#   and retain two full reports. Routine healthy diagnostics remain in those reports; passive
+#   provider waits do not make an attention email.
 # Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
@@ -543,6 +547,8 @@ weekly_media_report() {
     if ! stack_report_read_producer "$MEDIA_HEALTH_STATE_FILE" '
       select(type=="object" and .version==17 and (.issues|type)=="object" and (.monitor|type)=="object") |
       . as $state | {version,epoch:.monitor.lastCompletedAt,status:.monitor.lastStatus,collectionCoverage:.monitor.collectionCoverage,
+       archivedThisWeek:[(.monitor.historicalReviewArchive // {})[]|{app,title,archivedAt,reopenedAt,reason}],
+       reconciledThisWeek:[.downloadLedger[]?|select((.arrReconciledAt // 0)>0)|{app,title,id,arrReconciledAt,reconciliationKind}],
        issues:[.issues|to_entries[]|.key as $key|.value|. as $issue|
         ($key|split(":")|last|ascii_downcase) as $download|
         ([$state.downloadLedger[$download].targets[]?|.seriesId // .movieId|select(type=="number" and .>0)]|unique) as $ids|
@@ -588,7 +594,7 @@ weekly_media_report() {
               {schema,epoch:.lastCompletedAt,items:[.items[]|{kind,name,identity,available,missingScans,checkStatus,checkedAt,candidateSeenAt,holds,scheduling}],
                jobs:[.jobs|to_entries[]|.value+{id:.key}|{id,kind,name,identity,status,reason,dispatchedAt,verifiedAt,verificationDetail}]}' "$producer_dir/$key" || { rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1; }
         else
-            stack_report_read_producer "$file" 'select(type=="object") | {schema,name,status,summary,epoch,duration_seconds,phase,copy,verification,shutdown,mediaRestore,restoreDrill,restoreDrillEpoch,runId,policySha256,jobs,verifiedAt,requestId,source,generation,manifestSha256,completedAt}' "$producer_dir/$key" || { rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1; }
+            stack_report_read_producer "$file" 'select(type=="object") | {schema,name,status,summary,details,epoch,duration_seconds,phase,copy,verification,shutdown,mediaRestore,restoreDrill,restoreDrillEpoch,runId,policySha256,jobs,verifiedAt,requestId,source,generation,manifestSha256,completedAt}' "$producer_dir/$key" || { rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1; }
         fi
     done
     if ! jq --slurpfile plex "$producer_dir/plex" --slurpfile media "$producer_dir/mediaBackup" --slurpfile success "$producer_dir/mediaSuccess" \
@@ -604,6 +610,7 @@ weekly_media_report() {
     local program
     program="$(cat <<'PYWEEKLY'
 import datetime, json, re, sys
+from collections import defaultdict, Counter
 from zoneinfo import ZoneInfo
 from pathlib import Path
 # Optional read-only attribution using current local config. Never print its
@@ -780,7 +787,7 @@ def metafusion_extraction_review(run):
 def metafusion_review():
     wrapper = data.get("metafusion") or {"status": "missing"}
     blocks, summaries, coverage, changes = [], [], {}, {}
-    total = 0
+    total = actionable = new_actionable = 0
     problems = []
     try:
         snapshot = wrapper.get("snapshot")
@@ -804,6 +811,22 @@ def metafusion_review():
                     or not isinstance(value.get("examples"), list)
                     or any(not isinstance(v, str) for v in value["examples"])):
                 raise ValueError("invalid compact issue group")
+        actionable = snapshot.get("actionable_count")
+        new_actionable = snapshot.get("new_actionable_count")
+        examples = snapshot.get("actionable_examples")
+        if (type(actionable) is not int or not 0 <= actionable <= total
+                or type(new_actionable) is not int or not 0 <= new_actionable <= actionable
+                or not isinstance(examples, list) or len(examples) > 12 or len(examples) > actionable):
+            raise ValueError("current compact actionability contract missing or invalid")
+        seen = set()
+        for item in examples:
+            if (not isinstance(item,dict) or not isinstance(item.get("finding_id"),str) or not item["finding_id"]
+                    or item["finding_id"] in seen or not isinstance(item.get("title"),str) or not item["title"]
+                    or not isinstance(item.get("reason_code"),str) or not item["reason_code"]
+                    or item.get("library") is not None and not isinstance(item["library"],str)):
+                raise ValueError("invalid actionable title example")
+            iso_epoch(item.get("last_checked_at"))
+            seen.add(item["finding_id"])
         generated = iso_epoch(snapshot.get("generated_at"))
         run = snapshot.get("run")
         if (not isinstance(run, dict) or run.get("status") not in ("completed", "incomplete")
@@ -840,27 +863,30 @@ def metafusion_review():
         summaries.extend(extraction_summary)
         if extraction_problem:
             problems.append(extraction_problem)
-        for reason, count in sorted(reasons.items(), key=lambda pair: (-pair[1], pair[0])):
-            if not count:
-                continue
-            group = groups.get(reason, {})
-            blocks.append([
-                "", "[MetaFusion] " + safe(reason, 120) + " | " + str(count) + " open finding(s)",
-                "Finding: Native summary count; per-item details are maintained by MetaFusion.",
-                "Action taken: Reported the current native finding count; no media, metadata or artwork was modified.",
-                "Recommended next step: " + ("Allow native provider rechecks; review persistent gaps affecting required metadata/artwork."
-                    if reason in ("source_missing", "awaiting_provider_episode") else
-                    "Review this reason and exact affected items in MetaFusion before taking corrective action."),
-                "Reference: native finding examples=" + safe(json.dumps(group.get("examples", [])), 500),
-            ])
+        summaries.insert(0, "MetaFusion actionable findings: "+str(actionable)+"; new in latest native run="+str(new_actionable)+". Passive provider waits are excluded from attention.")
+        grouped = defaultdict(list)
+        for item in examples:
+            grouped[(item.get("library") or "Library not recorded", item["title"])].append(item)
+        for (library,title),items in sorted(grouped.items()):
+            counts = Counter(item["reason_code"] for item in items)
+            blocks.append(["", "[MetaFusion] "+safe(title,180)+" | "+safe(library,80),
+                "Related native findings: "+str(len(items))+"; "+"; ".join(safe(k,100)+"="+str(v) for k,v in sorted(counts.items())),
+                "Finding: "+("Episode ordering cannot be resolved safely." if "episode_order_unresolved" in counts else "Plex output differs from the intended result." if "different" in counts else "Native processing requires review."),
+                "Action taken: MetaFusion retained these findings; this report performed no corrective action.",
+                "Recommended next step: "+("Review the affected series episode ordering in MetaFusion; do not force a mapping." if "episode_order_unresolved" in counts else "Check MetaFusion's native finding and automatic retry result; intervene only if the mismatch or processing failure persists."),
+                "Last native check: "+stamp(max(iso_epoch(item["last_checked_at"]) for item in items)),
+                "Reference: MetaFusion findings; "+", ".join(safe(item["finding_id"],12) for item in items)])
+        if actionable > len(examples):
+            blocks.append(["", "[MetaFusion] Additional actionable findings", "Finding: "+str(actionable-len(examples))+" findings exceed the producer example limit.",
+                "Recommended next step: Review the remaining actionable queue in MetaFusion; no titles or resolutions were inferred."])
     except (ValueError, TypeError, KeyError, OverflowError) as error:
         problems = ["Native findings unavailable/unverified: " + safe(error, 200) + ". Await a current compact summary from MetaFusion; no missing or unsupported export is interpreted as a clean result."]
-        blocks, coverage, changes, total = [], {}, {}, 0
+        blocks, coverage, changes, total, actionable, new_actionable = [], {}, {}, 0, 0, 0
         summaries = ["MetaFusion findings coverage: UNVERIFIED."]
     if problems:
         blocks.insert(0, ["", "[MetaFusion] COVERAGE UNVERIFIED", " ".join(problems),
             "Recommended next step: Check the producer run and compact findings export; no automatic fix was inferred."])
-    return blocks, summaries, total, bool(problems), coverage, changes
+    return blocks, summaries, actionable, bool(problems), coverage, changes, total, new_actionable
 
 # END METAFUSION SUMMARY REVIEW
 
@@ -1010,7 +1036,10 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
                 recovered=[r for r in changes if r not in administrative]
                 active+=len(attention);resolved+=len(recovered)
                 summary.append(f'Media health current issues: attention={len(attention)}; acknowledged within attention={acknowledged}; informational/deferred={len(informational)}. Recorded lifecycle resolutions this period={len(recovered)}; administrative closures={len(administrative)} (not recoveries).')
-                group_rows(label,current+changes,'Current and recent media outcomes')
+                archived=[r for r in obj.get('archivedThisWeek',[]) if isinstance(r,dict) and number(r.get('archivedAt')) and max(cutoff,saved.get('lastReportAt',0)+1)<=r['archivedAt']<=now and not r.get('reopenedAt')]
+                reconciled=[r for r in obj.get('reconciledThisWeek',[]) if isinstance(r,dict) and number(r.get('arrReconciledAt')) and max(cutoff,saved.get('lastReportAt',0)+1)<=r['arrReconciledAt']<=now]
+                summary.append(f'Media health actions this period: exact-target reconciliations={len(reconciled)}; archived unknown attempts={len(archived)}. Archival does not prove import or cancellation.')
+                group_rows(label,attention+recovered,'Current and recent media outcomes')
             elif key=='integrity':
                 if obj.get('schema')!=1 or obj.get('evidenceSchema')!=2 or not isinstance(obj.get('coverage'),dict):
                     coverage(label,'Unsupported integrity receipt/coverage schema.');continue
@@ -1023,7 +1052,8 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
                 active+=int(attention) if number(attention) else 0
                 summary.append('Integrity current findings='+integer(attention)+'; eligible replacement candidates='+integer(candidate)+'; producer-retained recovered actions='+integer(recoveries)+' (not weekly totals).')
                 lines=['',f'[{label}] VERIFICATION AND REPLACEMENT',
-                    'Automatic replacement: '+('ENABLED' if obj.get('recoveryEnabled') is True else 'DISABLED; original files retained')+'.',
+                    'Finding: '+integer(attention)+' actionable check(s); '+integer(candidate)+' eligible replacement candidate(s); '+count(obj,'recoveryAttention')+' recovery blocker(s).',
+                    'Recorded replacement policy at '+stamp(at)+': '+('ENABLED' if obj.get('recoveryEnabled') is True else 'DISABLED; original files retained')+'.',
                     'Latest observation: '+stamp(at)+'; last real scan: '+stamp(obj.get('lastRealScanAt',0))+'; last decode progress: '+stamp(obj.get('lastDecodeProgressAt',0))+'.',
                     'Latest run checks: files passing samples='+count(stats,'sampleFilesPassed')+'; sample ranges='+count(stats,'sampleRangesPassed')+'; deep ranges='+count(stats,'segmentsPassed')+'; full cycles='+count(stats,'cyclesCompleted')+'.',
                     'Decoder: GPU='+safe(stats.get('gpuStatus','not recorded'))+'; GPU sample ranges='+count(stats,'gpuSamplesPassed')+'; CPU sample ranges='+count(stats,'cpuSamplesPassed')+'; GPU-to-CPU retries='+count(stats,'gpuFallbacks')+'.',
@@ -1136,6 +1166,8 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
             summary.append(f'{label}: recorded status={safe(status,30)}; observed {stamp(obj["epoch"])}'+(' (historical)' if not states[label] else '')+'.')
             lines=['',f'[{label}] {safe(status,30)}','Observed: '+stamp(obj['epoch'])+'; runtime seconds='+count(obj,'duration_seconds')+'.','Recorded outcome: '+reason]
             if key=='plex':
+                if isinstance(obj.get('details'),str) and obj['details']:
+                    lines.append('Producer findings and actions: '+safe(obj['details'],3500))
                 # The native receipt currently supplies aggregate operational counters.
                 counters=dict(re.findall(r'\b(processed|successful|failed|repaired|healthy|warnings|errors|recovered)=(\d+)\b',str(obj.get('summary',''))))
                 if counters:lines.append('Latest maintenance counts: '+'; '.join(name+'='+value for name,value in counters.items())+'.')
@@ -1231,7 +1263,7 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
     return blocks,summary,active,warnings,states,completed,notify
 # END MEDIA PROTECTION WEEKLY REPORT
 
-mf_blocks,mf_summary,mf_active,mf_partial,mf_coverage,mf_changes=metafusion_review()
+mf_blocks,mf_summary,mf_active,mf_partial,mf_coverage,mf_changes,mf_open,mf_new=metafusion_review()
 mf_email_blocks=mf_blocks
 job_blocks,job_summary,job_active,job_resolved,job_partial,job_handoff=scheduled_job_reviews(data,now,cutoff,saved,safe,stamp)
 media_blocks,media_summary,media_active,media_resolved,media_partial,media_states,cleanup_runs,media_notify=media_operational_reviews(data,now,cutoff,saved,safe,stamp)
@@ -1325,7 +1357,7 @@ for groups,target in (([mf_blocks,blocks,*job_groups.values(),*media_groups.valu
     for index in range(max((len(group) for group in groups),default=0)):
         for group in groups:
             if index<len(group):target.append(group[index])
-footer=["", "Reporting performed no YAML edits, cleanup, sync, restarts or corrective actions. Native verified recoveries describe the owning application's evidence. Urgent availability/fatal/deadline failures remain with their owning watchdog or media script. Weekly reporting does not replace immediate alerts. Existing detailed producer reviews retain their own delivery policies."]
+footer=["", "Reporting performed no YAML edits, cleanup, sync, restarts or corrective actions. Native verified recoveries describe the owning application's evidence. Urgent availability/fatal/deadline failures remain with their owning watchdog or media script. Weekly reporting does not replace immediate alerts. media_stack_report owns weekly reminders; producers retain immediate new/changed incident and verified-action delivery."]
 # Group repeated Kometa/job reasons in email; the full report retains exact records.
 def grouped_email_blocks(candidates):
     groups={};ordered=[]
@@ -1357,10 +1389,14 @@ def concise_email_block(block):
         # would drop another output/episode outcome from the same media item.
         return ["",safe(heading,240)]+[safe(line,1800) for line in block[2:]]
     rows=[safe(line,600) for line in block[2:] if line.strip()]
+    # Bulk request IDs and transport syntax are evidence, not useful email prose.
+    rows=[re.sub(r"(?:\(redacted\)|https?://[^ ]+)?/library/sections/[^ ]*\?[^ ]+", "Plex bulk library request (query IDs retained in full report)", line) for line in rows]
+    if heading.startswith('[Media integrity]'):
+        rows=[line for line in rows if not line.startswith(('Latest run checks:','Decoder:','Recovery attention=0;','- movies:','- series:','- formula1:'))]
     reasons=[line for line in rows if line.startswith(("Message:","Reason:","Finding:","Condition:","Evidence:","Meaning:"))]
     finding=" ".join(reasons[:2] or rows[:1])
     steps=[line.split(":",1)[1].strip() for line in rows if line.startswith(("Recommended action:","Next action:","Recommended next step:","Next eligible native retry:"))]
-    facts=[line for line in rows if line not in reasons and not line.startswith(("Recommended action:","Next action:","Recommended next step:","Issue ID:","YAML/source:","File ownership:"))]
+    facts=[line for line in rows if line not in reasons and (bool(reasons) or line != rows[0]) and not line.startswith(("Recommended action:","Next action:","Recommended next step:","Issue ID:","YAML/source:","File ownership:"))]
     refs=[line for line in rows if line.startswith(("Issue ID:","YAML/source:","Reference:","Container:"))]
     terminal=bool(re.search(r"\] (RESOLVED|RECOVERED|COMPLETED|OK|SUCCESS|VERIFIED INSTALLED)\b| \| COMPLETED\b",heading))
     result=["",safe(heading,200),"Finding: "+safe(finding or heading,650)]+[safe(line,450) for line in facts[:8]]
@@ -1368,9 +1404,25 @@ def concise_email_block(block):
         result += ["Recommended next step: "+safe(" ".join(steps[:2]) or "Review the owning application and the stated finding; retain uncertain outcomes for verification.",650)]
         if refs: result += ["Reference: "+safe("; ".join(refs[:2]),350)]
     return result
+def email_relevant(block):
+    heading=block[1] if len(block)>1 else ""
+    if "COVERAGE UNVERIFIED" in heading:return True
+    if any(re.search(r"Pending ISS protection|sample: (FAILED|WARNING|ATTENTION)|copy=(FAILED|ERROR)|verification=(FAILED|unverified)",line) for line in block):return True
+    if heading.startswith(("[Media backup] OK", "[Vault backup] OK", "[Restore drill] OK")):return False
+    if heading.startswith("[Plex database maintenance] OK"):
+        return any(re.search(r"(?:repaired|recovered|failed|errors|warnings)=[1-9]",line) for line in block)
+    if heading.startswith("[Media cleanup]") and "COMPLETED" in heading:
+        return any(re.search(r"(?:retired|quarantined|removed|purged|errors)=[1-9]",line) for line in block)
+    if heading.startswith("[Media integrity]"):
+        return bool(media_active or media_partial or any("Recovery attention=" in line and not line.startswith("Recovery attention=0;") for line in block))
+    return True
+email_candidates=[block for block in email_candidates if email_relevant(block)]
 email_candidates=grouped_email_blocks(email_candidates)
 def email_priority(block):
     heading=block[1] if len(block)>1 else ""
+    if heading.startswith('[Media health]'):
+        if any(line.startswith('Current findings: 0;') for line in block):return 2
+        return 0
     if re.search(r"COVERAGE UNVERIFIED|REVIEW REQUIRED|FAILED|CRITICAL|NEEDS ATTENTION|\bWARNING\b|\bATTENTION\b",heading): return 0
     if re.search(r"RESOLVED|RECOVERED|COMPLETED",heading): return 2
     return 1
@@ -1381,7 +1433,13 @@ email_header=["MEDIA STACK WEEKLY REVIEW",lines[1],
     "Coverage: "+("partial/unverified evidence exists; see the affected producer groups." if partial or mf_partial or kometa_problem or job_partial or media_partial or protection_partial else "producer evidence available; this does not certify every media file or output."),
     "Grouped by owner and outcome; this report does not perform corrective actions."]
 # Keep counts and proof limits visible after the actionable groups.
-scope_lines=list(dict.fromkeys(line for line in mf_summary+media_summary+protection_summary if re.search(r"not |unknown|unverified|incomplete|closures|observed|pending|coverage|retired|quarantined",line,re.I)))
+scope_lines = [line for line in mf_summary if line.startswith("MetaFusion actionable findings:")]
+scope_lines += [line for line in media_summary if line.startswith(("Media health current issues:","Media health actions this period:","Integrity sampling:","Integrity coverage:","Cleanup sampled seven-day"))]
+scope_lines += [line for line in protection_summary if line.startswith("Media-container updates:")]
+healthy_protection=[label for label,ok in protection_states.items() if ok]
+if healthy_protection:scope_lines.append("Current protection evidence available: "+", ".join(healthy_protection)+". Detailed outcomes and scope remain in the full report.")
+scope_lines=[safe(line,700) for line in scope_lines]
+
 scope_bytes=len("\n".join(scope_lines).encode())
 email_lines=email_header+["", "GROUPED FINDINGS AND ACTIONS", "---------------------------"]
 shown=0
@@ -1442,11 +1500,11 @@ next_due = saved.get("nextDue", next_review()) if saved.get("scheduleKey")==sche
 due = now >= next_due
 new_state = { "schema":1, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
              "renderer":(sys.argv[9] if len(sys.argv)>9 else "not supplied"), "lastEvidenceAt":scan, "kometaEvidenceOk":not bool(kometa_problem),
-             "metafusionEvidenceOk":not mf_partial,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-summary-v2","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1","torrent-movement-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
+             "metafusionEvidenceOk":not mf_partial,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-summary-v2","metafusion-actionable-v1","weekly-notification-owner-v1","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1","torrent-movement-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
 if due:
     new_state["lastReportAt"] = now
 print(json.dumps({"state":new_state,"due":due,"send":due and (bool(mf_blocks or blocks or job_blocks or kometa_problem) or media_notify or protection_notify or movement_notify),"actionable":active+mf_active+job_active+media_active+protection_active,"resolved":resolved+job_resolved+media_resolved,
-                  "metafusionOpen":mf_active,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,
+                  "metafusionOpen":mf_open,"metafusionActionable":mf_active,"metafusionNewActionable":mf_new,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,
                   "coverageWarnings":int(bool(kometa_problem))+int(mf_partial)+job_partial+media_partial+protection_partial,"partial":partial or mf_partial or bool(kometa_problem) or bool(job_partial) or bool(media_partial) or bool(protection_partial),"verifiedMediaUpdates":updates_completed,"body":body,"fullBody":full_body,"preview":preview=="true"}))
 PYWEEKLY
 )" || { rm -f "$input" "$result" "$saved"; return 1; }
@@ -1541,7 +1599,7 @@ appdata_backup_deferred() {
 main() {
     if [[ ${1:-} == --version ]]; then printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"; return; fi
     if [[ ${1:-} == --help ]]; then
-        printf 'Usage: bash script [--version|--weekly-report|--report-preview]\nNormal and --weekly-report runs check the weekly reporting deadline. MetaFusion owns metadata/artwork maintenance; this script reads operational evidence only. --weekly-report checks the weekly deadline only; no YAML edits. --report-preview prints the current review without email, state updates or YAML edits. Native MetaFusion compact summary counts and latest-run changes join watchdog Kometa, Recyclarr and ImageMaid catalogues, media-health lifecycle state, integrity coverage and full-scope cleanup receipts; no second log scan or media scan. Similar issues are grouped with counts and examples; cleanup totals cover observed production receipts only. Plex DB maintenance, media/vault backup proof, restore samples and verified/pending media Docker updates are included from local receipts. Up-to-date apps are omitted; prolonged candidates default to 48 hours. No ISS wake, API call, update, database check or restore is triggered. Latest-run resolved counts are not weekly recovery totals and do not generate all-clear mail. Only two weekly reports are retained. Healthy unchanged weeks are silent. Missing/stale exports are reported as unverified. Review defaults to Sunday 11:55 Asia/Singapore, first available invocation afterward.\n'; return
+        printf 'Usage: bash script [--version|--weekly-report|--report-preview]\nNormal and --weekly-report runs check the weekly reporting deadline. MetaFusion owns metadata/artwork maintenance; this script reads operational evidence only. --weekly-report checks the weekly deadline only; no YAML edits. --report-preview prints the current review without email, state updates or YAML edits. Native MetaFusion compact summary counts and latest-run changes join watchdog Kometa, Recyclarr and ImageMaid catalogues, media-health lifecycle state, integrity coverage and full-scope cleanup receipts; no second log scan or media scan. Similar issues are grouped with counts and examples; cleanup totals cover observed production receipts only. Plex DB maintenance, media/vault backup proof, restore samples and verified/pending media Docker updates are included from local receipts. Up-to-date apps are omitted; prolonged candidates default to 48 hours. No ISS wake, API call, update, database check or restore is triggered. Latest-run resolved counts are not weekly recovery totals and do not generate all-clear mail. Only two weekly reports are retained. This is the only weekly notification owner. Producers retain new/changed incident and verified-action alerts; passive MetaFusion provider waits and routine healthy detail do not require review. Healthy unchanged weeks are silent. Missing/stale exports are reported as unverified. Review defaults to Sunday 11:55 Asia/Singapore, first available invocation afterward.\n'; return
     fi
     case "${1:-}" in ''|--weekly-report|--report-preview) ;; *) return 2;; esac
     umask 077
