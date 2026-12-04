@@ -96,3 +96,13 @@ for field,value in [('actionable_count',True),('new_actionable_count',2),('actio
 bad=copy.deepcopy(native);del bad['actionable_count']
 assert not report(bad)['state']['metafusionEvidenceOk']
 print('Native actionable-only counts, passive quiet weeks, grouped titles, bounded examples and unsupported contract preservation passed')
+
+# Pipeline and existing Arr health entries join only on the proven native parent ID.
+pipe=dict(schema=1,observedAt=now,apps={'radarr':'radarr','seerr':'seerr'},coverage={'radarr':{'complete':True}},movies=[dict(id=42,tmdbId=100,title='Joined Movie',monitored=True,hasFile=True,movieFileId=1000,isAvailable=True)],series=[],episodes={},requests=[dict(id=7,status=4,type='movie',createdAt=now-86400,updatedAt=now-10,media={'tmdbId':100,'status':3})],plex={'complete':True,'items':[]},subtitleWanted=[],subtitleHealth=[],events=[])
+health=dict(version=17,epoch=now,status='ATTENTION',collectionCoverage={'radarr':{'enabled':True,'complete':True,'checkedAt':now}},issues=[dict(entity={'app':'Radarr','id':42},app='Radarr',title='Joined Movie',classification='IMPORT_BLOCKED',severity='WARNING',message='Native import blocked',active=True,ackId='exact-ack')])
+merged_data=dict(saved=saved,catalogue=catalogue,metafusion={'status':'available','snapshot':zero},pipelineSnapshot=pipe,mediaProducers={'health':{'status':'available','snapshot':health}})
+merged=json.loads(subprocess.check_output([sys.executable,'-c',reporter,str(now),'Asia/Singapore','7','11','55','20','false'],input=json.dumps(merged_data).encode()))
+assert merged['body'].count('[Media pipeline] Joined Movie')==1 and '[Media health] Radarr | Joined Movie' not in merged['body']
+assert 'Native import blocked' in merged['body'] and 'Seerr recorded a failed request' in merged['body'] and 'exact-ack' in merged['body']
+assert 'Entity key:' not in merged['body']
+print('Pipeline merges existing import blockers by exact native ID and retains both stages without exposing internal grouping keys')

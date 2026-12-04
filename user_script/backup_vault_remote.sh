@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.33.3"
+readonly SCRIPT_VERSION="1.33.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -1717,6 +1717,7 @@ vault_export_operations_state() {
                 host-health.json)
                     [[ "$name" == host_health_watchdog ]] || continue
                     jq -e '.schema==1 and (.conditions|type)=="object" and (.baselines.network|type)=="object"' "$file" >/dev/null || { log ERROR 'Host watchdog state invalid; control-plane export stopped';exec {fd}>&-;return 1; };;
+                weekly-report-state.json) [[ "$name" == media_stack_report ]] || continue;;
                 policy.json) [[ "$name" == system_update_coordinator ]] || continue;;
                 path-discovery.json|source-discovery.json|producer-paths.json|ram-log-bindings.json|pack-actions.json|pack-cleanup.json|policy-cleanup.json|source-removals.json|state.json|notification-state.json|import-receipts.json|automation-actions.json|policy-actions.json|sonarr-state.json|radarr-state.json|pending-actions.json|pending-operations.json|action-receipts.jsonl|pending-notifications.jsonl|operation-recovery.jsonl|quarantine-index.tsv|transfer-manifest.tsv) ;;
                 *) continue;;

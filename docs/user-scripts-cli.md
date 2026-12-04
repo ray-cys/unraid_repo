@@ -616,3 +616,32 @@ GPU observations alongside other host findings. Normal runs discover native GPU
 devices/drivers and trusted sensors; they never stress/reset the GPU. Integrity
 confirmation backend/history is retained in its state, with controlled GPU or CPU
 confirmation and a disagreement veto. Existing schedules and CLI remain unchanged.
+
+### Compact weekly pipeline
+
+`media_stack_report` reads native Seerr requests, Arr catalogues/history, required
+Bazarr subtitle wanted/history and the primary `plex-media-server` GUID catalogue.
+It discovers current bind-mounted settings and native ports; keys remain inside
+PHP memory and are not returned to logs, reports or shell arguments. Removed
+containers drop out of complete inventories. Ambiguous identities remain unverified.
+There are no API mutations, filesystem media scans, forced imports/searches,
+Plex refreshes or container/configuration changes. Bazarr is a stage of the same
+title's pipeline, not a separate email section.
+
+The existing four-hour report check collects evidence; only the normal Sunday
+11:55 Singapore deadline sends the grouped weekly email. Normal SAB four-hour
+post-processing waits are preserved. Released missing request targets use a
+seven-day grace; required subtitle waiting is observed for seven days and remains
+pending rather than a failure. Exact Plex identity absence requires a complete
+catalogue, separate observations and 24 hours. Title-only joins are prohibited.
+TV show visibility does not certify every requested episode is playable.
+
+Counts deduplicate native event IDs in the existing
+`state/weekly-report-state.json` (`pipeline` section). Import counts are native
+history events; replacement totals require a matching native Upgrade removal and
+import for the same parent/target. Request fulfilments require an observed native
+not-available to available transition. Historical available requests are not
+backdated as newly completed. Missing or capped history is not a complete weekly
+total. The private state snapshot is included in vault operational-state backups.
+Targeted TV checks and HTTP reads are bounded; incomplete coverage is shown.
+Read-only `--report-preview` does not save observation counters or send email.

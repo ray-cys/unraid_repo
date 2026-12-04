@@ -22,8 +22,8 @@
       "sha256": "e2712c19ce92e632783056614a30c09544142bf8841a4f9f1d98cf1d25fe0aa4"
     },
     "backup_vault_remote": {
-      "version": "1.33.3",
-      "sha256": "e92a8e3c29885639c19b0534090b83998a4d01c8e28f3eb50001ed9f8a181a6d"
+      "version": "1.33.4",
+      "sha256": "7c80bb7f6cff53444ef37a9cf2e5b48339a2f641bab8d39dd701ca2fabe87a03"
     },
     "dns_redundancy_watchdog": {
       "version": "1.7.2",
@@ -62,8 +62,8 @@
       "sha256": "e361b5029db57a4a3b4a943fed132d8676d2615f7e07f981c9b580fbe8c1895f"
     },
     "media_stack_report": {
-      "version": "3.18.4",
-      "sha256": "157addeecfc7c9d5be34a653c4da0c40910e03359f21ad76faa26f552647fcf2"
+      "version": "3.19.0",
+      "sha256": "e27d8bc8b1fe60da0f9e031f95652f926b39d9d6790f9c3a14f41d30fca2f1fa"
     },
     "media_torrent_management": {
       "version": "3.9.1",

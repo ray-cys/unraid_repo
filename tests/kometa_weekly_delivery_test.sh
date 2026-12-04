@@ -10,6 +10,7 @@ source "$repo/user_script/media_stack_report.sh"
 STATE_DIR="$fixture/preflight"; mkdir -p "$STATE_DIR/state" "$STATE_DIR/reports" "$STATE_DIR/logs"
 LOG_FILE="$STATE_DIR/logs/test.log";STATE_EXPORT_LOCK="$fixture/export.lock"
 stack_discover_findings(){ return 0; }
+stack_pipeline_collect(){ jq -n --argjson at "$(date +%s)" '{schema:1,observedAt:$at,coverage:{},apps:{}}' >"$1"; }
 WATCHDOG_STATE_FILE="$fixture/watchdog.json"
 METAFUSION_FINDINGS_FILE="$fixture/findings.json"
 NOTIFY_BIN="$fixture/notify"
@@ -71,6 +72,7 @@ source "$repo/user_script/media_stack_report.sh"
 STATE_DIR="$fixture/retention";mkdir -p "$STATE_DIR/state" "$STATE_DIR/reports" "$STATE_DIR/logs"
 LOG_FILE="$STATE_DIR/logs/test.log";STATE_EXPORT_LOCK="$fixture/export.lock"
 stack_discover_findings(){ return 0; }
+stack_pipeline_collect(){ jq -n --argjson at "$(date +%s)" '{schema:1,observedAt:$at,coverage:{},apps:{}}' >"$1"; }
 WATCHDOG_STATE_FILE="$fixture/watchdog.json";METAFUSION_FINDINGS_FILE="$fixture/findings.json";NOTIFY_BIN="$fixture/always-success"
 printf '#!/bin/sh\nexit 0\n' > "$NOTIFY_BIN";chmod 755 "$NOTIFY_BIN"
 now=$(date +%s)

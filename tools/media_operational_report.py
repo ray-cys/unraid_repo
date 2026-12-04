@@ -39,6 +39,8 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
                 for row in matches[:3]:
                     block.append('  '+safe(row.get('title','not identified'),180)+'; '+safe(row.get('message') if row.get('active') is True else row.get('resolutionReason') or row.get('resolutionKind') or 'Producer marked the warning inactive; import is not inferred.',500)+'; reference: '+safe(row.get('ackId') or 'not recorded',40))
                 if len(matches)>3:block.append(f'  Additional matching records: {len(matches)-3}; retained in the producer state.')
+            if app in ('Sonarr','Radarr') and str(identity[1]).isdigit():
+                block.append('Entity key: '+('sonarr:series:' if app=='Sonarr' else 'radarr:movie:')+str(identity[1]))
             block.append('Action taken: '+('Monitoring/reporting only here; corrective actions remain owned by the producing script. ' if current else 'Producer lifecycle closure recorded. ')+'A cleared warning does not resolve another download or prove import/replacement.')
             block.append('Next step: '+('Await guarded automation for pending work; review the specific manual/storage/policy blockers above.' if current else 'No further action for these closed reporting records; administrative closure is not verified recovery.'))
             blocks.append(block)
@@ -70,7 +72,10 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
                 recovered=[r for r in changes if r not in administrative]
                 active+=len(attention);resolved+=len(recovered)
                 summary.append(f'Media health current issues: attention={len(attention)}; acknowledged within attention={acknowledged}; informational/deferred={len(informational)}. Recorded lifecycle resolutions this period={len(recovered)}; administrative closures={len(administrative)} (not recoveries).')
-                group_rows(label,current+changes,'Current and recent media outcomes')
+                archived=[r for r in obj.get('archivedThisWeek',[]) if isinstance(r,dict) and number(r.get('archivedAt')) and max(cutoff,saved.get('lastReportAt',0)+1)<=r['archivedAt']<=now and not r.get('reopenedAt')]
+                reconciled=[r for r in obj.get('reconciledThisWeek',[]) if isinstance(r,dict) and number(r.get('arrReconciledAt')) and max(cutoff,saved.get('lastReportAt',0)+1)<=r['arrReconciledAt']<=now]
+                summary.append(f'Media health actions this period: exact-target reconciliations={len(reconciled)}; archived unknown attempts={len(archived)}. Archival does not prove import or cancellation.')
+                group_rows(label,attention+recovered,'Current and recent media outcomes')
             elif key=='integrity':
                 if obj.get('schema')!=1 or obj.get('evidenceSchema')!=2 or not isinstance(obj.get('coverage'),dict):
                     coverage(label,'Unsupported integrity receipt/coverage schema.');continue
@@ -83,7 +88,8 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
                 active+=int(attention) if number(attention) else 0
                 summary.append('Integrity current findings='+integer(attention)+'; eligible replacement candidates='+integer(candidate)+'; producer-retained recovered actions='+integer(recoveries)+' (not weekly totals).')
                 lines=['',f'[{label}] VERIFICATION AND REPLACEMENT',
-                    'Automatic replacement: '+('ENABLED' if obj.get('recoveryEnabled') is True else 'DISABLED; original files retained')+'.',
+                    'Finding: '+integer(attention)+' actionable check(s); '+integer(candidate)+' eligible replacement candidate(s); '+count(obj,'recoveryAttention')+' recovery blocker(s).',
+                    'Recorded replacement policy at '+stamp(at)+': '+('ENABLED' if obj.get('recoveryEnabled') is True else 'DISABLED; original files retained')+'.',
                     'Latest observation: '+stamp(at)+'; last real scan: '+stamp(obj.get('lastRealScanAt',0))+'; last decode progress: '+stamp(obj.get('lastDecodeProgressAt',0))+'.',
                     'Latest run checks: files passing samples='+count(stats,'sampleFilesPassed')+'; sample ranges='+count(stats,'sampleRangesPassed')+'; deep ranges='+count(stats,'segmentsPassed')+'; full cycles='+count(stats,'cyclesCompleted')+'.',
                     'Decoder: GPU='+safe(stats.get('gpuStatus','not recorded'))+'; GPU sample ranges='+count(stats,'gpuSamplesPassed')+'; CPU sample ranges='+count(stats,'cpuSamplesPassed')+'; GPU-to-CPU retries='+count(stats,'gpuFallbacks')+'.',

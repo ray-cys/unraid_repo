@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.18.4"
+readonly SCRIPT_VERSION="3.19.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -16,15 +16,21 @@ fi
 #   unverified. Read the torrent manager rolling receipt for seven-day completed files/bytes and
 #   logical destination change after replacements; mark incomplete coverage and never equate
 #   these totals with physical allocated space. Use MetaFusion native actionable counts and
-#   title examples; passive provider waits are diagnostic-only.
+#   title examples; passive provider waits are diagnostic-only. Collect bounded read-only Seerr,
+#   Arr, Bazarr and primary Plex API evidence using discovered native configuration. Group
+#   exact-parent request, import, subtitle and visibility stages; retain small rolling
+#   event/observation counters in the existing report state.
 # COORDINATION: Producers retain urgent alerts and corrective actions. The report consumes local
-#   completion/verification evidence without waking ISS, scanning media or running updates;
-#   backup/update coordination protects only active reporting and its renderer. Owns the sole
-#   weekly notification for media health, integrity and Plex database maintenance; producers
-#   retain immediate new/changed incident and verified-action delivery.
+#   completion/verification evidence and bounded native API reads without waking ISS, scanning
+#   media or running updates; backup/update coordination protects only active reporting and its
+#   renderer. Owns the sole weekly notification for media health, integrity and Plex database
+#   maintenance; producers retain immediate new/changed incident and verified-action delivery.
 # LIMITS: Stale and unsupported evidence stays unverified. Backup execution, verified copy and
 #   sampled restore are separate results. Only completed coordinator-verified installations
-#   count as updated; candidate age does not prove a continuous lock.
+#   count as updated; candidate age does not prove a continuous lock. Missing Plex identity
+#   requires repeated complete observations and 24-hour grace; unreleased, unmonitored and
+#   retired requests are excluded. Wanted subtitles remain waiting, not failures. Native history
+#   limits and first-enrollment coverage remain explicit.
 # REPORTING: Send one bounded Sunday weekly review focused on actionable findings, blocked
 #   automation, meaningful completed actions and evidence gaps. Group repeated titles/reasons
 #   and retain two full reports. Routine healthy diagnostics remain in those reports; passive
@@ -402,7 +408,8 @@ METAFUSION_FINDINGS_FILE="${METAFUSION_FINDINGS_FILE:-}"
 METAFUSION_CONTAINER="${METAFUSION_CONTAINER:-metafusion}"
 METAFUSION_FINDINGS_NATIVE_PATH="${METAFUSION_FINDINGS_NATIVE_PATH:-/config/reports/findings-latest.json}"
 METAFUSION_FINDINGS_MAX_BYTES=$((32*1024*1024))
-# Read published JSON only; no Arr/SAB APIs or physical media inspection.
+# Existing producers supply workflow evidence. The bounded pipeline collector
+# adds native read-only GETs; it never scans physical media or triggers app actions.
 MEDIA_HEALTH_STATE_FILE="${MEDIA_HEALTH_STATE_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/state/state.json}"
 MEDIA_INTEGRITY_RECEIPT_FILE="${MEDIA_INTEGRITY_RECEIPT_FILE:-$STATUS_DIR/media_integrity_audit.json}"
 MEDIA_CLEANUP_RECEIPT_FILE="${MEDIA_CLEANUP_RECEIPT_FILE:-/mnt/vault/cloud/logs/script/media_cleanup/receipts/latest-full-run.json}"
@@ -502,6 +509,411 @@ stack_report_read_producer() {
     mv "$temporary" "$output"
 }
 
+# BEGIN MEDIA PIPELINE COLLECTOR
+# Read-only native GETs; keys remain inside PHP and are never returned to Bash.
+stack_pipeline_collect() {
+    local output="$1" previous="$2" rc=0
+    MEDIA_PIPELINE_EMBEDDED=1 timeout --kill-after=3 110 php -d memory_limit=192M -d display_errors=stderr /dev/stdin "$previous" >"$output" 2>"$output.err" <<'PIPELINE_PHP'
+<?php
+// Read-only, bounded native API collector. Credentials never leave this process.
+// Config paths are resolved from current Docker mounts, never guessed host paths.
+function mpText($v,$max=500){
+    return is_scalar($v)?mbSafe(preg_replace('/[\x00-\x1f]+/',' ',(string)$v),$max):'';
+}
+function mbSafe($v,$n){
+    return function_exists('mb_strcut')?mb_strcut($v,0,$n,'UTF-8'):substr($v,0,$n);
+}
+function mpEpoch($v){
+    if(is_numeric($v))return (int)$v;
+    $t=is_string($v)?strtotime($v):false;
+    return $t===false?0:$t;
+}
+function mpExec($args){
+    $pipes=[];
+    $p=proc_open(array_merge(['timeout','--kill-after=2','10'],$args),[0=>['pipe','r'],1=>['pipe','w'],2=>['file','/dev/null','a']],$pipes);
+    if(!is_resource($p))throw new Exception('Docker inventory unavailable');
+    fclose($pipes[0]);
+    $v=stream_get_contents($pipes[1],16777217);
+    fclose($pipes[1]);
+    $rc=proc_close($p);
+    if($rc||strlen($v)>16777216)throw new Exception('Docker inventory incomplete');
+    return $v;
+}
+function mpConfig($c,$native){
+    $best=null;
+    $len=-1;
+    foreach($c['Mounts']??[] as $m){
+        $d=rtrim($m['Destination'],'/');
+        if(($native===$d||str_starts_with($native,$d.'/'))&&strlen($d)>$len){
+            $best=$m;
+            $len=strlen($d);
+        }
+    }
+    if(!$best||$best['Type']!=='bind')throw new Exception('Native configuration bind unavailable');
+    $p=rtrim($best['Source'],'/').substr($native,$len);
+    if(is_link($p)||!is_file($p)||!is_readable($p)||filesize($p)>8388608)throw new Exception('Native configuration unavailable');
+    return file_get_contents($p);
+}
+function mpConnection($c,$port,$base='',$ssl=false,$headers=[],$query=[]){
+    if(!is_numeric($port)||$port<1||$port>65535||($base!==''&&!preg_match('#^/[A-Za-z0-9/_-]*$#',$base)))throw new Exception('Native API route invalid');
+    $routes=[];
+    $bind=$c['NetworkSettings']['Ports'][$port.'/tcp']??[];
+    foreach($bind as $b){
+        $host=$b['HostIp'];
+        if(in_array($host,['0.0.0.0','::','']))$host='127.0.0.1';
+        if(filter_var($host,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4))$routes[]=$host.':'.$b['HostPort'];
+    }
+    if(($c['HostConfig']['NetworkMode']??'')==='host')$routes[]='127.0.0.1:'.$port;
+    foreach($c['NetworkSettings']['Networks']??[] as $n){
+        $ip=$n['IPAddress']??'';
+        if(filter_var($ip,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4))$routes[]=$ip.':'.$port;
+    }
+    if(!$routes)throw new Exception('No verified native API route');
+    return ['routes'=>array_values(array_unique($routes)),'base'=>rtrim($base,'/'),'ssl'=>$ssl,'headers'=>$headers,'query'=>$query];
+}
+function mpGet($conn,$path,$query=[],$xml=false){
+    global $mpCalls,$mpStarted;
+    $mpCalls++;
+    if($mpCalls>90||microtime(true)-$mpStarted>85)throw new Exception('Bounded API budget reached');
+    $error='Native API unavailable';
+    foreach(array_slice($conn['routes'],0,2) as $route){
+        $url=($conn['ssl']?'https':'http').'://'.$route.$conn['base'].$path;
+        $q=array_merge($conn['query'],$query);
+        if($q)$url.='?'.http_build_query($q);
+        $ch=curl_init($url);
+        $body='';
+        $overflow=false;
+        curl_setopt_array($ch,[CURLOPT_HTTPGET=>true,CURLOPT_RETURNTRANSFER=>false,CURLOPT_PROXY=>'',CURLOPT_CONNECTTIMEOUT=>2,CURLOPT_TIMEOUT=>5,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_HTTPHEADER=>$conn['headers'],CURLOPT_WRITEFUNCTION=>function($ch,$chunk)use(&$body,&$overflow){
+            if(strlen($body)+strlen($chunk)>16777216){
+                $overflow=true;return 0;
+            }
+            $body.=$chunk;return strlen($chunk);
+        }
+        ]);
+        $ok=curl_exec($ch);
+        $status=curl_getinfo($ch,CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        if(!$ok||$status!==200){
+            $error=$overflow?'Native response exceeds limit':($status?'Native API HTTP '.$status:'Native API transport unavailable');
+            continue;
+        }
+        if($xml){
+            $v=@simplexml_load_string($body,'SimpleXMLElement',LIBXML_NONET);
+            if(!$v)throw new Exception('Native XML invalid');
+            return $v;
+        }
+        $v=json_decode($body,true,512,JSON_THROW_ON_ERROR);
+        if(!is_array($v))throw new Exception('Native response schema invalid');
+        return $v;
+    }
+    throw new Exception($error);
+}
+function mpIni($raw){
+    $out=[];
+    $section='';
+    $sub=false;
+    foreach(explode("\n",$raw) as $line){
+        $line=trim($line);
+        if(preg_match('/^\[\[/', $line)){
+            $sub=true;
+            continue;
+        }
+        if(preg_match('/^\[([^\]]+)\]$/',$line,$m)){
+            $section=$m[1];
+            $sub=false;
+            continue;
+        }
+        if(!$sub&&$section!==''&&preg_match('/^([A-Za-z0-9_]+)\s*=\s*(.*)$/',$line,$m))$out[$section][$m[1]]=trim($m[2]," \t\r\"'");
+    }
+    return $out;
+}
+function mpSubtitleEpoch($value,$c){
+    $zone='';
+    foreach($c['Config']['Env']??[] as $e)if(str_starts_with($e,'TZ='))$zone=substr($e,3);
+    if(!$zone||!is_string($value)||!preg_match('#^\d{2}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}$#',$value))return 0;
+    try{
+        $d=DateTimeImmutable::createFromFormat('!m/d/y H:i:s',$value,new DateTimeZone($zone));
+        return $d?$d->getTimestamp():0;
+    }
+    catch(Throwable $e){
+        return 0;
+    }
+}
+function mpFields($r,$fields){
+    $v=[];
+    foreach($fields as $k)$v[$k]=$r[$k]??null;
+    return $v;
+}
+function mpPages($conn,$path,$kind,$extra=[],$cutoff=0){
+    $rows=[];
+    $complete=false;
+    $total=null;
+    for($i=0;$i<($kind==='seerr'?10:4);$i++){
+        $q=$kind==='seerr'?['take'=>100,'skip'=>$i*100,'sort'=>'modified']:['start'=>$i*250,'length'=>250];
+        $p=mpGet($conn,$path,array_merge($q,$extra));
+        $part=$p[$kind==='seerr'?'results':'data']??null;
+        if(!is_array($part)||!array_is_list($part))throw new Exception('Native page schema invalid');
+        $total=$kind==='seerr'?($p['pageInfo']['results']??null):($p['total']??null);
+        $rows=array_merge($rows,$part);
+        if($cutoff&&$part&&mpEpoch(end($part)['updatedAt']??'')<$cutoff){
+            $complete=true;
+            break;
+        }
+        if(count($part)<($kind==='seerr'?100:250)||(is_numeric($total)&&count($rows)>=$total)){
+            $complete=true;
+            break;
+        }
+    }
+    return ['rows'=>$rows,'complete'=>$complete,'total'=>$total];
+}
+function mpArr($c){
+    $x=@simplexml_load_string(mpConfig($c,'/config/config.xml'),'SimpleXMLElement',LIBXML_NONET);
+    if(!$x||(string)$x->ApiKey==='')throw new Exception('Arr native configuration invalid');
+    $ssl=strtolower((string)$x->EnableSsl)==='true';
+    $a=mpConnection($c,(int)($ssl?$x->SslPort:$x->Port),(string)$x->UrlBase,$ssl,['X-Api-Key: '.(string)$x->ApiKey]);
+    $info=mpGet($a,'/api');
+    $version=$info['current']??null;
+    if(!in_array($version,['v3','v5'],true))throw new Exception('Arr API contract unsupported');
+    $a['base'].='/api/'.$version;
+    return $a;
+}
+function mpArrHistory($a,$kind,$cutoff){
+    $events=[];
+    $complete=false;
+    for($page=1;$page<=4;$page++){
+        $h=mpGet($a,'/history',['page'=>$page,'pageSize'=>250,'sortKey'=>'date','sortDirection'=>'descending']);
+        $rs=$h['records']??null;
+        if(!is_array($rs))throw new Exception('Arr history schema invalid');
+        $old=false;
+        foreach($rs as $row){
+            $at=mpEpoch($row['date']??'');
+            if(!$at)throw new Exception('Arr history timestamp invalid');
+            if($at<$cutoff){
+                $old=true;
+                continue;
+            }
+            $data=$row['data']??[];
+            $events[]=['id'=>$kind.':'.($row['id']??''),'at'=>$at,'event'=>$row['eventType']??'','parentId'=>$row[$kind==='sonarr'?'seriesId':'movieId']??null,'targetId'=>$row[$kind==='sonarr'?'episodeId':'movieId']??null,'fileId'=>$row[$kind==='sonarr'?'episodeFileId':'movieFileId']??null,'downloadId'=>mpText($row['downloadId']??'',100),'reason'=>mpText($data['reason']??'',100)];
+        }
+        if($old||count($rs)<250||($h['totalRecords']??PHP_INT_MAX)<=$page*250){
+            $complete=true;
+            break;
+        }
+    }
+    return ['events'=>$events,'complete'=>$complete];
+}
+function mpCollect(){
+    global $mpCalls,$mpStarted;
+    $mpCalls=0;
+    $mpStarted=microtime(true);
+    $now=time();
+    $previous=[];
+    $previousFile=$GLOBALS['argv'][1]??'';
+    if($previousFile&&is_file($previousFile)&&!is_link($previousFile)&&filesize($previousFile)<8388608){
+        $saved=json_decode(file_get_contents($previousFile),true);
+        $previous=$saved['pipeline']??[];
+    }
+    $out=['schema'=>1,'observedAt'=>$now,'coverage'=>[],'apps'=>[],'requests'=>[],'movies'=>[],'series'=>[],'episodes'=>[],'events'=>[],'subtitleWanted'=>[],'subtitleHealth'=>[],'plex'=>['complete'=>false,'items'=>[]],'playback'=>null];
+    $ids=preg_split('/\s+/',trim(mpExec(['docker','ps','-aq'])),-1,PREG_SPLIT_NO_EMPTY);
+    if(!$ids)return $out;
+    $inventory=json_decode(mpExec(array_merge(['docker','inspect'],$ids)),true,512,JSON_THROW_ON_ERROR);
+    if(count($inventory)!==count($ids))throw new Exception('Docker inventory changed');
+    $profiles=[];
+    foreach($inventory as $c){
+        $name=ltrim($c['Name'],'/');
+        $image=strtolower($c['Config']['Image']??'');
+        foreach(['seerr','sonarr','radarr','bazarr','tautulli'] as $p)if($name===$p||preg_match('#(?:/|^)'.preg_quote($p,'#').'(?::|@|$)#',$image))$profiles[$p][]=$c;
+        if($name===(getenv('PIPELINE_PLEX_CONTAINER')?:'plex-media-server'))$profiles['plex'][]=$c;
+    }
+    foreach($profiles as $profile=>$matches){
+        $out['coverage'][$profile]=['complete'=>false,'detail'=>'Collection not completed'];
+        if(count($matches)!==1){
+            $out['coverage'][$profile]['detail']='Ambiguous installed application identity';
+            continue;
+        }
+        $c=$matches[0];
+        $out['apps'][$profile]=ltrim($c['Name'],'/');
+        if(($c['State']['Running']??false)!==true){
+            $out['coverage'][$profile]['detail']='Installed application is stopped';
+            continue;
+        }
+        try{
+            if(in_array($profile,['sonarr','radarr'])){
+                $a=mpArr($c);
+                $tagRows=mpGet($a,'/tag');
+                $tags=[];
+                foreach($tagRows as $tag)if(isset($tag['id'],$tag['label']))$tags[$tag['id']]=$tag['label'];
+                $rows=mpGet($a,$profile==='sonarr'?'/series':'/movie');
+                if(!array_is_list($rows))throw new Exception('Arr catalogue invalid');
+                foreach($rows as $row){
+                    $v=mpFields($row,['id','title','monitored','tmdbId','tvdbId','imdbId','hasFile','movieFileId','isAvailable','seasons','statistics','digitalRelease','physicalRelease','inCinemas','status','minimumAvailability']);
+                    $v['tagLabels']=[];
+                    foreach($row['tags']??[] as $tag)if(isset($tags[$tag]))$v['tagLabels'][]=$tags[$tag];
+                    $v['importedAt']=mpEpoch($row['movieFile']['dateAdded']??'');
+                    $v['fileId']=$row['movieFile']['id']??null;
+                    $out[$profile==='sonarr'?'series':'movies'][]=$v;
+                }
+                $hist=mpArrHistory($a,$profile,$now-7*86400);
+                $out['events']=array_merge($out['events'],$hist['events']);
+                $out['coverage'][$profile.'History']=['complete'=>$hist['complete'],'detail'=>$hist['complete']?'Seven-day native history covered':'History pagination limit; observed events only'];
+                $out['_arr'][$profile]=$a;
+            }
+            elseif($profile==='seerr'){
+                $d=json_decode(mpConfig($c,'/app/config/settings.json'),true,512,JSON_THROW_ON_ERROR);
+                $out['seerrServerId']=$d['plex']['machineId']??null;
+            $key=$d['main']['apiKey']??'';
+                if(!$key)throw new Exception('Native request API key unavailable');
+                $port=5055;foreach($c['Config']['Env']??[] as $env)if(preg_match('/^PORT=([0-9]+)$/',$env,$m))$port=(int)$m[1];
+            $a=mpConnection($c,$port,'',false,['X-Api-Key: '.$key]);
+                $combined=[];
+                $requestComplete=true;
+                foreach(['processing','failed','available'] as $filter){
+                    $pg=mpPages($a,'/api/v1/request','seerr',['filter'=>$filter],$filter==='available'?$now-7*86400:0);
+                    $requestComplete=$requestComplete&&$pg['complete'];
+                    foreach($pg['rows'] as $q)$combined[$q['id']]=$q;
+                }
+                foreach($combined as $row){
+                    $v=mpFields($row,['id','status','type','is4k','createdAt','updatedAt','seasons']);
+                    $v['media']=mpFields($row['media']??[],['id','tmdbId','tvdbId','status','status4k','mediaType','plexRatingKey','externalServiceId','externalServiceId4k']);
+                    $out['requests'][]=$v;
+                }
+                $out['coverage'][$profile]=['complete'=>$requestComplete,'detail'=>$requestComplete?'Active/failed requests and seven-day available requests covered':'Request page limit reached; older requests unverified'];
+                continue;
+            }
+            elseif($profile==='bazarr'){
+                $raw=mpConfig($c,'/config/config/config.yaml');
+                $key='';
+                $port=6767;
+                $base='';
+                $section='';
+                foreach(explode("\n",$raw) as $line){
+                    if(preg_match('/^([a-zA-Z_]+):\s*$/',$line,$m))$section=$m[1];
+                    if(preg_match('/^  ([a-zA-Z_]+):\s*(.*?)\s*$/',$line,$m)){
+                        $value=trim($m[2]," \t\r\"'");
+                        if($section==='auth'&&$m[1]==='apikey')$key=$value;
+                        if($section==='general'&&$m[1]==='port')$port=(int)$value;
+                        if($section==='general'&&$m[1]==='base_url'&&!in_array($value,['null','None','~']))$base=$value;
+                    }
+                }
+                if(!$key)throw new Exception('Subtitle API configuration unavailable');
+                $a=mpConnection($c,$port,$base,false,['X-API-KEY: '.$key]);
+                $health=mpGet($a,'/api/system/health');
+                $out['subtitleHealth']=$health['data']??[];
+                foreach(['episodes','movies'] as $kind){
+                    $pg=mpPages($a,'/api/'.$kind.'/wanted','bazarr');
+                    foreach($pg['rows'] as $row)$out['subtitleWanted'][]=array_merge(mpFields($row,['title','seriesTitle','episodeTitle','episode_number','missing_subtitles','sonarrSeriesId','sonarrEpisodeId','radarrId']),['kind'=>$kind]);
+                    $out['coverage']['subtitles-'.$kind]=['complete'=>$pg['complete'],'detail'=>$pg['complete']?'Required subtitle wanted list covered':'Subtitle page limit; observed titles only'];
+                    $hist=mpPages($a,'/api/'.$kind.'/history','bazarr');
+                    foreach($hist['rows'] as $row){
+                        $at=mpSubtitleEpoch($row['parsed_timestamp']??null,$c);
+                        if($at>=$now-7*86400)$out['events'][]=['id'=>'subtitle:'.$kind.':'.($row['id']??''),'at'=>$at,'event'=>'subtitle-action','action'=>$row['action']??null,'targetId'=>$row[$kind==='episodes'?'sonarrEpisodeId':'radarrId']??null];
+                    }
+                    $out['coverage']['subtitle-history-'.$kind]=['complete'=>$hist['complete']||(!empty($hist['rows'])&&mpSubtitleEpoch(end($hist['rows'])['parsed_timestamp']??null,$c)>0&&mpSubtitleEpoch(end($hist['rows'])['parsed_timestamp']??null,$c)<$now-7*86400),'detail'=>'Native subtitle history; bounded pages'];
+                }
+            }
+            elseif($profile==='plex'){
+                $x=@simplexml_load_string(mpConfig($c,'/config/Library/Application Support/Plex Media Server/Preferences.xml'),'SimpleXMLElement',LIBXML_NONET);
+                $out['plex']['machineId']=(string)($x['MachineIdentifier']??'');
+            $token=(string)($x['PlexOnlineToken']??'');
+                if(!$token)throw new Exception('Plex token unavailable');
+                $a=mpConnection($c,32400,'',false,['X-Plex-Token: '.$token]);
+                $sections=mpGet($a,'/library/sections',[],true);
+                $complete=true;
+                $unknownGuidTypes=[];
+                foreach($sections->Directory as $dir){
+                    $type=(string)$dir['type'];
+                    if(!in_array($type,['movie','show']))continue;
+                    $key=(string)$dir['key'];
+                    if(!ctype_digit($key))throw new Exception('Plex section identity invalid');
+                    $sectionComplete=false;
+                    for($offset=0;$offset<8000;$offset+=500){
+                        $doc=mpGet($a,'/library/sections/'.$key.'/all',['includeGuids'=>1,'X-Plex-Container-Start'=>$offset,'X-Plex-Container-Size'=>500],true);
+                        $items=$type==='movie'?$doc->Video:$doc->Directory;
+                        foreach($items as $item){
+                            $guids=[];
+                            foreach($item->Guid as $g)if(preg_match('#^(tmdb|tvdb|imdb)://[A-Za-z0-9]+$#',(string)$g['id']))$guids[]=(string)$g['id'];
+                            if(!$guids)$unknownGuidTypes[$type]=true;
+                            if($guids)$out['plex']['items'][]=['key'=>(string)$item['ratingKey'],'type'=>$type,'title'=>mpText((string)$item['title'],200),'guids'=>$guids,'addedAt'=>(int)$item['addedAt'],'section'=>$key];
+                        }
+                        $size=(int)$doc['size'];
+                        $total=(int)($doc['totalSize']??$size);
+                        if($offset+$size>=$total){
+                            $sectionComplete=true;
+                            break;
+                        }
+                        if(!$size)break;
+                    }
+                    $complete=$complete&&$sectionComplete;
+                }
+                $out['plex']['complete']=$complete;
+                $out['plex']['unknownGuidTypes']=array_keys($unknownGuidTypes);
+                $out['coverage'][$profile]=['complete'=>$complete,'detail'=>$complete?'Plex primary-library GUID catalogue covered':'Plex catalogue limit; absence not proven'];
+                continue;
+            }
+            elseif($profile==='tautulli'){
+                $d=mpIni(mpConfig($c,'/config/config.ini'));
+                $g=$d['General']??[];
+                if(empty($g['api_key'])||($g['api_enabled']??1)==0)throw new Exception('Playback history API disabled');
+                $a=mpConnection($c,(int)($g['http_port']??8181),rtrim($g['http_root']??'','/'),($g['enable_https']??0)==1,[],['apikey'=>$g['api_key']]);
+                $v=mpGet($a,'/api/v2',['cmd'=>'get_history','length'=>250,'start_date'=>date('Y-m-d',$now-7*86400)]);
+                if(($v['response']['result']??'')!=='success')throw new Exception('Playback API response unverified');
+                $h=$v['response']['data'];
+                $out['playback']=['observed'=>count($h['data']??[]),'total'=>$h['recordsFiltered']??null,'complete'=>($h['recordsFiltered']??PHP_INT_MAX)<=250,'note'=>'Recorded playback sessions only; aborted playback is not automatically an error'];
+            }
+            $out['coverage'][$profile]=['complete'=>true,'detail'=>'Native read-only API response validated'];
+        }
+        catch(Throwable $e){
+            $out['coverage'][$profile]=['complete'=>false,'detail'=>mpText($e->getMessage())];
+        }
+    }
+    // Verify aired requested TV episodes only for a bounded exact-parent set.
+    $needed=[];
+    foreach($out['requests'] as $q){
+        if(!in_array($q['status'],[2,4])||($q['type']??$q['media']['mediaType']??'')!=='tv')continue;
+        foreach($out['series'] as $s)if(!empty($q['media']['tvdbId'])&&$s['tvdbId']===$q['media']['tvdbId']&&$s['monitored']&&(($s['statistics']['episodeFileCount']??0)<($s['statistics']['episodeCount']??1)))$needed[$s['id']]=true;
+    }
+    $targets=array_keys($needed);
+    $offset=count($targets)?max(0,(int)($previous['episodeOffset']??0))%count($targets):0;
+    $targets=array_merge(array_slice($targets,$offset),array_slice($targets,0,$offset));
+    $out['episodeOffset']=count($targets)?($offset+24)%count($targets):0;
+    foreach(array_slice($targets,0,24) as $id){
+        try{
+            $rows=mpGet($out['_arr']['sonarr'],'/episode',['seriesId'=>$id]);
+            if(!array_is_list($rows))throw new Exception('Episode catalogue invalid');
+            foreach($rows as $row)$out['episodes'][(string)$id][]=mpFields($row,['id','seriesId','tvdbId','seasonNumber','episodeNumber','monitored','hasFile','episodeFileId','airDateUtc']);
+        }
+        catch(Throwable $e){
+            $out['coverage']['episodes-'.$id]=['complete'=>false,'detail'=>mpText($e->getMessage())];
+        }
+    }
+    if(count($needed)>24)$out['coverage']['requested-episodes']=['complete'=>false,'detail'=>'Targeted episode budget reached; no missing-episode inference for uncollected shows'];
+    $after=preg_split('/\s+/',trim(mpExec(['docker','ps','-aq'])),-1,PREG_SPLIT_NO_EMPTY);
+    sort($ids);
+    sort($after);
+    if($ids!==$after)$out['coverage']['inventory']=['complete'=>false,'detail'=>'Docker inventory changed during observation; previous event evidence retained'];
+    unset($out['_arr']);
+    $out['apiCalls']=$mpCalls;
+    $out['durationSeconds']=round(microtime(true)-$mpStarted,3);
+    return $out;
+}
+if(realpath($GLOBALS['argv'][0]??'')===__FILE__ || getenv('MEDIA_PIPELINE_EMBEDDED')==='1'){
+    try{
+        echo json_encode(mpCollect(),JSON_THROW_ON_ERROR|JSON_INVALID_UTF8_SUBSTITUTE),"\n";
+    }
+    catch(Throwable $e){
+        echo json_encode(['schema'=>1,'observedAt'=>time(),'coverage'=>['inventory'=>['complete'=>false,'detail'=>mpText($e->getMessage())]],'apps'=>[]]),"\n";
+        exit(1);
+    }
+}
+PIPELINE_PHP
+    rc=$?
+    if ((rc!=0)) || ! jq -e '.schema==1 and (.observedAt|type)=="number" and (.coverage|type)=="object"' "$output" >/dev/null 2>&1;then
+        jq -n --argjson now "$(date +%s)" '{schema:1,observedAt:$now,apps:{},coverage:{collector:{complete:false,detail:"Read-only collector failed or exceeded its bounded runtime; existing workflow evidence retained"}}}' >"$output" || return 1
+    fi
+    rm -f "$output.err"
+}
+# END MEDIA PIPELINE COLLECTOR
+
 weekly_media_report() {
     local preview="${1:-false}" epoch input result saved mf watchdog report_state="$STATE_DIR/state/weekly-report-state.json" rc=0
     epoch=$(date +%s)
@@ -547,6 +959,7 @@ weekly_media_report() {
     if ! stack_report_read_producer "$MEDIA_HEALTH_STATE_FILE" '
       select(type=="object" and .version==17 and (.issues|type)=="object" and (.monitor|type)=="object") |
       . as $state | {version,epoch:.monitor.lastCompletedAt,status:.monitor.lastStatus,collectionCoverage:.monitor.collectionCoverage,
+       sabCompletions:[.downloadLedger[]?|select((.sabCompletedAt // 0)>0)|{id,at:.sabCompletedAt}],
        archivedThisWeek:[(.monitor.historicalReviewArchive // {})[]|{app,title,archivedAt,reopenedAt,reason}],
        reconciledThisWeek:[.downloadLedger[]?|select((.arrReconciledAt // 0)>0)|{app,title,id,arrReconciledAt,reconciliationKind}],
        issues:[.issues|to_entries[]|.key as $key|.value|. as $issue|
@@ -606,6 +1019,11 @@ weekly_media_report() {
           .protectionLimits={plex:($plexAge|tonumber? // 691200),mediaBackup:($mediaAge|tonumber? // 691200),vaultBackup:($vaultAge|tonumber? // 259200),restore:($restoreAge|tonumber? // 3024000),updateHold:($holdAge|tonumber? // 172800)}' "$producer_dir/input" >"$input";then
         rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1
     fi
+    if ! stack_pipeline_collect "$producer_dir/pipeline" "$report_state" ||
+       ! jq --slurpfile pipeline "$producer_dir/pipeline" '.pipelineSnapshot=$pipeline[0]' "$input" >"$producer_dir/pipeline-input";then
+        rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1
+    fi
+    mv "$producer_dir/pipeline-input" "$input"
     rm -rf "$producer_dir"
     local program
     program="$(cat <<'PYWEEKLY'
@@ -1005,6 +1423,8 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
                 for row in matches[:3]:
                     block.append('  '+safe(row.get('title','not identified'),180)+'; '+safe(row.get('message') if row.get('active') is True else row.get('resolutionReason') or row.get('resolutionKind') or 'Producer marked the warning inactive; import is not inferred.',500)+'; reference: '+safe(row.get('ackId') or 'not recorded',40))
                 if len(matches)>3:block.append(f'  Additional matching records: {len(matches)-3}; retained in the producer state.')
+            if app in ('Sonarr','Radarr') and str(identity[1]).isdigit():
+                block.append('Entity key: '+('sonarr:series:' if app=='Sonarr' else 'radarr:movie:')+str(identity[1]))
             block.append('Action taken: '+('Monitoring/reporting only here; corrective actions remain owned by the producing script. ' if current else 'Producer lifecycle closure recorded. ')+'A cleared warning does not resolve another download or prove import/replacement.')
             block.append('Next step: '+('Await guarded automation for pending work; review the specific manual/storage/policy blockers above.' if current else 'No further action for these closed reporting records; administrative closure is not verified recovery.'))
             blocks.append(block)
@@ -1119,6 +1539,183 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
     notify=bool(active or resolved or warnings or any(totals.values()))
     return blocks,summary,active,resolved,warnings,states,history,notify
 # END MEDIA OPERATIONAL WEEKLY REPORT
+
+# BEGIN COMPACT MEDIA PIPELINE
+# Native IDs join request, Arr, subtitles and primary Plex evidence. No API writes.
+# Event counts are observed native records, never reconstructed from queue totals.
+def media_pipeline_review(data, now, cutoff, saved, safe, stamp):
+    try:
+        return media_pipeline_reduce(data,now,cutoff,saved,safe,stamp)
+    except (TypeError,ValueError,KeyError,AttributeError,OverflowError):
+        return [['','[Media pipeline] COVERAGE UNVERIFIED','Finding: Native pipeline fields are malformed; other producer reports remain independent.','Recommended next step: Review the affected collector/API contract; no import, request completion or subtitle recovery was inferred.']],[],0,1,(saved.get('pipeline',{}) if isinstance(saved.get('pipeline'),dict) else {}),True
+
+def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
+    from collections import defaultdict
+    native=data.get('pipelineSnapshot')
+    if native is None:
+        return [],[],0,0,{},False
+    old=saved.get('pipeline',{}) if isinstance(saved.get('pipeline'),dict) else {}
+    if old and old.get('schema')!=1:raise ValueError('Unsupported pipeline state; previous evidence retained')
+    observations=old.get('observations',{}) if isinstance(old.get('observations'),dict) else {}
+    events={k:v for k,v in (old.get('events',{}) if isinstance(old.get('events'),dict) else {}).items() if isinstance(v,dict) and isinstance(v.get('at'),(int,float)) and cutoff<=v['at']<=now}
+    groups={};warnings=[];attention=0;activity=False
+    request_state=old.get('requests',{}) if isinstance(old.get('requests'),dict) else {}
+    def number(v):return type(v) is int and v>0
+    def epoch(v):
+        try:
+            if isinstance(v,(int,float)) and not isinstance(v,bool):return int(v)
+            return int(datetime.datetime.fromisoformat(str(v).replace('Z','+00:00')).timestamp())
+        except (ValueError,TypeError,OverflowError):return 0
+    def observe(key):
+        row=observations.get(key,{})
+        first=row.get('first',now);last=row.get('last',0);scans=row.get('scans',0)
+        row={'first':first if isinstance(first,int) and 0<first<=now else now,'last':now,'scans':min(1000,scans+int(now>last))}
+        observations[key]=row;return row
+    def add(key,title,status,line,step,entity=None):
+        nonlocal attention
+        row=groups.setdefault(key,{'title':safe(title,180),'status':status,'lines':[],'steps':[],'entity':entity})
+        if status=='review':row['status']='review';attention+=1
+        if line not in row['lines']:row['lines'].append(line)
+        if step not in row['steps']:row['steps'].append(step)
+    if (not isinstance(native,dict) or native.get('schema')!=1 or not isinstance(native.get('coverage'),dict)
+            or not isinstance(native.get('apps'),dict) or not isinstance(native.get('observedAt'),int)
+            or not now-8*3600<=native['observedAt']<=now+300):
+        return [['','[Media pipeline] COVERAGE UNVERIFIED','Finding: Native pipeline evidence is missing, invalid or stale.','Recommended next step: Check the reporting collector; no missing media, successful request or subtitle recovery was inferred.']],[],0,1,old,True
+    if any(key in native and not isinstance(native[key],list) for key in ('movies','series','requests','events','subtitleWanted','subtitleHealth')) or not isinstance(native.get('episodes',{}),dict) or not isinstance(native.get('plex',{}),dict):
+        raise ValueError('Invalid native pipeline collections')
+    apps=native['apps'];coverage=native['coverage']
+    for owner,value in coverage.items():
+        if not isinstance(value,dict) or value.get('complete') is not True:
+            # Playback statistics are optional; their absence is not pipeline failure.
+            if owner=='tautulli':continue
+            warnings.append(safe(owner,60)+': '+safe(value.get('detail','Evidence unavailable') if isinstance(value,dict) else 'Invalid evidence',220))
+    movies={r['id']:r for r in native.get('movies',[]) if isinstance(r,dict) and number(r.get('id'))}
+    shows={r['id']:r for r in native.get('series',[]) if isinstance(r,dict) and number(r.get('id'))}
+    by_tmdb=defaultdict(list);by_tvdb=defaultdict(list)
+    for row in movies.values():
+        if number(row.get('tmdbId')):by_tmdb[row['tmdbId']].append(row)
+    for row in shows.values():
+        if number(row.get('tvdbId')):by_tvdb[row['tvdbId']].append(row)
+    plex=native.get('plex',{});plex_ids=defaultdict(list)
+    for row in plex.get('items',[]):
+        if isinstance(row,dict):
+            for guid in row.get('guids',[]):
+                if isinstance(guid,str):plex_ids[(row.get('type'),guid)].append(row)
+    # Retain only small native event identities/timestamps; repeated scans deduplicate.
+    for event in native.get('events',[]):
+        if not isinstance(event,dict) or not isinstance(event.get('id'),str) or len(event['id'])>180:continue
+        at=event.get('at')
+        if type(at) is int and cutoff<=at<=now+300:
+            events[event['id']]={k:event.get(k) for k in ('at','event','action','parentId','targetId','reason','downloadId')}
+            events[event['id']]['source']=event['id'].split(':',1)[0]
+    if len(events)>10000:
+        events=dict(sorted(events.items(),key=lambda item:item[1]['at'],reverse=True)[:10000]);warnings.append('Event history limit reached; weekly counts are observed lower bounds')
+    health=data.get('mediaProducers',{}).get('health',{}).get('snapshot',{})
+    for job in health.get('sabCompletions',[]):
+        if isinstance(job,dict) and isinstance(job.get('id'),str) and type(job.get('at')) is int and cutoff<=job['at']<=now:
+            events['sab:'+job['id']]={'at':job['at'],'event':'sab-completed'}
+    imports=[v for k,v in events.items() if k.startswith(('sonarr:','radarr:')) and v.get('event')=='downloadFolderImported']
+    upgrades=defaultdict(list)
+    for event in events.values():
+        if event.get('event') in ('movieFileDeleted','episodeFileDeleted') and event.get('reason')=='Upgrade':
+            upgrades[(event.get('source'),event.get('parentId'),event.get('targetId'))].append(event['at'])
+    replacements=sum(number(imp.get('targetId')) and any(0<=imp['at']-at<=3600 for at in upgrades.get((imp.get('source'),imp.get('parentId'),imp.get('targetId')),[])) for imp in imports)
+    subtitle_downloads=sum(v.get('event')=='subtitle-action' and v.get('action') in (1,2) for v in events.values())
+    for req in native.get('requests',[]):
+        if not isinstance(req,dict) or not number(req.get('id')):continue
+        media=req.get('media',{});kind=req.get('type') or media.get('mediaType');status=req.get('status')
+        if kind not in ('movie','tv') or status not in (2,4,5):continue
+        matches=(by_tmdb if kind=='movie' else by_tvdb).get(media.get('tmdbId' if kind=='movie' else 'tvdbId'),[])
+        if len(matches)!=1:
+            if status==4 and media.get('status4k' if req.get('is4k') else 'status')!=5:add('request:'+str(req['id']),'Seerr request '+str(req['id']),'review','Request: native Seerr request failed; exact Arr title identity unavailable.','Review this failed request in Seerr; no title-based match or retry was attempted.')
+            continue
+        target=matches[0]
+        if target.get('monitored') is not True or any(tag in ('retirement-pending','plex-deleted-series','automation-hold','automation-protected') or (kind=='movie' and tag=='plex-deleted') for tag in target.get('tagLabels',[])):continue
+        key=('radarr:movie:' if kind=='movie' else 'sonarr:series:')+str(target['id']);title=target.get('title') or 'Native ID '+str(target['id'])
+        created=epoch(req.get('createdAt'));request_at=epoch(req.get('updatedAt'))
+        available=media.get('status4k' if req.get('is4k') else 'status')==5
+        request_key=str(req['id']);identity=str(kind)+':'+str(media.get('tmdbId'))+':'+str(media.get('tvdbId'))+':'+str(bool(req.get('is4k')))
+        previous=request_state.get(request_key,{})
+        if available and previous.get('available') is False and previous.get('identity')==identity:
+            events['request:'+request_key]={'at':now,'event':'request-available'}
+        request_state[request_key]={'available':available,'identity':identity,'seen':now}
+        expected_guid=('tmdb://' if kind=='movie' else 'tvdb://')+str(target.get('tmdbId' if kind=='movie' else 'tvdbId'))
+        positive_plex=bool(plex_ids.get(('movie' if kind=='movie' else 'show',expected_guid)))
+        stats=target.get('statistics') or {}
+        has_current=(target.get('hasFile') is True and number(target.get('movieFileId') or target.get('fileId'))) if kind=='movie' else (type(stats.get('episodeCount')) is int and stats.get('episodeCount',0)>0 and stats.get('episodeFileCount',0)>=stats['episodeCount'])
+        if status==4 and not (available and positive_plex and has_current):add(key,title,'review','Request: Seerr recorded a failed request.','Review the native Seerr failure and matching Arr connection/request outcome.',key)
+        if kind=='movie':
+            if target.get('isAvailable') is not True:continue
+            # A future disc date does not veto a legitimately available digital release.
+            released=[epoch(target.get(k)) for k in ('digitalRelease','physicalRelease') if 0<epoch(target.get(k))<=now]
+            eligible=max(created,min(released)) if released and target.get('status')=='released' else 0
+            has_file=target.get('hasFile') is True and number(target.get('movieFileId') or target.get('fileId'))
+            if not has_file and eligible>0 and now-eligible>=7*86400:
+                add(key,title,'waiting','Arr: native Radarr release evidence is past its grace period, but the monitored movie has no recorded media file.','Automatic acquisition remains owned by Radarr; review only a persistent download/profile blocker.',key)
+        else:
+            seasons={s['seasonNumber'] for s in req.get('seasons',[]) if isinstance(s,dict) and type(s.get('seasonNumber')) is int}
+            monitored={s['seasonNumber'] for s in target.get('seasons',[]) if isinstance(s,dict) and s.get('monitored') is True}
+            eps=native.get('episodes',{}).get(str(target['id']))
+            if isinstance(eps,list):
+                missing=[e for e in eps if isinstance(e,dict) and e.get('monitored') is True and (not seasons or e.get('seasonNumber') in seasons) and e.get('seasonNumber') in monitored and 0<epoch(e.get('airDateUtc'))<=now-7*86400 and (e.get('hasFile') is not True or not number(e.get('episodeFileId')))]
+                if missing:add(key,title,'waiting','Arr: '+str(len(missing))+' released, monitored requested episode(s) remain missing.','Sonarr retains acquisition ownership; future episodes and unmonitored seasons are excluded.',key)
+        # Check primary Plex visibility without asserting episode completeness or disk readability.
+        guid=('tmdb://' if kind=='movie' else 'tvdb://')+str(target.get('tmdbId' if kind=='movie' else 'tvdbId'))
+        visible=bool(plex_ids.get(('movie' if kind=='movie' else 'show',guid)))
+        absent_key='plex-absent:'+key
+        if visible:observations.pop(absent_key,None)
+        elif available and native.get('seerrServerId') and native.get('seerrServerId')==plex.get('machineId') and plex.get('complete') is True and ('movie' if kind=='movie' else 'show') not in plex.get('unknownGuidTypes',[]) and coverage.get('plex',{}).get('complete') is True:
+            obs=observe(absent_key)
+            if now-obs['first']>=24*3600 and obs['scans']>=2:
+                add(key,title,'review','Plex: Seerr marks this available, but its exact external ID remains absent from the primary server catalogue.','Review Plex library visibility or intentional deletion. No library scan, metadata write or media deletion was triggered.',key)
+    wanted_count=0
+    for wanted in native.get('subtitleWanted',[]):
+        if not isinstance(wanted,dict):continue
+        movie=wanted.get('kind')=='movies';parent=wanted.get('radarrId' if movie else 'sonarrSeriesId');target=(movies if movie else shows).get(parent)
+        if not target or target.get('monitored') is not True:continue
+        key=('radarr:movie:' if movie else 'sonarr:series:')+str(parent);suffix=str(wanted.get('sonarrEpisodeId') or parent)
+        langs=wanted.get('missing_subtitles',[])
+        if not isinstance(langs,list) or not langs:continue
+        wanted_count+=1;obs=observe('subtitle:'+key+':'+suffix)
+        # Native wanted list describes the enabled language profile, not optional languages.
+        if now-obs['first']>=7*86400:
+            names=', '.join(sorted({safe(l.get('name') or l.get('code2') or 'configured language',50) for l in langs if isinstance(l,dict)}))
+            add(key,target.get('title') or 'Native ID '+str(parent),'waiting','Subtitles: '+names+' still wanted'+(' for '+safe(wanted.get('episode_number',''),30) if not movie else '')+'.','Bazarr continues native searches; missing provider availability alone is not a processing failure.',key)
+    for issue in native.get('subtitleHealth',[]):
+        if isinstance(issue,dict):message=issue.get('issue') or issue.get('message') or issue.get('description')
+        else:message=issue if isinstance(issue,str) else None
+        if message:add('subtitle-service','Pipeline subtitle service','review','Subtitles: '+safe(message,600),'Review the native subtitle health finding; existing media and language profiles were not changed.')
+    # Import-only visibility checks catch additions outside Seerr too, bounded to this week.
+    for imp in imports:
+        if imp.get('source')!='radarr':continue
+        parent=imp.get('parentId');target=movies.get(parent)
+        if not target or target.get('monitored') is not True or target.get('hasFile') is not True:continue
+        key='radarr:movie:'+str(parent);guid='tmdb://'+str(target.get('tmdbId'))
+        if plex_ids.get(('movie',guid)) or plex.get('complete') is not True or 'movie' in plex.get('unknownGuidTypes',[]):continue
+        if now-imp['at']>=24*3600 and now-observe('plex-absent:'+key)['first']>=24*3600:
+            add(key,target.get('title','Movie'),'review','Plex: native movie import recorded, but exact TMDb identity remains absent from the primary library.','Check scan history or intentional deletion; no scan was forced.',key)
+    observations={k:v for k,v in observations.items() if isinstance(v,dict) and v.get('last',0)>=now-14*86400}
+    observations=dict(sorted(observations.items(),key=lambda item:item[1]['last'],reverse=True)[:5000])
+    available_count=sum(v.get('event')=='request-available' for v in events.values())
+    sab_completed=sum(v.get('event')=='sab-completed' for v in events.values())
+    sums=['Compact pipeline (observed seven days): SAB completions='+str(sab_completed)+'; imports='+str(len(imports))+'; native upgrade/import pairs='+str(replacements)+'; requests marked available='+str(available_count)+'; subtitle download/upgrade events='+str(subtitle_downloads)+'.',
+          'Pipeline current state: '+str(len(groups))+' title/service group(s); required subtitle items awaiting search='+str(wanted_count)+'. Normal four-hour SAB post-processing waits are not failures.']
+    playback=native.get('playback')
+    if isinstance(playback,dict):
+        sums.append('Optional playback history (Tautulli): '+str(playback.get('observed','unknown'))+' recorded session(s); history coverage '+('complete' if playback.get('complete') is True else 'partial')+'. Session counts do not certify error-free playback or identify the primary server independently.')
+    blocks=[]
+    if warnings:blocks.append(['','[Media pipeline] COVERAGE UNVERIFIED','Finding: '+'; '.join(warnings[:8]),'Recommended next step: Review the affected API/configuration or capture limit. Partial history is not a complete weekly total.'])
+    for key,row in sorted(groups.items(),key=lambda kv:(kv[1]['status']!='review',kv[1]['title'])):
+        block=['','[Media pipeline] '+row['title']+' | '+('NEEDS ATTENTION' if row['status']=='review' else 'AUTOMATION PENDING'),'Pipeline stages:']
+        if row['entity']:block.append('Entity key: '+row['entity'])
+        block+=row['lines'][:8]+['Action taken: Read-only verification; acquisition, subtitle searches, imports and cleanup remain owned by their applications.','Recommended next step: '+' '.join(row['steps'][:2])]
+        blocks.append(block)
+    # Keep ordinary old acquisition/subtitle waits compact in email; full rows stay in fullBody.
+    activity=bool(imports or available_count or subtitle_downloads)
+    state={'schema':1,'observedAt':native['observedAt'],'episodeOffset':native.get('episodeOffset',0),'trackingSince':old.get('trackingSince',now),'events':events,'observations':observations,'requests':dict(sorted(((k,v) for k,v in request_state.items() if isinstance(v,dict) and v.get('seen',0)>=now-31*86400),key=lambda pair:pair[1]['seen'],reverse=True)[:2000])}
+    if state['trackingSince']>cutoff:sums.append('Pipeline observation began during this week. Native retained history may backfill imports/subtitles; unavailable earlier request transitions are not reconstructed.')
+    return blocks,sums,attention,int(bool(warnings)),state,bool(groups or warnings or activity)
+# END COMPACT MEDIA PIPELINE
 
 # BEGIN MEDIA PROTECTION WEEKLY REPORT
 # Read-only maintenance, protection and update adapters. Do not follow paths
@@ -1263,6 +1860,7 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
     return blocks,summary,active,warnings,states,completed,notify
 # END MEDIA PROTECTION WEEKLY REPORT
 
+pipeline_blocks,pipeline_summary,pipeline_active,pipeline_partial,pipeline_state,pipeline_notify=media_pipeline_review(data,now,cutoff,saved,safe,stamp)
 mf_blocks,mf_summary,mf_active,mf_partial,mf_coverage,mf_changes,mf_open,mf_new=metafusion_review()
 mf_email_blocks=mf_blocks
 job_blocks,job_summary,job_active,job_resolved,job_partial,job_handoff=scheduled_job_reviews(data,now,cutoff,saved,safe,stamp)
@@ -1307,7 +1905,7 @@ if informational_overlays:
     lines.append("Informational only: "+str(len(informational_overlays))+" distinct empty-overlay notices retained; excluded from attention, recovery counts and email findings.")
 latest_run = max(runs, key=lambda run: run.get("finished", 0), default={})
 latest_start = latest_run.get("started", 0)
-lines += mf_summary + job_summary + media_summary + protection_summary
+lines += mf_summary + job_summary + media_summary + protection_summary + pipeline_summary
 if kometa_problem:
     lines.append(kometa_problem)
 lines[0]="MEDIA STACK WEEKLY REVIEW"
@@ -1353,7 +1951,7 @@ if kometa_problem:
 job_groups={label:[block for block in job_blocks if block[1].startswith("["+label+"]")] for label in ("Recyclarr","ImageMaid")}
 media_groups={label:[block for block in media_blocks if len(block)>1 and block[1].startswith("["+label+"]")] for label in ("Media health","Media integrity","Media cleanup")}
 protection_groups={label:[block for block in protection_blocks if len(block)>1 and block[1].startswith("["+label+"]")] for label in ("Plex database maintenance","Media backup","Vault backup","Restore drill","Media container updates")}
-for groups,target in (([mf_blocks,blocks,*job_groups.values(),*media_groups.values(),*protection_groups.values()],all_blocks),([mf_email_blocks,blocks,*job_groups.values(),*media_groups.values(),*protection_groups.values()],email_candidates)):
+for groups,target in (([pipeline_blocks,mf_blocks,blocks,*job_groups.values(),*media_groups.values(),*protection_groups.values()],all_blocks),([pipeline_blocks,mf_email_blocks,blocks,*job_groups.values(),*media_groups.values(),*protection_groups.values()],email_candidates)):
     for index in range(max((len(group) for group in groups),default=0)):
         for group in groups:
             if index<len(group):target.append(group[index])
@@ -1384,10 +1982,10 @@ def grouped_email_blocks(candidates):
     return result
 def concise_email_block(block):
     heading=block[1] if len(block)>1 else "[Media] Review"
-    if (heading.startswith("[MetaFusion]") and any(line.startswith("Related native findings:") for line in block)) or (heading.startswith("[Media health]") and any(line.startswith("Current findings:") for line in block)):
+    if (heading.startswith("[Media pipeline]") and "Pipeline stages:" in block) or (heading.startswith("[MetaFusion]") and any(line.startswith("Related native findings:") for line in block)) or (heading.startswith("[Media health]") and any(line.startswith("Current findings:") for line in block)):
         # These are already bounded entity groups. Re-shortening to eight facts
         # would drop another output/episode outcome from the same media item.
-        return ["",safe(heading,240)]+[safe(line,1800) for line in block[2:]]
+        return ["",safe(heading,240)]+[safe(line,1800) for line in block[2:] if not line.startswith("Entity key: ")]
     rows=[safe(line,600) for line in block[2:] if line.strip()]
     # Bulk request IDs and transport syntax are evidence, not useful email prose.
     rows=[re.sub(r"(?:\(redacted\)|https?://[^ ]+)?/library/sections/[^ ]*\?[^ ]+", "Plex bulk library request (query IDs retained in full report)", line) for line in rows]
@@ -1396,7 +1994,7 @@ def concise_email_block(block):
     reasons=[line for line in rows if line.startswith(("Message:","Reason:","Finding:","Condition:","Evidence:","Meaning:"))]
     finding=" ".join(reasons[:2] or rows[:1])
     steps=[line.split(":",1)[1].strip() for line in rows if line.startswith(("Recommended action:","Next action:","Recommended next step:","Next eligible native retry:"))]
-    facts=[line for line in rows if line not in reasons and (bool(reasons) or line != rows[0]) and not line.startswith(("Recommended action:","Next action:","Recommended next step:","Issue ID:","YAML/source:","File ownership:"))]
+    facts=[line for line in rows if line not in reasons and (bool(reasons) or line != rows[0]) and not line.startswith(("Entity key:","Recommended action:","Next action:","Recommended next step:","Issue ID:","YAML/source:","File ownership:"))]
     refs=[line for line in rows if line.startswith(("Issue ID:","YAML/source:","Reference:","Container:"))]
     terminal=bool(re.search(r"\] (RESOLVED|RECOVERED|COMPLETED|OK|SUCCESS|VERIFIED INSTALLED)\b| \| COMPLETED\b",heading))
     result=["",safe(heading,200),"Finding: "+safe(finding or heading,650)]+[safe(line,450) for line in facts[:8]]
@@ -1416,6 +2014,33 @@ def email_relevant(block):
     if heading.startswith("[Media integrity]"):
         return bool(media_active or media_partial or any("Recovery attention=" in line and not line.startswith("Recovery attention=0;") for line in block))
     return True
+# Merge workflow and subtitle stages only on proven native parent IDs.
+# Title similarity is never cross-application identity proof.
+merged_pipeline={}
+for block in email_candidates:
+    if len(block)>1 and block[1].startswith('[Media pipeline]'):
+        key=next((line[12:] for line in block if line.startswith('Entity key: ')),None)
+        if key:merged_pipeline[key]=block
+remaining=[]
+for block in email_candidates:
+    key=next((line[12:] for line in block if line.startswith('Entity key: ')),None)
+    if len(block)>1 and block[1].startswith('[Media health]') and key in merged_pipeline:
+        target=merged_pipeline[key]
+        target.extend(['Arr monitoring:']+[line for line in block[2:] if not line.startswith('Entity key: ')])
+        if not any(line.startswith('Current findings: 0;') for line in block):target[1]=target[1].replace('AUTOMATION PENDING','NEEDS ATTENTION')
+    else:remaining.append(block)
+email_candidates=remaining
+# Routine acquisition/provider waits cannot crowd out failures and meaningful outcomes.
+pending_examples=0
+focused=[]
+for block in email_candidates:
+    if len(block)>1 and block[1].startswith('[Media pipeline]') and 'AUTOMATION PENDING' in block[1]:
+        pending_examples+=1
+        if pending_examples>2:continue
+    focused.append(block)
+if pending_examples>2:
+    focused.append(['','[Media pipeline] Additional automation pending','Finding: '+str(pending_examples-2)+' additional title group(s) remain under native acquisition/subtitle automation.','Recommended next step: No manual intervention is implied by waiting alone; full title details remain in weekly-report.txt.'])
+email_candidates=focused
 email_candidates=[block for block in email_candidates if email_relevant(block)]
 email_candidates=grouped_email_blocks(email_candidates)
 def email_priority(block):
@@ -1429,8 +2054,8 @@ def email_priority(block):
 email_candidates.sort(key=email_priority)
 email_candidates=[concise_email_block(block) for block in email_candidates]
 email_header=["MEDIA STACK WEEKLY REVIEW",lines[1],
-    "Finding: "+str(active+mf_active+job_active+media_active+protection_active)+" retained findings need review; "+str(resolved+job_resolved+media_resolved)+" recorded resolutions/recoveries.",
-    "Coverage: "+("partial/unverified evidence exists; see the affected producer groups." if partial or mf_partial or kometa_problem or job_partial or media_partial or protection_partial else "producer evidence available; this does not certify every media file or output."),
+    "Finding: "+str(active+mf_active+job_active+media_active+protection_active+pipeline_active)+" retained findings need review; "+str(resolved+job_resolved+media_resolved)+" recorded resolutions/recoveries.",
+    "Coverage: "+("partial/unverified evidence exists; see the affected producer groups." if partial or mf_partial or kometa_problem or job_partial or media_partial or protection_partial or pipeline_partial else "producer evidence available; this does not certify every media file or output."),
     "Grouped by owner and outcome; this report does not perform corrective actions."]
 # Keep counts and proof limits visible after the actionable groups.
 scope_lines = [line for line in mf_summary if line.startswith("MetaFusion actionable findings:")]
@@ -1438,6 +2063,7 @@ scope_lines += [line for line in media_summary if line.startswith(("Media health
 scope_lines += [line for line in protection_summary if line.startswith("Media-container updates:")]
 healthy_protection=[label for label,ok in protection_states.items() if ok]
 if healthy_protection:scope_lines.append("Current protection evidence available: "+", ".join(healthy_protection)+". Detailed outcomes and scope remain in the full report.")
+scope_lines += [line for line in pipeline_summary if not line.startswith("Optional playback history")]
 scope_lines=[safe(line,700) for line in scope_lines]
 
 scope_bytes=len("\n".join(scope_lines).encode())
@@ -1498,14 +2124,14 @@ if len(body.encode())>24000:
 schedule_key = f"{zone}/{weekday}/{hour}/{minute}"
 next_due = saved.get("nextDue", next_review()) if saved.get("scheduleKey")==schedule_key else next_review()
 due = now >= next_due
-new_state = { "schema":1, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
+new_state = { "schema":1, "pipeline":pipeline_state, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
              "renderer":(sys.argv[9] if len(sys.argv)>9 else "not supplied"), "lastEvidenceAt":scan, "kometaEvidenceOk":not bool(kometa_problem),
-             "metafusionEvidenceOk":not mf_partial,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-summary-v2","metafusion-actionable-v1","weekly-notification-owner-v1","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1","torrent-movement-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
+             "metafusionEvidenceOk":not mf_partial,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-summary-v2","metafusion-actionable-v1","weekly-notification-owner-v1","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1","torrent-movement-v1","compact-pipeline-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
 if due:
     new_state["lastReportAt"] = now
-print(json.dumps({"state":new_state,"due":due,"send":due and (bool(mf_blocks or blocks or job_blocks or kometa_problem) or media_notify or protection_notify or movement_notify),"actionable":active+mf_active+job_active+media_active+protection_active,"resolved":resolved+job_resolved+media_resolved,
+print(json.dumps({"state":new_state,"due":due,"send":due and (bool(mf_blocks or blocks or job_blocks or kometa_problem) or media_notify or protection_notify or movement_notify or pipeline_notify),"actionable":active+mf_active+job_active+media_active+protection_active+pipeline_active,"resolved":resolved+job_resolved+media_resolved,
                   "metafusionOpen":mf_open,"metafusionActionable":mf_active,"metafusionNewActionable":mf_new,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,
-                  "coverageWarnings":int(bool(kometa_problem))+int(mf_partial)+job_partial+media_partial+protection_partial,"partial":partial or mf_partial or bool(kometa_problem) or bool(job_partial) or bool(media_partial) or bool(protection_partial),"verifiedMediaUpdates":updates_completed,"body":body,"fullBody":full_body,"preview":preview=="true"}))
+                  "coverageWarnings":int(bool(kometa_problem))+int(mf_partial)+job_partial+media_partial+protection_partial+pipeline_partial,"partial":partial or mf_partial or bool(kometa_problem) or bool(job_partial) or bool(media_partial) or bool(protection_partial) or bool(pipeline_partial),"verifiedMediaUpdates":updates_completed,"body":body,"fullBody":full_body,"preview":preview=="true"}))
 PYWEEKLY
 )" || { rm -f "$input" "$result" "$saved"; return 1; }
     stack_report_render "$program" "$epoch" "$input" "$result" "$preview" || rc=$?
@@ -1599,7 +2225,7 @@ appdata_backup_deferred() {
 main() {
     if [[ ${1:-} == --version ]]; then printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"; return; fi
     if [[ ${1:-} == --help ]]; then
-        printf 'Usage: bash script [--version|--weekly-report|--report-preview]\nNormal and --weekly-report runs check the weekly reporting deadline. MetaFusion owns metadata/artwork maintenance; this script reads operational evidence only. --weekly-report checks the weekly deadline only; no YAML edits. --report-preview prints the current review without email, state updates or YAML edits. Native MetaFusion compact summary counts and latest-run changes join watchdog Kometa, Recyclarr and ImageMaid catalogues, media-health lifecycle state, integrity coverage and full-scope cleanup receipts; no second log scan or media scan. Similar issues are grouped with counts and examples; cleanup totals cover observed production receipts only. Plex DB maintenance, media/vault backup proof, restore samples and verified/pending media Docker updates are included from local receipts. Up-to-date apps are omitted; prolonged candidates default to 48 hours. No ISS wake, API call, update, database check or restore is triggered. Latest-run resolved counts are not weekly recovery totals and do not generate all-clear mail. Only two weekly reports are retained. This is the only weekly notification owner. Producers retain new/changed incident and verified-action alerts; passive MetaFusion provider waits and routine healthy detail do not require review. Healthy unchanged weeks are silent. Missing/stale exports are reported as unverified. Review defaults to Sunday 11:55 Asia/Singapore, first available invocation afterward.\n'; return
+        printf 'Usage: bash script [--version|--weekly-report|--report-preview]\nNormal and --weekly-report runs check the weekly reporting deadline. MetaFusion owns metadata/artwork maintenance; this script reads operational evidence only. --weekly-report checks the weekly deadline only; no YAML edits. --report-preview prints the current review without email, state updates or YAML edits. Native MetaFusion compact summary counts and latest-run changes join watchdog Kometa, Recyclarr and ImageMaid catalogues, media-health lifecycle state, integrity coverage and full-scope cleanup receipts; no second log scan or media scan. Similar issues are grouped with counts and examples; cleanup totals cover observed production receipts only. Plex DB maintenance, media/vault backup proof, restore samples and verified/pending media Docker updates are included from local receipts. Up-to-date apps are omitted; prolonged candidates default to 48 hours. No ISS wake, API mutation, library scan, update, database maintenance or restore is triggered. Bounded native GETs collect the request/import/subtitle/Plex pipeline. Latest-run resolved counts are not weekly recovery totals and do not generate all-clear mail. Only two weekly reports are retained. This is the only weekly notification owner. Producers retain new/changed incident and verified-action alerts; passive MetaFusion provider waits and routine healthy detail do not require review. Healthy unchanged weeks are silent. Missing/stale exports are reported as unverified. Review defaults to Sunday 11:55 Asia/Singapore, first available invocation afterward.\n'; return
     fi
     case "${1:-}" in ''|--weekly-report|--report-preview) ;; *) return 2;; esac
     umask 077
