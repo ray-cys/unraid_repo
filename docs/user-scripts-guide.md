@@ -196,7 +196,7 @@ Source: [media_cleanup.sh](../user_script/media_cleanup.sh).
 
 **Coordination.** Consumes media_health_monitor pack plans and media_integrity_audit recovery holds; shared leases/action budgets prevent conflicting media changes. Replaces three separately scheduled cleanup jobs.
 
-**Limits.** Whole-item retirement uses the configured 30-day hold and native record removal with deleteFiles=false; partial season deletion does not retire a surviving series. Unknown ownership, active work and Mover defer unsafe cleanup.
+**Limits.** Whole-item retirement uses the configured 30-day hold and native record removal with deleteFiles=false; partial season deletion does not retire a surviving series. Unknown ownership, active work and Mover defer unsafe cleanup. Metadata sidecar quarantine expires after seven full days from its run timestamp; original file modification dates do not shorten retention. Recently changed runs still require 24 idle hours before purge. SAB payload quarantine remains independently set to 14 days.
 
 **Reporting.** Deliver one daily grouped account of actions, blockers, failures and recovery. A verified retirement or completed folder cleanup closes prior attention in the same outcome. File disposition distinguishes script-managed quarantine, no file movement and unverified native recycling; retained details keep original observation times.
 

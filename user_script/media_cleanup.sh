@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.20.3"
+MC_VERSION="1.20.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -435,7 +435,7 @@ arrayStarted=true
 # schemas preserve pending operations, receipts, two-observation confirmations,
 # retirement clocks and notification lifecycle. Payloads stay in their existing
 # /mnt/user/media/bin and /mnt/user/media/net/quarantine locations. They are NOT
-# state directories. Metadata and SAB retention remain independent (15 / 14 days).
+# state directories. Metadata and SAB retention remain independent (7 / 14 days).
 # Never delete a journal to clear an unresolved operation.
 #
 # LOG: media-cleanup.log, capped at 2 MiB, two backups, 30-day backup retention.
@@ -10905,7 +10905,9 @@ QUARANTINE_ROOT="/mnt/user/media/bin"
 MOVIES_ROOT=""
 SERIES_ROOT=""
 
-RETENTION_DAYS=15
+# Seven full days from the quarantine run timestamp; file mtimes are not used.
+# Recent-change protection and Mover checks still apply before permanent purge.
+RETENTION_DAYS=7
 WARNING_TOTAL_BYTES=$((500 * 1024 * 1024 * 1024))
 
 # Unraid User Scripts normally invokes scheduled scripts without arguments.
