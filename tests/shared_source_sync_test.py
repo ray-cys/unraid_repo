@@ -1,0 +1,17 @@
+"""Reviewed shared sources must not regenerate superseded runtime behavior."""
+from pathlib import Path
+import json,re
+root=Path(__file__).resolve().parents[1]
+pairs=[('media_stack_report','METAFUSION SUMMARY REVIEW','metafusion_summary_review.py'),('media_stack_report','MEDIA PROTECTION WEEKLY REPORT','media_protection_report.py'),('backup_restore_drill','MEDIA MIRROR DRILL','media_mirror_drill.sh')]
+for script,marker,module in pairs:
+ code=(root/'user_script'/f'{script}.sh').read_text()
+ match=re.search(r'# BEGIN '+re.escape(marker)+r'\n(.*?)\n?# END '+re.escape(marker),code,re.S)
+ assert match and match[1].strip()==(root/'tools'/module).read_text().strip(),(script,module)
+code=(root/'user_script/backup_health_audit.sh').read_text();start=code.index('# Derived view only:');end=code.index('\nmain() {',start)
+assert code[start:end].strip()==(root/'tools/overdue_work_view.sh').read_text().strip()
+purposes=json.loads((root/'tools/user_script_purposes.json').read_text());guide=(root/'docs/user-scripts-guide.md').read_text()
+for name,fields in purposes.items():
+ section=guide.split('## '+name.replace('_','-')+'\n',1)[1].split('\n## ',1)[0]
+ for label,value in zip(['Purpose','Workflow','Coordination','Limits','Reporting'],fields):
+  assert f'**{label}.** {value}' in section,(name,label)
+print('Current MetaFusion contract, Plex/drill evidence, event-aware overdue view and all 19 purpose sources match')

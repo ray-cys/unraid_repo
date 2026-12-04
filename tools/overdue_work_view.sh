@@ -1,7 +1,7 @@
 # Derived view only: never grants mutation authority or treats invocation as progress.
 audit_overdue_work_view() {
     [[ -s "${AUDIT_CATALOG_FILE:-}" ]] || return 1
-    local rows tmp name role cron record receipt execution finished started progress blocker status count window lastdue enabled
+    local rows tmp name role cron record receipt execution finished started progress blocker status count window lastdue enabled seen
     rows=$(mktemp "$STATE_DIR/.overdue-rows.XXXXXX") || return 1
     while IFS=$'\t' read -r name role cron enabled;do
       record="$STATUS_DIR/execution/$name.json";receipt="$STATUS_DIR/$name.json"
@@ -30,8 +30,13 @@ audit_overdue_work_view() {
         progress=$(jq -r --argjson local "$progress" '[.restoreDrillEpoch // 0,$local]|max' "$STATUS_DIR/backup_vault_remote.json")
         blocker=$(jq -r '.restoreDrillSummary // "Remote restore evidence unavailable"' "$STATUS_DIR/backup_vault_remote.json")
       fi
-      window=$(usr_scripts_due_window "$AUDIT_CATALOG_FILE" "$role" "$NOW" 1800 691200 2>/dev/null) || window='{}'
+      seen=$(jq -r --arg name "$name" '.scripts[$name]|.scheduleSeenAt // .firstSeen // 0' "$STATE_DIR/receipts/execution-inventory.json" 2>/dev/null) || seen=0
+      window=$(audit_execution_window "$role" "${seen:-0}" 1800 2>/dev/null) || window='{}'
       lastdue=$(jq -r '.lastDue // 0' <<<"$window")
+      if [[ "$enabled" == true && "$execution" == UNKNOWN ]] && jq -e '.event==true and .cutoff==0' <<<"$window" >/dev/null;then
+          status=AWAITING_EVENT
+          blocker='No eligible native event observed since this schedule was enrolled; no completion is overdue'
+      fi
       # Future/malformed evidence remains unknown. An idle vault consumer's
       # invocation is not promoted to successful transfer evidence.
       for tmp in finished started progress count lastdue;do

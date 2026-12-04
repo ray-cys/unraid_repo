@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.19.1"
+readonly SCRIPT_VERSION="3.19.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -1882,15 +1882,17 @@ def maintenance_only(issue):
     proofs={p.get("startedAt") for p in rows if isinstance(p,dict) and all(isinstance(p.get(k),(int,float)) and not isinstance(p.get(k),bool) for k in ("stoppedAt","startedAt","finishedAt","restartedAt")) and p.get("status")=="maintenance-blocked" and
             p.get("stoppedAt",0)<=p.get("startedAt",0)<=p.get("finishedAt",0)<=p.get("restartedAt",0) and p.get("nativeResult")=="failed" and p.get("successNotClaimed") is True}
     return bool(affected) and all(start in proofs for start in affected)
-# Exact native empty-overlay notices are retained by the collector as INFO.
-# Apply the same policy to older catalogue entries awaiting the next scan.
-def informational_overlay(issue):
-    return issue.get("severity") in ("INFO", "WARNING", "WARN") and bool(re.fullmatch(
-        r"No Items found for Overlay File \(\d+\) \S[^\r\n]*", str(issue.get("message", "")).strip()))
-informational_overlays = [v for v in catalogue.get("issues", {}).values() if informational_overlay(v)]
-maintenance_issues=[dict(value) for value in catalogue.get("issues",{}).values() if not informational_overlay(value) and maintenance_only(value) and value.get("lastSeen",0)>=max(cutoff,saved.get("lastReportAt",0)+1)]
+# Exact native optional-overlay and scheduled-file skips are operational detail.
+# Apply the same policy to retained catalogue entries awaiting the next scan.
+def informational_kometa_notice(issue):
+    message = str(issue.get("message", "")).strip()
+    return issue.get("severity") in ("INFO", "WARNING", "WARN") and (
+        message == "This file not scheduled to run" or bool(re.fullmatch(
+        r"No Items found for Overlay File \(\d+\) \S[^\r\n]*", message)))
+informational_notices = [v for v in catalogue.get("issues", {}).values() if informational_kometa_notice(v)]
+maintenance_issues=[dict(value) for value in catalogue.get("issues",{}).values() if not informational_kometa_notice(value) and maintenance_only(value) and value.get("lastSeen",0)>=max(cutoff,saved.get("lastReportAt",0)+1)]
 issues = [dict(value) for value in catalogue.get("issues", {}).values()
-          if not informational_overlay(value) and not maintenance_only(value) and (not value.get("resolvedAt") or value.get("resolvedAt", 0) >= max(cutoff, saved.get("lastReportAt",0)+1))]
+          if not informational_kometa_notice(value) and not maintenance_only(value) and (not value.get("resolvedAt") or value.get("resolvedAt", 0) >= max(cutoff, saved.get("lastReportAt",0)+1))]
 issues.sort(key=lambda issue: (bool(issue.get("resolvedAt")), issue.get("severity") not in ("FATAL", "CRITICAL", "ERROR"), -issue.get("lastSeen", 0)))
 resolved = sum(bool(issue.get("resolvedAt")) for issue in issues)
 active = len(issues)-resolved
@@ -1903,8 +1905,8 @@ if partial:
     lines.append("Coverage is partial: collection started within this period, a log gap/backlog exists, or a capture limit was reached. Missing findings do not establish a clean week.")
 if catalogue.get("dropped"):
     lines.append("Capture-limit events recorded: "+str(catalogue["dropped"])+"; the catalogue is bounded to 256 issues/128 distinct findings per run.")
-if informational_overlays:
-    lines.append("Informational only: "+str(len(informational_overlays))+" distinct empty-overlay notices retained; excluded from attention, recovery counts and email findings.")
+if informational_notices:
+    lines.append("Informational only: "+str(len(informational_notices))+" distinct routine Kometa notices retained; excluded from attention, recovery counts and email findings.")
 latest_run = max(runs, key=lambda run: run.get("finished", 0), default={})
 latest_start = latest_run.get("started", 0)
 lines += mf_summary + job_summary + media_summary + protection_summary + pipeline_summary

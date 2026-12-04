@@ -30,8 +30,8 @@ md_sample_worker() {
     mapfile -d '' -t options < <(jq -j '.sshOptions[]+"\u0000"' "$plan")
     printf -v rsh '%q ' ssh "${options[@]}"
     printf -v lease_q '%q' "$lease"
-    if [[ -f "$LOG_DIR/media-coverage.json" ]];then
-        coverage=$(jq -ce 'select(type=="object")' "$LOG_DIR/media-coverage.json") || return 1
+    if [[ -f "$LOG_DIR/receipts/media-coverage.json" ]];then
+        coverage=$(jq -ce 'select(type=="object")' "$LOG_DIR/receipts/media-coverage.json") || return 1
     fi
     while IFS= read -r row;do
         root=$(jq -r .source <<<"$row");dest=$(jq -r .destination <<<"$row")
@@ -116,6 +116,7 @@ md_sample_main() (
     mountpoint -q "$VAULT_MOUNT" || return 1
     [[ "$DRILL_ROOT" == "$VAULT_MOUNT/"* && $(realpath -m "$DRILL_ROOT") == "$DRILL_ROOT" && ! -L "$DRILL_ROOT" && ! -L "$LOG_DIR" ]] || return 1
     [[ "$result" == /* && ! -L "$result" && $(realpath -m "$result") == "$result" ]] || return 1
+    usr_ops_storage_prepare "$LOG_DIR" || return 1
     mkdir -p "$DRILL_ROOT" "$LOG_DIR" "${result%/*}" || return 1
     exec {fd}>"$LOCK_FILE";flock -n "$fd" || { printf 'Restore drill already active\n';return 75; }
     while IFS= read -r -d '' stale;do
@@ -141,8 +142,8 @@ md_sample_main() (
     tmp=$(mktemp "${result%/*}/.media-drill.XXXXXX") || return 1
     if ((rc==0)) && jq -e --arg run "$run" '.schema==1 and .run==$run' "$work/result.json" >/dev/null 2>&1;then
         cp "$work/result.json" "$tmp" || return 1
-        [[ ! -L "$LOG_DIR/media-coverage.json" ]] || return 1
-        mv "$work/coverage.json" "$LOG_DIR/media-coverage.json" || return 1
+        [[ ! -L "$LOG_DIR/receipts/media-coverage.json" ]] || return 1
+        mv "$work/coverage.json" "$LOG_DIR/receipts/media-coverage.json" || return 1
     else
         jq -n --arg run "$run" --argjson rc "$rc" --argjson at "$(date +%s)" \
           '{schema:1,run:$run,status:"UNVERIFIED",verified:0,bytes:0,epoch:$at,reason:("Bounded worker did not complete; exit="+($rc|tostring)+"; no corruption claim"),files:[]}' >"$tmp" || return 1

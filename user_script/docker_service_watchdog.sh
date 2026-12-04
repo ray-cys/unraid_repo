@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.25.2"
+readonly SCRIPT_VERSION="3.25.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -1001,7 +1001,7 @@ if not 1024 <= limit <= 512 * 1024 * 1024:
     raise ValueError("Invalid native log scan limit")
 saved = json.load(sys.stdin)
 state = saved if isinstance(saved, dict) and saved.get("version") == 1 and saved.get("source") == source else {}
-parser_version = 4 if profile == "imagemaid" else 3
+parser_version = 4
 if state.get("containerId") != container or state.get("parserVersion") != parser_version:
     state.pop("cursor", None)
     state.pop("active", None)
@@ -1035,6 +1035,13 @@ def empty_overlay_notice(level, message):
         re.fullmatch(r"No Items found for Overlay File \(\d+\) \S[^\r\n]*", message.strip()))
 
 
+def scheduled_file_skip_notice(level, message):
+    return profile == "kometa" and level in ("INFO", "WARNING", "WARN") and message.strip() == "This file not scheduled to run"
+
+def expected_kometa_notice(level, message):
+    return empty_overlay_notice(level, message) or scheduled_file_skip_notice(level, message)
+
+
 def new_run(epoch=0, full=False, mode="normal", prelude=None):
     return {"startedAt": epoch, "full": full, "mode": mode, "terminal": False,
             "closed": False, "summary": False, "previousSuccess": state["successfulAt"],
@@ -1049,9 +1056,10 @@ def timestamp(stamp):
 def finding(run, level, message):
     if not message.strip(" |-=*\t"):
         return
-    if empty_overlay_notice(level, message):
+    if expected_kometa_notice(level, message):
         info = run.setdefault("informational", {})
-        info["emptyOverlayNotices"] = info.get("emptyOverlayNotices", 0) + 1
+        key = "scheduledFileSkips" if scheduled_file_skip_notice(level, message) else "emptyOverlayNotices"
+        info[key] = info.get(key, 0) + 1
         return
     group = "fatal" if level in ("CRITICAL", "FATAL") else "errors" if level == "ERROR" else "warnings"
     bucket = run["findings"].setdefault(group, {"keys": [], "examples": []})
@@ -1129,7 +1137,7 @@ def maintenance_context(run, banner):
 def maintenance_finding(run, level, message, epoch):
     if profile != "kometa" or run.get("maintenanceSummary") or run.get("mode") != "normal":
         return
-    if empty_overlay_notice(level, message):
+    if expected_kometa_notice(level, message):
         level = "INFO"
     message = redact(message, 900)
     if not message.strip(" |-=*\t"):
@@ -1221,25 +1229,25 @@ def finish(run, epoch):
 if profile == "kometa":
     known = set()
     for issue in state.get("maintenance", {}).get("issues", {}).values():
-        if empty_overlay_notice(issue.get("severity"), issue.get("message", "")):
+        if expected_kometa_notice(issue.get("severity"), issue.get("message", "")):
             known.add(issue["message"])
             issue["severity"] = "INFO"
-            issue["classification"] = "expected-empty-overlay"
+            issue["classification"] = "expected-schedule-skip" if scheduled_file_skip_notice("INFO",issue["message"]) else "expected-empty-overlay"
     for run in (state.get("active", {}), state.get("completed", {})):
         bucket = run.get("findings", {}).get("warnings", {})
-        known.update(m for m in bucket.get("examples", []) if empty_overlay_notice("WARNING", m))
+        known.update(m for m in bucket.get("examples", []) if expected_kometa_notice("WARNING", m))
         keys = {hashlib.sha256(m.encode()).hexdigest()[:24] for m in known}
         removed = [k for k in bucket.get("keys", []) if k in keys]
         if removed:
             bucket["keys"] = [k for k in bucket.get("keys", []) if k not in keys]
-            bucket["examples"] = [m for m in bucket.get("examples", []) if not empty_overlay_notice("WARNING", m)]
-            run.setdefault("informational", {})["reclassifiedEmptyOverlayReasons"] = len(removed)
+            bucket["examples"] = [m for m in bucket.get("examples", []) if not expected_kometa_notice("WARNING", m)]
+            run.setdefault("informational", {})["reclassifiedRoutineReasons"] = len(removed)
             if not bucket["keys"] and not bucket.get("truncated"):
                 run["findings"].pop("warnings", None)
                 if run.get("result") == "completed-warnings":
                     run["result"] = "success"
                     state["successfulAt"] = max(state.get("successfulAt", 0), run.get("finishedAt", 0))
-    state["emptyOverlayPolicy"] = 1
+    state["expectedNoticePolicy"] = 2
 
 
 def consume(raw):

@@ -4,7 +4,7 @@
 def metafusion_review():
     wrapper = data.get("metafusion") or {"status": "missing"}
     blocks, summaries, coverage, changes = [], [], {}, {}
-    total = 0
+    total = actionable = new_actionable = 0
     problems = []
     try:
         snapshot = wrapper.get("snapshot")
@@ -28,6 +28,22 @@ def metafusion_review():
                     or not isinstance(value.get("examples"), list)
                     or any(not isinstance(v, str) for v in value["examples"])):
                 raise ValueError("invalid compact issue group")
+        actionable = snapshot.get("actionable_count")
+        new_actionable = snapshot.get("new_actionable_count")
+        examples = snapshot.get("actionable_examples")
+        if (type(actionable) is not int or not 0 <= actionable <= total
+                or type(new_actionable) is not int or not 0 <= new_actionable <= actionable
+                or not isinstance(examples, list) or len(examples) > 12 or len(examples) > actionable):
+            raise ValueError("current compact actionability contract missing or invalid")
+        seen = set()
+        for item in examples:
+            if (not isinstance(item,dict) or not isinstance(item.get("finding_id"),str) or not item["finding_id"]
+                    or item["finding_id"] in seen or not isinstance(item.get("title"),str) or not item["title"]
+                    or not isinstance(item.get("reason_code"),str) or not item["reason_code"]
+                    or item.get("library") is not None and not isinstance(item["library"],str)):
+                raise ValueError("invalid actionable title example")
+            iso_epoch(item.get("last_checked_at"))
+            seen.add(item["finding_id"])
         generated = iso_epoch(snapshot.get("generated_at"))
         run = snapshot.get("run")
         if (not isinstance(run, dict) or run.get("status") not in ("completed", "incomplete")
@@ -64,24 +80,27 @@ def metafusion_review():
         summaries.extend(extraction_summary)
         if extraction_problem:
             problems.append(extraction_problem)
-        for reason, count in sorted(reasons.items(), key=lambda pair: (-pair[1], pair[0])):
-            if not count:
-                continue
-            group = groups.get(reason, {})
-            blocks.append([
-                "", "[MetaFusion] " + safe(reason, 120) + " | " + str(count) + " open finding(s)",
-                "Finding: Native summary count; per-item details are maintained by MetaFusion.",
-                "Action taken: Reported the current native finding count; no media, metadata or artwork was modified.",
-                "Recommended next step: " + ("Allow native provider rechecks; review persistent gaps affecting required metadata/artwork."
-                    if reason in ("source_missing", "awaiting_provider_episode") else
-                    "Review this reason and exact affected items in MetaFusion before taking corrective action."),
-                "Reference: native finding examples=" + safe(json.dumps(group.get("examples", [])), 500),
-            ])
+        summaries.insert(0, "MetaFusion actionable findings: "+str(actionable)+"; new in latest native run="+str(new_actionable)+". Passive provider waits are excluded from attention.")
+        grouped = defaultdict(list)
+        for item in examples:
+            grouped[(item.get("library") or "Library not recorded", item["title"])].append(item)
+        for (library,title),items in sorted(grouped.items()):
+            counts = Counter(item["reason_code"] for item in items)
+            blocks.append(["", "[MetaFusion] "+safe(title,180)+" | "+safe(library,80),
+                "Related native findings: "+str(len(items))+"; "+"; ".join(safe(k,100)+"="+str(v) for k,v in sorted(counts.items())),
+                "Finding: "+("Episode ordering cannot be resolved safely." if "episode_order_unresolved" in counts else "Plex output differs from the intended result." if "different" in counts else "Native processing requires review."),
+                "Action taken: MetaFusion retained these findings; this report performed no corrective action.",
+                "Recommended next step: "+("Review the affected series episode ordering in MetaFusion; do not force a mapping." if "episode_order_unresolved" in counts else "Check MetaFusion's native finding and automatic retry result; intervene only if the mismatch or processing failure persists."),
+                "Last native check: "+stamp(max(iso_epoch(item["last_checked_at"]) for item in items)),
+                "Reference: MetaFusion findings; "+", ".join(safe(item["finding_id"],12) for item in items)])
+        if actionable > len(examples):
+            blocks.append(["", "[MetaFusion] Additional actionable findings", "Finding: "+str(actionable-len(examples))+" findings exceed the producer example limit.",
+                "Recommended next step: Review the remaining actionable queue in MetaFusion; no titles or resolutions were inferred."])
     except (ValueError, TypeError, KeyError, OverflowError) as error:
         problems = ["Native findings unavailable/unverified: " + safe(error, 200) + ". Await a current compact summary from MetaFusion; no missing or unsupported export is interpreted as a clean result."]
-        blocks, coverage, changes, total = [], {}, {}, 0
+        blocks, coverage, changes, total, actionable, new_actionable = [], {}, {}, 0, 0, 0
         summaries = ["MetaFusion findings coverage: UNVERIFIED."]
     if problems:
         blocks.insert(0, ["", "[MetaFusion] COVERAGE UNVERIFIED", " ".join(problems),
             "Recommended next step: Check the producer run and compact findings export; no automatic fix was inferred."])
-    return blocks, summaries, total, bool(problems), coverage, changes
+    return blocks, summaries, actionable, bool(problems), coverage, changes, total, new_actionable

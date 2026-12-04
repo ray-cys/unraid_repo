@@ -43,6 +43,8 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
             summary.append(f'{label}: recorded status={safe(status,30)}; observed {stamp(obj["epoch"])}'+(' (historical)' if not states[label] else '')+'.')
             lines=['',f'[{label}] {safe(status,30)}','Observed: '+stamp(obj['epoch'])+'; runtime seconds='+count(obj,'duration_seconds')+'.','Recorded outcome: '+reason]
             if key=='plex':
+                if isinstance(obj.get('details'),str) and obj['details']:
+                    lines.append('Producer findings and actions: '+safe(obj['details'],3500))
                 # The native receipt currently supplies aggregate operational counters.
                 counters=dict(re.findall(r'\b(processed|successful|failed|repaired|healthy|warnings|errors|recovered)=(\d+)\b',str(obj.get('summary',''))))
                 if counters:lines.append('Latest maintenance counts: '+'; '.join(name+'='+value for name,value in counters.items())+'.')
