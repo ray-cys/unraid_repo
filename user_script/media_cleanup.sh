@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.20.4"
+MC_VERSION="1.20.5"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -435,7 +435,7 @@ arrayStarted=true
 # schemas preserve pending operations, receipts, two-observation confirmations,
 # retirement clocks and notification lifecycle. Payloads stay in their existing
 # /mnt/user/media/bin and /mnt/user/media/net/quarantine locations. They are NOT
-# state directories. Metadata and SAB retention remain independent (7 / 14 days).
+# state directories. Metadata and SAB quarantine each retain eligible content for seven days.
 # Never delete a journal to clear an unresolved operation.
 #
 # LOG: media-cleanup.log, capped at 2 MiB, two backups, 30-day backup retention.
@@ -7662,9 +7662,10 @@ NZB_BACKUP_DIR=""
 NZB_RETENTION_DAYS="${NZB_RETENTION_DAYS:-60}"
 APP_BACKUP_RETENTION_DAYS="${APP_BACKUP_RETENTION_DAYS:-7}"
 
-# A conservative grace period. Radarr/Sonarr also regard aggressive SAB
-# history retention (less than 14 days) as unsafe.
-MIN_COMPLETED_AGE_HOURS="${MIN_COMPLETED_AGE_HOURS:-336}"
+# Ordinary completed leftovers require at least 24 hours plus exact import proof,
+# stable source paths and fresh SAB/Arr queue checks. This spans six four-hour
+# post-processing cycles; it does not change SAB history retention.
+MIN_COMPLETED_AGE_HOURS="${MIN_COMPLETED_AGE_HOURS:-24}"
 # Exact, fully verified monitor rejections may use the next daily cleanup.
 # Ordinary imports/orphans keep their existing minimum age and all path guards.
 MIN_POLICY_REJECTION_AGE_HOURS="${MIN_POLICY_REJECTION_AGE_HOURS:-6}"
@@ -7680,8 +7681,9 @@ ORPHAN_CONFIRMATION_RUNS="${ORPHAN_CONFIRMATION_RUNS:-2}"
 # Even an old job is protected if anything below its path changed recently.
 MIN_PATH_STABLE_HOURS="${MIN_PATH_STABLE_HOURS:-24}"
 
-# Quarantine retention starts when this script moves the payload.
-QUARANTINE_RETENTION_DAYS="${QUARANTINE_RETENTION_DAYS:-14}"
+# Keep a seven-day recovery window after the verified payload move.
+# Eligibility age and quarantine age are separate clocks; neither uses file mtime.
+QUARANTINE_RETENTION_DAYS="${QUARANTINE_RETENTION_DAYS:-7}"
 
 # Limit real quarantine moves per run. Zero means unlimited.
 MAX_QUARANTINES_PER_RUN="${MAX_QUARANTINES_PER_RUN:-10}"
