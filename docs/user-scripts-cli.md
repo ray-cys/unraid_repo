@@ -5,7 +5,9 @@ match the script parsers, not options offered by the underlying Docker apps.
 Current release numbers and code hashes are in [versions.json](../user_script/versions.json).
 Update this reference whenever a public command changes.
 For each script's purpose, workflow and coordination with other jobs, see
-[the operational guide](user-scripts-guide.md).
+[the operational guide](user-scripts-guide.md). Configuration is explained in
+[the settings reference](user-script-settings.md), with all related guides linked
+from [the script reference map](script-reference-map.md).
 
 ## Invoke an installed script
 
@@ -91,6 +93,8 @@ sufficient capacity. It is not an inspection command.
 - `us backup_health_audit`: audit backup evidence, freshness and runtime capability;
   no backup, remote wake, media scan or repair. Eligible queued notifications may send.
 - `us backup_health_audit --help` / `--version`: usage / release.
+- `us backup_health_audit --overdue`: read the saved common work/freshness view.
+- `us backup_health_audit --production-validation`: read saved appdata-retention and current-release full-budget integrity validation; no job started.
 - Storage documentation: [state-file-layout.md](state-file-layout.md), maintained in GitHub only.
 
 Audit emails contain an attention-first summary, concise backup evidence, verification
@@ -141,9 +145,9 @@ bottleneck. Priorities, concurrency, bandwidth and rsync verification are unchan
 Raw samples stay in temporary RAM storage; the collector is capped at 1440 timed
 observations per host plus an ending snapshot. Per-attempt duration and rsync bytes
 are kept in the compact report. The two newest reports of each type are retained:
-`performance-latest.json[.previous]` and `media-restore-latest.json[.previous]` in
-the mirror's existing log directory. Bounded sample coverage (2048 recent keys)
-lives in `backup_restore_drill/media-coverage.json`; this is not full-library coverage.
+`performance-latest.json[.previous]` and `media-restore-latest.json[.previous]` under `receipts/`
+in the mirror’s existing log root. Bounded sample coverage (2048 recent keys)
+lives in `backup_restore_drill/receipts/media-coverage.json`; this is not full-library coverage.
 
 Both remote backup scripts use bounded adaptive admission by default. They start
 one job, sample Hubble and ISS every 30 seconds, and admit up to two independent
@@ -234,8 +238,8 @@ No help, diagnose or dry-run CLI is implemented; do not pass invented options.
 | `--help` (`-h`) / `--version` | Usage / release. |
 | `--diagnose CONTAINER [URL]` | Read-only readiness diagnosis, optionally using a supplied URL; no monitoring state, email or container action. |
 | `--diagnose-vpn` | Read-only binding, exit-node, DNS and egress evidence. |
-| `--readiness CONTAINER` | Machine-readable native readiness assessment for health consumers. |
-| `--update-readiness CONTAINER` | Machine-readable readiness assessment for update verification. |
+| `--readiness CONTAINER` | Machine-readable post-install/startup readiness; no restart or application mutation. |
+| `--update-readiness CONTAINER` | Machine-readable pre-update safe-idle assessment; no update performed. |
 | `--update-schedule CONTAINER` | Native scheduling inputs for the updater; does not change application schedules. |
 | `--maintenance CONTAINER MINUTES "REASON"` | Create a bounded manual maintenance lease; suppress availability/restarts and freeze findings until expiry. Maximum 24 hours. |
 | `--record-job PROFILE EXIT_CODE [START_EPOCH]` | Record an actual producer outcome. Use the real exit code and start time; never use this to fabricate success. |
@@ -384,7 +388,6 @@ the `AUTO_RECOVERY_ENABLED` configuration switch. Recovery is enabled after vali
 replacement/recycling; recovery modes can contact Arr and submit guarded work
 when enabled.
 
-Scheduler readiness distinguishes `--readiness` (post-install resident scheduler/startup health) from `--update-readiness` (safe idle state before another update). Processing warnings retain their exact completed-run identity; notification observation counts are watchdog checks, not failed jobs.
 
 ## 14. media_stack_report
 
@@ -418,7 +421,7 @@ changes are not weekly recovery totals. Pending delivery retains the exact
 report until accepted. Only two full reports are kept. See
 [report semantics](media-stack-report.md).
 
-Similar issues are grouped with counts, examples and recorded next actions. Cleanup seven-day totals cover distinct production receipts observed by the report. Source overrides: `MEDIA_HEALTH_STATE_FILE`, `MEDIA_INTEGRITY_RECEIPT_FILE`, `MEDIA_CLEANUP_RECEIPT_FILE`. Reporting reads published JSON only; urgent producer alerts and detailed reviews keep their existing policies.
+Similar issues are grouped with counts, examples and recorded next actions. Cleanup seven-day totals cover distinct production receipts observed by the report. Source overrides: `MEDIA_HEALTH_STATE_FILE`, `MEDIA_INTEGRITY_RECEIPT_FILE`, `MEDIA_CLEANUP_RECEIPT_FILE`. Operational summaries read published producer JSON; the compact request/import/subtitle/Plex pipeline additionally uses bounded read-only native GETs. Urgent producer alerts and detailed reviews keep their existing policies.
 
 Additional receipt overrides: `PLEX_MAINTENANCE_RECEIPT_FILE`, `MEDIA_BACKUP_RECEIPT_FILE`, `MEDIA_BACKUP_SUCCESS_FILE`, `VAULT_BACKUP_RECEIPT_FILE`, `VAULT_BACKUP_ACK_FILE`, `VAULT_BACKUP_REQUEST_FILE`, `RESTORE_DRILL_RECEIPT_FILE`, `MEDIA_UPDATE_STATE_FILE`. See the reporting guide for freshness thresholds. Reporting never follows receipt paths, wakes ISS or executes a restore/update.
 

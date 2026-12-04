@@ -4,7 +4,7 @@ The following User Scripts are deployed on Hubble and maintained in this reposit
 Docker images, startup commands, application configuration, and cron schedules are
 not modified by this update.
 
-## Docker Service Watchdog 3.8
+## Docker service watchdog
 
 The qBittorrent VPN audit is read-only and separate from availability checks.
 Docker health, maintenance leases, availability recovery budgets, and existing
@@ -31,13 +31,12 @@ Web UI and torrent interface selection serve different purposes. Hotio's separat
 built-in VPN is not required merely because Tailscale is the chosen VPN transport.
 Recheck the expected exit-node ID if deliberately selecting another Mullvad node.
 
-At inspection, `am.i.mullvad.net` resolved to `0.0.0.0` inside qBittorrent. Review
-Pi-hole/upstream blocking or DNS overrides and allow that exact diagnostic hostname
-if desired. The watchdog never bypasses that DNS policy. A one-off HTTPS
-connectivity check on `tailscale0` succeeded; Mullvad attribution remains
-unverified until its canary works. No application setting was changed.
+The canary’s current DNS/exit-node evidence is obtained with `--diagnose-vpn`;
+a historical failed canary is not proof of a current fault. A deliberately blocked
+canary remains unverified until its DNS policy is reviewed; the watchdog never
+bypasses Pi-hole/upstream policy or changes the qBittorrent configuration.
 
-## Arr Health / Activity Monitor 3.15.0
+## Media health monitor
 
 API monitoring keeps the five-minute schedule and existing four-hour remediation
 windows. The hourly filesystem audit processes up to 20 history entries or about
@@ -58,7 +57,7 @@ resolution evidence and per-record delivery bookkeeping. Existing pagination,
 byte limits, reminder policies, and failed-send retries remain in force. Historical
 review warnings are not automatically dismissed just because titles match.
 
-## Syslog Notification Monitor 1.1
+## Frequent host watchdog
 
 Adds OOM kills, hung tasks, lockups and network watchdog/reset patterns to existing
 error matching. Explicit zero-valued error/failure counters alone do not alert.
@@ -72,7 +71,7 @@ Notification failure preserves the cursor and previous delivery ledger. High
 recovery threshold. Silence in syslog is not interpreted as recovery from OOM,
 network or disk faults.
 
-## Disk Health Monitor 2.19.0
+## Daily host health monitor
 
 The newer live implementation is authoritative and is now copied to GitHub
 verbatim. This preserves its retirement of report-only trend state and its
@@ -85,7 +84,7 @@ active live policy. Arr API credentials remain private deployment values and are
 not published in GitHub. Deployment compares the executable logic after restoring
 only those existing API-key lines.
 
-## Daily storage and fast host ownership (daily host monitor 3.4.0 / host watchdog 1.9.1)
+## Daily storage and frequent host ownership
 
 The User Scripts schedule remains the sole scheduler: `host_health_monitor` runs
 at **06:30 daily**, and `host_health_watchdog` at **five-minute intervals**. No new cron

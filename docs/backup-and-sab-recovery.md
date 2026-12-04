@@ -2,7 +2,7 @@
 
 `backup_vault_remote.sh` is installed as `backup_vault_remote` in Unraid User Scripts.
 The stable status receipt remains `backup_vault_remote.json`; all notifications use
-**Vault to ISS Backup**. Version checks on both backup endpoints consume all
+**Backup Vault Remote**. Version checks on both backup endpoints consume all
 rsync output before deciding compatibility. This avoids a SIGPIPE false failure
 under `pipefail`, including with newer rsync versions.
 
@@ -14,9 +14,10 @@ it does not force a shutdown or claim a successful backup.
 `backup_cache_appdata.sh` now includes Plex's `Media` directory for both configured
 instances. Generated previews/analysis can be rebuilt, but keeping them improves
 restoration completeness. Cache, logs and the other documented temporary paths
-remain excluded. Media can be large and compress poorly. The default retains one
-verified generation; the previous backup is pruned only after a verified
-replacement exists. Existing backups made before this change do not retroactively
+remain excluded. Media can be large and compress poorly. The default retains at least two
+verified generations. A constrained staged handover preserves the newest previous
+vault generation plus the verified staged replacement; successful transfer retains
+two vault generations. Existing backups made before this change do not retroactively
 contain Media.
 
 ## Unreadable SAB saved state

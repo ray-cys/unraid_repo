@@ -10,6 +10,8 @@ Markdown pages on GitHub.
 
 | Document | Description |
 | --- | --- |
+| [Per-script reference map](script-reference-map.md) | Direct workflow, CLI, settings, source and specialist-guide links for each script. |
+| [Settings reference](user-script-settings.md) | Explanations of 134 important controls, their effects, override rules and safety implications. |
 | [Operational guide for all 19 scripts](user-scripts-guide.md) | Purpose, workflow, dependencies, limitations and reporting responsibilities for each installed script. |
 | [CLI reference](user-scripts-cli.md) | Supported commands and their effects, including previews, saved-status reads and guarded recovery operations. |
 | [Maintenance policies and work tracking](hubble-automation-backlog.md) | Current schedules, retention, budgets and post-release production-validation rules. |
@@ -63,3 +65,21 @@ Pending checks are quiet; they are not reported as successful validation.
 See [production validation](hubble-automation-backlog.md#production-validation-after-deployment)
 for exact evidence requirements and the read-only status command. Documentation
 is maintained in GitHub and is not deployed as navigation files on Hubble.
+
+## Topic entry points and repository guidance
+
+These pages are current topic summaries. They link to the canonical command and
+settings references rather than retaining conflicting old release walkthroughs.
+
+| Document | Description |
+| --- | --- |
+| [Arr automation](../user_script/ARR_AUTOMATION.md) | Current monitor, cleanup and integrity ownership, import evidence, quarantine and retirement. |
+| [Arr policy automation](../user_script/ARR_POLICY_AUTOMATION.md) | Proven redundant/rejected downloads, bounded replacement requests and cleanup handoff. |
+| [Backup operations](../user_script/BACKUP_RELIABILITY.md) | Local versus ISS retention, mirror/generation differences, verification, restore samples and shutdown. |
+| [Dynamic schedules](../user_script/DYNAMIC_SCHEDULES.md) | Installed-app/script discovery, removed identities, native schedules and startup-event expectations. |
+| [Integration overview](../user_script/OPERATIONS_INTEGRATION.md) | Maintenance leases, operational-state exports, crash recovery and ownership across scripts. |
+| [Logs and notifications](../user_script/OPERATIONS_LOGGING.md) | Common wording, severity, grouping, delivery limits and producer-specific quiet policies. |
+| [Watchdogs overview](../user_script/OPERATIONS_WATCHDOGS.md) | Boundaries between Docker, DNS, daily host, frequent host and startup monitoring. |
+| [User Scripts landing page](../user_script/README.md) | Installed inventory versus retained reference scripts, with links to operating guides. |
+| [Repository overview](../README.md) | What the repository contains and where to start. |
+| [Maintainer instructions](../AGENTS.md) | Release/version requirements and preservation of user-owned Unraid descriptions; not a runtime command guide. |

@@ -10,4 +10,10 @@ The coordinator's update calendar, Docker watchdog, backup health audit, restore
 
 Restores validate the schedule against scripts inside the saved recovery snapshot, without rewriting or executing that snapshot. Recovery exports include a normalized catalog and checksums. Invalid or conflicting schedules are preserved and reported. Reconciliation results enter the existing grouped notification paths, and acknowledged events are not repeatedly reported.
 
-The shared implementation is maintained in `tools/user_scripts_catalog.sh`; run `python3 tools/sync_user_scripts_catalog.py` after changes to refresh its seven standalone consumers. No additional runtime installation is needed on Unraid.
+The shared implementation is maintained in `tools/user_scripts_catalog.sh`; run `python3 tools/sync_user_scripts_catalog.py` after changes to refresh the installed standalone consumers. No additional runtime installation is needed on Unraid.
+
+Startup-only jobs use native trigger evidence, not recurring cron deadlines.
+A script enrolled after the first array start waits for the next eligible event;
+failed/interrupted actual invocations remain reportable. See
+[event-aware completion checks](../docs/hubble-script-reliability.md) and the
+[per-script reference map](../docs/script-reference-map.md).

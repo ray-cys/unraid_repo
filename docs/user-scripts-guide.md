@@ -6,6 +6,8 @@ each script. Configuration in the script and current native User Scripts schedul
 control behaviour; this guide does not create timers or change policies.
 
 For commands and their side effects, see [the CLI reference](user-scripts-cli.md).
+For configuration meaning, see the [settings reference](user-script-settings.md).
+The [per-script reference map](script-reference-map.md) links every script to its companion guides.
 For release numbers and public code hashes, see [the version inventory](../user_script/versions.json).
 Live secret configuration can legitimately make installed hashes differ.
 

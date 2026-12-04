@@ -33,3 +33,14 @@ The check compares all release hashes, parses Bash syntax and runs each version
 query with an empty command search path. Existing User Scripts descriptions,
 schedules, application configuration and operational state are independent of
 release metadata and must be preserved.
+
+## Headers and documentation ownership
+
+Keep a short purpose/workflow/safety/coordination summary and documentation link
+in each standalone script. That context is available in Unraid’s editor and in
+a recovery copy even when GitHub is unavailable. The full CLI/settings guides
+belong in GitHub, not repeated in every header. `tools/user_script_purposes.json`
+and its generator maintain the shared operational summaries. The live Unraid UI
+`description` is separately user-owned and must not be regenerated during routine
+code/documentation work. Documentation-only edits do not change the deployed
+script release unless its code or header is also edited.

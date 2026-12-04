@@ -1,4 +1,4 @@
-# Completed torrent transfer policy (v3.7)
+# Completed torrent transfer policy
 
 `media_torrent_management.sh` is installed as Unraid User Script
 `media_torrent_management`. It retains its existing two-hour schedule,
@@ -82,7 +82,7 @@ These steps are instructions for the owner; this change does not edit DNS policy
 Pi-hole references: https://docs.pi-hole.net/guides/misc/allowlist-denylist/
 and https://docs.pi-hole.net/main/pihole-command/.
 
-# Jav18 filename normalization (v3.6)
+# Jav18 filename normalization
 
 Hubble's secure Plex libraries currently select `com.plexapp.agents.jav18`. The installed agent searches using Plex's release name, so completed payloads now normalize a clear leading catalogue ID into `PREFIX-NUMBER`, retaining numeric studio prefixes and leading zeroes. Examples: `pppd528.mp4` becomes `PPPD-528.mp4`; `259luxu_1922.mp4` becomes `259LUXU-1922.mp4`; an advertising domain followed by `@` is discarded when the remaining name identifies a release. Existing literal cleanup remains the fallback. Files retain their video extension. Explicit part/CD numbers become Plex's ` - cdN` suffix. Scene excerpts, multiple conflicting codes, attached variant letters, unsupported ID families and title-only names are not guessed. Non-video assets receive only the existing literal cleanup, not release-ID extraction.
 

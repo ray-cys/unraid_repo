@@ -9,18 +9,17 @@ are disabled during deployment so there is only one automatic installer.
 
 ## Default policy and schedule
 
-The current rollout approves **all 17 installed Docker apps** (including both
-Plex instances, Pi-hole, the VPN-backed qBittorrent app, Arr apps and
-scheduled media jobs), and **all 11 installed plugins** (including Tailscale,
-GPU tools, Unraid Connect, CA updater and both User Scripts plugins). Unraid OS
-remains manual. Approval is bound to the exact installed repository/channel or
-plugin source URL; an approval does not switch a develop/nightly channel to stable.
+Docker apps and plugins are discovered from complete installed inventories;
+the saved per-identity policy controls approval. No fixed application/plugin
+count in documentation defines the inventory. Unraid OS remains manual.
+Approval is bound to the exact installed repository/channel or plugin source URL; an approval does not switch a develop/nightly channel to stable.
 A fresh policy seeds current installations, but later new/reinstalled or changed
 identities remain report-only until approved. Removing an item still retires it
 automatically without changing the script.
 
-Run every 15 minutes (`*/15 * * * *`). Start installations only between **13:15
-and 15:30 Singapore time**, between the 12:00 and 16:00 media batch boundaries.
+Run every 15 minutes (`*/15 * * * *`). Current installation windows are
+**13:15–15:30 and 21:15–23:00 Singapore time**. The saved policy and native
+schedule determine actual operation; `--status` reports current decisions.
 Stable Docker candidates and plugins must remain unchanged for **24 hours**
 from first observation. Docker tags explicitly named `nightly`, `develop` or
 `unstable` default to **12 hours**, allowing a daily rebuild to mature before the

@@ -64,6 +64,7 @@ The reader consumes only `findings-latest.json`, compact schema version 2
 (`kind: summary`), discovered through MetaFusion's container mounts. An explicit
 `METAFUSION_FINDINGS_FILE` may select another compact summary file.
 
+- `actionable_count`, `new_actionable_count` and `actionable_examples` provide the required attention contract. Passive provider waits are diagnostics, not user-action findings.
 - `open_count` supplies the current total.
 - `open_by_reason` supplies grouped counts, including unknown future reasons.
 - `issue_groups` supplies native group counts and example finding references.
@@ -202,3 +203,25 @@ the same run rather than adding its totals again. Failed/interrupted units are
 excluded from proven totals and coverage is marked partial. The first week starts
 with the next measured run; historical transfers are not reconstructed. Removing
 the installed torrent script removes the weekly expectation for its receipt.
+
+## Compact request, import, subtitle and Plex pipeline
+
+Bounded native read-only GETs supplement published producer receipts for Seerr,
+Sonarr/Radarr, Bazarr and the primary `plex-media-server`. Configuration/credentials
+are discovered through current mounts; no API key or request-user identity is
+printed in the report. Complete native IDs, not title similarity, join stages.
+
+Bazarr required-subtitle waits are grouped with the affected title in this compact
+pipeline, not a separate email section. Unreleased titles, unmonitored targets and
+retirement/protection rules exclude inappropriate overdue claims. Plex absence
+requires compatible server/external identity, complete relevant GUID coverage,
+current upstream media, a 24-hour grace and two observations. File identity changes
+reset the grace. Show presence does not prove every episode is playable.
+
+Weekly totals cover native import/replacement pairs, observed SAB completions,
+subtitle events and request-availability transitions. Request fulfilment starts
+from the observed baseline; old available requests are not invented as this
+week’s completions. Missing/incomplete collectors remain explicit coverage gaps.
+The existing bounded weekly state retains pipeline evidence; two full reports
+keep omitted title details. No request approval, search, import, Plex refresh,
+metadata reconciliation or deletion is performed by this report.

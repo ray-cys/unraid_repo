@@ -7,6 +7,8 @@ for each document’s purpose, then the [operational guide](../docs/user-scripts
 for each script’s workflow and dependencies.
 
 - [Manual recovery guide: restore Hubble from ISS](../docs/hubble-restore-guide.md)
+- [Per-script reference map](../docs/script-reference-map.md)
+- [Settings explained](../docs/user-script-settings.md)
 - [CLI reference for all 19 deployed scripts](../docs/user-scripts-cli.md)
 - [Release versions and validation](../docs/script-versioning.md)
 - [Current release/version inventory](versions.json)

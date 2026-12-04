@@ -10,6 +10,8 @@ evidence so maintenance is distinguished from unexpected failures.
 | Start here | What it explains |
 | --- | --- |
 | [Documentation overview](docs/README.md) | A clickable catalogue describing every guide in this repository. |
+| [Per-script reference map](docs/script-reference-map.md) | One row per script linking purpose, CLI, settings and detailed guides. |
+| [Settings explained](docs/user-script-settings.md) | Important configuration controls, source defaults versus live policy, and safe override rules. |
 | [All 19 scripts: purpose and workflow](docs/user-scripts-guide.md) | What each installed script does, its limits and how it works with other scripts. |
 | [CLI commands](docs/user-scripts-cli.md) | Commands, safety conditions and side effects for the installed scripts. |
 | [Backup and maintenance policies](docs/hubble-automation-backlog.md) | Scheduling, retention, work budgets and automatic production validation. |
