@@ -1,30 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.16.3"
+readonly SCRIPT_VERSION="1.16.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Discover Unraid, Docker and plugin updates and install approved current Docker/plugin
-#   candidates within guarded maintenance windows.
-# WORKFLOW: Reconcile dynamic inventory and native schedules, age candidates, check backups and
-#   active producers, archive recovery evidence, run one native installer, then verify
-#   digest/configuration/readiness before releasing holds.
-# COORDINATION: Coordinates backup producers, Docker watchdog, application leases and scheduled-
-#   job windows. Removed applications/plugins retire after complete inventories; new identities
-#   do not inherit broad approval.
-# LIMITS: Unraid OS updates are notification-only. Direct Plex playback and queued downloads do
-#   not inherently block updates; active transcodes, post-processing or protected maintenance
-#   can. Uncertain outcomes are reconciled, not blindly replayed; image rollback cannot reverse
-#   database migrations.
-# REPORTING: Group installed, failed and genuinely pending/deferred updates; omit up-to-date
-#   items. Successful updates include observed before/after versions and build revisions;
-#   unavailable versions are explicit. One outcome group per application replaces intermediate
-#   event repetition. Critical/uncertain outcomes bypass ordinary batching; delivery keeps each
-#   underlying event ID until accepted. Detailed references stay in one overwritten report.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Discover and coordinate approved Docker and plugin updates.
+# WORKFLOW: Inventory current apps/plugins; observe candidates; admit one native installer;
+#   verify image/configuration/readiness; report final outcomes.
+# SAFETY LIMITS: Respect windows, daily limits and active-work guards; retain recovery evidence;
+#   no automatic OS install, reboot or database rollback.
+# COORDINATION: Use dynamic schedules and maintenance handoffs shared with producers/watchdogs;
+#   retire removed inventory after complete observations.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # CRON VERIFICATION: before new installations, normalized live launcher timing
 # must match installed enabled dynamic schedules. Drift is reported; discovery
@@ -1689,6 +1679,8 @@ warn_starved_updates() {
     done < <(jq -c --slurpfile policy "$POLICY_FILE" '.items[]|. as $i|select(.available==true and (.missingScans // 0)==0 and (.missedUpdateWindows // 0)>=2)| (if .kind=="docker" then $policy[0].docker[.name] else $policy[0].plugins[.name] end) as $a|select($a.allow==true and $a.identity==$i.identity)' "$STATE_FILE")
 }
 
+# SECTION: Update admission
+# Explain current maintenance, scheduling and application-specific holds.
 collect_update_holds() {
     # Read-only assessment after installation work, so reporting cannot consume
     # its preparation budget. Cache expensive readiness for at most 30 minutes.
@@ -2031,6 +2023,8 @@ save_update_details() {
     publish "$temp" "$STATE_DIR/reports/latest-update-details.txt" || { rm -f "$temp";return 1; }
 }
 
+# SECTION: Daily outcome report
+# Present verified updates and actionable waiting/failed outcomes.
 daily_update_report() {
     local day clock groups group key detail
     day=$(TZ=Asia/Singapore date +%F);clock=$(TZ=Asia/Singapore date +%H:%M)
@@ -2168,6 +2162,8 @@ DB rollback is provided. Old image/config evidence does not guarantee DB rollbac
 HELP
 }
 
+# SECTION: Run orchestration
+# Discover inventory, reconcile prior installers and admit eligible native updates.
 main() {
     case "${1:-}" in --help|-h) usage;return 0;;--version) printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION";return 0;;esac
     MODE="${1:-automatic}"

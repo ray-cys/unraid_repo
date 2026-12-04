@@ -1,29 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.25.0"
+readonly SCRIPT_VERSION="1.25.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Check whether configured backup protection and recovery evidence are current and
-#   internally consistent.
-# WORKFLOW: Read execution receipts, manifests, backup/verification freshness, deployed-code
-#   evidence and the installed native schedule; distinguish execution from successful
-#   protection. Resolve appdata/boot sources from verified producer records instead of repeating
-#   destination paths. Publish the common overdue-work view and inspect recorded monitoring
-#   freshness; storage documentation remains in GitHub. Event-only jobs await native triggers
-#   rather than recurring completion deadlines. Track two-generation appdata retention and
-#   current-release full-budget integrity progress after production runs; pending checks stay quiet.
-# COORDINATION: Consumes the backup producers, restore drill, RAM-log checkpoints and deployment
-#   registry. Retries eligible failed producer notifications without repeating the backup
-#   itself.
-# LIMITS: Metadata checks do not rehash every archive, wake ISS, restore applications or prove
-#   bootability. Unknown or missing evidence remains explicit.
-# REPORTING: Report new or changed warnings and 24-hour reminders. All zero-finding runs,
-#   including recovery, remain silent; current evidence stays in the saved report.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Check that scheduled protection and its recorded evidence remain current.
+# WORKFLOW: Read execution, deployment, backup, drill and RAM-log evidence; assess freshness;
+#   report actionable gaps.
+# SAFETY LIMITS: Evidence inspection does not create backups, wake ISS, scan media or prove
+#   every archive payload is restorable.
+# COORDINATION: Consume producer receipts and dynamic schedules; publish the common overdue-work
+#   view and audit findings.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_backup_artifact_valid() {
@@ -440,6 +431,8 @@ BACKUP_EVIDENCE=()
 RUNTIME_SAFE=true
 PLATFORM_VERSION=unknown
 
+# SECTION: Audit findings and reporting
+# Record actionable evidence without changing protected data.
 finding() { FINDINGS+=("$*"); }
 audit_log() { local line;line=$(usr_ops_log_line INFO audit "$*");printf '%s\n' "$line";usr_ops_append_log "$STATE_DIR/logs/audit.log" "$line" "$LOG_MAX_BYTES"; }
 # Structured evidence drives presentation; native filenames stay in saved detail.
@@ -778,6 +771,8 @@ audit_execution_window() {
       '{cutoff:$cutoff,lastDue:$cutoff,event:true,triggerAt:$trigger,source:$source}'
 }
 
+# SECTION: Schedule and deployment checks
+# Compare current receipts with eligible native schedule occurrences.
 audit_script_executions() {
     [[ -s "${AUDIT_CATALOG_FILE:-}" ]] || return 0
     local name role record epoch window cutoff now="$NOW" pid boot status first grace max_active native_summary inventory="$STATE_DIR/receipts/execution-inventory.json" tmp
@@ -927,6 +922,8 @@ audit_ram_checkpoint_read() (
     jq -e --arg boot "$boot" '.schema==1 and .bootId==$boot' "$path/manifest.json" >/dev/null || { printf 'RAM logs: archive manifest boot/schema does not match the checkpoint; archive retained for review';return 1; }
 )
 
+# SECTION: RAM-log protection
+# Validate current-boot checkpoint freshness and archive read-back.
 audit_ram_checkpoint() {
     local message rc=0
     message=$(audit_ram_checkpoint_read) || rc=$?
@@ -958,6 +955,8 @@ audit_ram_archive_payloads() {
 
 }
 
+# SECTION: Backup evidence
+# Discover producer-owned paths and inspect completed protection records.
 audit_backups() {
     local latest path created epoch=0 request delivered requested source manifest old_digest new_digest copy_epoch=0 manifest_ok=false
     local appdata_ready=true boot_ready=true discovery_error
@@ -1094,6 +1093,8 @@ audit_production_validation() {
 }
 # END PRODUCTION VALIDATION
 
+# SECTION: Overdue-work view and run orchestration
+# Derive pending work from evidence, then dispatch diagnostics or the scheduled audit.
 # Derived view only: never grants mutation authority or treats invocation as progress.
 audit_overdue_work_view() {
     [[ -s "${AUDIT_CATALOG_FILE:-}" ]] || return 1

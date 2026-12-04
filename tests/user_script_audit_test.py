@@ -39,12 +39,20 @@ else:
 
 inventory = json.loads((root / 'user_script/versions.json').read_text())['scripts']
 purposes = json.loads((root / 'tools/user_script_purposes.json').read_text())
-assert set(inventory) == set(purposes)
+headers = json.loads((root / 'tools/script_headers.json').read_text())
+assert set(inventory) == set(purposes) == set(headers)
+assert all(len(fields) == 4 and all(0 < len(value.split()) <= 40 for value in fields)
+           for fields in headers.values())
 for name in inventory:
     code = (root / 'user_script' / f'{name}.sh').read_text()
     assert code.count('# BEGIN CURRENT OPERATIONAL PURPOSE') == 1
-    for label in ('PURPOSE', 'WORKFLOW', 'COORDINATION', 'LIMITS', 'REPORTING'):
+    for label in ('PURPOSE', 'WORKFLOW', 'SAFETY LIMITS', 'COORDINATION'):
         assert '# ' + label + ':' in code, (name, label)
+    header = code.split('# BEGIN CURRENT OPERATIONAL PURPOSE\n', 1)[1].split('# END CURRENT OPERATIONAL PURPOSE', 1)[0]
+    compact = ' '.join(re.sub(r'^#\s*', '', line) for line in header.splitlines())
+    for value in headers[name]:
+        assert value in compact, (name, 'compact header drift')
+    assert '# SECTION: ' in code, name
     assert (root / 'user_script/descriptions' / f'{name}.txt').is_file()
     for kind in ('OPERATIONS CONTRACT', 'USER SCRIPTS CATALOG'):
         match = re.search(r'# BEGIN EMBEDDED ' + kind + r'\n(.*?)# END EMBEDDED ' + kind, code, re.S)

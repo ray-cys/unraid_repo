@@ -1,29 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.12.3"
+readonly SCRIPT_VERSION="1.12.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Exercise selected backup extraction and content checks in isolated temporary staging
-#   without replacing live applications.
-# WORKFLOW: Select eligible completed archives using coverage history, verify and extract within
-#   resource limits, inspect expected database/configuration contents, record coverage and
-#   remove temporary payloads. When called by backup_media_remote, restore a bounded
-#   movies/series sample from ISS to isolated Hubble staging, compare SHA-256 with stable source
-#   files and remove test copies. Resolve local archive roots from verified producer records;
-#   explicit remote-generation roots remain independently usable on ISS.
-# COORDINATION: Uses appdata/boot recovery evidence locally or a completed ISS generation when
-#   called by backup_vault_remote; backup_health_audit tracks drill freshness. The media mode
-#   reuses the calling mirror backup lease and notification; it never wakes ISS or replaces
-#   archive-drill freshness evidence.
-# LIMITS: A sample passing does not certify every archive, a running restored application or a
-#   bootable server. Live appdata and container state are not replaced.
-# REPORTING: Report selected restore-check outcomes and failures with durable completion
-#   evidence.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Test selected backups without restoring over live data.
+# WORKFLOW: Select eligible coverage; extract into isolated staging; check contents and
+#   databases; publish the drill result.
+# SAFETY LIMITS: Bound extraction and staging use; sample coverage is not a complete production
+#   restore or boot test.
+# COORDINATION: Read producer-discovered backups and media-mirror receipts; expose coverage to
+#   backup_health_audit and weekly reporting.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_backup_artifact_valid() {
@@ -87,8 +78,9 @@ clearLog=true
 # completed ISS generation itself (appdata/ and flash/); it is run ON ISS.
 # Optional environment: VAULT_MOUNT, DRILL_ROOT, LOG_DIR, STATUS_DIR,
 # MAX_APPDATA_ARCHIVES (0=all), MAX_EXTRACT_BYTES, EXTRA_FREE_MARGIN_BYTES.
-# Default: rotate three archives weekly; release restored payload after checking
-# each archive and retain compact evidence only. Larger archives exceeding the
+# Default: select up to three archives by saved successful coverage, prioritising
+# critical/changed or least-recently verified apps; release extracted payloads after
+# checking each archive and retain compact evidence. Larger archives exceeding the
 # space budget are reported as untested, never silently counted as verified.
 # An OK result covers the named selection, not every application or a full restore.
 # The internal media-mirror mode is called only by backup_media_remote while ISS
@@ -869,6 +861,8 @@ bounded_extract() {
     (( used <= MAX_EXTRACT_BYTES && available >= EXTRA_FREE_MARGIN_BYTES ))
 }
 
+# SECTION: Appdata restore sample
+# Extract selected archives into isolated staging and check contents.
 drill_appdata() {
     local i name archive hash
     mkdir -p -- "$WORK_DIR/appdata" || return 1
@@ -1116,6 +1110,8 @@ plex_sqlite_prepare_bundle() {
     return 1
 }
 
+# SECTION: Database verification
+# Use compatible SQLite/Plex tooling; unsupported checks remain unverified.
 check_sqlite_databases() {
     local database result diagnostic checked=0 bytes allowance remaining started elapsed rc status reason path
     local plex_bundle="${PLEX_SQLITE_BUNDLE:-$WORK_DIR/plex-sqlite-runtime}" plex_ready=false
@@ -1367,6 +1363,8 @@ md_sample_main() (
 
 # END MEDIA MIRROR DRILL
 
+# SECTION: Run orchestration
+# Select coverage, perform bounded drills and publish restore evidence.
 main() {
     case "${1:-}" in
         --media-mirror-plan) [[ $# == 3 ]] || return 2;md_sample_main "$2" "$3";return $?;;

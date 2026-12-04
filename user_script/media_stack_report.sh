@@ -1,41 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.19.2"
+readonly SCRIPT_VERSION="3.19.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Review media application findings, health, integrity, cleanup, torrent movement, Plex
-#   maintenance, backup/restore protection and media-container updates in one weekly report.
-# WORKFLOW: Read bounded native findings, watchdog catalogues, health state and maintenance,
-#   backup, restore and update receipts. Group similar reasons with counts, examples and next
-#   steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid.
-#   Discover the MetaFusion export through its installed bind mount; unknown paths remain
-#   unverified. Read the torrent manager rolling receipt for seven-day completed files/bytes and
-#   logical destination change after replacements; mark incomplete coverage and never equate
-#   these totals with physical allocated space. Use MetaFusion native actionable counts and
-#   title examples; passive provider waits are diagnostic-only. Collect bounded read-only Seerr,
-#   Arr, Bazarr and primary Plex API evidence using discovered native configuration. Group
-#   exact-parent request, import, subtitle and visibility stages; retain small rolling
-#   event/observation counters in the existing report state.
-# COORDINATION: Producers retain urgent alerts and corrective actions. The report consumes local
-#   completion/verification evidence and bounded native API reads without waking ISS, scanning
-#   media or running updates; backup/update coordination protects only active reporting and its
-#   renderer. Owns the sole weekly notification for media health, integrity and Plex database
-#   maintenance; producers retain immediate new/changed incident and verified-action delivery.
-# LIMITS: Stale and unsupported evidence stays unverified. Backup execution, verified copy and
-#   sampled restore are separate results. Only completed coordinator-verified installations
-#   count as updated; candidate age does not prove a continuous lock. Missing Plex identity
-#   requires repeated complete observations and 24-hour grace; unreleased, unmonitored and
-#   retired requests are excluded. Wanted subtitles remain waiting, not failures. Native history
-#   limits and first-enrollment coverage remain explicit.
-# REPORTING: Send one bounded Sunday weekly review focused on actionable findings, blocked
-#   automation, meaningful completed actions and evidence gaps. Group repeated titles/reasons
-#   and retain two full reports. Routine healthy diagnostics remain in those reports; passive
-#   provider waits do not make an attention email.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Provide the single compact weekly media-stack report.
+# WORKFLOW: Read current native summaries and producer receipts; group related findings; report
+#   important outcomes and unresolved work.
+# SAFETY LIMITS: Reporting does not repair applications, edit configuration or infer success
+#   from missing/stale evidence; retain bounded reports.
+# COORDINATION: Combine MetaFusion, Kometa, Recyclarr, ImageMaid, pipeline, integrity, cleanup,
+#   Plex, backup and update evidence.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
@@ -497,6 +476,8 @@ stack_report_render() {
 }
 
 # Stable, bounded producer snapshot. Invalid evidence is represented, never silently clean.
+# SECTION: Producer evidence
+# Read bounded saved receipts; missing evidence is not proof of success.
 stack_report_read_producer() {
     local file="$1" filter="$2" output="$3" temporary
     if [[ -L "$file" || -L "${file%/*}" ]];then printf '{"status":"symlink rejected"}' >"$output";return;fi
@@ -511,6 +492,8 @@ stack_report_read_producer() {
 
 # BEGIN MEDIA PIPELINE COLLECTOR
 # Read-only native GETs; keys remain inside PHP and are never returned to Bash.
+# SECTION: Compact pipeline
+# Collect read-only native status and group related application findings.
 stack_pipeline_collect() {
     local output="$1" previous="$2" rc=0
     MEDIA_PIPELINE_EMBEDDED=1 timeout --kill-after=3 110 php -d memory_limit=192M -d display_errors=stderr /dev/stdin "$previous" >"$output" 2>"$output.err" <<'PIPELINE_PHP'
@@ -914,6 +897,8 @@ PIPELINE_PHP
 }
 # END MEDIA PIPELINE COLLECTOR
 
+# SECTION: Weekly report assembly
+# Combine current important findings and verified producer outcomes.
 weekly_media_report() {
     local preview="${1:-false}" epoch input result saved mf watchdog report_state="$STATE_DIR/state/weekly-report-state.json" rc=0
     epoch=$(date +%s)
@@ -2226,6 +2211,8 @@ appdata_backup_deferred() {
 }
 # END APPDATA BACKUP DEFERRAL
 
+# SECTION: Run orchestration
+# Honour maintenance, collect evidence and deliver the eligible weekly report.
 main() {
     if [[ ${1:-} == --version ]]; then printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"; return; fi
     if [[ ${1:-} == --help ]]; then

@@ -1,23 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.5.3"
+readonly SCRIPT_VERSION="3.5.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_boot_disk.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Create a restorable backup of the Unraid boot device and its configuration.
-# WORKFLOW: Select a supported native backup method or direct ZIP fallback, validate the archive
-#   and checksum, then publish it before applying retention. Publish the verified boot-backup
-#   location for dependent audits, restore drills and ISS copies.
-# COORDINATION: backup_health_audit checks completion evidence; backup_vault_remote copies
-#   completed backups to ISS; backup_restore_drill checks selected restore contents.
-# LIMITS: This protects boot configuration, not Docker appdata or media. A validated archive is
-#   not proof that replacement hardware will boot.
-# REPORTING: Report backup outcomes and failures with bounded diagnostics; retain failed
-#   notification delivery for retry.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Back up the Unraid boot device and configuration.
+# WORKFLOW: Discover a supported backend; create, validate and publish the archive; then apply
+#   retention.
+# SAFETY LIMITS: Validate the destination and archive before publication; this does not back up
+#   appdata or prove hardware bootability.
+# COORDINATION: Publish producer evidence for backup_health_audit, backup_restore_drill and
+#   backup_vault_remote.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_backup_artifact_valid() {
@@ -1356,6 +1353,8 @@ boot_verified_notification() {
     printf 'Retention: %s backups; free space %s.\n' "$MAX_BACKUPS" "$(bytes_human "$available")"
 }
 
+# SECTION: Run orchestration
+# Validate inputs, create a verified generation and publish the outcome.
 main() {
     local available runtime_value notification_message notification_description
 

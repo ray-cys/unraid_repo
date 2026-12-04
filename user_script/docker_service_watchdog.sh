@@ -1,28 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.25.3"
+readonly SCRIPT_VERSION="3.25.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Monitor installed Docker availability, health and application readiness, with bounded
-#   recovery for eligible service failures.
-# WORKFLOW: Discover installed containers, apply their policy, combine Docker health with
-#   backend probes or scheduled-job evidence, and verify any permitted restart.
-# COORDINATION: Honours appdata backup and updater maintenance. DNS belongs to
-#   dns_redundancy_watchdog; content/job findings are shared with media_stack_report. Dynamic
-#   inventory retires removed applications. Arr update-readiness checks discover supported API
-#   contracts and report the selected capability to the update coordinator. Supplies read-only
-#   startup policy and readiness for host_startup_audit, without job-history or update-idle
-#   gates.
-# LIMITS: Content errors and unverified job outcomes are not availability restart reasons.
-#   Global appdata maintenance suppresses dependent probes and notifications until its recovery
-#   grace ends.
-# REPORTING: Report actionable availability/job conditions, actions and recovery; avoid routine
-#   healthy emails and duplicate delegated content reports.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Monitor Docker availability and apply bounded service recovery.
+# WORKFLOW: Discover current containers; evaluate policy, readiness and scheduled-job evidence;
+#   reconcile state; restart only eligible failed services.
+# SAFETY LIMITS: Separate job/content errors from restart authority; honour cooldowns,
+#   dependency guards and maintenance suppression.
+# COORDINATION: Coordinate with appdata backups, database repair and updates; delegate weekly
+#   content findings to media_stack_report.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN EMBEDDED ARR API CONTRACT
 # shellcheck shell=bash
@@ -2783,6 +2775,8 @@ check_vpn_egress() {
     fi
 }
 
+# SECTION: Per-service evaluation
+# Separate container availability, backend readiness and job outcome.
 check_service() {
     local name url expected allowed info status health id previous_id previous_count count oom previous_oom
     local started epoch uptime log_path size failures bad=false missing rc
@@ -3110,6 +3104,8 @@ watchdog_notification_body() {
       join("\n")' "$STATE_WORK"
 }
 
+# SECTION: Grouped notification
+# Deliver actionable lifecycle changes and retain failed delivery.
 notify_changes() {
     local current previous body importance=normal description delegates
     delegates=$(weekly_job_delegates) || return 1
@@ -3152,6 +3148,8 @@ write_receipt() {
         mv -f -- "$tmp" "$STATUS_DIR/docker_service_watchdog.json"
 }
 
+# SECTION: Run orchestration
+# Discover current inventory, honour maintenance and publish health evidence.
 main() {
     case "${1:-}" in --startup-policy|--startup-readiness|--update-schedule|--readiness|--update-readiness|--diagnose|--diagnose-vpn|--version|--help|-h|--maintenance) ;;
         *) exec {STATE_EXPORT_FD}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 1

@@ -1,27 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.7.1"
+readonly SCRIPT_VERSION="3.7.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'ram_logs_watchdog.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Keep dedicated RAM-log storage ready and preserve bounded recent logs on persistent
-#   storage for diagnosis.
-# WORKFLOW: Check RAM-log readiness and capacity, checkpoint logs to vault, verify retained
-#   archives periodically, and use the clean-stop hook for a final archive. After power loss,
-#   preserve the last completed checkpoint. Discover installed RAM-log consumers from bind
-#   mounts; pre-Docker preparation can use the last complete inventory. Boot preparation also
-#   validates and restores the persistent quiet-SSH syslog include; stock SSH/PAM and rsyslog
-#   configuration files are not edited.
-# COORDINATION: Boot preparation supports applications using RAM-log mounts; backup_health_audit
-#   and host_health_watchdog independently check checkpoint/execution freshness.
-# LIMITS: Keep only the configured latest two archives. Sudden power loss cannot capture logs
-#   written after the last checkpoint; old logs are never restored into live RAM logs.
-# REPORTING: Report readiness, checkpoint/archive failures and recovery rather than every
-#   healthy checkpoint.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Monitor RAM-log storage and preserve recoverable application logs.
+# WORKFLOW: Discover log sources; prepare RAM paths; create verified rolling/stop checkpoints;
+#   keep the latest two archives; monitor freshness.
+# SAFETY LIMITS: A sudden loss preserves only the last completed persistent checkpoint; validate
+#   archive identity and payload before replacing evidence.
+# COORDINATION: Publish archive/checkpoint receipts for host and backup audits; install
+#   documented persistence hooks without changing User Scripts schedules.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
@@ -491,6 +484,8 @@ prune_ram_logs_watchdog_archives() {
     sync -- "$ARCHIVE_ROOT"
 }
 
+# SECTION: Persistent checkpoint
+# Capture and verify the current RAM logs before publishing protection evidence.
 archive_ramlogs() (
     umask 077
     local reason="$1" boot now work='' stage='' target files inventory fingerprint after newest='' dir available size count rc=0 temp
@@ -704,6 +699,8 @@ ramlog_notification_body() {
     fi
 }
 
+# SECTION: RAM-log monitoring
+# Check storage, checkpoint freshness and actionable archive conditions.
 monitor_ramlogs() {
     local condition=OK reason='' usage=0 previous=OK last=0 now temp details='' largest='' bytes path severity=normal notification_body
     local -a findings=()
@@ -768,6 +765,8 @@ monitor_ramlogs() {
     fi
     [[ "$condition" != CRITICAL ]]
 }
+# SECTION: Run orchestration
+# Dispatch preparation, checkpoint, hook or monitoring modes.
 main() {
     case "${1:-}" in
         --prepare)

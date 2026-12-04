@@ -1,24 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.7.2"
+readonly SCRIPT_VERSION="1.7.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'dns_redundancy_watchdog.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Monitor Unraid Pi-hole as the primary DNS resolver and the Raspberry Pi as the
-#   independent fallback.
-# WORKFLOW: Probe configured DNS answers over UDP/TCP, separate resolver failures from
-#   transport/host-access issues, then apply only the configured bounded recovery policy.
-# COORDINATION: Docker DNS monitoring is delegated here by docker_service_watchdog. Resolver and
-#   host/network evidence distinguish an application outage from a broader Hubble problem.
-#   Supplies a read-only primary/fallback resolver adapter to host_startup_audit.
-# LIMITS: A running container is not proof of working DNS. Unknown host-to-custom-IP access or
-#   probe configuration must not become a blind restart decision.
-# REPORTING: Group resolver failures, recovery actions and restoration using consecutive
-#   observations and cooldowns.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Monitor primary Unraid Pi-hole and the independent Raspberry Pi fallback.
+# WORKFLOW: Probe DNS transports and answers; distinguish maintenance from failure; apply
+#   configured bounded recovery; report changes.
+# SAFETY LIMITS: Require repeated evidence and recovery limits; an unavailable probe does not
+#   establish a failed resolver.
+# COORDINATION: Respect Docker, backup and update maintenance; provide DNS evidence to host
+#   readiness and health checks.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 clearLog=true
 
@@ -1421,6 +1417,8 @@ startup_dns_probe() (
       '{schema:1,bootId:$boot,observedAt:$at,primary:$p[0],fallback:$f[0]}'
 )
 
+# SECTION: Run orchestration
+# Dispatch diagnostics or evaluate resolver health and bounded recovery.
 main() {
     if [[ "${1:-}" == --startup-probe ]];then [[ $# == 1 ]] || return 2;startup_dns_probe;return;fi
     if [[ "${1:-}" == --help ]];then printf '%s\n' 'Usage: bash script [--version|--startup-probe]. Startup probe performs read-only primary/fallback UDP, TCP and local-name checks; no state, notification or recovery actions.';return;fi

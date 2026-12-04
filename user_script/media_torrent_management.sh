@@ -1,30 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.9.1"
+readonly SCRIPT_VERSION="3.9.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_torrent_management.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Prepare completed configured qBittorrent payloads and move them into their final Plex
-#   locations, with a separate bounded VueTorrent refresh.
-# WORKFLOW: Check active torrent ownership, remove configured unwanted source files, normalize
-#   confidently identified JAV codes before rsync, then move completed payloads. Incoming same-
-#   name files replace destination names; uncertain codes retain their names. Discover
-#   download/category and active alternate-WebUI locations from native settings and Docker
-#   mounts.
-# COORDINATION: Works with the qBittorrent completion/category workflow and Plex agent naming.
-#   Mover guards protect movement; source preparation happens before files reach the array.
-#   Publish one bounded rolling movement receipt for media_stack_report; no extra destination
-#   scan is needed.
-# LIMITS: Incomplete downloads and unconfigured categories are not bulk-cleaned. No title
-#   scraping, duplicate-name suffixes or original-name archive is added. VueTorrent staging is
-#   validated separately.
-# REPORTING: Console-only action, timing and backlog reporting; no direct email. The weekly
-#   media_stack_report consumes confirmed transfer totals and logical destination change;
-#   failed/partial units remain explicitly uncounted.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Prepare completed torrents and move them into their final library locations.
+# WORKFLOW: Discover sources; prove completion or eligible unregistered payloads; rename/filter
+#   before rsync; publish movement data; check VueTorrent.
+# SAFETY LIMITS: Preserve active or unverified work; honour Mover and coordination guards; same
+#   destination filenames use rsync replacement rules.
+# COORDINATION: Use qBittorrent completion evidence and discovered mounts; publish console
+#   outcomes and movement receipts for media_stack_report.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
@@ -1246,6 +1236,8 @@ process_payload_file() {
 }
 
 
+# SECTION: Category workflow
+# Prepare eligible source payloads before transfer to the final library.
 process_category() {
     local category_started=$(usr_ops_now_ms)
     local category_bytes=0 category_files=0
@@ -1343,6 +1335,8 @@ vuetorrent_valid() {
     ((js>0))
 }
 
+# SECTION: VueTorrent maintenance
+# Validate the upstream package before replacing managed UI content.
 update_vuetorrent() {
     local target="$VUETORRENT_TARGET"
     local new_target="${VUETORRENT_TARGET}.new.$$"
@@ -1628,6 +1622,8 @@ acquire_operation_coordination() {
     flock -s -n "$STATE_EXPORT_FD" || return 75
 }
 
+# SECTION: Run orchestration
+# Coordinate completed-download work and publish console/movement outcomes.
 main() {
     case "${1:-}" in
         --version) printf 'media_torrent_management.sh %s\n' "$SCRIPT_VERSION"; return 0;;

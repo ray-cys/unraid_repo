@@ -1,27 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.15.3"
+readonly SCRIPT_VERSION="1.15.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_watchdog.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Monitor fast-changing host conditions and syslog without repeating daily SMART
-#   maintenance or waking disks solely for temperature checks.
-# WORKFLOW: Process bounded resumable syslog input and probe mounts, memory, capacity/inodes,
-#   native temperatures, LAN, Intel GPU/device evidence and monitoring freshness; persist
-#   confirmed findings and shared host status. Honour FCP-marked ordinary ignores dynamically
-#   while critical events and independent probes remain active.
-# COORDINATION: Shares lifecycle evidence with host_health_monitor, checks external Raspberry Pi
-#   observer freshness and consumes central execution/checkpoint evidence. Supplies read-only
-#   startup observations and retries pending host_startup_audit notification delivery.
-# LIMITS: Distinguish unavailable collectors from confirmed faults. Critical conditions notify
-#   promptly; ordinary warnings and recovery require the configured observations. No automatic
-#   remount, filesystem repair or forced reboot.
-# REPORTING: Group actionable host findings and restoration with shared deduplication; expose
-#   all probe results in console/status output.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Monitor fast-changing host conditions and actionable syslog events.
+# WORKFLOW: Collect bounded incremental syslog and host probes; reconcile incidents; group new,
+#   critical and reminder findings.
+# SAFETY LIMITS: Unknown or stale evidence cannot confirm recovery; deduplicate events and
+#   respect native ignore rules and maintenance.
+# COORDINATION: Combine current probes with host_health_monitor evidence; provide external
+#   status and startup readiness to companion checks.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # Purpose: Frequent syslog, CPU/disk temperature, memory, mount, capacity,
 # LAN and monitoring-freshness checks with grouped actionable notifications.
@@ -1669,6 +1662,8 @@ hh_flush() {
 
 # Restricted SSH endpoint for the Pi. Reads only RAM/native status; does not
 # initialize state, take the producer lock, acknowledge incidents or notify.
+# SECTION: External status interface
+# Return bounded saved health evidence for the independent Raspberry Pi monitor.
 host_external_status() {
     local now boot uptime receipt='{}' file="${HH_FAST_RECEIPT:-/run/host-health-receipt.json}"
     now=$(date +%s);boot=$(cat /proc/sys/kernel/random/boot_id);uptime=$(cut -d. -f1 /proc/uptime)
@@ -1830,6 +1825,8 @@ hc_disk_temperatures() {
     else hh_observe monitor:disk-temperatures ok 'Native disk temperature coverage' "$count device(s) inventoried; sleeping/unverified readings are deferred explicitly.";fi
 }
 
+# SECTION: Coordinated host view
+# Combine current fast probes with fresh daily storage evidence.
 hc_combined_health() {
     local observations="$1" state="$2" now="$3" daily active storage
     daily=${HC_DAILY_SNAPSHOT:-};[[ -n "$daily" ]] || daily=$(hc_daily_snapshot "$now") || daily='{"freshness":"UNVERIFIED","executionStatus":"unverified","findings":[]}'
@@ -1909,6 +1906,8 @@ hc_print_status() {
 }
 # END HOST HEALTH COORDINATION
 
+# SECTION: Run orchestration
+# Dispatch status modes or collect incremental syslog and frequent host probes.
 main() {
     local final_exit=0
     case "${1:-}" in

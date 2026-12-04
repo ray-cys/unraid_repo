@@ -1,34 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.39.4"
+readonly SCRIPT_VERSION="3.39.5"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Monitor Sonarr, Radarr and SABnzbd health, downloads and imports, and reconcile
-#   issues using exact current evidence.
-# WORKFLOW: Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and
-#   run bounded policy recovery: eligible import retries/searches, proven redundant handling,
-#   replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing
-#   media meets minimum accepted policy, retaining independent upgrade goals; group related
-#   review entries without merging identities. Discover supported API contracts and retain exact
-#   native pack identities while visible. Discover SAB category paths and Arr namespace
-#   mappings; unavailable mappings hold path-dependent automation without suppressing API health
-#   collection.
-# COORDINATION: Coordinates with media_cleanup and media_integrity_audit using application
-#   leases, action budgets and recovery holds. Appdata maintenance defers dependent checks;
-#   expected four-hour SAB batching is not a stalled-download error.
-# LIMITS: No title-only import proof or blanket dismissal. Mutations use configured four-hour
-#   action windows; uncertain ownership or required pack media prevents rejection. Historical
-#   warnings remain distinct from active faults.
-# REPORTING: Group new/changed/reminder/restored and automated-action results. Weekly backlog
-#   review retains two reports; acknowledgement/dismissal commands are documented separately.
-#   Rejection reports distinguish download-client disposition from native Arr recycling; library
-#   media remains unchanged by rejection. Unchanged backlog is included by media_stack_report;
-#   no separate weekly report or recurring backlog email is produced.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Monitor Arr/SAB health and automate proven download-workflow recovery.
+# WORKFLOW: Collect native health, queues and history; reconcile exact identities; perform
+#   eligible bounded actions; group findings and outcomes.
+# SAFETY LIMITS: Preserve uncertain or required downloads; no forced import or blind library
+#   deletion; obey action windows, budgets and native read-back.
+# COORDINATION: Hand verified payload disposition to media_cleanup; honour backups, updates and
+#   integrity holds; delegate weekly backlog to media_stack_report.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
@@ -174,6 +160,8 @@ pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INF
 pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"' <<<"${1:-}" 2>/dev/null) || detail='Path discovery unavailable';if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line WARNING discovery "Path discovery deferred: $detail; no guessed mapping will be used" >&2;else printf 'Path discovery deferred: %s; no guessed mapping will be used.\n' "$detail" >&2;fi; }
 # END SHARED PATH DISCOVERY
 
+# SECTION: Path discovery
+# Resolve current native mappings before examining workflow payloads.
 monitor_discover_paths() {
     local paths
     if paths=$(pd_query sab "${SAB_CONTAINER:-sabnzbd}");then
@@ -290,459 +278,6 @@ arr_contract_tags_allow() {
 # retained historical events. Maintenance availability/resume receipts describe
 # backup deferrals without clearing issues or permitting pipeline mutations.
 clearLog=true
-
-###############################################################################
-# ARR Health / Download / Import Monitor
-#
-# PURPOSE
-# -------
-# Monitoring and guarded policy remediation for Sonarr, Radarr, and Usenet:
-# Sunday 19:00 Singapore backlog review, latest two report files; exact
-# minimum accepted policy closes obsolete attempts after separate scans; future
-# quality/custom-format upgrade goals remain monitored independently.
-# Identity-free historical attempts may archive after 20 inactive days, retaining
-# UNKNOWN outcome and original evidence. No import/deletion authority is inferred.
-# one exact-ID Sonarr pack job; complete native per-video accounting,
-# guarded Auto imports, bounded missing-episode searches and receipt-based
-# per-file SAB quarantine. Unknown/required files prevent whole-pack rejection.
-# --review-status groups saved review items, independent IDs, blockers and dates.
-# --automation-status includes pack checkpoints and cleanup/replacement evidence.
-# bounded notifier with durable per-page acknowledgement in state.json;
-# per-application change leases shared with media_cleanup/integrity recovery;
-# per-request retry deadlines, persistent collector coverage and strict receipt
-# contracts. Confirmed inactive targets close obsolete workflow alerts after two
-# independent scans; absence of evidence never becomes an import/cancel claim.
-# Health polls continue while automation waits for a lease. Four-hour mutation
-# windows/budgets remain in force. Docker configuration/images are never edited.
-#
-#   SABnzbd
-#      |
-#      +--> Sonarr
-#      |
-#      +--> Radarr
-#
-# The script detects downloads that completed successfully but were not
-# imported, were rejected by Arr policy, require manual attention, or have
-# become stranded outside the normal Arr workflow.
-#
-#
-# USE CASES / ROLE IN THE FOUR-SCRIPT WORKFLOW
-# -------------------------------------------
-# Use this script to distinguish real Arr/SAB service failures, blocked imports,
-# expected four-hour batching, old abandoned download attempts, and cleanup residue.
-# It combines native health, queues/history and exact download/file identities so
-# one pipeline problem can produce a grouped explanation rather than an email
-# from every affected application. It is a monitor with bounded recovery, not a
-# replacement for every native notification or an unconditional repair tool.
-#
-#   SABnzbd -> Sonarr/Radarr -> verified library import
-#                |                      |
-#                +---- THIS SCRIPT -----+ -> issues, receipts, bounded recovery
-#
-#   media_cleanup.sh arr    -> library deletion/unmonitor/tag/sidecar handling
-#   media_cleanup.sh quarantine -> metadata bin retention (/mnt/user/media/bin)
-#   sabnzbd_cleanup.sh      -> SAB backup/full-payload retention (net/quarantine)
-#
-# THIS SCRIPT neither purges those bins nor performs their filesystem moves.
-#
-# PROCESS: NORMAL SCHEDULED RUN
-# -----------------------------
-# 1. Acquire the run lock, validate state and open a working transaction. Detect
-#    earlier incomplete runs/schedule gaps and prepare the bounded log lifecycle.
-# 2. Discover/poll enabled native APIs: Arr queue/health/status and SAB queue,
-#    history/warnings/status/provider evidence. Incomplete collectors preserve
-#    existing dependent issues instead of falsely declaring them resolved.
-# 3. Audit quality/custom-format configuration and recover recorded request
-#    outcomes. Evaluate eligible automation only under its timing/safety gates.
-# 4. Classify every queue reason, group related symptoms by their primary cause,
-#    and retain all reasons with the highest applicable severity. Recognize
-#    intentional batch waits instead of treating every queued job as stalled.
-# 5. Review recent native activity and capture durable import/file-ID receipts.
-#    Bounded backfill/enrichment handles older jobs or omitted embedded metadata;
-#    unverifiable evidence remains protected rather than invented.
-# 6. Reconcile exact download flows through native terminal history or fresh exact
-#    file records with stable two-scan evidence. Actual source/library filesystem
-#    residue is a separate hourly audit, guarded by mounts, Mover and time budget.
-# 7. Update issue lifecycles only where current evidence is complete, persist
-#    state before notification, deliver grouped changes, and retain failed delivery
-#    state. Prune eligible old resolved records and emit a compact health summary.
-#
-# CONTROLLED AUTOMATION / ACTION WINDOWS
-# -------------------------------------
-# The monitor runs every five minutes; NEW rejection/retry/search actions use the
-# first ten minutes at 00:00/04:00/08:00/12:00/16:00/20:00 Asia/Singapore by default.
-# Read-only monitoring/recovery continues outside those windows. Actual schedules
-# are configured in User Scripts; the script's window is an additional action gate.
-# All action types share two actions/run and four actions/rolling 24 hours.
-#
-# - Proven redundant release: ignore exact queue tracking only after verifying a
-#   suitable existing file. Do not blocklist it or request another download.
-# - Explicit below-minimum rejection with genuinely missing monitored media:
-#   blocklist the exact release, preserve its payload, and submit one targeted
-#   replacement search. Keep the original quality policy unchanged.
-# - Explicit transient busy/locked import: after six hours and stable scans,
-#   request a native Auto scan of the exact download/path. At most three attempts
-#   per download, separated by at least four hours; never force a manual import.
-# - Weekly missing-media survey: inspect a bounded rotating set of newly missing
-#   eligible targets and use exact EpisodeSearch/MoviesSearch commands. The first
-#   survey protects the existing missing backlog because prior Plex deletion
-#   intent may no longer be provable from retained history.
-# - Native profile/custom-format changes, including Recyclarr changes, produce a
-#   four-hour hold. Invalid/inconsistent settings hold actions until corrected;
-#   the script never lowers scores or rewrites profiles to make an import succeed.
-#
-# Exact IDs, current monitoring, queues, tags/holds, prior import/deletion evidence,
-# stable observations and current profiles protect required media. Packs, mixed
-# warnings and unsupported policy cases remain protected. A submitted/completed
-# command is NOT proof of an import: report pending until exact fresh import/file
-# proof is verified. Unknown request outcomes are not blindly replayed.
-# ARR_AUTOMATION_ENABLED pauses new actions; POLICY_AUTOMATION_ENABLED separately
-# controls rejection handling. Acknowledging an alert is notification management,
-# not a replacement for configuring these automation controls.
-#
-# I/O / LIMITATIONS / WHEN REVIEW IS STILL NEEDED
-# ----------------------------------------------
-# Native health and database-file reconciliation do not directly stat media paths.
-# The separate filesystem audit and actual native import scans can wake disks.
-# Old ambiguous download attempts can remain REVIEW_REQUIRED; a stale warning is
-# not proof of import/cancellation. Unknown blockers, conflicting proof and
-# unverifiable mutations require review. New future native health sources are
-# reported dynamically, but unknown import reasons are not automatically repaired.
-# A permanently stopped script/host cannot send its own missed-schedule alert;
-# the gap is detected only when the script executes again.
-#
-#
-# RECOMMENDED SCHEDULE
-# --------------------
-# Run this script EVERY FIVE MINUTES using Unraid User Scripts.
-#
-# Recommended cron:
-#
-#   */5 * * * *
-#
-# The script itself does NOT create or manage its schedule.
-#
-# With the recommended schedule, notification timing is approximately:
-#
-#   ARR errors:
-#       Eligible after ERROR_AFTER_HOURS
-#
-#   ARR warnings / CF rejection / TBA:
-#       Eligible after WARNING_AFTER_HOURS
-#
-#   ARR manual intervention:
-#       Eligible after MANUAL_AFTER_HOURS
-#
-#   Generic Arr import stalls:
-#       Eligible after STALL_AFTER_HOURS
-#
-#   CF / upgrade / TBA unresolved escalation:
-#       Additional notification after POLICY_ESCALATE_AFTER_HOURS
-#
-#   SAB stranded downloads:
-#
-#       < SAB_ORPHAN_IGNORE_HOURS
-#           Ignore
-#
-#       Media payload:
-#           Eligible for warning after SAB_MEDIA_WARN_HOURS
-#
-#       Archive payload:
-#           Eligible for warning after SAB_ARCHIVE_WARN_HOURS
-#
-#       Significant unknown payload:
-#           Eligible for warning after SAB_OTHER_WARN_HOURS
-#
-#       Before the applicable warning threshold:
-#           Log as an early candidate only
-#
-#       >= SAB_ORPHAN_ESCALATE_HOURS
-#           One additional escalation notification
-#
-#       Sample / repair / metadata residue:
-#           Log only; no notification
-#
-#       Empty leftover directory:
-#           Log only; no notification
-#
-# Because this is normally run every five minutes, a threshold may be detected up to
-# approximately one run interval after it is crossed.
-#
-#
-# NOTIFICATION BEHAVIOR
-# ---------------------
-# Notifications are GROUPED. Outstanding errors/manual-review items appear
-# first. Summary counts and severity reflect the latest transition per issue,
-# while every original delivery record is retained and acknowledged separately.
-# Media grouping uses exact Arr IDs/download IDs; titles alone never merge items.
-# Routine outcomes omit repeated references, timestamps and generic next steps.
-# A cleared warning is not described as a verified import. Full evidence stays
-# in the monitor state/logs; failed delivery retains the pending records.
-#
-# If one run discovers:
-#
-#   3 Sonarr issues
-#   2 Radarr issues
-#   1 SAB issue
-#
-# the script creates one grouped batch rather than one email per issue. Large
-# batches may be split into bounded pages by the notification size limits.
-#
-# Already-notified unchanged issues are suppressed individually.
-#
-# An issue is allowed another notification when:
-#
-#   - Its classification changes
-#   - Its severity changes
-#   - It crosses an escalation threshold
-#   - It was previously resolved and later reappears
-#
-# Resolutions can be included in the same grouped notification. Live actionable
-# warnings/errors receive severity-based reminders, historical events are
-# notification-once, and heuristic/evidence-gap reminders are bounded.
-# Acknowledging an issue suppresses its unchanged signature until it resolves;
-# an escalation or other material signature change clears the acknowledgement
-# automatically.
-#
-# Lifecycle commands from an Unraid terminal:
-#
-#   script --list-active
-#   script --ack ACK_ID "optional note"
-#   script --unack ACK_ID
-#   script --dismiss-download ACK_ID "manual removal reason"
-#   script --batch-dismiss-downloads [filters]
-#
-# Each notification includes the short ACK_ID needed by these commands.
-# Dismissing a download-flow issue records an explicit operator disposition,
-# resolves it immediately, and queues one informational item for the next
-# normal grouped notification. It does not change Sonarr, Radarr, SABnzbd, or
-# any media file.
-#
-# Batch dismissal is preview-only unless --execute is supplied. Execution also
-# requires a reason, the exact preview count, an exact classification or an
-# ACK-ID file, and at least one additional narrowing filter. A timestamped
-# state backup and JSON manifest are created before one atomic state update.
-# The next normal monitor run sends one batch summary rather than one notice
-# per dismissed download. Every preview also writes a readable TSV report and
-# an ACK-only text file that can be passed directly to --ack-file. Run --help
-# for complete examples and safeguards.
-#
-#
-# LOGGING BEHAVIOR
-# ----------------
-# At the default LOG_LEVEL=INFO, an unchanged scheduled run prints one compact
-# status line and does not append routine data to the persistent log. A full
-# report is emitted after a pipeline-status or lifecycle change (including a
-# newly detected monitor degradation) and as a six-hour heartbeat. Warnings,
-# errors, issue transitions, resolutions, and notification results remain
-# visible.
-#
-# Temporarily set LOG_LEVEL=DEBUG to restore per-phase, per-item, retry, cache,
-# threshold, and suppression detail while troubleshooting. Persistent logs are
-# bounded by both size/generation rotation and a numbered-backup age limit.
-# Defaults: 5 MiB per active/rotated log, two backups, 30-day rotated-log
-# retention and a 4 KiB line limit. Audit/intent files have separate retention.
-#
-#
-# STATE / RECEIPTS / OPERATOR USE
-# --------------------------------
-# STATE_DIR defaults to /mnt/vault/cloud/logs/script/media_health_monitor.
-# state.json/backups hold issue lifecycles, collector cursors and exact-flow state.
-# policy-actions.json and automation-actions.json hold request intent/outcomes;
-# import-receipts.json preserves exact native import/file IDs and stable external
-# identity for later cleanup, including verified renames. Each receipt/journal
-# has its own retention/recovery rules; unresolved proof is not disposable clutter.
-# Batch dismissal previews/manifests live in batch-dismissals/. A preview writes
-# both a readable TSV and an ACK-ID selection file. Batch execution requires the
-# reviewed exact count, narrowing filters and an operator reason; it does not
-# change Arr/SAB queues or media files. --ack only suppresses the current unchanged
-# signature; it neither resolves the issue nor makes pipeline health healthy.
-#
-# Use /bin/bash for the User Scripts copy because Unraid flash may reject direct
-# execution. Read-only inventory and notification-management examples:
-#   monitor_script="/boot/config/plugins/user.scripts/scripts/media_health_monitor/script"
-#   /bin/bash "$monitor_script" --help
-#   /bin/bash "$monitor_script" --automation-status
-#   /bin/bash "$monitor_script" --policy-actions
-#   /bin/bash "$monitor_script" --list-active
-#   /bin/bash "$monitor_script" --ack ACK_ID "reviewed; waiting for upstream fix"
-#   /bin/bash "$monitor_script" --unack ACK_ID
-#   /bin/bash "$monitor_script" --dismiss-download ACK_ID "intentional removal"
-# Only dismiss a flow after verifying its intended disposition. Do not erase state
-# or intent journals to silence an alert or repeat an unverified request. Full
-# batch-preview/execute examples and safeguards are printed by --help.
-#
-#
-# ARR-SIDE DETECTION
-# ------------------
-#   CF_REJECT_MINIMUM
-#   CF_REJECT_LOWER_SCORE
-#   CF_REJECT_EQUAL_SCORE
-#   CF_REJECT
-#   UPGRADE_REJECT
-#   TBA_METADATA
-#   UNMATCHED_MEDIA
-#   NO_IMPORTABLE_FILES
-#   MANUAL
-#   PERMISSION
-#   PATH
-#   IMPORT_FAILED
-#   ARR_IMPORT_STALLED
-#   WARNING
-#   ERROR
-#
-# Native Arr health entries are also mirrored dynamically, so newly added
-# Sonarr/Radarr health sources are not silently missed by a fixed message list.
-# Error, warning, and notice types map to ERROR, WARNING, and INFO respectively;
-# an unfamiliar future type is retained and conservatively treated as WARNING.
-# Health identity uses application, source, and normalized message so changing
-# paths, URLs, UUIDs, and other volatile values do not create alert churn.
-#
-#
-# ARR MESSAGE TELEMETRY
-# ----------------------------
-# Generic Sonarr/Radarr issues are recorded over time when they currently
-# fall through to:
-#
-#   WARNING
-#   ERROR
-#   ARR_IMPORT_STALLED
-#
-# The underlying queue message is normalized so variable paths, UUIDs and
-# episode numbers do not unnecessarily create separate patterns.
-#
-# Telemetry records:
-#
-#   firstSeen
-#   lastSeen
-#   observations
-#   distinctIssues
-#   normalizedMessage
-#   representative examples
-#   most recent Arr queue status/state
-#
-# Telemetry DOES NOT automatically alter classifications.
-#
-# A recurring unknown pattern must first be observed and reviewed before it
-# is promoted into a specific classification in a future version.
-#
-#
-# SAB CROSS-APP DETECTION
-# -----------------------
-#   SAB_STRANDED_MEDIA
-#       Full movie/episode media remains
-#
-#   SAB_STRANDED_ARCHIVE
-#       Archive payload remains
-#
-#   SAB_STRANDED_OTHER
-#       Significant unclassified data remains
-#
-#   SAB_RESIDUE_SAMPLE
-#       Sample/trailer residue; log only
-#
-#   SAB_RESIDUE
-#       Repair/metadata/small miscellaneous residue; log only
-#
-#   SAB_EMPTY_LEFTOVER
-#       Empty directory; log only
-#
-# SAB OPERATIONAL DETECTION
-# -------------------------
-#   SAB_API_UNAVAILABLE
-#   SAB_WARNING
-#   SAB_ERROR
-#   SAB_DOWNLOAD_FAILED_*
-#   SAB_QUEUE_PAUSED
-#   SAB_JOB_PAUSED
-#   SAB_JOB_ENCRYPTED
-#   SAB_JOB_DUPLICATE
-#   SAB_STALLED_*
-#   SAB_CATEGORY_UNKNOWN
-#   SAB_SERVER_DEGRADED
-#   SAB_SERVER_AUTHENTICATION
-#   SAB_SERVER_LOW_ARTICLE_SUCCESS
-#   SAB_DISK_SPACE_LOW
-#   SAB_QUOTA_LOW
-#
-# EXACT DOWNLOAD FLOW
-# -------------------
-#   DOWNLOAD_FLOW_NOT_REACHED_SAB
-#   DOWNLOAD_FLOW_SAB_VANISHED
-#   DOWNLOAD_FLOW_IMPORT_MISSING
-#   DOWNLOAD_FLOW_RECONCILED_*
-#   DOWNLOAD_FLOW_MANUALLY_DISMISSED
-#
-# Missing-import, vanished-SAB, and never-reached-SAB issues are reconciled
-# automatically through Arr APIs. Exact download history is checked first. If
-# no terminal history is available, the monitor verifies the exact Sonarr
-# episode/Radarr movie and its Arr database file record twice before closing
-# the issue. Physical media paths are never accessed, so this reconciliation
-# does not wake array disks.
-#
-# MONITOR SELF-HEALTH
-# -------------------
-#   SERVICE_API_UNAVAILABLE
-#   SERVICE_API_AUTHENTICATION
-#   MONITOR_SCAN_FAILURE
-#   MONITOR_NOTIFICATION_FAILURE
-#   MONITOR_SCHEDULE_MISSED
-#
-#
-# SAB CATEGORY MAPPING
-# --------------------
-#   movie -> Radarr
-#   tv    -> Sonarr
-#   f1    -> ignored
-#
-#
-# ISSUE LIFECYCLE
-# ---------------
-# State records include:
-#
-#   firstSeen
-#   lastSeen
-#   occurrences
-#   active
-#   resolvedAt
-#   notifiedSignature
-#   lastNotifiedAt
-#   reminderCount
-#   transitionTimestamps
-#   flappingStartedAt / flappingUntil / flapNotifiedAt
-#   ackId / acknowledgedSignature / acknowledgedAt
-#   source
-#   normalizedMessage
-#
-# When an issue disappears during a successful scan:
-#
-#   active = false
-#   resolvedAt = current time
-#
-# Resolution notifications are configurable and grouped.
-#
-# If the same issue later returns, it normally starts a new lifecycle. Rapid
-# repeats are combined into a flapping episode instead.
-#
-#
-# SAFETY
-# ------
-# Monitoring is read-only except for the explicitly bounded native Arr command
-# and policy-rejection workflows configured below. All payload disposal remains
-# delegated to guarded quarantine scripts.
-#
-# This script NEVER:
-#
-#   - Deletes downloads
-#   - Removes SAB history
-#   - Removes non-allowlisted queue items or deletes download data
-#   - Forces imports
-#   - Marks non-allowlisted downloads failed
-#   - Changes monitoring
-#   - Changes quality profiles
-#   - Changes Custom Formats
-#
-###############################################################################
 
 # BEGIN EMBEDDED OPERATIONS CONTRACT
 OPS_SCRIPT_ID="media_health_monitor"
@@ -17779,6 +17314,8 @@ policy_report_actions() {
         (.mode=="replace" and (.replacementState // "")!="import_verified" and $now-.startedAt>=7*86400))' "$POLICY_STATE_FILE")
 }
 
+# SECTION: Policy automation
+# Admit only proven exact-target actions within shared leases and configured budgets.
 process_policy_remediation() {
     POLICY_STATE_FILE="$STATE_DIR/state/policy-actions.json"
     if [ "$POLICY_AUTOMATION_ENABLED" != true ]; then
@@ -18051,6 +17588,8 @@ monitor_maintenance_availability() {
 # Shared, embedded runtime check for media monitor backup deferral.
 # Return success only for a verified live producer or its bounded recovery grace.
 # Invalid/stale ownership never suppresses monitoring; the Docker watchdog reports it.
+# SECTION: Backup coordination
+# Defer application findings and mutations while a verified backup lease owns maintenance.
 appdata_backup_deferred() {
     local file="${DOCKER_MAINTENANCE_DIR:-/run/docker-service-maintenance}/backup-active.json"
     local now boot pid start phase actual

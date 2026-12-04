@@ -1,26 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly VERSION="3.7.4"
+readonly VERSION="3.7.5"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_plex_dbrepair.sh %s\n' "$VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Run verified DBRepair checks and configured maintenance for both Plex instances while
-#   preserving their original container state.
-# WORKFLOW: Validate the DBRepair tool, acquire per-instance maintenance protection, journal the
-#   operation, perform checks/eligible repair, then verify database results and restore the
-#   original service state.
-# COORDINATION: Shares maintenance evidence with docker_service_watchdog, backup_cache_appdata
-#   and update coordination so intentional Plex downtime is not treated as an outage.
-# LIMITS: This is database maintenance, not a replacement for appdata backups or a Docker image
-#   update. Interrupted operations retain recovery evidence; a running container alone does not
-#   prove database health.
-# REPORTING: Report database findings, changes, advisories requiring review and recovery
-#   failures in operational language; harmless check banners do not become warnings. Unchanged
-#   findings are reviewed by media_stack_report; no separate weekly reminder is sent.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Check and maintain databases for configured Plex containers.
+# WORKFLOW: Validate DBRepair; journal original container state; run checks/maintenance; restore
+#   availability; record verified outcomes.
+# SAFETY LIMITS: Preserve interrupted-operation recovery and original container state; ambiguous
+#   output does not prove repair or recovery.
+# COORDINATION: Publish maintenance leases for backups, Docker watchdog and updates; delegate
+#   weekly maintenance evidence to media_stack_report.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 clearLog=true
 
@@ -986,6 +980,8 @@ plex_maintenance_begin() {
     return "$rc"
 }
 
+# SECTION: Per-instance maintenance
+# Journal and restore each Plex container independently.
 process_container() {
     local container="$1" rc
     if [[ -e "$LOG_DIR/state/active-operation.json" ]];then
@@ -1142,6 +1138,8 @@ build_summary_text() {
     printf '%s' "$text"
 }
 
+# SECTION: Outcome reporting
+# Separate verified checks, repairs, advisory findings and availability.
 build_notification_text() {
     local container text='' details
     for container in "${RESULT_ORDER[@]}";do
@@ -1312,6 +1310,8 @@ update_notifications() {
 # MAIN
 ###############################################################################
 
+# SECTION: Run orchestration
+# Validate tooling, coordinate maintenance and process configured Plex instances.
 main() {
     local platform_version
     if [[ -r "${UNRAID_VERSION_FILE:-/etc/unraid-version}" ]]; then

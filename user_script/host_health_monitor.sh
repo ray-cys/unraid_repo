@@ -1,26 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.7.3"
+readonly SCRIPT_VERSION="3.7.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_monitor.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Run daily storage health and maintenance checks using SMART/NVMe data, endurance,
-#   capacity and supported filesystem evidence.
-# WORKFLOW: Identify current hardware dynamically, collect supported measurements, evaluate
-#   confirmed faults and configured thresholds, and schedule eligible disk tests/scrubs under
-#   maintenance guards.
-# COORDINATION: Shares host findings and notification ownership with host_health_watchdog. The
-#   daily job covers slower storage checks; the frequent watchdog covers fast-changing host
-#   conditions.
-# LIMITS: Unsupported endurance attributes remain unverified. Trends provide context, not
-#   predicted failure dates. Maintenance respects array/backup activity; no speculative disk
-#   replacement decision is made.
-# REPORTING: Coordinate actionable warnings, critical faults and recovery with the frequent
-#   watchdog; deferred or unavailable probes are shown separately.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Check daily disk, filesystem and storage health.
+# WORKFLOW: Discover stable device identities; collect SMART/NVMe evidence; admit bounded tests
+#   and scrub work; publish actionable findings.
+# SAFETY LIMITS: Defer sleeping or unverified devices as configured; preserve uncertainty and
+#   baselines; do not predict failure dates.
+# COORDINATION: Share finding ownership and receipts with host_health_watchdog; use the native
+#   daily maintenance schedule.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # shellcheck disable=SC2034,SC2155
 # BEGIN EMBEDDED OPERATIONS CONTRACT
@@ -150,20 +144,8 @@ if (( BASH_VERSINFO[0] < 4 )); then
     exit 2
 fi
 
-# Purpose: Daily SMART/NVMe, endurance, disk-test, scrub and storage-health
-# monitoring with grouped actionable notifications and a coordinated host view.
-# Stable device identities protect baselines across hardware path changes.
-# Only fresh, verified evidence can confirm recovery; sleeping disks are deferred.
-# SMART tests are asynchronous, journaled and bounded by maintenance/retry gates.
-# Native scheduling owns pool scrubs. The Docker filesystem has a bounded monthly
-# read-only scrub in the existing maintenance window; no new timer is installed.
-# Measured wear, writes, temperature and error history support actionable trends.
-# Unknown endurance ratings remain unknown; no failure-date estimate is produced.
-# State uses devices/, filesystems/, notifications/, history/ and runtime/ folders.
-# Current categorized state and receipts are stable; two recovery snapshots are retained.
-# --help documents supported diagnostics and state administration; --health-status
-# reads the current shared host-health receipt without running probes or notifying.
-
+# SECTION: Configuration
+# Daily storage thresholds, maintenance admission and evidence retention.
 load_builtin_defaults() {
 
 # === SMART Test Scheduling ===
@@ -9408,6 +9390,8 @@ hc_device_label() {
     hc_device_identity "$1" | jq -r .label
 }
 
+# SECTION: Shared host evidence
+# Publish daily results for the frequent watchdog without duplicating ownership.
 hc_daily_snapshot() {
     local now="$1" file="${HC_DAILY_RECEIPT:-/mnt/vault/cloud/logs/script/host_health_monitor/receipts/monitor_receipt.json}" schedule="${HC_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}"
     local old='{}' evidence='{}' plan=unknown cron='' due='{"valid":false}' boot
@@ -9549,6 +9533,8 @@ hc_print_status() {
 }
 # END HOST HEALTH COORDINATION
 
+# SECTION: Run orchestration
+# Dispatch saved-state diagnostics or perform the daily storage checks.
 main() {
     local exit_code previous_complete
 

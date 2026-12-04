@@ -9,6 +9,9 @@ import textwrap
 
 root = Path(__file__).resolve().parents[1]
 purposes = json.loads((root / 'tools/user_script_purposes.json').read_text())
+headers = json.loads((root / 'tools/script_headers.json').read_text())
+header_labels = ('Purpose', 'Workflow', 'Safety limits', 'Coordination')
+assert set(headers) == set(purposes)
 labels = ('Purpose', 'Workflow', 'Coordination', 'Limits', 'Reporting')
 guide = [
     '# Hubble User Scripts: purpose and coordination',
@@ -37,10 +40,10 @@ for name, fields in purposes.items():
     if len(fields) != len(labels):
         raise ValueError(f'Incomplete purpose definition: {name}')
     header = ['# BEGIN CURRENT OPERATIONAL PURPOSE']
-    for label, value in zip(labels, fields):
+    for label, value in zip(header_labels, headers[name]):
         header.extend(textwrap.wrap(f'{label.upper()}: {value}', width=96,
                                     initial_indent='# ', subsequent_indent='#   '))
-    header += ['# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.',
+    header += ['# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.',
                '# END CURRENT OPERATIONAL PURPOSE']
     path = root / 'user_script' / f'{name}.sh'
     code = path.read_text()

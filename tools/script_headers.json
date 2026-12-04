@@ -1,0 +1,116 @@
+{
+  "backup_boot_disk": [
+    "Back up the Unraid boot device and configuration.",
+    "Discover a supported backend; create, validate and publish the archive; then apply retention.",
+    "Validate the destination and archive before publication; this does not back up appdata or prove hardware bootability.",
+    "Publish producer evidence for backup_health_audit, backup_restore_drill and backup_vault_remote."
+  ],
+  "backup_cache_appdata": [
+    "Create verified Docker appdata backups and optional share mirrors.",
+    "Discover mounted sources; stop affected containers; archive and verify each app; restore containers; publish the generation.",
+    "Preserve container recovery checkpoints and at least two successful generations; reject unsafe paths or insufficient space.",
+    "Publish maintenance leases for monitors, watchdogs and updates; hand completed generations to backup_vault_remote."
+  ],
+  "backup_health_audit": [
+    "Check that scheduled protection and its recorded evidence remain current.",
+    "Read execution, deployment, backup, drill and RAM-log evidence; assess freshness; report actionable gaps.",
+    "Evidence inspection does not create backups, wake ISS, scan media or prove every archive payload is restorable.",
+    "Consume producer receipts and dynamic schedules; publish the common overdue-work view and audit findings."
+  ],
+  "backup_media_remote": [
+    "Maintain a recoverable media mirror on ISS.",
+    "Validate sources and deletion plans; wake ISS; transfer and verify jobs; publish completion; request and confirm shutdown.",
+    "Require per-mount deletion guards and verified remote identity; retain failure evidence and restore temporary remote settings.",
+    "Share ISS ownership with backup_vault_remote; publish per-job receipts and performance data for audits and restore drills."
+  ],
+  "backup_restore_drill": [
+    "Test selected backups without restoring over live data.",
+    "Select eligible coverage; extract into isolated staging; check contents and databases; publish the drill result.",
+    "Bound extraction and staging use; sample coverage is not a complete production restore or boot test.",
+    "Read producer-discovered backups and media-mirror receipts; expose coverage to backup_health_audit and weekly reporting."
+  ],
+  "backup_vault_remote": [
+    "Copy completed local backups and configured vault data to restorable ISS generations.",
+    "Validate completion requests; wake ISS only for eligible work; copy, hash and promote; run required checks; retain generations and shut down.",
+    "Reject unverified producer paths; acknowledge only verified copies; retain prior evidence and restore temporary remote settings.",
+    "Consume appdata/boot discovery and completion evidence; share the ISS lease with backup_media_remote and report to audits."
+  ],
+  "dns_redundancy_watchdog": [
+    "Monitor primary Unraid Pi-hole and the independent Raspberry Pi fallback.",
+    "Probe DNS transports and answers; distinguish maintenance from failure; apply configured bounded recovery; report changes.",
+    "Require repeated evidence and recovery limits; an unavailable probe does not establish a failed resolver.",
+    "Respect Docker, backup and update maintenance; provide DNS evidence to host readiness and health checks."
+  ],
+  "docker_service_watchdog": [
+    "Monitor Docker availability and apply bounded service recovery.",
+    "Discover current containers; evaluate policy, readiness and scheduled-job evidence; reconcile state; restart only eligible failed services.",
+    "Separate job/content errors from restart authority; honour cooldowns, dependency guards and maintenance suppression.",
+    "Coordinate with appdata backups, database repair and updates; delegate weekly content findings to media_stack_report."
+  ],
+  "host_health_monitor": [
+    "Check daily disk, filesystem and storage health.",
+    "Discover stable device identities; collect SMART/NVMe evidence; admit bounded tests and scrub work; publish actionable findings.",
+    "Defer sleeping or unverified devices as configured; preserve uncertainty and baselines; do not predict failure dates.",
+    "Share finding ownership and receipts with host_health_watchdog; use the native daily maintenance schedule."
+  ],
+  "host_health_watchdog": [
+    "Monitor fast-changing host conditions and actionable syslog events.",
+    "Collect bounded incremental syslog and host probes; reconcile incidents; group new, critical and reminder findings.",
+    "Unknown or stale evidence cannot confirm recovery; deduplicate events and respect native ignore rules and maintenance.",
+    "Combine current probes with host_health_monitor evidence; provide external status and startup readiness to companion checks."
+  ],
+  "host_startup_audit": [
+    "Check readiness after the array starts.",
+    "Run bounded readiness rounds for storage, Docker, DNS and monitoring; save the boot result and notify only when needed.",
+    "Do not repair services or repeatedly treat an array-start event as a recurring schedule; honour startup grace and maintenance.",
+    "Consume existing producer/watchdog evidence; publish one boot-specific completion receipt for backup_health_audit."
+  ],
+  "media_cleanup": [
+    "Coordinate Arr deletion sync, SAB payload cleanup and quarantine retention.",
+    "Run Arr, SAB and quarantine modules; verify exact identities; checkpoint actions; deliver one grouped outcome report.",
+    "Retain proof and unapplied work across budgets or interruptions; preserve unrelated tags; never recursively delete library media.",
+    "Consume media_health_monitor handoffs; honour integrity recovery, backup/update leases and Mover; publish cleanup receipts."
+  ],
+  "media_health_monitor": [
+    "Monitor Arr/SAB health and automate proven download-workflow recovery.",
+    "Collect native health, queues and history; reconcile exact identities; perform eligible bounded actions; group findings and outcomes.",
+    "Preserve uncertain or required downloads; no forced import or blind library deletion; obey action windows, budgets and native read-back.",
+    "Hand verified payload disposition to media_cleanup; honour backups, updates and integrity holds; delegate weekly backlog to media_stack_report."
+  ],
+  "media_integrity_audit": [
+    "Detect actionable media corruption and coordinate native Arr replacement.",
+    "Inventory exact file versions; run bounded sample/full decode checks; confirm evidence; track replacement and re-verification.",
+    "Samples are not full verification; preserve originals for Arr-owned import/recycling; require confirmed eligible corruption before recovery.",
+    "Use Bazarr verifier/GPU capabilities; share media leases and recovery holds with health, cleanup and updates; publish weekly evidence."
+  ],
+  "media_plex_dbrepair": [
+    "Check and maintain databases for configured Plex containers.",
+    "Validate DBRepair; journal original container state; run checks/maintenance; restore availability; record verified outcomes.",
+    "Preserve interrupted-operation recovery and original container state; ambiguous output does not prove repair or recovery.",
+    "Publish maintenance leases for backups, Docker watchdog and updates; delegate weekly maintenance evidence to media_stack_report."
+  ],
+  "media_stack_report": [
+    "Provide the single compact weekly media-stack report.",
+    "Read current native summaries and producer receipts; group related findings; report important outcomes and unresolved work.",
+    "Reporting does not repair applications, edit configuration or infer success from missing/stale evidence; retain bounded reports.",
+    "Combine MetaFusion, Kometa, Recyclarr, ImageMaid, pipeline, integrity, cleanup, Plex, backup and update evidence."
+  ],
+  "media_torrent_management": [
+    "Prepare completed torrents and move them into their final library locations.",
+    "Discover sources; prove completion or eligible unregistered payloads; rename/filter before rsync; publish movement data; check VueTorrent.",
+    "Preserve active or unverified work; honour Mover and coordination guards; same destination filenames use rsync replacement rules.",
+    "Use qBittorrent completion evidence and discovered mounts; publish console outcomes and movement receipts for media_stack_report."
+  ],
+  "ram_logs_watchdog": [
+    "Monitor RAM-log storage and preserve recoverable application logs.",
+    "Discover log sources; prepare RAM paths; create verified rolling/stop checkpoints; keep the latest two archives; monitor freshness.",
+    "A sudden loss preserves only the last completed persistent checkpoint; validate archive identity and payload before replacing evidence.",
+    "Publish archive/checkpoint receipts for host and backup audits; install documented persistence hooks without changing User Scripts schedules."
+  ],
+  "system_update_coordinator": [
+    "Discover and coordinate approved Docker and plugin updates.",
+    "Inventory current apps/plugins; observe candidates; admit one native installer; verify image/configuration/readiness; report final outcomes.",
+    "Respect windows, daily limits and active-work guards; retain recovery evidence; no automatic OS install, reboot or database rollback.",
+    "Use dynamic schedules and maintenance handoffs shared with producers/watchdogs; retire removed inventory after complete observations."
+  ]
+}

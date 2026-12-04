@@ -1,30 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.20.5"
+MC_VERSION="1.20.6"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Coordinate daily Arr deletion/unmonitoring, retirement, proven SAB residue cleanup
-#   and quarantine retention in one workflow.
-# WORKFLOW: Run Arr, SAB and quarantine phases sequentially. Verify exact identities and native
-#   writes; quarantine eligible sidecars/payloads, remove empty folders with rmdir and retain
-#   incomplete action journals. Select tested Arr API adapters and preserve fresh unrelated
-#   tags; only configured lifecycle tags are managed. Discover native Arr library scopes and SAB
-#   folders through current settings and Docker mounts; unknown mappings defer affected cleanup.
-# COORDINATION: Consumes media_health_monitor pack plans and media_integrity_audit recovery
-#   holds; shared leases/action budgets prevent conflicting media changes. Replaces three
-#   separately scheduled cleanup jobs.
-# LIMITS: Whole-item retirement uses the configured 30-day hold and native record removal with
-#   deleteFiles=false; partial season deletion does not retire a surviving series. Unknown
-#   ownership, active work and Mover defer unsafe cleanup.
-# REPORTING: Deliver one daily grouped account of actions, blockers, failures and recovery. A
-#   verified retirement or completed folder cleanup closes prior attention in the same outcome.
-#   File disposition distinguishes script-managed quarantine, no file movement and unverified
-#   native recycling; retained details keep original observation times.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Coordinate Arr deletion sync, SAB payload cleanup and quarantine retention.
+# WORKFLOW: Run Arr, SAB and quarantine modules; verify exact identities; checkpoint actions;
+#   deliver one grouped outcome report.
+# SAFETY LIMITS: Retain proof and unapplied work across budgets or interruptions; preserve
+#   unrelated tags; never recursively delete library media.
+# COORDINATION: Consume media_health_monitor handoffs; honour integrity recovery, backup/update
+#   leases and Mover; publish cleanup receipts.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
@@ -192,6 +182,8 @@ pd_translate() {
 }
 # END SHARED PATH DISCOVERY
 
+# SECTION: Path discovery
+# Resolve native container mappings and validate cleanup boundaries.
 mc_discover_paths() {
     local module="$1" paths app container base key
     if [[ "$module" == quarantine ]];then
@@ -391,94 +383,6 @@ arr_contract_protected_labels() {
 # identities, remaining inventory, active work, Mover and restore holds recheck.
 clearLog=true
 arrayStarted=true
-# Media Cleanup -- personal Hubble operations
-#
-# TAG LIFECYCLE: confirmed deletion -> plex-deleted (movie) or plex-deleted-
-# series/season (Sonarr). Eligible whole-item hold -> retirement-pending only.
-# At 30 days, guarded removal deletes the native Arr record with deleteFiles=false
-# and requests an import-list exclusion. Partial seasons never retire a series
-# while other media remains. Restores clear obsolete markers; cancelled holds
-# restore the deletion marker only while media remains missing. Native tag
-# definitions and unrelated assignments are retained; existing timers persist.
-#
-# PURPOSE: One daily job coordinates Arr deletion/unmonitoring/30-day retirement,
-# proven SAB completed-payload cleanup, and metadata-bin retention. Modules run
-# sequentially: arr -> sab -> quarantine. Each retains its own proof, retry,
-# mount/Mover, recovery-hold, confirmation, retention and action-budget checks.
-# Performance: per-run exact-ID indexes, per-series RAM observation shards,
-# two read-only fetches maximum and a shared planning-GET budget. Fresh episode/
-# movie snapshots still run daily. Settled sidecar manifests reuse metadata
-# evidence; changes/pending work bypass reuse. Rotate 50 full inventories/app/run,
-# with a seven-day maximum reuse age. Final quarantine always rehashes files.
-# API mutation intents and read-back remain immediate durable checkpoints.
-# Runtime is cooperatively bounded to 45 minutes. Before new work, transport
-# circuits and per-app write/retirement budgets are checked. Issued changes still
-# complete their read-back/checkpoint; leftovers retry on the next scheduled run.
-# SAB oversized wrappers drain by identity-checked file intents within the same
-# daily byte limit and a 250-file cap. A single file above the byte limit remains
-# protected/reported. Existing correct quarantine permissions are not rewritten.
-# Run receipts include counts, protection reasons, timing and notification backlog.
-# EMAIL: one daily grouped report; outstanding blockers first, one section per
-# exact Arr entity, then SAB actions and permanent purge. Retirement holds stay
-# pending until verified removal; eligibility dates use saved hold timestamps.
-# Source dates identify delayed reports. No-op healthy runs remain silent.
-# The last two accepted notification receipts retain complete messages and IDs;
-# an email failure leaves all selected records pending for the next delivery.
-# One module failure does not authorize another module to bypass its safeguards.
-# Existing originals remain in GitHub as reference; this file is standalone.
-#
-# SCHEDULE: 38 4 * * * (04:38 Singapore on Hubble), after the 04:00 import batch
-# and before the 05:38 appdata backup. Backup coordination defers unsafe work;
-# runtime is workload dependent. No overlapping batch is allowed.
-#
-# STATE: /mnt/vault/cloud/logs/script/media_cleanup/{arr,sab,quarantine}; separate
-# schemas preserve pending operations, receipts, two-observation confirmations,
-# retirement clocks and notification lifecycle. Payloads stay in their existing
-# /mnt/user/media/bin and /mnt/user/media/net/quarantine locations. They are NOT
-# state directories. Metadata and SAB quarantine each retain eligible content for seven days.
-# Never delete a journal to clear an unresolved operation.
-#
-# LOG: media-cleanup.log, capped at 2 MiB, two backups, 30-day backup retention.
-# Logs identify module, application, run and outcome. Working Arr snapshots and
-# sidecar assembly use RAM; final state/checkpoints/receipts remain persistent.
-# Sidecar tools use bounded 64-file/32-KiB argument batches; fresh SHA-256 and
-# before/after identity checks remain mandatory. Sonarr merges each series map
-# once instead of copying the library map for each episode. Timing is logged.
-# File hashing before quarantine is retained. No Docker configuration is changed.
-#
-# NOTIFICATIONS: Modules hand complete operational reports to a durable shared
-# outbox. Acceptance by that outbox is not email delivery. One grouped email/day
-# covers actions, recovered work and attention; failed delivery retains the data.
-# Routine NZB/database-backup expiry is log-only unless another action or
-# exception justifies a report; its counts/bytes are included in that report.
-# Quiet healthy runs send nothing. Oversize reports span future daily messages;
-# undelivered details are retained, never silently dropped. Abnormal exits and
-# deferrals are reported with outcomes. RUNNING receipts are written at startup
-# and phase changes; an abandoned RUNNING record is reported on the next run.
-# Console output streams live; only job-owned processes are stopped on cancellation.
-#
-# CLI (use /bin/bash on Unraid flash):
-#   cleanup=/boot/config/plugins/user.scripts/scripts/media_cleanup/script
-#   /bin/bash "$cleanup"                       # all, using module configuration
-#   /bin/bash "$cleanup" --dry-run             # Arr + SAB preview; bin audit
-#   /bin/bash "$cleanup" arr sonarr --dry-run   # Radarr is not run
-#   /bin/bash "$cleanup" arr --list-pending
-#   /bin/bash "$cleanup" arr --resolve-pending ID "verified outcome"
-#   /bin/bash "$cleanup" sab --inspect
-#   /bin/bash "$cleanup" sab --pending-operations
-#   /bin/bash "$cleanup" sab --restore WRAPPER # native guarded restore
-#   /bin/bash "$cleanup" sab --recover-orphan EXACT_FOLDER --execute
-#   /bin/bash "$cleanup" quarantine audit
-#   /bin/bash "$cleanup" quarantine restore RUN_ID movies "Movie/poster.jpg"
-#   /bin/bash "$cleanup" quarantine --pending-operations
-#   /bin/bash "$cleanup" quarantine --resolve-operation ID "verified outcome"
-#   /bin/bash "$cleanup" --flush-notifications  # retries queue; daily cap applies
-#   /bin/bash "$cleanup" arr --help             # full original module CLI
-# Module-only invocations share the same locks/state/outbox and daily mail cap.
-# A preview changes operational observations/logs; it does not mutate payloads or
-# Arr monitoring. Restore/resolve/orphan modes require the original exact IDs and
-# proofs; they never gain a force-delete shortcut from this wrapper.
-
 # BEGIN EMBEDDED OPERATIONS CONTRACT
 OPS_SCRIPT_ID="media_cleanup"
 # shellcheck shell=bash
@@ -2281,6 +2185,8 @@ arr_contract_changed() {
 }
 
 # MODULE: ARR -- isolated policy, state and traps.
+# SECTION: Arr module
+# Reconcile exact deletion evidence, lifecycle tags and bounded retirement actions.
 mc_arr() (
 MC_MODULE_STATUS="";MC_MODULE_REASON=""
 set -uo pipefail
@@ -7631,6 +7537,8 @@ mc_finish_module arr "$?" "$@"
 )
 
 # MODULE: SAB -- isolated policy, state and traps.
+# SECTION: SAB module
+# Prove payload eligibility before guarded quarantine; preserve uncertain downloads.
 mc_sab() (
 set -uo pipefail
 
@@ -10891,6 +10799,8 @@ mc_finish_module sab "$?" "$@"
 )
 
 # MODULE: QUARANTINE -- isolated policy, state and traps.
+# SECTION: Quarantine module
+# Audit or purge only managed, eligible quarantine entries.
 mc_quarantine() (
 
 set -uo pipefail

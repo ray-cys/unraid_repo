@@ -3,43 +3,22 @@
 #backgroundOnly=true
 #clearLog=true
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.2.2"
+readonly SCRIPT_VERSION="1.2.3"
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]];then
     printf 'host_startup_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Report Hubble readiness once after the first array start of each boot.
-# WORKFLOW: Settle for 30 seconds, collect small host, storage, Docker, DNS, RAM-log and native
-#   scheduler checks concurrently, then poll every 15 seconds until two stable observations or
-#   the five-minute decision deadline. Discover expected installed containers from native
-#   autostart and watchdog policies. Use fresh current-boot evidence or bounded read-only
-#   adapters; record unsupported and deferred checks explicitly.
-# COORDINATION: Consumes host, Docker and DNS watchdog read-only adapters without invoking their
-#   normal recovery paths. Respects verified appdata maintenance and pending updates. The
-#   frequent host watchdog retries pending current-boot notification delivery and promotes RAM
-#   reports when durable storage becomes available; state publication honours backup export
-#   locks.
-# LIMITS: No SMART tests, media scan, backup or restore drill, ISS wake, repair, restart, update
-#   or application configuration change. Historical job findings and VPN egress remain owned by
-#   existing monitors. It cannot run before a failed array start. Sleeping-device temperatures
-#   remain explicitly deferred rather than waking disks.
-# REPORTING: Send one grouped readiness report per boot after stable checks or deadline,
-#   retaining the latest two reports and bounded logs. A failed delivery stays pending; accepted
-#   reports do not repeat. --check performs one immediate diagnostic without mail, durable
-#   writes or a boot marker.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Check readiness after the array starts.
+# WORKFLOW: Run bounded readiness rounds for storage, Docker, DNS and monitoring; save the boot
+#   result and notify only when needed.
+# SAFETY LIMITS: Do not repair services or repeatedly treat an array-start event as a recurring
+#   schedule; honour startup grace and maintenance.
+# COORDINATION: Consume existing producer/watchdog evidence; publish one boot-specific
+#   completion receipt for backup_health_audit.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Report Hubble readiness once after the first array start of each boot.
-# WORKFLOW: Settle for 30s, collect small read-only checks concurrently, then poll
-# every 15s until two stable observations or a five-minute decision deadline.
-# COORDINATION: Uses watchdog read-only adapters; never runs their normal recovery
-# paths. Host watchdog retries a pending startup notification every five minutes.
-# LIMITS: No SMART tests, media reads, backup/restore, ISS wake, update, restart,
-# repair or Docker/application configuration changes. No proof of pre-array boot.
-# REPORTING: One grouped readiness report per boot; latest two reports retained.
-# --check is an immediate diagnostic: no email, durable writes or boot marker.
-# --status reads the last report; --retry-notification only retries pending mail.
+# Startup timing, saved-state diagnostics and retry modes are configured below.
 # BEGIN EMBEDDED OPERATIONS CONTRACT
 OPS_SCRIPT_ID="host_startup_audit"
 # shellcheck shell=bash
@@ -391,6 +370,8 @@ sa_array() {
     elif jq -e '.assignedFaults|length>0' <<<"$value" >/dev/null;then sa_row array FAILED "Assigned-device faults: $(jq -r '.assignedFaults|join(", ")' <<<"$value")"
     else sa_row array READY 'Array started; assigned native devices report DISK_OK. Unassigned slots excluded.';fi
 }
+# SECTION: Readiness collectors
+# Check native state with bounded commands; no repairs are attempted.
 sa_mounts() {
     local path info count=0 failed='' unknown=''
     while IFS= read -r path;do
@@ -567,6 +548,8 @@ sa_round() {
         "$WORK/checks.json" >"$WORK/checks.next" && mv "$WORK/checks.next" "$WORK/checks.json"
     fi
 }
+# SECTION: Boot outcome
+# Summarise readiness, incomplete evidence and any required intervention.
 sa_report() {
     local forced="${1:-}" now
     now=$(date +%s)
@@ -625,6 +608,8 @@ sa_deliver() {
     fi
     rm -f "$tmp";sa_log WARNING 'Startup notification remains pending; host watchdog will retry without repeating checks';return 1
 }
+# SECTION: Run orchestration
+# Check this boot once, with bounded rounds and maintenance awareness.
 main() {
     local arg="${1:-}" n fingerprint previous='' stable=0 status gap
     if [[ "$arg" == --worker ]];then

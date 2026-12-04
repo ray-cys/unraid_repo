@@ -1,32 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.33.5"
+readonly SCRIPT_VERSION="1.33.6"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Copy completed local backups and configured vault data into independently restorable
-#   generations on ISS.
-# WORKFLOW: Consume a valid appdata completion request, wake and validate ISS, transfer and
-#   verify a staged generation, promote it atomically, acknowledge completion, then apply
-#   retention and eligible remote restore checks. Adapt CPU/I/O priority on both hosts and admit
-#   at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct
-#   Write setting and restore its previous runtime mode. Resolve appdata/boot source roots from
-#   verified producer records before request validation.
-# COORDINATION: backup_cache_appdata produces requests; boot backups and configured
-#   GitHub/photos data join the generation. Shares the ISS lease with backup_media_remote;
-#   backup_restore_drill and backup_health_audit consume evidence.
-# LIMITS: An idle scheduled check does not start a transfer or wake ISS. Invalid, stale or
-#   changed requests are withheld. Dry run is disabled for production; hashing and transfer
-#   profiling remain separate. Reconstruct Write is skipped when ISS has no parity; unknown
-#   resource evidence restricts concurrency. Priority is not a hard bandwidth or CPU limit.
-# REPORTING: Report generation, verification, retention, restore-check and shutdown results,
-#   including unresolved failures; idle checks stay quiet. Send one startup notice per real
-#   request/transfer with a 24-hour same-request retry cooldown; idle checks and dry runs stay
-#   quiet.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Copy completed local backups and configured vault data to restorable ISS generations.
+# WORKFLOW: Validate completion requests; wake ISS only for eligible work; copy, hash and
+#   promote; run required checks; retain generations and shut down.
+# SAFETY LIMITS: Reject unverified producer paths; acknowledge only verified copies; retain
+#   prior evidence and restore temporary remote settings.
+# COORDINATION: Consume appdata/boot discovery and completion evidence; share the ISS lease with
+#   backup_media_remote and report to audits.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_backup_artifact_valid() {
@@ -76,6 +64,8 @@ pd_backup_root() {
 }
 # END SHARED PATH DISCOVERY
 
+# SECTION: Producer discovery
+# Accept verified backup roots instead of guessing source locations.
 vault_discover_backup_jobs() {
     local descriptor label source resolved
     local -a jobs=()
@@ -2574,6 +2564,8 @@ BACKUP_ADAPTIVE_REMOTE
 }
 # END BACKUP ADAPTIVE
 
+# SECTION: Run orchestration
+# Validate pending work, transfer a verified generation and finish the ISS lifecycle.
 main() {
     local job label source manifest notification_message
     case "${1:-}" in

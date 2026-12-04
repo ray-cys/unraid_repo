@@ -1,31 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.18.3"
+readonly SCRIPT_VERSION="2.18.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_media_remote.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Maintain a remote mirror of configured media shares on ISS for recovery after loss of
-#   Hubble.
-# WORKFLOW: Check local/remote mounts, paths, space and rsync capabilities; wake ISS if needed,
-#   transfer under a shared remote-use lease, publish completion evidence and request shutdown
-#   when safe. Adapt CPU/I/O priority on both hosts and admit at most two independent jobs after
-#   sustained quiet; guard any temporary ISS Reconstruct Write setting and restore its previous
-#   runtime mode. Measure transfer CPU/network/disk counters and request a bounded isolated
-#   media restore sample before shutdown; transfer settings stay unchanged.
-# COORDINATION: Shares ISS coordination with backup_vault_remote; backup_health_audit reads its
-#   completion/verification receipt. Calls backup_restore_drill against the already-awake mirror
-#   under the same ISS lease.
-# LIMITS: This is a mirror: source removals can propagate. Compatibility uses available features
-#   rather than requiring identical rsync versions. Shutdown acknowledgement and observed
-#   shutdown are separate results. Reconstruct Write is skipped when ISS has no parity; unknown
-#   resource evidence restricts concurrency. Priority is not a hard bandwidth or CPU limit.
-# REPORTING: Send a deduplicated transfer-start notice and a concise final result covering copy,
-#   verification, restore sample and shutdown. Keep detailed performance measurements in
-#   logs/receipts; failed delivery remains eligible for retry.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Maintain a recoverable media mirror on ISS.
+# WORKFLOW: Validate sources and deletion plans; wake ISS; transfer and verify jobs; publish
+#   completion; request and confirm shutdown.
+# SAFETY LIMITS: Require per-mount deletion guards and verified remote identity; retain failure
+#   evidence and restore temporary remote settings.
+# COORDINATION: Share ISS ownership with backup_vault_remote; publish per-job receipts and
+#   performance data for audits and restore drills.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # COMPLETION EVIDENCE: schema-2 last-success and last-attempt receipts retain per-job
 # outcomes/policy identity. Success is published before shutdown/mail; unchanged
@@ -48,7 +37,7 @@ clearLog=true
 #   4. Confirm the remote /mnt/user filesystem is actually mounted
 #   5. Confirm configured remote destination directories exist
 #   6. Estimate changed data and verify aggregate remote free space
-#   7. Rsync each configured backup job serially
+#   7. Rsync configured jobs with bounded adaptive concurrency
 #   8. Retry eligible failures with exponential backoff
 #   9. Collect transfer statistics and preserve raw rsync logs
 #  10. Optionally shut down the remote NAS
@@ -3419,6 +3408,8 @@ media_mirror_drill() {
 
 # END MEDIA BACKUP MEASUREMENTS
 
+# SECTION: Run orchestration
+# Admit the mirror, transfer verified jobs and complete the ISS handoff.
 main() {
     case "${1:-}" in
       --evidence-status) jq -n --arg scope 'Producer receipts only; no transfer, SSH or wake performed' \

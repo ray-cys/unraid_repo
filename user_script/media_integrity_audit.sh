@@ -1,34 +1,20 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.2.4"
+readonly SCRIPT_VERSION="4.2.5"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Check configured media for genuine corruption with bounded, resumable verification
-#   and optional Arr-native replacement.
-# WORKFLOW: Use Bazarr FFprobe/FFmpeg/Python for cached inventory and beginning/middle/end
-#   primary-stream samples. Prefer verified Intel VAAPI for eligible video, use software
-#   fallback and CPU audio, and deep-check suspicious files and native replacements with
-#   independent controlled GPU/software confirmation. Track sampled and fully decoded coverage
-#   separately. Tool, resource and protocol limitations do not establish corruption;
-#   worker/download mappings come from current native mounts.
-# COORDINATION: Coordinates backup, Mover/array load, Bazarr availability and active Plex
-#   playback transcodes; verified background analysis may continue; shares recovery follow-up
-#   and holds with media_health_monitor and media_cleanup. Native recovery discovers supported
-#   Arr APIs; ordinary user tags are preserved and explicit protection tags veto recovery.
-# LIMITS: Automatic Arr-native recovery is enabled in the current configuration and remains
-#   controlled by AUTO_RECOVERY_ENABLED. Repeated controlled proof and exact monitored Arr
-#   identities gate native release selection; decoder disagreement, unknown ownership or
-#   inadequate proof prevents replacement. Originals remain in place and Arr owns
-#   import/recycling. A successful import alone does not prove integrity.
-# REPORTING: Group required replacement, actions, blockers and verified completion; report
-#   truthful coverage/progress and delegate unchanged unresolved findings to media_stack_report
-#   while successful routine checks stay quiet. Native Arr recycle-bin movement remains
-#   explicitly unverified by this audit; configured retention is not movement proof.
-# Commands and side effects: docs/user-scripts-cli.md in ray-cys/unraid_repo.
+# PURPOSE: Detect actionable media corruption and coordinate native Arr replacement.
+# WORKFLOW: Inventory exact file versions; run bounded sample/full decode checks; confirm
+#   evidence; track replacement and re-verification.
+# SAFETY LIMITS: Samples are not full verification; preserve originals for Arr-owned
+#   import/recycling; require confirmed eligible corruption before recovery.
+# COORDINATION: Use Bazarr verifier/GPU capabilities; share media leases and recovery holds with
+#   health, cleanup and updates; publish weekly evidence.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
@@ -174,6 +160,8 @@ pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INF
 pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"' <<<"${1:-}" 2>/dev/null) || detail='Path discovery unavailable';if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line WARNING discovery "Path discovery deferred: $detail; no guessed mapping will be used" >&2;else printf 'Path discovery deferred: %s; no guessed mapping will be used.\n' "$detail" >&2;fi; }
 # END SHARED PATH DISCOVERY
 
+# SECTION: Path discovery
+# Resolve verifier and library mappings without guessing container paths.
 integrity_discover_paths() {
     local worker sab
     worker=$(pd_query map "$BAZARR_CONTAINER" "$MEDIA_CONTAINER_ROOT") || { pd_error "$worker";return 1; }
@@ -326,91 +314,6 @@ arr_contract_protected_labels() {
 # shellcheck disable=SC2034
 clearLog=true
 arrayStarted=true
-###############################################################################
-# Media Integrity Audit -- personal Unraid User Script
-#
-# PURPOSE / USE CASE
-# ------------------
-# Find unreadable containers and repeatable audio/video decoder errors before
-# playback. Read only movies/, series/ and formula1/ under /mnt/user/media using
-# Bazarr's existing FFprobe, FFmpeg and Python. No package/image/startup/config
-# installation or modification. Only confirmed corruption can authorize a native Arr release grab.
-# Bounded Arr-native recovery uses independent controlled decoder proof.
-# Download/quarantine folders and /mnt/user/secure are outside this scope.
-#
-# PROCESS / COVERAGE
-# ------------------
-# Inventory regular video files without following symlinks. Cache exact file
-# identities and metadata; spend at most one minute front-loading new probes.
-# Healthy files receive 30-second primary video/audio checks at beginning,
-# middle and end. Save each passed position; rotate the middle position after
-# 180 days. Sampling never advances full-decode offsets or authorizes replacement.
-# Suspicious files and exact imported replacements use resumable overlapping
-# deep ranges with existing independent stream/error confirmation safeguards.
-# File identity changes invalidate cached results. Sampling can miss faults
-# outside checked intervals; decodable but visually poor encodes may still pass.
-#
-# BOUNDS / COORDINATION
-# ---------------------
-# Wednesday/Sunday 07:00 Singapore; one User Scripts cron: 0 7 * * 0,3.
-# Original two-hour deadline includes inventory, pauses and verification. Normal
-# samples have a 90-second file slice; deep work gets 120 seconds before rotation.
-# One worker, up to four video threads, one audio/filter thread, nice 15 and
-# best-effort I/O priority 7; 2 GiB per-decoder virtual-address-space limit.
-# GPU samples require hardware-frame proof and separate CPU audio validation.
-# GPU failures retry software. Deep video prefers GPU; all audio uses CPU; controlled GPU/software checks confirm video faults.
-# Plex playback yields GPU work to CPU; playback/remote backups reduce CPU threads to one. Measured CPU/memory/storage
-# pressure pauses incomplete work; cleared guards resume within the same deadline.
-# Missing mounts, array/Mover/parity and decoder/appdata maintenance stay protected.
-# Interrupted ranges get no credit. Timeouts are audit limitations, not corruption.
-# Kernel I/O stalls may outlast termination requests; no long-held backup lock.
-#
-# FINDINGS / RECOVERY / NOTIFICATIONS
-# ----------------------------------
-# Repeat a decoder/container failure on the same unchanged file when budget
-# permits; report repeatable errors separately from unsupported tools, permission
-# errors, timeouts and incomplete coverage. A changed file is pending verification,
-# never automatically healthy. Two clean same-range rechecks can close a prior
-# finding; replacement files require a completed planned-range cycle. Confirmed
-# inventory removal is reported as removed, not repaired. Failed files retry on
-# later schedules rather than consuming the same run repeatedly.
-# All run summaries/progress/recoveries remain in local reports. Active
-# findings, unexpected failures, state fallback or incomplete/overdue recovery
-# trigger grouped attention email. Unchanged findings are reviewed by media_stack_report; progress
-# alone and healthy ordinary scans stay quiet. Verified replacement completion
-# sends one grouped operational notification, retried if delivery fails. A failed
-# attention email remains in one pending outbox and retries while still relevant.
-#
-# CONFIGURED ARR RECOVERY: two distinct confirming runs on one unchanged
-# version, fresh <=48h evidence and matching decoder runtime. Keep the original
-# and Arr file record in place. Use native interactive release search, exact IDs,
-# current profile/quality/revision/language/score rules and Usenet only. Select
-# an alternative release; POST /release once. No file DELETE, monitoring PUT,
-# profile changes, blocklisting, forced import or script-managed bin handoff.
-# Arr owns normal replacement and recycling. Exact download history/import/file
-# identity plus complete planned-range decoding are required before RECOVERED.
-# Existing monitor runs bounded priority verification between scheduled scans; only
-# new grabs use 00/04/08/12/16/20:00-09 SGT windows. Same audit/backup/metadata
-# locks and exact-target ownership protect complementary script automation.
-# Replacement-required/blocked/completed events are grouped and delivery-tracked.
-# Native bin retention is independent; overdue verification alerts cannot extend
-# it. No promise of atomic filesystem import or guaranteed original rollback.
-#
-# STATE / LOGS / CLI
-# ------------------
-# Own /mnt/vault/cloud/logs/script/media_integrity_audit: one compressed JSON state,
-# one previous validated state; state/recovery.json holds replacement intents.
-# reports/latest-report.txt is overwritten; notification
-# outbox/receipt and a 1 MiB log with two backups (30-day backup retention).
-# Checkpoint at most once per minute and at completion; incomplete last ranges
-# may be repeated after interruption. Never create a shadow vault under RAM.
-# --help / --version: no scans. --status: saved evidence only, no Docker/media I/O.
-# --inventory-only: inventory/stat only; may wake disks and updates audit state,
-# but performs no FFprobe/decoding and sends no normal summary. No argument: real
-# scheduled audit (read-only while recovery is disabled). --recovery-status reads
-# only the recovery journal. --recover-only cannot override the disabled switch.
-# No scan, timeout or error changes media permissions.
-###############################################################################
 # BEGIN EMBEDDED OPERATIONS CONTRACT
 OPS_SCRIPT_ID="media_integrity_audit"
 # shellcheck shell=bash
@@ -2038,6 +1941,8 @@ priority_dispatch() (
 )
 # END INTEGRITY PRIORITY DISPATCH
 
+# SECTION: Replacement workflow
+# Reconcile native Arr evidence before admitting eligible recovery work.
 recovery_process() {
     [[ "$AUTO_RECOVERY_ENABLED" == true ]] || return 0
     recovery_platform_ready && recovery_valid || { RECOVERY_NOTE='Recovery platform/journal unavailable; no mutation allowed';return 1; }
@@ -2068,6 +1973,8 @@ recovery_process() {
     exec {hold}>&-;exec {fd}>&-;return "$rc"
 }
 
+# SECTION: Verifier worker
+# Embedded read/decode implementation; protocol events feed the supervisor.
 worker_program() {
     cat <<'PYWORKER'
 """Read-only worker executed in Bazarr; stdout is a private checkpoint protocol."""
@@ -3086,6 +2993,8 @@ PYWORKER
 
 # Bash read -t consumes partial lines even on timeout. Retain fragments until
 # a newline arrives; never classify transport failures as corrupt media.
+# SECTION: Worker supervision
+# Validate protocol events and preserve truthful partial progress.
 read_worker_event() {
     local destination="$1" source_fd="$2" timeout_seconds="${3:-5}" piece='' rc=0 LC_ALL=C
     local limit=262144
@@ -3102,6 +3011,8 @@ read_worker_event() {
     return 1
 }
 
+# SECTION: Run orchestration
+# Admit bounded verification/recovery, checkpoint evidence and report actionable outcomes.
 main() {
     USR_OPS_SHARED_BUDGET_ACTIVE=true
     ARR_MUTATION_COORDINATION_ACTIVE=true
