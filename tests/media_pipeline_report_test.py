@@ -77,3 +77,12 @@ assert not run(x)[0]
 x['movies'][0]['digitalRelease']=datetime.datetime.fromtimestamp(now-10*86400,datetime.timezone.utc).isoformat();x['movies'][0]['status']='released'
 assert 'native Radarr release evidence' in str(run(x)[0])
 print('Announced/unreleased movies do not become overdue because native minimum availability is permissive')
+
+# Missing upstream media is not a separate Plex visibility fault; changing files restarts grace.
+x=copy.deepcopy(base);x['plex']['items']=[];r=run(x);prior=r[4]
+prior['observations']['plex-absent:radarr:movie:1'].update(first=now-90000,last=now-3600)
+x['movies'][0].update(hasFile=False,movieFileId=0)
+assert run(x,{'pipeline':prior})[2]==0
+x['movies'][0].update(hasFile=True,movieFileId=222)
+assert run(x,{'pipeline':prior})[2]==0
+print('Plex visibility requires current upstream files and restarts grace when native file identity changes')

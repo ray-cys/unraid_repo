@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.19.0"
+readonly SCRIPT_VERSION="3.19.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -1566,10 +1566,12 @@ def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
             if isinstance(v,(int,float)) and not isinstance(v,bool):return int(v)
             return int(datetime.datetime.fromisoformat(str(v).replace('Z','+00:00')).timestamp())
         except (ValueError,TypeError,OverflowError):return 0
-    def observe(key):
+    def observe(key,identity=None):
         row=observations.get(key,{})
+        if identity is not None and row.get('identity')!=identity:row={}
         first=row.get('first',now);last=row.get('last',0);scans=row.get('scans',0)
         row={'first':first if isinstance(first,int) and 0<first<=now else now,'last':now,'scans':min(1000,scans+int(now>last))}
+        if identity is not None:row['identity']=identity
         observations[key]=row;return row
     def add(key,title,status,line,step,entity=None):
         nonlocal attention
@@ -1663,9 +1665,9 @@ def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
         guid=('tmdb://' if kind=='movie' else 'tvdb://')+str(target.get('tmdbId' if kind=='movie' else 'tvdbId'))
         visible=bool(plex_ids.get(('movie' if kind=='movie' else 'show',guid)))
         absent_key='plex-absent:'+key
-        if visible:observations.pop(absent_key,None)
-        elif available and native.get('seerrServerId') and native.get('seerrServerId')==plex.get('machineId') and plex.get('complete') is True and ('movie' if kind=='movie' else 'show') not in plex.get('unknownGuidTypes',[]) and coverage.get('plex',{}).get('complete') is True:
-            obs=observe(absent_key)
+        if visible or not has_current or not available:observations.pop(absent_key,None)
+        elif available and has_current and native.get('seerrServerId') and native.get('seerrServerId')==plex.get('machineId') and plex.get('complete') is True and ('movie' if kind=='movie' else 'show') not in plex.get('unknownGuidTypes',[]) and coverage.get('plex',{}).get('complete') is True:
+            obs=observe(absent_key,str(target.get('movieFileId') or target.get('fileId')) if kind=='movie' else 'complete-series:'+str(stats.get('episodeFileCount')))
             if now-obs['first']>=24*3600 and obs['scans']>=2:
                 add(key,title,'review','Plex: Seerr marks this available, but its exact external ID remains absent from the primary server catalogue.','Review Plex library visibility or intentional deletion. No library scan, metadata write or media deletion was triggered.',key)
     wanted_count=0
@@ -1692,7 +1694,7 @@ def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
         if not target or target.get('monitored') is not True or target.get('hasFile') is not True:continue
         key='radarr:movie:'+str(parent);guid='tmdb://'+str(target.get('tmdbId'))
         if plex_ids.get(('movie',guid)) or plex.get('complete') is not True or 'movie' in plex.get('unknownGuidTypes',[]):continue
-        if now-imp['at']>=24*3600 and now-observe('plex-absent:'+key)['first']>=24*3600:
+        if now-imp['at']>=24*3600 and now-observe('plex-absent:'+key,str(target.get('movieFileId') or target.get('fileId')))['first']>=24*3600:
             add(key,target.get('title','Movie'),'review','Plex: native movie import recorded, but exact TMDb identity remains absent from the primary library.','Check scan history or intentional deletion; no scan was forced.',key)
     observations={k:v for k,v in observations.items() if isinstance(v,dict) and v.get('last',0)>=now-14*86400}
     observations=dict(sorted(observations.items(),key=lambda item:item[1]['last'],reverse=True)[:5000])
