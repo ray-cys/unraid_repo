@@ -190,7 +190,7 @@ count_generations() {
     LOG_FILE=""
     report_compression_runtime
     [ "$GZIP_LEVEL" -eq 1 ]
-    [ "$MAX_BACKUPS" -eq 1 ]
+    [ "$MAX_BACKUPS" -eq 2 ]
     [ "$REPORT_LARGEST_ARCHIVES" -eq 10 ]
     [ "$USE_LOW_PRIORITY_IO" = "false" ]
     [ "${#PLEX_BACKUP_SOURCE_OVERRIDES[@]}" -eq 0 ]
@@ -494,8 +494,8 @@ printf 'new application data\n' >"$DIRECT_ROOT/source/app-two/data.txt"
 run_backup "$DIRECT_ROOT" staging "$DIRECT_ROOT/staging.out" ||
     fail "verified staging backup failed"
 
-[ "$(count_generations "$DIRECT_ROOT")" -eq 1 ] ||
-    fail "staging replacement did not retain exactly one vault generation"
+[ "$(count_generations "$DIRECT_ROOT")" -eq 2 ] ||
+    fail "staging replacement did not retain exactly two vault generations"
 
 if find "$DIRECT_ROOT/staging" -mindepth 1 -print -quit | grep -q .; then
     fail "successful staging run left data behind"
@@ -553,8 +553,8 @@ run_backup "$DIRECT_ROOT" auto "$DIRECT_ROOT/staging-recovery.out" ||
 assert_contains "$DIRECT_ROOT/staging-recovery.out" \
     "Earlier staged generation was recovered to the vault"
 
-[ "$(count_generations "$DIRECT_ROOT")" -eq 1 ] ||
-    fail "staging recovery did not leave exactly one vault generation"
+[ "$(count_generations "$DIRECT_ROOT")" -eq 2 ] ||
+    fail "staging recovery did not leave exactly two vault generations"
 
 
 ###############################################################################

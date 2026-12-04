@@ -34,9 +34,11 @@ on the next real backup. Existing capacity/staging checks remain responsible for
 larger output. `zstd` is available on Hubble but is not enabled: changing format
 requires coordinated producer, restore and verification changes.
 
-`MAX_BACKUPS=1` retains one verified successful generation. Existing predecessors
-are removed only after a new generation has been verified and promoted; deploying
-this release does not itself delete a backup or start a new run.
+`MAX_BACKUPS=2` retains two verified successful generations by default; values
+below two are rejected. Surplus copies are pruned after promotion. If a verified
+staged replacement needs space, preserve the newest previous vault generation
+while retiring only older copies; an interrupted transfer retains staging too.
+Deploying this policy does not delete a backup or start a new run.
 
 ## Native Plex verification
 

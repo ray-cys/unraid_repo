@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.16.3"
+readonly SCRIPT_VERSION="3.16.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
@@ -11,9 +11,9 @@ fi
 #   container owner, and optionally mirror additional shares.
 # WORKFLOW: Discover appdata owners and Plex database-backup sources from installed Docker
 #   mounts and server settings, estimate space, stop required owners, then archive, verify and
-#   recover each owner. Retain one verified generation. A complete verified staging copy can
-#   replace the previous vault generation before transfer; interrupted handovers retain that
-#   staged recovery copy and journal.
+#   recover each owner. Retain at least two verified generations. Space-constrained staging
+#   preserves the newest previous vault generation alongside the verified staged replacement;
+#   interrupted handovers retain that staged recovery copy and journal.
 # COORDINATION: A whole-run backup lease defers dependent monitoring and updates. Successful
 #   completion requests an ISS copy through backup_vault_remote; backup_health_audit and
 #   backup_restore_drill inspect its evidence.
@@ -80,9 +80,9 @@ clearLog=true
 #   6. Compress and verify that directory, then restart its owner(s)
 #   7. Write a checksum-protected generation manifest
 #   8. Promote the .partial backup only when the entire generation succeeds
-#   9. If staged, retain it while retiring the old vault generation, then copy
-#      it to the vault and verify the vault copy again
-#  10. Prune the previous successful backup only after a verified replacement
+#   9. If staged, preserve the newest previous vault backup and verified staged
+#      replacement, then copy to vault and verify the vault copy again
+#  10. Prune surplus successful backups while retaining at least two generations
 #  11. Restart only containers that were running before the backup
 #  12. Optionally mirror additional shares with rsync
 #  13. Prune logs and send one consolidated Unraid notification
@@ -103,9 +103,10 @@ clearLog=true
 #   unexpectedly after stopping them.
 # - The previous successful backup is retained until the new backup has been
 #   completely created and verified. In staging mode, the verified staged copy
-#   becomes the safety generation before the old vault generation is removed.
-# - If there is not enough free space to hold both generations temporarily,
-#   the run aborts without deleting the previous successful backup.
+#   supplies the new recovery generation before surplus vault copies are removed;
+#   at least the newest previous vault generation remains throughout the transfer.
+# - If the verified replacement cannot fit while preserving that prior vault
+#   generation and the reserve, retain both it and staging and report failure.
 # - New backups remain ".partial" until all archives pass verification.
 # - Individual archives are written to ".tmp" first and promoted only after
 #   gzip/tar integrity checks pass.
@@ -356,11 +357,11 @@ SKIP_APPDATA_DIRS=(
 
 # Number of VERIFIED successful backup directories to retain.
 #
-# Successful backups are pruned to this count only after a new verified backup
-# has been promoted. With MAX_BACKUPS=1, the previous generation remains
-# available for the entire backup operation.
+# Successful backups are pruned to this count after promotion; values below two
+# are rejected. A space-constrained staged transfer may prune older vault copies
+# only after verifying staging, preserving MAX_BACKUPS-1 previous vault copies.
 #
-MAX_BACKUPS="${MAX_BACKUPS:-1}"
+MAX_BACKUPS="${MAX_BACKUPS:-2}"
 
 # Number of failed/incomplete ".partial" backup directories to retain.
 #
@@ -1211,8 +1212,8 @@ validate_configuration() {
         return 1
     fi
 
-    if ! [[ "$MAX_BACKUPS" =~ ^[0-9]+$ ]] || [ "$MAX_BACKUPS" -lt 1 ]; then
-        log "PREFLIGHT" "ERROR" "MAX_BACKUPS must be an integer >= 1"
+    if ! [[ "$MAX_BACKUPS" =~ ^[0-9]+$ ]] || [ "$MAX_BACKUPS" -lt 2 ]; then
+        log "PREFLIGHT" "ERROR" "MAX_BACKUPS must be an integer >= 2"
         return 1
     fi
 
@@ -2077,6 +2078,10 @@ prune_successful_backups() {
     local -a backups=()
     local removed=0
 
+    [[ "$keep_count" =~ ^[1-9][0-9]*$ ]] || {
+        log "CLEANUP" "ERROR" "Refusing successful-backup retention below one previous vault generation"
+        return 1
+    }
     [ -d "$DEST_DIR" ] || return 0
 
     mapfile -t backups < <(
@@ -3130,24 +3135,18 @@ compress_directory() {
 }
 
 
-successful_backup_bytes() {
-    local directory=""
-    local total=0
-    local size=0
-
-    while IFS= read -r -d '' directory; do
-        size="$(safe_size_bytes "$directory")"
-        total=$((total + size))
-    done < <(
-        find "$DEST_DIR" \
-            -mindepth 1 \
-            -maxdepth 1 \
-            -type d \
-            -name 'backup_[0-9]*_[0-9]*' \
-            ! -name '*.partial' \
-            -print0 2>/dev/null
+reclaimable_successful_backup_bytes() {
+    local keep_count="$1" total=0 size=0 index=0 limit=0
+    local -a backups=()
+    [[ "$keep_count" =~ ^[1-9][0-9]*$ ]] || return 1
+    mapfile -t backups < <(
+        list_paths_by_mtime "$DEST_DIR" d 'backup_[0-9]*_[0-9]*' '.partial'
     )
-
+    limit=$((${#backups[@]} - keep_count))
+    for ((index=0; index<limit; index++)); do
+        size="$(safe_size_bytes "${backups[index]}")"
+        total=$((total + size))
+    done
     printf '%s\n' "$total"
 }
 
@@ -3161,6 +3160,7 @@ transfer_staged_backup() {
     local destination_free=0
     local reclaimable_bytes=0
     local required_bytes=0
+    local previous_keep=$((MAX_BACKUPS - 1))
     local transfer_log="${TEMP_DIR}/staging-transfer.log"
     local verify_log="${TEMP_DIR}/staging-transfer-verify.err"
 
@@ -3179,24 +3179,26 @@ transfer_staged_backup() {
 
     staged_bytes="$(safe_size_bytes "$staged_directory")"
     destination_free="$(available_bytes_for_path "$DEST_DIR")" || destination_free=0
-    reclaimable_bytes="$(successful_backup_bytes)"
+    reclaimable_bytes="$(reclaimable_successful_backup_bytes "$previous_keep")" || return 1
     required_bytes=$((staged_bytes + MIN_FREE_RESERVE_BYTES))
 
     if [ $((destination_free + reclaimable_bytes)) -lt "$required_bytes" ]; then
         log "STAGING" "ERROR" \
-            "Verified staged backup cannot fit on vault even after retiring the old generation: staged=$(bytes_to_human "$staged_bytes"), current free=$(bytes_to_human "$destination_free"), reclaimable=$(bytes_to_human "$reclaimable_bytes"), reserve=$(bytes_to_human "$MIN_FREE_RESERVE_BYTES")"
+            "Verified staged backup cannot fit while retaining ${previous_keep} previous vault generation(s): staged=$(bytes_to_human "$staged_bytes"), current free=$(bytes_to_human "$destination_free"), reclaimable=$(bytes_to_human "$reclaimable_bytes"), reserve=$(bytes_to_human "$MIN_FREE_RESERVE_BYTES")"
         APPDATA_BACKUP_PATH="$staged_directory"
         STAGED_RECOVERY_PENDING=true
         return 1
     fi
 
-    # A complete, checksum-verified replacement now exists on staging. It is
-    # safe to retire the old vault generation while this copy remains intact.
-    if ! prune_successful_backups 0; then
-        RETENTION_FAILED=1
-        APPDATA_BACKUP_PATH="$staged_directory"
-        STAGED_RECOVERY_PENDING=true
-        return 1
+    # Reclaim only when needed, after verifying staging. The newest previous
+    # vault generation(s) remain available even if this transfer fails.
+    if [ "$destination_free" -lt "$required_bytes" ]; then
+        if ! prune_successful_backups "$previous_keep"; then
+            RETENTION_FAILED=1
+            APPDATA_BACKUP_PATH="$staged_directory"
+            STAGED_RECOVERY_PENDING=true
+            return 1
+        fi
     fi
 
     destination_free="$(available_bytes_for_path "$DEST_DIR")" || destination_free=0
@@ -3259,6 +3261,11 @@ transfer_staged_backup() {
     FINAL_DIR="$destination_final"
     APPDATA_BACKUP_PATH="$destination_final"
     STAGED_RECOVERY_PENDING=false
+
+    if ! prune_successful_backups; then
+        RETENTION_FAILED=1
+        log "STAGING" "ERROR" "New vault backup is valid, but surplus successful-backup pruning failed"
+    fi
 
     if ! rm -rf -- "$staged_directory"; then
         log "STAGING" "WARN" \
