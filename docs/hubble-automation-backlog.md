@@ -21,8 +21,8 @@ maintenance. It checks every 30 seconds, inside the existing two-hour invocation
 budget. The remaining time is available for scanning. Missing mounts, invalid
 state or unverified runtime conditions stop rather than waiting blindly. Update
 handoffs still take priority. Receipts retain blocker, consecutive deferrals,
-wait/retry counts and genuine scan/decode evidence separately. Recovery remains
-disabled. No additional cron entry is installed.
+wait/retry counts and genuine scan/decode evidence separately. Guarded automatic replacement is enabled on Hubble; a scan or warning alone
+does not authorize replacement. No additional cron entry is installed.
 
 ## Appdata archive and retention policy
 
@@ -115,8 +115,11 @@ code cleanup.
 
 ## Cleanup before Mover
 
-The native User Scripts slot is **23:10 daily** (`10 23 * * *`), before Hubble's
-current 00:10 Mover schedule and after the evening update-admission window.
+The native User Scripts slot is **22:50 daily** (`50 22 * * *`), before Hubble's
+current 00:10 Mover schedule and ahead of SAB’s 23:30 post-processing window.
+Updates may still be admitted until 23:00; existing shared leases coordinate
+that short overlap. The measured 19m32s cleanup run now has about 40 minutes
+before SAB resumes, rather than about 30 seconds.
 There is one scheduled invocation and one grouped daily delivery.
 
 An execute-mode full cleanup runs Arr first. When fresh, complete native results
@@ -146,3 +149,25 @@ files are processed before Mover. Age/stability thresholds, native API availabil
 Mover activity, files returning/changing, runtime/action budgets and other safety
 holds still protect affected items. Bin/quarantine folders inside the media share
 are not exempted from subsequent Mover processing by this scheduling change.
+
+## Production validation after deployment
+
+The existing hourly backup audit checks two bounded pieces of evidence in
+`receipts/production-validation.json`. Read it with
+`bash /boot/config/plugins/user.scripts/scripts/backup_health_audit/script --production-validation`.
+No additional cron, backup, media scan or container action is triggered.
+
+- Appdata: after a new backup from the reviewed release, require at least two
+  completed generation directories with valid manifest checksums. Partial or
+  damaged manifests do not count. This does not rehash archive payloads.
+- Integrity: require a receipt from the reviewed release, normal scan mode, a
+  configured budget of at least two hours, complete inventory and actual sampled
+  or deep decode progress for a nonempty library. A short validation run, metadata
+  probes or an older release cannot satisfy it. The run need not consume the
+  whole two hours if eligible work ends earlier. Individual media findings remain
+  with the integrity script; passing this check does not certify every media file.
+
+Before eligible production evidence exists, status is `WAITING_PRODUCTION_RUN`;
+this is not an error or successful validation. Real retention or scan-progress
+failures become grouped backup-audit findings. Routine successful validation and
+healthy audits stay silent. Release changes reset validation prospectively.

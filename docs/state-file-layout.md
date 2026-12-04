@@ -80,3 +80,13 @@ alias. The directory initializer resolves the actual pool, requires the same
 `SHARE/...` suffix on a mounted `/mnt/<pool>`, and creates categories at that
 verified destination. It refuses unrelated redirects and absent mounts. No
 compatibility symlink or second copy of state is created.
+
+## Post-release production checks
+
+`backup_health_audit/receipts/production-validation.json` is one overwritten
+receipt containing the current appdata-retention and integrity-scan validation
+checks. It keeps the enrollment time and reviewed producer release so older
+results cannot satisfy a newly deployed release. It is derived evidence and can
+be rebuilt; it is not a recovery journal or another backup generation. Read it
+with `backup_health_audit --production-validation`; waiting for a first normal
+run does not send a warning.

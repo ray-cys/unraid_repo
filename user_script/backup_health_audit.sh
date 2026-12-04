@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.24.2"
+readonly SCRIPT_VERSION="1.25.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -14,7 +14,8 @@ fi
 #   protection. Resolve appdata/boot sources from verified producer records instead of repeating
 #   destination paths. Publish the common overdue-work view and inspect recorded monitoring
 #   freshness; storage documentation remains in GitHub. Event-only jobs await native triggers
-#   rather than recurring completion deadlines.
+#   rather than recurring completion deadlines. Track two-generation appdata retention and
+#   current-release full-budget integrity progress after production runs; pending checks stay quiet.
 # COORDINATION: Consumes the backup producers, restore drill, RAM-log checkpoints and deployment
 #   registry. Retries eligible failed producer notifications without repeating the backup
 #   itself.
@@ -481,6 +482,8 @@ audit_render_report() {
        (if ($f|length)>0 then "What needs attention\n"+($f|map("- "+.)|join("\n"))+"\n" else empty end),
        "Backup evidence",
        ($evidence[]|"- "+.label+": "+(if .at>0 then (.at|stamp)+" — " else "" end)+.result),
+       ([$notes[]|select(startswith("Production validation — "))] as $validation |
+         if ($validation|length)>0 then "\nProduction validation\n"+($validation|map("- "+.)|join("\n")) else empty end),
        (if ($notes|length)>0 and ($f|length)>0 then "\nRelated operational notes\n"+($notes|map("- "+.)|join("\n")) else empty end),
        "","Verification scope: backup records/metadata checked; archive payload checks remain with backup verification and restore drills.",
        "Action taken: checked backup protection; no backup or repair started.",
@@ -1024,6 +1027,73 @@ audit_backups() {
         ACTIONS+=('ISS restore drill: execution evidence not recorded; local drill evidence is tracked separately.')
     else finding 'Restore drill: no successful local or ISS completion evidence'; fi
 }
+# BEGIN PRODUCTION VALIDATION
+# Read-only post-release evidence; a pending first production run is not failure.
+# One bounded receipt is overwritten. No backup, scan, restart or API mutation.
+audit_validation_row() {
+    jq -cn --arg version "$1" --argjson enrolled "$2" --arg status "$3" --arg detail "$4" --argjson now "$NOW" \
+      '{expectedVersion:$version,enrolledAt:$enrolled,checkedAt:$now,status:$status,detail:$detail}'
+}
+audit_validation_backup_busy() {
+    local record="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}/backup_cache_appdata.json" boot
+    [[ -f "$record" ]] || record="$STATUS_DIR/execution/backup_cache_appdata.json"
+    [[ -f "$record" && ! -L "$record" ]] || return 1
+    boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || return 1
+    jq -e '.executionStatus=="RUNNING"' "$record" >/dev/null 2>&1 && audit_execution_worker_active "$record" "$boot"
+}
+audit_production_validation() {
+    local file="$STATE_DIR/receipts/production-validation.json" registry="$STATUS_DIR/deployments.json" saved='{"schema":1,"checks":{}}'
+    local role version enrolled row status detail next root artifact source count directory inspected receipt
+    [[ ! -L "$file" && ! -L "$registry" ]] || { finding 'Production validation: unsafe evidence path; previous records retained';return; }
+    if [[ -e "$file" ]];then
+        saved=$(jq -ce --argjson now "$NOW" 'select(.schema==1 and (.checks|type)=="object" and all(.checks[];(.expectedVersion|type)=="string" and (.enrolledAt|type)=="number" and .enrolledAt>=0 and .enrolledAt<=$now+60))' "$file") || { finding 'Production validation: saved evidence invalid; previous record retained';return; }
+    fi
+    next=$(mktemp "$STATE_DIR/.production-validation.XXXXXX") || return 1
+    printf '%s\n' "$saved" >"$next" || return 1
+    for role in backup_cache_appdata media_integrity_audit;do
+        if ! audit_script_active "$role";then
+            jq --arg role "$role" 'del(.checks[$role])' "$next" >"$next.new" && mv "$next.new" "$next" || return 1
+            continue
+        fi
+        version=$(jq -er --arg role "$role" '.scripts[$role].version|select(type=="string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$registry") || { finding "$role: reviewed release unavailable for production validation";continue; }
+        enrolled=$(jq -r --arg role "$role" --arg version "$version" --argjson now "$NOW" '.checks[$role]|if .expectedVersion==$version then .enrolledAt else $now end' "$next")
+        status=$(jq -r --arg role "$role" --arg version "$version" '.checks[$role]|if .expectedVersion==$version then (.status // "WAITING_PRODUCTION_RUN") else "WAITING_PRODUCTION_RUN" end' "$next")
+        detail=$(jq -r --arg role "$role" --arg version "$version" '.checks[$role]|if .expectedVersion==$version then (.detail // "Awaiting a new production run") else "Awaiting a new successful production run of the reviewed release; prior evidence remains historical." end' "$next")
+        if [[ "$role" == backup_cache_appdata ]];then
+            source="${PATH_DISCOVERY_REGISTRY:-$STATUS_DIR/producer-paths.json}"
+            if audit_validation_backup_busy;then
+                status=DEFERRED;detail='Appdata backup is active; retention count is checked after successful publication, not during a staged handover.'
+            elif [[ -f "$source" && ! -L "$source" ]] && jq -e --argjson enrolled "$enrolled" --argjson now "$NOW" '.schema==1 and .producers.backup_cache_appdata.verified==true and (.producers.backup_cache_appdata.observedAt|type)=="number" and .producers.backup_cache_appdata.observedAt>=$enrolled and .producers.backup_cache_appdata.observedAt<=$now+60' "$source" >/dev/null;then
+                root=$(jq -r '.producers.backup_cache_appdata.root' "$source");artifact=$(jq -r '.producers.backup_cache_appdata.artifact' "$source")
+                if pd_backup_artifact_valid "$root" "$artifact" appdata && grep -Fxq "# script_version=$version" "$artifact/backup_manifest.tsv";then
+                    count=0;inspected=0
+                    while IFS= read -r -d '' directory;do
+                        inspected=$((inspected+1));((inspected<=64)) || break
+                        if pd_backup_artifact_valid "$root" "$directory" appdata;then count=$((count+1));fi
+                        ((count<2)) || break
+                    done < <(find "$root" -mindepth 1 -maxdepth 1 -type d -name 'backup_[0-9]*_[0-9]*' ! -name '*.partial' -print0)
+                    if ((count>=2));then status=PASSED;detail='At least two completed appdata generations have valid manifest checksums after a new reviewed-release backup. Archive payload verification remains with the producer and restore drills.'
+                    else status=ATTENTION;detail="New reviewed-release appdata backup completed, but only $count manifest-verified generation(s) remain; minimum retention is two.";finding "Appdata retention: $detail";fi
+                else status=UNVERIFIED;detail='Fresh producer evidence does not match a valid reviewed-release generation; no retention success claimed.';finding "Appdata retention: $detail";fi
+            fi
+        else
+            receipt="$STATUS_DIR/media_integrity_audit.json"
+            if [[ -f "$receipt" && ! -L "$receipt" ]] && jq -e --arg version "$version" --argjson enrolled "$enrolled" --argjson now "$NOW" '.scriptVersion==$version and (.epoch|type)=="number" and .epoch>=$enrolled and .epoch<=$now+60 and .mode=="scan" and .stats.validationOnly!=true and (.stats.budgetSeconds|type)=="number" and .stats.budgetSeconds>=7200' "$receipt" >/dev/null;then
+                if jq -e 'def measured($k): .stats[$k] as $v|if ($v|type)=="number" and $v>=0 then $v else 0 end; (.status|IN("OK","WARNING")) and .stats.inventoryComplete==true and (.coverage.knownFiles==0 or measured("sampleRangesPassed")>0 or measured("segmentsPassed")>0)' "$receipt" >/dev/null;then
+                    status=PASSED
+                    detail=$(jq -r '"Current reviewed release completed a full-budget production scan: sampled files="+((.stats.sampleFilesPassed // 0)|tostring)+", sample ranges="+((.stats.sampleRangesPassed // 0)|tostring)+", deep ranges="+((.stats.segmentsPassed // 0)|tostring)+", producer status="+.status+". Sample success is not complete-file verification; individual findings remain owned by media integrity."' "$receipt")
+                elif [[ $(jq -r .status "$receipt") == DEFERRED ]];then status=DEFERRED;detail="Production scan deferred: $(jq -r '.blocker // .summary' "$receipt")"
+                else status=ATTENTION;detail='Current full-budget integrity run failed, inventory is incomplete, or no decode progress was recorded for a nonempty library.';finding "Media integrity production validation: $detail";fi
+            fi
+        fi
+        row=$(audit_validation_row "$version" "$enrolled" "$status" "$detail") || return 1
+        jq --arg role "$role" --argjson row "$row" --argjson now "$NOW" '.checkedAt=$now|.checks[$role]=$row' "$next" >"$next.new" && mv "$next.new" "$next" || return 1
+        ACTIONS+=("Production validation — $role: $status; $detail")
+    done
+    chmod 600 "$next" && mv "$next" "$file"
+}
+# END PRODUCTION VALIDATION
+
 # Derived view only: never grants mutation authority or treats invocation as progress.
 audit_overdue_work_view() {
     [[ -s "${AUDIT_CATALOG_FILE:-}" ]] || return 1
@@ -1078,9 +1148,11 @@ audit_overdue_work_view() {
 }
 
 
+
 main() {
     case "${1:-}" in
-      --overdue) [[ -f "$STATE_DIR/reports/overdue-work.json" && ! -L "$STATE_DIR/reports/overdue-work.json" ]] || { printf 'No overdue-work view yet; await the next hourly audit.\n' >&2;return 1; };cat "$STATE_DIR/reports/overdue-work.json";return;; --version) printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"; return;; --help) printf 'Usage: bash script [--overdue|--help|--version]\n--overdue: print the last common work/freshness view, without probes or mutations.\nHourly backup freshness/runtime audit; never wakes ISS or starts backups.\nStorage-layout documentation is maintained in GitHub: docs/state-file-layout.md.\n'; return;; '') ;; *) return 2;; esac
+      --production-validation) [[ -f "$STATE_DIR/receipts/production-validation.json" && ! -L "$STATE_DIR/receipts/production-validation.json" ]] || { printf 'No production validation receipt yet; await the hourly audit.\n' >&2;return 1; };cat "$STATE_DIR/receipts/production-validation.json";return;;
+      --overdue) [[ -f "$STATE_DIR/reports/overdue-work.json" && ! -L "$STATE_DIR/reports/overdue-work.json" ]] || { printf 'No overdue-work view yet; await the next hourly audit.\n' >&2;return 1; };cat "$STATE_DIR/reports/overdue-work.json";return;; --version) printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"; return;; --help) printf 'Usage: bash script [--overdue|--production-validation|--help|--version]\n--overdue: print the last common work/freshness view, without probes or mutations.\n--production-validation: print saved appdata-retention and current-release full-budget integrity validation; no jobs started.\nHourly backup freshness/runtime audit; never wakes ISS or starts backups.\nStorage-layout documentation is maintained in GitHub: docs/state-file-layout.md.\n'; return;; '') ;; *) return 2;; esac
     for command in jq php flock timeout date find stat sha256sum; do command -v "$command" >/dev/null || return 1; done
     if ! mountpoint -q /mnt/vault; then printf 'Vault unavailable; no shadow audit state created.\n' >&2; return 1; fi
     usr_ops_storage_prepare "$STATE_DIR" || return 1
@@ -1091,7 +1163,7 @@ main() {
     flock -s -n "$export_fd" || return 0
     trap '[[ -z "${AUDIT_CATALOG_FILE:-}" ]] || rm -f -- "$AUDIT_CATALOG_FILE"; [[ -z "${AUDIT_EXECUTION_SNAPSHOT:-}" ]] || rm -f -- "$AUDIT_EXECUTION_SNAPSHOT"' EXIT
     local previous='' last=0 fingerprint temp status=OK importance=normal body notification=suppressed_healthy
-    audit_runtime; audit_deployed_code; audit_restore_coverage; audit_ram_archive_payloads; usr_ops_retry_deliveries || true; audit_script_executions; audit_backups; audit_recovery_inventory; audit_disk_health_monitor; audit_media_integrity_monitor; audit_media_coordination; audit_update_coordinator
+    audit_runtime; audit_deployed_code; audit_restore_coverage; audit_ram_archive_payloads; usr_ops_retry_deliveries || true; audit_script_executions; audit_backups; audit_production_validation || finding 'Production validation evidence could not be published; previous record retained'; audit_recovery_inventory; audit_disk_health_monitor; audit_media_integrity_monitor; audit_media_coordination; audit_update_coordinator
     audit_overdue_work_view || finding 'Common overdue-work view could not be published; individual producer evidence retained'
     fingerprint=$(printf '%s\n' "${FINDINGS[@]}" | sort | sha256sum | awk '{print $1}')
     if [[ -f "$STATE_DIR/state/state.json" ]]; then

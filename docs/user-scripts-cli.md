@@ -645,3 +645,11 @@ backdated as newly completed. Missing or capped history is not a complete weekly
 total. The private state snapshot is included in vault operational-state backups.
 Targeted TV checks and HTTP reads are bounded; incomplete coverage is shown.
 Read-only `--report-preview` does not save observation counters or send email.
+
+## Production validation status
+
+`us backup_health_audit --production-validation` prints the saved two-generation
+appdata-retention and current-release full-budget integrity check. It reads one
+receipt, performs no probes, sends no email and starts no jobs. Pending evidence
+is explicitly different from failure or a passed scan. See the
+[validation rules and production schedule](hubble-automation-backlog.md#production-validation-after-deployment).

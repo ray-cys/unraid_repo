@@ -9,8 +9,9 @@ no host package, Docker image, startup setting or application configuration chan
 
 User Scripts custom schedule: `0 7 * * 0,3` — Wednesday and Sunday at 07:00
 Asia/Singapore. The original two-hour deadline includes preflight, inventory,
-workload pauses and decoding. Weekly unchanged-issue reminders remain bounded;
-healthy unchanged runs do not send email. There is no supplementary cron.
+workload pauses and decoding. The weekly backlog is reported only by `media_stack_report`; new/changed
+incidents and replacement actions retain their grouped operational alerts.
+Healthy unchanged runs do not send email. There is no supplementary cron.
 
 Native Docker bind/configuration discovery identifies media and download paths.
 Scope is `movies`, `series` and `formula1` under the verified media root. Secure
