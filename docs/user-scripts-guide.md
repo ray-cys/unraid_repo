@@ -72,7 +72,7 @@ Source: [backup_health_audit.sh](../user_script/backup_health_audit.sh).
 
 **Purpose.** Check whether configured backup protection and recovery evidence are current and internally consistent.
 
-**Workflow.** Read execution receipts, manifests, backup/verification freshness, deployed-code evidence and the installed native schedule; distinguish execution from successful protection. Resolve appdata/boot sources from verified producer records instead of repeating destination paths. Publish the common overdue-work view and inspect recorded monitoring freshness; storage documentation remains in GitHub.
+**Workflow.** Read execution receipts, manifests, backup/verification freshness, deployed-code evidence and the installed native schedule; distinguish execution from successful protection. Resolve appdata/boot sources from verified producer records instead of repeating destination paths. Publish the common overdue-work view and inspect recorded monitoring freshness; storage documentation remains in GitHub. Event-only jobs await native triggers rather than recurring completion deadlines.
 
 **Coordination.** Consumes the backup producers, restore drill, RAM-log checkpoints and deployment registry. Retries eligible failed producer notifications without repeating the backup itself.
 

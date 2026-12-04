@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.24.1"
+readonly SCRIPT_VERSION="1.24.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -13,7 +13,8 @@ fi
 #   evidence and the installed native schedule; distinguish execution from successful
 #   protection. Resolve appdata/boot sources from verified producer records instead of repeating
 #   destination paths. Publish the common overdue-work view and inspect recorded monitoring
-#   freshness; storage documentation remains in GitHub.
+#   freshness; storage documentation remains in GitHub. Event-only jobs await native triggers
+#   rather than recurring completion deadlines.
 # COORDINATION: Consumes the backup producers, restore drill, RAM-log checkpoints and deployment
 #   registry. Retries eligible failed producer notifications without repeating the backup
 #   itself.
@@ -724,12 +725,68 @@ audit_execution_outcome() {
     printf '%s\n' "$native_summary"
 }
 
+# Event jobs do not have recurring due dates. Native boot/launcher evidence is
+# required before a missing receipt is overdue; installation after that event
+# waits for the next eligible event. Failed/interrupted receipts remain separate.
+audit_execution_boot_epoch() {
+    awk '/^btime /{print $2}' "${AUDIT_PROC_STAT:-/proc/stat}"
+}
+audit_execution_window() {
+    local role="$1" seen="$2" grace="$3" job frequency name marker='' event_at=0 boot_at=0 cutoff=0 source
+    job=$(jq -ce --arg role "$role" '[.jobs[]|select((.role==$role or .name==$role) and .present and .enabled)]|select(length==1)|.[0]' "$AUDIT_CATALOG_FILE") || return 1
+    if [[ $(jq -r '.event // false' <<<"$job") != true ]];then
+        usr_scripts_due_window "$AUDIT_CATALOG_FILE" "$role" "$NOW" "$grace" 288000
+        return $?
+    fi
+    frequency=$(jq -r '.frequency // "unknown"' <<<"$job")
+    name=$(jq -r .name <<<"$job")
+    source="Event-only ${frequency} schedule; no eligible native trigger observed since schedule enrolment"
+    boot_at=$(audit_execution_boot_epoch) || return 1
+    [[ "$boot_at" =~ ^[1-9][0-9]*$ && "$seen" =~ ^[0-9]+$ ]] || return 1
+    case "$frequency" in
+      boot)
+        marker="${AUDIT_USER_SCRIPTS_RUNTIME_ROOT:-/tmp/user.scripts}/booted"
+        if [[ -f "$marker" && ! -L "$marker" ]];then
+            event_at=$(stat -c %Y -- "$marker") || return 1
+            source='Native first-array-start marker for this boot'
+        fi;;
+      custom)
+        # Native catalogue flags custom @reboot as event-only.
+        event_at=$boot_at;source='Native cron reboot event';;
+      start|stop)
+        # Do not invent a timer for unobserved array transitions. A launcher
+        # copy proves this exact job was dispatched (manual or native event).
+        [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || return 1
+        marker="${AUDIT_USER_SCRIPTS_RUNTIME_ROOT:-/tmp/user.scripts}/tmpScripts/$name/script"
+        if [[ -f "$marker" && ! -L "$marker" && ! -L "${marker%/*}" ]];then
+            event_at=$(stat -c %Y -- "$marker") || return 1
+            source="Native User Scripts launcher for ${frequency} job"
+        fi;;
+      *) return 1;;
+    esac
+    [[ "$event_at" =~ ^[0-9]+$ ]] || return 1
+    if ((event_at>NOW+60));then return 1;fi
+    # A previous boot's marker cannot establish a current trigger. Enrolment
+    # at/after a trigger is deliberately prospective, avoiding retroactive debt.
+    if ((event_at>=boot_at && event_at>seen && NOW>=event_at+grace));then
+        cutoff=$event_at
+    fi
+    jq -nc --argjson cutoff "$cutoff" --argjson trigger "$event_at" --arg source "$source" \
+      '{cutoff:$cutoff,lastDue:$cutoff,event:true,triggerAt:$trigger,source:$source}'
+}
+
 audit_script_executions() {
     [[ -s "${AUDIT_CATALOG_FILE:-}" ]] || return 0
     local name role record epoch window cutoff now="$NOW" pid boot status first grace max_active native_summary inventory="$STATE_DIR/receipts/execution-inventory.json" tmp
     [[ -f "$inventory" ]] || printf '{"schema":1,"scripts":{}}' >"$inventory"
     tmp=$(mktemp "$STATE_DIR/.execution-inventory.XXXXXX") || return 1
-    jq --slurpfile catalog "$AUDIT_CATALOG_FILE" --argjson now "$NOW" '.scripts as $old | .scripts=([$catalog[0].jobs[]|select(.present and .enabled)|{key:.name,value:($old[.name] // {firstSeen:$now})}]|from_entries)' "$inventory" >"$tmp" && mv "$tmp" "$inventory" || return 1
+    jq --slurpfile catalog "$AUDIT_CATALOG_FILE" --argjson now "$NOW" '
+      .scripts as $old | .scripts=([$catalog[0].jobs[]|select(.present and .enabled)|. as $job |
+        [$job.path,$job.frequency,$job.cron,$job.event] as $identity |
+        ($old[.name] // {firstSeen:$now}) as $prior |
+        {key:.name,value:($prior+{scheduleIdentity:$identity,
+          scheduleSeenAt:(if $prior.scheduleIdentity!=null and $prior.scheduleIdentity!=$identity
+            then $now else ($prior.scheduleSeenAt // $prior.firstSeen // $now) end)})}]|from_entries)' "$inventory" >"$tmp" && mv "$tmp" "$inventory" || return 1
     boot=$(cat /proc/sys/kernel/random/boot_id)
     AUDIT_EXECUTION_SNAPSHOT=$(mktemp /tmp/backup-health-execution.XXXXXX) || return 1
     local source_record
@@ -737,13 +794,21 @@ audit_script_executions() {
         [[ "$role" != backup_health_audit ]] || continue
         record="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}/$role.json"
         [[ -f "$record" ]] || record="$STATUS_DIR/execution/$role.json"
-        first=$(jq -r --arg name "$name" '.scripts[$name].firstSeen' "$inventory")
+        first=$(jq -r --arg name "$name" '.scripts[$name].scheduleSeenAt // .scripts[$name].firstSeen' "$inventory")
         grace=600
         case "$role" in backup_cache_appdata|host_health_monitor) grace=7200;;backup_media_remote|backup_vault_remote) grace=21600;;media_integrity_audit) grace=10800;;media_cleanup) grace=3600;;media_plex_dbrepair) grace=21600;;esac
-        window=$(usr_scripts_due_window "$AUDIT_CATALOG_FILE" "$role" "$NOW" "$grace" 288000) || { execution_finding "$role" "$name: execution cadence could not be validated";continue; }
+        window=$(audit_execution_window "$role" "$first" "$grace") || { execution_finding "$role" "$name: execution cadence could not be validated";continue; }
         cutoff=$(jq -r .cutoff <<<"$window")
         if [[ ! -f "$record" ]];then
-            ((first>=cutoff)) || execution_finding "$role" "$name: no completion receipt after two eligible schedule occurrences and finish grace"
+            if ((first<cutoff));then
+                if [[ $(jq -r '.event // false' <<<"$window") == true ]];then
+                    execution_finding "$role" "$name: no completion receipt after its observed native startup/array event and finish grace"
+                else
+                    execution_finding "$role" "$name: no completion receipt after two eligible schedule occurrences and finish grace"
+                fi
+            elif [[ $(jq -r '.event // false' <<<"$window") == true ]];then
+                audit_log "$name: awaiting an eligible native event; no recurring completion deadline applies"
+            fi
             continue
         fi
         source_record="$record"
@@ -962,7 +1027,7 @@ audit_backups() {
 # Derived view only: never grants mutation authority or treats invocation as progress.
 audit_overdue_work_view() {
     [[ -s "${AUDIT_CATALOG_FILE:-}" ]] || return 1
-    local rows tmp name role cron record receipt execution finished started progress blocker status count window lastdue enabled
+    local rows tmp name role cron record receipt execution finished started progress blocker status count window lastdue enabled seen
     rows=$(mktemp "$STATE_DIR/.overdue-rows.XXXXXX") || return 1
     while IFS=$'\t' read -r name role cron enabled;do
       record="$STATUS_DIR/execution/$name.json";receipt="$STATUS_DIR/$name.json"
@@ -991,8 +1056,13 @@ audit_overdue_work_view() {
         progress=$(jq -r --argjson local "$progress" '[.restoreDrillEpoch // 0,$local]|max' "$STATUS_DIR/backup_vault_remote.json")
         blocker=$(jq -r '.restoreDrillSummary // "Remote restore evidence unavailable"' "$STATUS_DIR/backup_vault_remote.json")
       fi
-      window=$(usr_scripts_due_window "$AUDIT_CATALOG_FILE" "$role" "$NOW" 1800 691200 2>/dev/null) || window='{}'
+      seen=$(jq -r --arg name "$name" '.scripts[$name]|.scheduleSeenAt // .firstSeen // 0' "$STATE_DIR/receipts/execution-inventory.json" 2>/dev/null) || seen=0
+      window=$(audit_execution_window "$role" "${seen:-0}" 1800 2>/dev/null) || window='{}'
       lastdue=$(jq -r '.lastDue // 0' <<<"$window")
+      if [[ "$enabled" == true && "$execution" == UNKNOWN ]] && jq -e '.event==true and .cutoff==0' <<<"$window" >/dev/null;then
+          status=AWAITING_EVENT
+          blocker='No eligible native event observed since this schedule was enrolled; no completion is overdue'
+      fi
       # Future/malformed evidence remains unknown. An idle vault consumer's
       # invocation is not promoted to successful transfer evidence.
       for tmp in finished started progress count lastdue;do
