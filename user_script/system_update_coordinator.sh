@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.16.2"
+readonly SCRIPT_VERSION="1.16.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -1162,7 +1162,7 @@ update_capture_version() {
     local name="$1" container="$2" image="$3" inspected labels='{}' native=''
     # Bind labels to the immutable image captured by the installation journal.
     if inspected=$(docker_cmd image inspect "$image" 2>/dev/null) && jq -e --arg image "$image" 'length==1 and .[0].Id==$image' <<<"$inspected" >/dev/null 2>&1;then
-        labels=$(jq -c '.[0].Config.Labels // {}' <<<"$inspected") || labels='{}'
+        labels=$(jq -c '.[0].Config.Labels | if type=="object" then . else {} end' <<<"$inspected") || labels='{}'
     fi
     # Do not query a superseding container for an earlier update's version.
     if inspected=$(docker_cmd inspect "$name" 2>/dev/null) && jq -e --arg container "$container" --arg image "$image" 'length==1 and .[0].Id==$container and .[0].Image==$image and .[0].State.Running==true' <<<"$inspected" >/dev/null 2>&1;then
@@ -1175,14 +1175,26 @@ update_capture_version() {
       ($labels["org.opencontainers.image.revision"] // "" | if type=="string" and test("^[a-fA-F0-9]{7,64}$") then . else null end) as $revision |
       # Provider-specific build suffixes are evidence only when the image identifies
       # LinuxServer. Never strip arbitrary suffixes from other publishers.
-      (($labels.build_version // "" | test("linuxserver\\.io";"i")) or
-       ($labels["org.opencontainers.image.vendor"] // "" | test("^linuxserver(?:\\.io)?$";"i"))) as $ls |
-      (if $ls and $label!=null then (try ($label|capture("^v?(?<app>[0-9]+(?:\\.[0-9]+){1,3}(?:[-+][A-Za-z0-9.]+)?)-ls[0-9]+$").app) catch null) else null end) as $upstream |
+      (($labels.build_version // "" | if type=="string" then . else "" end | test("linuxserver\\.io";"i")) or
+       ($labels["org.opencontainers.image.vendor"] // "" | if type=="string" then . else "" end | test("^linuxserver(?:\\.io)?$";"i"))) as $ls |
+      (if $ls and $label!=null then ([try ($label|capture("^v?(?<app>[0-9]+(?:\\.[0-9]+){1,3}[A-Za-z0-9._+~-]*)-ls[0-9]+$").app) catch null]|.[0] // null) else null end) as $upstream |
       {schema:2,applicationVersion:(if $native!="" then ($native|sub("^v(?=[0-9])";"")) else $upstream end),
        applicationVersionSource:(if $native!="" then "native-api" elif $upstream!=null then "linuxserver-image-label" else "unavailable" end),containerId:$container,imageId:$image,capturedAt:$at,
        version:(if $native!="" then $native else $label end),
        versionSource:(if $native!="" then "native-api" elif $label!=null then "image-label" else "unavailable" end),
        imageVersion:$label,revision:$revision}'
+}
+# Version reporting is optional. Empty, multi-document or malformed metadata
+# cannot prevent durable update intent or post-install verification publication.
+update_capture_version_safe() {
+    local evidence
+    if evidence=$(update_capture_version "$@" 2>/dev/null) &&
+       evidence=$(jq -ces 'if length==1 and (.[0]|type)=="object" and .[0].schema==2 then .[0] else error("Invalid version evidence") end' <<<"$evidence" 2>/dev/null);then
+        printf '%s\n' "$evidence"
+    else
+        log WARNING "$1: optional version metadata unavailable; digest, retained settings and readiness verification remain required" >&2
+        printf 'null\n'
+    fi
 }
 update_version_format_jq(){ cat <<'VERSION_FORMAT_JQ'
 def application_version($e):
@@ -1215,7 +1227,7 @@ record_job_verification() {
     if [[ "${VERIFY_REASON:-}" == verified ]] && [[ $(jq -r --arg id "$1" '.jobs[$id].kind' "$STATE_FILE") == docker ]];then
         name=$(jq -r --arg id "$1" '.jobs[$id].name' "$STATE_FILE")
         container=$(jq -r '.id // ""' "$TMP_DIR/definition-after.json");image=$(jq -r '.imageId // ""' "$TMP_DIR/definition-after.json")
-        version=$(update_capture_version "$name" "$container" "$image") || version=null
+        version=$(update_capture_version_safe "$name" "$container" "$image") || version=null
     fi
     job_update "$1" '.jobs[$id].lastVerification={at:$now,gate:$gate,detail:$detail} |
       if $version!=null then .jobs[$id].versionAfter=$version else . end |
@@ -1520,11 +1532,14 @@ install_one() {
       PHASE=install;job_id="$(date +%Y%m%d_%H%M%S)_${kind}_${name}_$$"
       recovery_path="$ROLLBACK_ROOT/$job_id"
       version_before=null
-      if [[ "$kind" == docker ]];then version_before=$(update_capture_version "$name" "$old_id" "$old_image") || version_before=null;fi
+      if [[ "$kind" == docker ]];then version_before=$(update_capture_version_safe "$name" "$old_id" "$old_image") || version_before=null;fi
       mutate --argjson versionBefore "$version_before" --arg id "$job_id" --arg item "$key" --arg kind "$kind" --arg name "$name" --arg identity "$identity" --arg candidate "$candidate" \
         --arg previous "$(jq -r '.local // .installed.version // "unknown"' "$TMP_DIR/fresh.json")" --arg oldId "$old_id" --arg oldImage "$old_image" --arg path "$recovery_path" --argjson now "$now" \
         --arg retryParent "$retry_parent" \
-        '.jobs[$id]={versionBefore:$versionBefore,previous:$previous,item:$item,kind:$kind,name:$name,identity:$identity,candidate:$candidate,status:"PREPARING",startedAt:$now,oldId:$oldId,oldImage:$oldImage,recoveryPath:$path,verifiedScans:0,retryOf:(if $retryParent=="" then null else $retryParent end)}' || return 1
+        '.jobs[$id]={versionBefore:$versionBefore,previous:$previous,item:$item,kind:$kind,name:$name,identity:$identity,candidate:$candidate,status:"PREPARING",startedAt:$now,oldId:$oldId,oldImage:$oldImage,recoveryPath:$path,verifiedScans:0,retryOf:(if $retryParent=="" then null else $retryParent end)}' || {
+          SUMMARY="$name update preparation failed: durable update journal could not be created; native installer was not called; application unchanged"
+          log ERROR "$SUMMARY";return 1
+        }
       if ! prepare_recovery_set "$kind" "$name" "$job_id" "$old_image";then
         defer_prepared "$job_id" "Recovery evidence preparation failed; native installer not called: ${RECOVERY_REASON:-archive preparation unavailable}" || return 1
         event warning 'Update deferred before installation' "$name: recovery evidence could not be prepared; native installer was not called and the current application was retained. Reason: ${RECOVERY_REASON:-Recovery preparation did not complete}." "prepare:$key:$candidate" || return 1

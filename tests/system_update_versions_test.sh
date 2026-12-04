@@ -55,3 +55,32 @@ jq '.versionAfter.applicationVersion="1.6.3"' "$f/job" >"$f/change"
 [[ $(jq -r "$(update_version_format_jq)"'update_classification(.)' "$f/change") == application_version_changed ]]
 # Provider-specific evidence never changes acceptance or candidate digest identity.
 printf 'Application release / publisher rebuild / unavailable classification passed\n'
+
+# Release candidates and unfamiliar publisher tags must still emit one object.
+current_container=container-old;mock_native=''
+for tag in 5.2.0RC3-ls383 5.2.0rc3-ls383 v5.2.0-beta.2-ls384 nightly-ls385 develop;do
+    mock_labels=$(jq -nc --arg tag "$tag" '{"org.opencontainers.image.version":$tag,"build_version":"Linuxserver.io version:- fixture"}')
+    evidence=$(update_capture_version sabnzbd container-old sha256:old-image)
+    jq -es --arg tag "$tag" 'length==1 and .[0].schema==2 and .[0].imageVersion==$tag' <<<"$evidence" >/dev/null
+    case "$tag" in
+        5.2.0RC3-ls383) [[ $(jq -r .applicationVersion <<<"$evidence") == 5.2.0RC3 ]];;
+        nightly-ls385|develop) jq -e '.applicationVersion==null' <<<"$evidence" >/dev/null;;
+    esac
+done
+mock_labels='{"org.opencontainers.image.version":"5.2.0RC3-ls383","build_version":123,"org.opencontainers.image.vendor":[]}'
+evidence=$(update_capture_version sabnzbd container-old sha256:old-image)
+jq -e '.applicationVersion==null and .schema==2' <<<"$evidence" >/dev/null
+# Optional metadata is not a dispatch safety gate. Even exit-zero/no-output,
+# malformed data, errors and multiple objects safely become JSON null.
+(
+ log(){ printf '%s\n' "$*"; }
+ for raw in '' bad '{"schema":2} {"schema":2}' '{"schema":1}';do
+    update_capture_version(){ printf '%s' "$raw"; }
+    [[ $(update_capture_version_safe sabnzbd container-old sha256:old-image 2>/dev/null) == null ]]
+ done
+ update_capture_version(){ return 1; }
+ [[ $(update_capture_version_safe sabnzbd container-old sha256:old-image 2>/dev/null) == null ]]
+ update_capture_version(){ printf '{"schema":2,"applicationVersion":"5.2.0RC3"}'; }
+ jq -e '.applicationVersion=="5.2.0RC3"' <<<"$(update_capture_version_safe sabnzbd container-old sha256:old-image)" >/dev/null
+)
+printf 'SAB RC labels, unknown tags, malformed vendor labels and optional metadata failure isolation passed\n'

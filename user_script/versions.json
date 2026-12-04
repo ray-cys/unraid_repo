@@ -74,8 +74,8 @@
       "sha256": "d69fa91b13472e9d70b67fbf3bb5d34fe858b7b1cb45f0ac8499a188bcfd6c83"
     },
     "system_update_coordinator": {
-      "version": "1.16.2",
-      "sha256": "ed9d6d1b182067f43d163044beeff1d191b507b4af9fc01b1448891d78114452"
+      "version": "1.16.3",
+      "sha256": "5a9231720ae7268fa9c7a9a5231000b42f110836fc974106eb96a266dc7e76a3"
     }
   }
 }

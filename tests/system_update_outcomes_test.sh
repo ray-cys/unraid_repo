@@ -5,6 +5,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 source "$repo/user_script/system_update_coordinator.sh"
 f=$(mktemp -d /tmp/update-outcomes.XXXXXX);trap 'rm -rf -- "$f"' EXIT
 TMP_DIR="$f";STATE_DIR="$f";STATE_FILE="$f/state";POLICY_FILE="$f/policy";LOG_FILE="$f/log";STATE_EXPORT_LOCK="$f/export.lock"
+mkdir -p "$STATE_DIR/reports"
 NOTIFY_BIN="$f/notify";now=$(date +%s)
 jq -n '{enabled:true,reportTime:"00:00",limits:{candidateHoldHours:6},docker:{metafusion:{allow:true,identity:"repo"},"plex-media-server":{allow:true,identity:"repo"},qbittorrent:{allow:true,identity:"repo"}}}' >"$POLICY_FILE"
 jq -n --argjson now "$now" '{schema:1,items:( ["metafusion","plex-media-server","qbittorrent"]|map({key:("docker:"+.),value:{name:.,kind:"docker",identity:"repo",available:true,checkStatus:"VERIFIED",missingScans:0,candidate:"new",candidateSeenAt:($now-86400),holds:{candidate:"new",at:$now,nextAttemptAt:($now+3600),reasons:[{code:"window",reason:"Outside approved installation window"}]}}})|from_entries),jobs:{a:{item:"docker:kometa",name:"kometa",kind:"docker",status:"COMPLETED",previous:"old",candidate:"new",startedAt:($now-1200),verifiedAt:($now-900)},b:{item:"docker:plex-media",name:"plex-media",kind:"docker",status:"COMPLETED",previous:"old",candidate:"new",startedAt:($now-800),verifiedAt:($now-300),versionBefore:{version:"1.0",versionSource:"native-api"},versionAfter:{version:"1.1",versionSource:"native-api"}}},retired:{"docker:photoprism":{}},outbox:[],delivered:{}}' >"$STATE_FILE"
@@ -29,7 +30,7 @@ grep -q 'Active transcoding (1 session)' "$f/mail"
 if grep -qE 'Historical update condition|INSTALLED / OUTCOME|sha256:|/mnt/vault|older intermediate state|Observed:' "$f/mail";then exit 1;fi
 jq -e --slurpfile ids "$f/expected-ids" '(.outbox|length)==0 and all($ids[0][];. as $id|.!=null)' "$STATE_FILE" >/dev/null
 jq -e --slurpfile ids "$f/expected-ids" '. as $s|all($ids[0][];. as $id|$s.delivered[$id]>0)' "$STATE_FILE" >/dev/null
-[[ -f "$STATE_DIR/latest-update-details.txt" ]]
+[[ -f "$STATE_DIR/reports/latest-update-details.txt" ]]
 # In-progress states are not reported as completed or automatically as failures.
 mutate '.items={} | .jobs={p:{item:"docker:plex-media-server",kind:"docker",name:"plex-media-server",status:"VERIFYING",verifiedScans:1,startedAt:1}}'
 render_update_report >"$f/preview"

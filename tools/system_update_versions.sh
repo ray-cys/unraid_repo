@@ -29,7 +29,7 @@ update_capture_version() {
     local name="$1" container="$2" image="$3" inspected labels='{}' native=''
     # Bind labels to the immutable image captured by the installation journal.
     if inspected=$(docker_cmd image inspect "$image" 2>/dev/null) && jq -e --arg image "$image" 'length==1 and .[0].Id==$image' <<<"$inspected" >/dev/null 2>&1;then
-        labels=$(jq -c '.[0].Config.Labels // {}' <<<"$inspected") || labels='{}'
+        labels=$(jq -c '.[0].Config.Labels | if type=="object" then . else {} end' <<<"$inspected") || labels='{}'
     fi
     # Do not query a superseding container for an earlier update's version.
     if inspected=$(docker_cmd inspect "$name" 2>/dev/null) && jq -e --arg container "$container" --arg image "$image" 'length==1 and .[0].Id==$container and .[0].Image==$image and .[0].State.Running==true' <<<"$inspected" >/dev/null 2>&1;then
@@ -42,14 +42,26 @@ update_capture_version() {
       ($labels["org.opencontainers.image.revision"] // "" | if type=="string" and test("^[a-fA-F0-9]{7,64}$") then . else null end) as $revision |
       # Provider-specific build suffixes are evidence only when the image identifies
       # LinuxServer. Never strip arbitrary suffixes from other publishers.
-      (($labels.build_version // "" | test("linuxserver\\.io";"i")) or
-       ($labels["org.opencontainers.image.vendor"] // "" | test("^linuxserver(?:\\.io)?$";"i"))) as $ls |
-      (if $ls and $label!=null then (try ($label|capture("^v?(?<app>[0-9]+(?:\\.[0-9]+){1,3}(?:[-+][A-Za-z0-9.]+)?)-ls[0-9]+$").app) catch null) else null end) as $upstream |
+      (($labels.build_version // "" | if type=="string" then . else "" end | test("linuxserver\\.io";"i")) or
+       ($labels["org.opencontainers.image.vendor"] // "" | if type=="string" then . else "" end | test("^linuxserver(?:\\.io)?$";"i"))) as $ls |
+      (if $ls and $label!=null then ([try ($label|capture("^v?(?<app>[0-9]+(?:\\.[0-9]+){1,3}[A-Za-z0-9._+~-]*)-ls[0-9]+$").app) catch null]|.[0] // null) else null end) as $upstream |
       {schema:2,applicationVersion:(if $native!="" then ($native|sub("^v(?=[0-9])";"")) else $upstream end),
        applicationVersionSource:(if $native!="" then "native-api" elif $upstream!=null then "linuxserver-image-label" else "unavailable" end),containerId:$container,imageId:$image,capturedAt:$at,
        version:(if $native!="" then $native else $label end),
        versionSource:(if $native!="" then "native-api" elif $label!=null then "image-label" else "unavailable" end),
        imageVersion:$label,revision:$revision}'
+}
+# Version reporting is optional. Empty, multi-document or malformed metadata
+# cannot prevent durable update intent or post-install verification publication.
+update_capture_version_safe() {
+    local evidence
+    if evidence=$(update_capture_version "$@" 2>/dev/null) &&
+       evidence=$(jq -ces 'if length==1 and (.[0]|type)=="object" and .[0].schema==2 then .[0] else error("Invalid version evidence") end' <<<"$evidence" 2>/dev/null);then
+        printf '%s\n' "$evidence"
+    else
+        log WARNING "$1: optional version metadata unavailable; digest, retained settings and readiness verification remain required" >&2
+        printf 'null\n'
+    fi
 }
 update_version_format_jq(){ cat <<'VERSION_FORMAT_JQ'
 def application_version($e):
