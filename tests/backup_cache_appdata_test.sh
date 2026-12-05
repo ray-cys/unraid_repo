@@ -133,7 +133,7 @@ run_backup() {
         USE_LOW_PRIORITY_IO=false \
         RETRIES=3 \
         RETRY_DELAY=0 \
-        MAX_LOGS=20 \
+        RUN_LOG_KEEP=20 \
         ARR_BACKUP_GATE="$root/arr-gate.lock" \
         ARR_BACKUP_GRACE="$root/arr-grace" \
         ISS_REQUEST_FILE="$root/iss-request.json" \

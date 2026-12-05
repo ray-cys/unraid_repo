@@ -1690,6 +1690,7 @@ run_regression_tests() (
     fi
 
     if (
+        local USR_RUN_LOG_STARTED=true
         local MASTER_LOG="$fixture_dir/trend-render.log"
         local -A WRITER_DAILY=([/dev/nvme0n1]=1000000000)
         local -A WRITER_DIRECTION=([/dev/nvme0n1]=COLLECTING)

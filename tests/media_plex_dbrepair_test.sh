@@ -34,7 +34,9 @@ assert_contains() {
 source "$SCRIPT"
 
 LOG_DIR="${TEST_ROOT}/logs"
-LOG_FILE="${LOG_DIR}/media_plex_dbrepair.log"
+LOG_FILE="${LOG_DIR}/logs/current.log"
+mkdir -p "$LOG_DIR"
+usr_run_log_start "$LOG_DIR"
 REPORT_DIR="${LOG_DIR}/reports"
 NOTIFICATION_STATE_FILE="${LOG_DIR}/notification-state.json"
 STATUS_DIR="${TEST_ROOT}/status"

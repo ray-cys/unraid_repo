@@ -114,7 +114,7 @@ mc_arr() { sleep 20;touch "$MC_ROOT/unsafe-late-write"; }
 mc_main all
 DRIVER
 bash "$fixture/cancel-driver" "$repo/user_script/media_cleanup.sh" "$fixture/cancel" >"$fixture/cancel-output" 2>&1 & driver=$!
-for ((n=0;n<100;n++));do [[ ! -f "$fixture/cancel/logs/media-cleanup.log" ]] || { grep -q 'Starting module=arr' "$fixture/cancel/logs/media-cleanup.log" && break; };sleep .03;done
+for ((n=0;n<100;n++));do [[ ! -f "$fixture/cancel/logs/current.log" ]] || { grep -q 'Starting module=arr' "$fixture/cancel/logs/current.log" && break; };sleep .03;done
 kill -TERM "$driver"
 code=0;wait "$driver" || code=$?
 [[ "$code" == 143 && ! -e "$fixture/cancel/unsafe-late-write" ]]

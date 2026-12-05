@@ -15,3 +15,10 @@ for name,fields in purposes.items():
  for label,value in zip(['Purpose','Workflow','Coordination','Limits','Reporting'],fields):
   assert f'**{label}.** {value}' in section,(name,label)
 print('Current MetaFusion contract, Plex/drill evidence, event-aware overdue view and all 19 purpose sources match')
+
+run_logs=json.loads((root/"tools/run_logging_scripts.json").read_text())
+for name in run_logs:
+ code=(root/"user_script"/(name+".sh")).read_text()
+ embedded=code.split("# BEGIN PER-RUN LOGGING\n",1)[1].split("# END PER-RUN LOGGING\n",1)[0]
+ assert embedded==(root/"tools/run_logging.sh").read_text(),name
+print("All eleven per-run logging implementations match their standalone shared source")

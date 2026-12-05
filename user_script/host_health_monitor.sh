@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.7.4"
+readonly SCRIPT_VERSION="3.7.5"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -14,8 +14,97 @@ fi
 #   baselines; do not predict failure dates.
 # COORDINATION: Share finding ownership and receipts with host_health_watchdog; use the native
 #   daily maintenance schedule.
+# LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
 # REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
+# BEGIN PER-RUN LOGGING
+# Shared per-run operational logging. Caller acquires its normal script lock first.
+# current.log is the latest run; archive/ contains up to RUN_LOG_KEEP-1 prior runs.
+RUN_LOG_KEEP="${RUN_LOG_KEEP:-5}"
+RUN_LOG_MAX_BYTES="${RUN_LOG_MAX_BYTES:-2097152}"
+
+usr_run_log_bound() {
+    local file="$1" max="${2:-2097152}" size temp
+    [[ "$max" =~ ^[1-9][0-9]*$ ]] && ((max>=4096)) || return 1
+    [[ -f "$file" && ! -L "$file" && $(stat -c %h "$file") == 1 ]] || return 1
+    size=$(stat -c %s "$file") || return 1
+    ((size<=max)) && return 0
+    temp=$(mktemp "${file%/*}/.run-log-tail.XXXXXX") || return 1
+    { printf '[Earlier output omitted by the per-run size safeguard]\n'; tail -c "$((max-128))" -- "$file"; } >"$temp" || { rm -f -- "$temp";return 1; }
+    # Keep the inode: an existing tee/append descriptor must not become detached.
+    cat "$temp" >"$file";local rc=$?;rm -f -- "$temp";return "$rc"
+}
+
+usr_run_log_prune() {
+    local logs="$1" keep="${RUN_LOG_KEEP:-5}" retain file
+    local -a entries=()
+    [[ "$keep" =~ ^[1-9][0-9]*$ && -d "$logs/archive" && ! -L "$logs/archive" ]] || return 1
+    retain=$keep;[[ ! -f "$logs/current.log" ]] || retain=$((keep-1))
+    mapfile -t entries < <(find "$logs/archive" -maxdepth 1 -type f -name 'run-*.log.gz' -printf '%T@\t%f\n' | sort -nr | cut -f2-)
+    local i
+    for ((i=retain;i<${#entries[@]};i++));do
+        file=${entries[$i]}
+        [[ "$file" =~ ^run-[0-9]{8}_[0-9]{6}_[0-9]+_[0-9]+\.log\.gz$ && ! -L "$logs/archive/$file" ]] || return 1
+        rm -f -- "$logs/archive/$file" || return 1
+    done
+}
+
+usr_run_log_begin() (
+    # A short lock protects publication only. No inherited lock can strand workers.
+    local root="$1" logs="$1/logs" fd id old='' pid='' stamp='' boot='' current_boot current_stamp temp archive permissions mask
+    [[ "$RUN_LOG_KEEP" =~ ^[1-9][0-9]*$ && "$RUN_LOG_MAX_BYTES" =~ ^[1-9][0-9]*$ ]] && ((RUN_LOG_MAX_BYTES>=4096)) || return 1
+    [[ -d "$root" && ! -L "$root" && ! -L "$logs" ]] || return 1
+    mkdir -p -- "$logs" || return 1
+    for temp in "$logs/archive" "$logs/current.log" "$logs/.current-run" "$logs/.run-log.lock";do [[ ! -L "$temp" ]] || return 1;done
+    mkdir -p -- "$logs/archive" || return 1
+    exec {fd}>"$logs/.run-log.lock" || return 1
+    flock -w 5 "$fd" || return 75
+    current_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || current_boot=unavailable
+    if [[ -f "$logs/.current-run" ]];then
+        IFS='|' read -r old pid stamp boot <"$logs/.current-run" || return 1
+        [[ "$old" =~ ^[0-9]{8}_[0-9]{6}_[0-9]+_[0-9]+$ && "$pid" =~ ^[0-9]+$ && "$stamp" =~ ^[0-9]+$ && "$boot" =~ ^[a-zA-Z0-9-]+$ ]] || return 1
+        if [[ "$boot" == "$current_boot" ]] && kill -0 "$pid" 2>/dev/null;then
+            current_stamp=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}') || current_stamp=0
+            [[ -n "$current_stamp" ]] || current_stamp=0
+            # Parent Bash owns this call; the helper itself is a short subshell.
+            if [[ "$stamp" == "$current_stamp" ]];then
+                [[ "$pid" == "${USR_RUN_LOG_OWNER:-}" ]] && return 0
+                printf 'Run log is owned by an active invocation; no archive/truncation performed.\n' >&2;return 75
+            fi
+        fi
+    fi
+    mask=$(umask);permissions=$(printf '%o' "$((0666 & ~(8#$mask)))")
+    if [[ -f "$logs/current.log" ]];then
+        permissions=$(stat -c %a "$logs/current.log") || return 1
+        [[ $(stat -c %h "$logs/current.log") == 1 ]] || return 1
+        [[ -n "$old" ]] || old="$(date '+%Y%m%d_%H%M%S')_0_$RANDOM"
+        archive="$logs/archive/run-$old.log.gz"
+        if [[ -e "$archive" ]];then
+            [[ -f "$archive" && ! -L "$archive" ]] && gzip -t -- "$archive" || return 1
+            [[ $(gzip -dc -- "$archive" | sha256sum) == $(sha256sum <"$logs/current.log") ]] || return 1
+        else
+            temp=$(mktemp "$logs/archive/.run-log.XXXXXX") || return 1
+            gzip -n -1 -c -- "$logs/current.log" >"$temp" && gzip -t -- "$temp" || { rm -f -- "$temp";return 1; }
+            chmod "$permissions" "$temp" && mv -T -- "$temp" "$archive" || { rm -f -- "$temp";return 1; }
+        fi
+    fi
+    pid="${USR_RUN_LOG_OWNER:?Caller process identity missing}"
+    stamp=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}') || stamp=0
+    [[ -n "$stamp" ]] || stamp=0
+    id="$(date '+%Y%m%d_%H%M%S')_${pid}_$RANDOM"
+    temp=$(mktemp "$logs/.run-log-meta.XXXXXX") || return 1
+    printf '%s|%s|%s|%s\n' "$id" "$pid" "$stamp" "$current_boot" >"$temp" && chmod 600 "$temp" && mv -T -- "$temp" "$logs/.current-run" || { rm -f -- "$temp";return 1; }
+    temp=$(mktemp "$logs/.run-log-current.XXXXXX") || return 1
+    chmod "$permissions" "$temp" && mv -T -- "$temp" "$logs/current.log" || { rm -f -- "$temp";return 1; }
+    usr_run_log_prune "$logs"
+)
+
+usr_run_log_start() {
+    # Export only to the helper subshell, not to application workers.
+    USR_RUN_LOG_OWNER="${BASHPID:-$$}" usr_run_log_begin "$1" || return $?
+    USR_RUN_LOG_STARTED=true
+}
+# END PER-RUN LOGGING
 # shellcheck disable=SC2034,SC2155
 # BEGIN EMBEDDED OPERATIONS CONTRACT
 OPS_SCRIPT_ID="host_health_monitor"
@@ -208,9 +297,6 @@ FORECAST_HIGH_SAMPLES=7                        # Samples required for HIGH confi
 FORECAST_HIGH_SPAN_DAYS=7                      # Elapsed days required for HIGH confidence
 FORECAST_STALE_AFTER_DAYS=3                    # Latest sample older than this is marked STALE
 FORECAST_MAX_GAP_DAYS=14                       # Histories with a larger internal gap are LOW confidence
-LOG_PRUNE_ENABLED=1                             # Prune old run logs in LOG_DIR
-LOG_MAX_DAYS=0                                  # Age pruning days (0=disable)
-LOG_MAX_COUNT=3                                 # Max retained logs per pattern (0=disable)
 HISTORY_PRUNE_ENABLED=1                         # Enable auto-prune of history files (0=disable)
 HISTORY_MAX_DAYS=180                            # Remove lines older than this many days (0=disable age pruning)
 HISTORY_MAX_LINES=20000                         # Keep at most this many recent lines per history file (0=disable line pruning)
@@ -585,7 +671,7 @@ log() {
         printf '%s\n' "$line" >&2
     fi
 
-    if [[ -n "$MASTER_LOG" ]]; then
+    if [[ "${USR_RUN_LOG_STARTED:-false}" == true && -n "$MASTER_LOG" ]]; then
         printf '%s\n' "$line" >> "$MASTER_LOG" 2>/dev/null || true
     fi
 }
@@ -2259,8 +2345,9 @@ initialize_runtime() {
 
     RUN_EPOCH="$(date +%s)"
     RUN_STAMP="$(date '+%Y-%m-%d_%H%M%S')"
-    MASTER_LOG="$LOG_DIR/logs/disk_health_${RUN_STAMP}_$$.log"
-    secure_create_file "$MASTER_LOG" || return 1
+    MASTER_LOG="$LOG_DIR/logs/current.log"
+    usr_run_log_start "$LOG_DIR" || return 1
+    validate_secure_owned_file "$MASTER_LOG" || return 1
 
     RUN_DIR="$(mktemp -d /tmp/host_health_monitor.XXXXXX)" || {
         log "INIT" "ERROR" "Unable to create run workspace"
@@ -2358,36 +2445,7 @@ set_notification_outcome() {
 
 # Trim old run logs under LOG_DIR to keep history bounded
 prune_old_run_logs() {
-    (( LOG_PRUNE_ENABLED == 1 )) || return 0
-    local patterns=("disk_health_*.log")
-    local removed=0
-    local removed_age=0
-    local removed_count=0
-    local examined=0
-    for pat in "${patterns[@]}"; do
-        # Age-based pruning (mtime exceeding LOG_MAX_DAYS)
-        if (( LOG_MAX_DAYS > 0 )); then
-            while IFS= read -r f; do
-                [[ -f "$f" ]] || continue
-                ((examined++)) || true
-                rm -f -- "$f" && ((removed++)) && ((removed_age++)) || true
-            done < <(find "$LOG_DIR/logs" -maxdepth 1 -type f -name "$pat" -mtime +$LOG_MAX_DAYS 2>/dev/null)
-        fi
-        # Count-based pruning (oldest first until within limit)
-        if (( LOG_MAX_COUNT > 0 )); then
-            mapfile -t files < <(find "$LOG_DIR/logs" -maxdepth 1 -type f -name "$pat" -printf '%T@\t%p\n' 2>/dev/null | sort -n | awk -F'\t' '{print $2}')
-            while (( ${#files[@]} > LOG_MAX_COUNT )); do
-                local oldest="${files[0]}"
-                rm -f -- "$oldest" && ((removed++)) && ((removed_count++)) || true
-                files=("${files[@]:1}")
-            done
-            if (( LOG_MAX_COUNT > 0 )); then
-                log_info "Run log pruning: pattern = $pat retained = ${#files[@]} (limit = $LOG_MAX_COUNT)"
-            fi
-        fi
-    done
-    # Emit summary if any deletions occurred
-    log_info "Run log pruning: removed_total = $removed age = $removed_age count = $removed_count examined = $examined"
+    usr_run_log_bound "$MASTER_LOG" "$RUN_LOG_MAX_BYTES" && usr_run_log_prune "$LOG_DIR/logs"
 }
 
 # Prune history/state growth files by age and line count (first column date YYYY-MM-DD)
@@ -8410,7 +8468,7 @@ validate_configuration() {
         SATA_LINK_INSTABILITY_ENABLED
 
         TEMP_RATE_ALERT_ENABLED
-        IO_ERROR_MONITOR_ENABLED IO_ERROR_DEDUP_ENABLED LOG_PRUNE_ENABLED
+        IO_ERROR_MONITOR_ENABLED IO_ERROR_DEDUP_ENABLED
         HISTORY_PRUNE_ENABLED LOG_MIRROR_STDOUT
 
         WEAR_TREND_ENABLED ENABLE_MODEL_IN_ALERTS
@@ -8436,7 +8494,7 @@ validate_configuration() {
         SATA_LINK_INSTABILITY_WINDOW_DAYS SATA_LINK_INSTABILITY_STREAK_WARN
         SATA_LINK_INSTABILITY_STREAK_CRIT HISTORY_WINDOW_DAYS
         HISTORY_SCHEMA_VERSION FORECAST_MIN_SAMPLES FORECAST_HIGH_SAMPLES
-        FORECAST_MAX_GAP_DAYS LOG_MAX_DAYS LOG_MAX_COUNT HISTORY_MAX_DAYS
+        FORECAST_MAX_GAP_DAYS RUN_LOG_KEEP HISTORY_MAX_DAYS
         HISTORY_MAX_LINES
         RELOC_WARNING RELOC_CRITICAL PEND_WARNING
         SSD_TEMP_WARNING SSD_TEMP_CRITICAL HDD_TEMP_WARNING HDD_TEMP_CRITICAL

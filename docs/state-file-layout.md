@@ -7,12 +7,43 @@ All 19 installed Hubble scripts use this storage contract. Durable script-owned 
   state/         Current/previous state, pending actions, notification tracking, policy
   receipts/      Completion/action evidence and coverage results
   reports/       Human-readable and rendered JSON reports; existing bounded retention
-  logs/          Diagnostic logs and their existing rotations
+  logs/          Operational logs; per-run or rolling according to script role
   cache/         Cached API/history evidence and other regenerable working data
   archive/       Manual snapshots, dismissal records and retained state backups
 ```
 
 Media cleanup keeps separate `arr/`, `sab/` and `quarantine/` sections beneath the appropriate category. Its operational log remains one combined file in `logs/`. The host monitor keeps its device/filesystem/history/notification organization beneath `state/`; its completion receipt is in `receipts/` and retained state snapshots are in `archive/state/`.
+
+## Per-run operational logs
+
+The five-run policy applies to `backup_boot_disk`, `backup_cache_appdata`,
+`backup_health_audit`, `backup_media_remote`, `backup_restore_drill`,
+`backup_vault_remote`, `host_health_monitor`, `host_startup_audit`, `media_cleanup`,
+`media_integrity_audit` and `media_plex_dbrepair`.
+
+```text
+logs/current.log                              Latest running or completed invocation
+logs/archive/run-YYYYMMDD_HHMMSS_PID_RANDOM.log.gz  Prior completed/interrupted invocation
+```
+
+`RUN_LOG_KEEP=5` counts the current log and four previous run archives together.
+The next eligible run compresses the previous log, starts a fresh current log and
+prunes the oldest archives. Failed runs count too; a crash does not discard their
+output. Active-owner checks and the script's normal lock prevent overlapping
+invocations from rotating a live writer's log. Help, saved-status reads, idle ISS
+checks and duplicate startup checks do not create run archives.
+
+Size safeguards retain bounded diagnostic output within one run rather than
+splitting that run across numbered rotations. Logging failure cannot create a
+second successful backup, repair or verification claim. Reports, receipts,
+application data, state journals and backup generations have separate retention.
+Remote-mirror rsync diagnostics remain separately bounded (five files per job);
+integrity's short priority-worker log keeps its existing rolling bound.
+
+The hidden `.current-run` and `.run-log.lock` are logging metadata, not application
+state. They protect ownership and interrupted archive publication. Do not edit
+or delete them while a script is running. Old-name log conversion is deployment
+work; scripts do not carry a runtime migration or recreate superseded log names.
 
 ## Deliberate exceptions
 
@@ -47,7 +78,7 @@ Paths below are relative to `/mnt/vault/cloud/logs/script/<script>/` unless mark
 | host_health_monitor | `state/devices/`, `state/filesystems/`, `state/notifications/`, `state/history/` and private configuration | `receipts/monitor_receipt.json`, `logs/`, `archive/state/` |
 | host_health_watchdog | `state/incidents.json`, `state/host-health.json` | Runtime `/run/host-health-receipt.json`, boot-scoped cursor/spool; shared completion receipt |
 | host_startup_audit | Boot-scoped runtime deduplication and notification tracking | `receipts/report-latest.json`, `receipts/report-previous.json`, `logs/`; runtime startup report |
-| media_cleanup | `state/arr/`, `state/sab/`, `state/quarantine/`, `state/notification-outbox.json` | `receipts/` including module/action/purge evidence; `reports/notification-latest.json`; combined `logs/media-cleanup.log` |
+| media_cleanup | `state/arr/`, `state/sab/`, `state/quarantine/`, `state/notification-outbox.json` | `receipts/` including module/action/purge evidence; `reports/notification-latest.json`; combined `logs/current.log` |
 | media_health_monitor | `state/state.json`, policy/pack/automation journals and action budget | `receipts/import-receipts.json`, `receipts/health-presentation.json`, `reports/weekly-reports/`, `cache/`, `logs/` |
 | media_integrity_audit | `state/state.json.gz`, required previous copy, `state/recovery.json` and notification tracking | `reports/latest-report.txt`, `logs/`; shared scan/recovery receipts |
 | media_plex_dbrepair | `state/active-operation.json`, `state/notification-state.json` | `reports/`, `logs/`; shared completion receipt |

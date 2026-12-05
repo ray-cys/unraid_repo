@@ -10,6 +10,7 @@ import textwrap
 root = Path(__file__).resolve().parents[1]
 purposes = json.loads((root / 'tools/user_script_purposes.json').read_text())
 headers = json.loads((root / 'tools/script_headers.json').read_text())
+run_logs = set(json.loads((root / 'tools/run_logging_scripts.json').read_text()))
 header_labels = ('Purpose', 'Workflow', 'Safety limits', 'Coordination')
 assert set(headers) == set(purposes)
 labels = ('Purpose', 'Workflow', 'Coordination', 'Limits', 'Reporting')
@@ -43,6 +44,8 @@ for name, fields in purposes.items():
     for label, value in zip(header_labels, headers[name]):
         header.extend(textwrap.wrap(f'{label.upper()}: {value}', width=96,
                                     initial_indent='# ', subsequent_indent='#   '))
+    if name in run_logs:
+        header += ['# LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.']
     header += ['# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.',
                '# END CURRENT OPERATIONAL PURPOSE']
     path = root / 'user_script' / f'{name}.sh'

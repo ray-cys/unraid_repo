@@ -164,8 +164,9 @@ All persistent audit data is under the configured `STATE_DIR`; live Hubble uses
   clear a fault; that loses evidence rather than proving recovery.
 - `recovery.json` and its previous copy: bounded native Arr recovery journal.
 - `latest-report.txt`: latest detailed report, replaced each run.
-- `media-integrity-audit.log`: bounded 1-MiB log, two rotated copies; old rotations
-  expire after 30 days.
+- `logs/current.log`: bounded 1-MiB main run log; four prior runs are compressed
+  under `logs/archive/` (five runs total). The priority worker keeps its separate
+  bounded rolling output.
 - `notified.json` and `pending-notification.json`: accepted delivery tracking and
   failed-delivery retry evidence; they do not authorize media actions.
 - `path-discovery.json`: discovered source/worker mappings.

@@ -11,6 +11,7 @@ MC_ROOT="$fixture/state"; mkdir -p "$MC_ROOT"
 MC_LOCK="$fixture/run.lock"; MC_NOTIFY_LOCK="$fixture/notify.lock"; MC_LOG_LOCK="$fixture/log.lock"
 MC_STATUS_DIR="$fixture/status"
 STATE_EXPORT_LOCK="$fixture/export.lock"
+usr_ops_storage_prepare "$MC_ROOT";usr_run_log_start "$MC_ROOT"
 MC_MAIL_MAX_BYTES=5000; MC_LOG_MAX_BYTES=4096
 MC_RUN_ID=fixture; MC_OUTCOMES='arr=COMPLETED; sab=COMPLETED; quarantine=COMPLETED'
 mc_state_ready() { usr_ops_storage_prepare "$MC_ROOT"; }
@@ -48,8 +49,8 @@ jq -e --slurpfile original "$fixture/full-source" 'all(.events[];. as $event|any
 grep -q 'MEDIA CLEANUP REPORT' "$fixture/mail";grep -q 'Permanent purge is listed separately' "$fixture/mail"
 # One common bounded log; stale and excess generations are removed.
 for ((n=0;n<150;n++)); do mc_write_line "INFO fixture $n $(printf '%300s' x)"; done
-for file in "$MC_ROOT/logs/media-cleanup.log"*; do (( $(stat -c %s "$file")<=MC_LOG_MAX_BYTES )); done
-[[ ! -e "$MC_ROOT/logs/media-cleanup.log.3" ]]
+for file in "$MC_ROOT/logs/current.log"*; do (( $(stat -c %s "$file")<=MC_LOG_MAX_BYTES )); done
+[[ ! -e "$MC_ROOT/logs/current.log.3" ]]
 # Module failures retain their exit and do not prevent independent safe modules.
 MC_TMP="$fixture/work";mkdir "$MC_TMP";printf '[]' >"$MC_TMP/outcomes.json"
 MC_RESULT=OK;MC_OUTCOMES='';MC_STARTED=$(date +%s);MC_MODE=arr

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.2.5"
+readonly SCRIPT_VERSION="4.2.6"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -14,8 +14,97 @@ fi
 #   import/recycling; require confirmed eligible corruption before recovery.
 # COORDINATION: Use Bazarr verifier/GPU capabilities; share media leases and recovery holds with
 #   health, cleanup and updates; publish weekly evidence.
+# LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
 # REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
+# BEGIN PER-RUN LOGGING
+# Shared per-run operational logging. Caller acquires its normal script lock first.
+# current.log is the latest run; archive/ contains up to RUN_LOG_KEEP-1 prior runs.
+RUN_LOG_KEEP="${RUN_LOG_KEEP:-5}"
+RUN_LOG_MAX_BYTES="${RUN_LOG_MAX_BYTES:-2097152}"
+
+usr_run_log_bound() {
+    local file="$1" max="${2:-2097152}" size temp
+    [[ "$max" =~ ^[1-9][0-9]*$ ]] && ((max>=4096)) || return 1
+    [[ -f "$file" && ! -L "$file" && $(stat -c %h "$file") == 1 ]] || return 1
+    size=$(stat -c %s "$file") || return 1
+    ((size<=max)) && return 0
+    temp=$(mktemp "${file%/*}/.run-log-tail.XXXXXX") || return 1
+    { printf '[Earlier output omitted by the per-run size safeguard]\n'; tail -c "$((max-128))" -- "$file"; } >"$temp" || { rm -f -- "$temp";return 1; }
+    # Keep the inode: an existing tee/append descriptor must not become detached.
+    cat "$temp" >"$file";local rc=$?;rm -f -- "$temp";return "$rc"
+}
+
+usr_run_log_prune() {
+    local logs="$1" keep="${RUN_LOG_KEEP:-5}" retain file
+    local -a entries=()
+    [[ "$keep" =~ ^[1-9][0-9]*$ && -d "$logs/archive" && ! -L "$logs/archive" ]] || return 1
+    retain=$keep;[[ ! -f "$logs/current.log" ]] || retain=$((keep-1))
+    mapfile -t entries < <(find "$logs/archive" -maxdepth 1 -type f -name 'run-*.log.gz' -printf '%T@\t%f\n' | sort -nr | cut -f2-)
+    local i
+    for ((i=retain;i<${#entries[@]};i++));do
+        file=${entries[$i]}
+        [[ "$file" =~ ^run-[0-9]{8}_[0-9]{6}_[0-9]+_[0-9]+\.log\.gz$ && ! -L "$logs/archive/$file" ]] || return 1
+        rm -f -- "$logs/archive/$file" || return 1
+    done
+}
+
+usr_run_log_begin() (
+    # A short lock protects publication only. No inherited lock can strand workers.
+    local root="$1" logs="$1/logs" fd id old='' pid='' stamp='' boot='' current_boot current_stamp temp archive permissions mask
+    [[ "$RUN_LOG_KEEP" =~ ^[1-9][0-9]*$ && "$RUN_LOG_MAX_BYTES" =~ ^[1-9][0-9]*$ ]] && ((RUN_LOG_MAX_BYTES>=4096)) || return 1
+    [[ -d "$root" && ! -L "$root" && ! -L "$logs" ]] || return 1
+    mkdir -p -- "$logs" || return 1
+    for temp in "$logs/archive" "$logs/current.log" "$logs/.current-run" "$logs/.run-log.lock";do [[ ! -L "$temp" ]] || return 1;done
+    mkdir -p -- "$logs/archive" || return 1
+    exec {fd}>"$logs/.run-log.lock" || return 1
+    flock -w 5 "$fd" || return 75
+    current_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || current_boot=unavailable
+    if [[ -f "$logs/.current-run" ]];then
+        IFS='|' read -r old pid stamp boot <"$logs/.current-run" || return 1
+        [[ "$old" =~ ^[0-9]{8}_[0-9]{6}_[0-9]+_[0-9]+$ && "$pid" =~ ^[0-9]+$ && "$stamp" =~ ^[0-9]+$ && "$boot" =~ ^[a-zA-Z0-9-]+$ ]] || return 1
+        if [[ "$boot" == "$current_boot" ]] && kill -0 "$pid" 2>/dev/null;then
+            current_stamp=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}') || current_stamp=0
+            [[ -n "$current_stamp" ]] || current_stamp=0
+            # Parent Bash owns this call; the helper itself is a short subshell.
+            if [[ "$stamp" == "$current_stamp" ]];then
+                [[ "$pid" == "${USR_RUN_LOG_OWNER:-}" ]] && return 0
+                printf 'Run log is owned by an active invocation; no archive/truncation performed.\n' >&2;return 75
+            fi
+        fi
+    fi
+    mask=$(umask);permissions=$(printf '%o' "$((0666 & ~(8#$mask)))")
+    if [[ -f "$logs/current.log" ]];then
+        permissions=$(stat -c %a "$logs/current.log") || return 1
+        [[ $(stat -c %h "$logs/current.log") == 1 ]] || return 1
+        [[ -n "$old" ]] || old="$(date '+%Y%m%d_%H%M%S')_0_$RANDOM"
+        archive="$logs/archive/run-$old.log.gz"
+        if [[ -e "$archive" ]];then
+            [[ -f "$archive" && ! -L "$archive" ]] && gzip -t -- "$archive" || return 1
+            [[ $(gzip -dc -- "$archive" | sha256sum) == $(sha256sum <"$logs/current.log") ]] || return 1
+        else
+            temp=$(mktemp "$logs/archive/.run-log.XXXXXX") || return 1
+            gzip -n -1 -c -- "$logs/current.log" >"$temp" && gzip -t -- "$temp" || { rm -f -- "$temp";return 1; }
+            chmod "$permissions" "$temp" && mv -T -- "$temp" "$archive" || { rm -f -- "$temp";return 1; }
+        fi
+    fi
+    pid="${USR_RUN_LOG_OWNER:?Caller process identity missing}"
+    stamp=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}') || stamp=0
+    [[ -n "$stamp" ]] || stamp=0
+    id="$(date '+%Y%m%d_%H%M%S')_${pid}_$RANDOM"
+    temp=$(mktemp "$logs/.run-log-meta.XXXXXX") || return 1
+    printf '%s|%s|%s|%s\n' "$id" "$pid" "$stamp" "$current_boot" >"$temp" && chmod 600 "$temp" && mv -T -- "$temp" "$logs/.current-run" || { rm -f -- "$temp";return 1; }
+    temp=$(mktemp "$logs/.run-log-current.XXXXXX") || return 1
+    chmod "$permissions" "$temp" && mv -T -- "$temp" "$logs/current.log" || { rm -f -- "$temp";return 1; }
+    usr_run_log_prune "$logs"
+)
+
+usr_run_log_start() {
+    # Export only to the helper subshell, not to application workers.
+    USR_RUN_LOG_OWNER="${BASHPID:-$$}" usr_run_log_begin "$1" || return $?
+    USR_RUN_LOG_STARTED=true
+}
+# END PER-RUN LOGGING
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
     php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$@" <<'PATH_DISCOVERY_PHP'
@@ -701,7 +790,7 @@ STATUS_DIR="${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}"
 VAULT_MOUNT="/mnt/vault"
 STATE_FILE="$STATE_DIR/state/state.json.gz"
 PREVIOUS_STATE_FILE="$STATE_DIR/state/state.previous.json.gz"
-LOG_FILE="$STATE_DIR/logs/media-integrity-audit.log"
+LOG_FILE="$STATE_DIR/logs/current.log"
 LOCK_FILE="${LOCK_FILE:-/run/media_integrity_audit.lock}"
 NOTIFY_BIN="${NOTIFY_BIN:-/usr/local/emhttp/webGui/scripts/notify}"
 MAX_RUNTIME_SECONDS=7200
@@ -776,12 +865,9 @@ MODE=scan GUARD_REASON="" RECOVERY_NOTE="" TRANSPORT_RC=0
 
 log() {
     local level="$1"; shift
-    if [[ -f "$LOG_FILE" ]] && (( $(stat -c %s "$LOG_FILE" 2>/dev/null || printf 0)>=LOG_MAX_BYTES )); then
-        rm -f -- "$LOG_FILE.2"
-        [[ ! -f "$LOG_FILE.1" ]] || mv -f "$LOG_FILE.1" "$LOG_FILE.2"
-        mv -f "$LOG_FILE" "$LOG_FILE.1"
-    fi
+    if [[ "${USR_RUN_LOG_STARTED:-false}" != true ]];then usr_ops_log_line "$level" MAIN "$*";return;fi
     usr_ops_log_line "$level" MAIN "$*" | tee -a "$LOG_FILE"
+    usr_run_log_bound "$LOG_FILE" "$LOG_MAX_BYTES"
 }
 
 probe_lock() {
@@ -3078,13 +3164,13 @@ main() {
     [[ "$STATE_DIR" == "$VAULT_MOUNT"/cloud/logs/script/media_integrity_audit && ! -L "$STATE_DIR" && ! -L "$STATUS_DIR" ]] || return 1
     usr_ops_storage_prepare "$STATE_DIR" || return 1
     mkdir -p "$STATE_DIR" "$STATUS_DIR" || return 1
-    for flag in "$LOG_FILE" "$LOG_FILE.1" "$LOG_FILE.2" "$STATE_DIR/state/notified.json" "$STATE_DIR/state/pending-notification.json" "$STATE_DIR/reports/latest-report.txt" "$RECOVERY_FILE" "$RECOVERY_PREVIOUS_FILE"; do [[ ! -L "$flag" ]] || return 1;done
+    for flag in "$LOG_FILE" "$STATE_DIR/state/notified.json" "$STATE_DIR/state/pending-notification.json" "$STATE_DIR/reports/latest-report.txt" "$RECOVERY_FILE" "$RECOVERY_PREVIOUS_FILE"; do [[ ! -L "$flag" ]] || return 1;done
     exec 9>"$LOCK_FILE" || return 1
     flock -n 9 || { printf 'Another media integrity audit is active; invocation deferred.\n';return 0; }
+    usr_run_log_start "$STATE_DIR" || return 1
     TMP_DIR=$(mktemp -d /tmp/media-integrity-audit.XXXXXX) || return 1
     trap finish EXIT
     trap 'GUARD_REASON="Operator interruption";cancel_worker;exit 143' INT TERM HUP
-    find "$STATE_DIR/logs" -maxdepth 1 -type f \( -name 'media-integrity-audit.log.1' -o -name 'media-integrity-audit.log.2' \) -mtime +29 -delete
     log INFO "Media Integrity Audit v$SCRIPT_VERSION started; mode=$MODE; scope=${LIBRARY_SUBDIRS[*]}; budget=${MAX_RUNTIME_SECONDS}s"
     if ! load_state; then write_report FAILED 'State invalid/unrecoverable; original state preserved and no scan started';return 1;fi
     if app_update_requested integrity;then write_report DEFERRED "Bazarr or coordinated Arr update requested; existing coverage and recovery state retained";return 0;fi

@@ -4,12 +4,16 @@
 # Unraid host; platform-specific commands are replaced with deterministic mocks.
 
 set -euo pipefail
+# Exercise the selected Bash directly; macOS /bin/bash is older than Unraid Bash.
+export USR_OPS_SUPERVISED=backup_boot_disk
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 script="$repo_root/user_script/backup_boot_disk.sh"
 test_root=$(mktemp -d "${TMPDIR:-/tmp}/backup_boot_disk_test.XXXXXX")
 
 cleanup_test() {
+    local rc=$?
+    if ((rc!=0)) && [[ -f "${run_log:-/nonexistent}" ]];then tail -n 35 "$run_log" >&2;fi
     rm -rf -- "${test_root:?}"
 }
 trap cleanup_test EXIT
@@ -45,6 +49,7 @@ else
     test_real_sort=$(command -v sort)
 fi
 test_real_find=$(command -v find)
+export TEST_REAL_FIND="$test_real_find"
 
 cat >"$mock_bin/flock" <<'EOF'
 #!/bin/bash
@@ -85,6 +90,8 @@ EOF
 
 cat >"$mock_bin/find" <<'EOF'
 #!/bin/bash
+# Only backup-generation enumeration is mocked; log retention uses real find.
+if [[ "${1:-}" != "$TEST_BACKUP_DIR" ]];then exec "$TEST_REAL_FIND" "$@";fi
 for candidate in \
     "$TEST_BACKUP_DIR"/*-boot-backup-*.zip \
     "$TEST_BACKUP_DIR"/*-flash-backup-*.zip
@@ -300,14 +307,12 @@ expect_failure 2 native "$mock_helper" valid 1073741824 "$test_root/not-mounted"
 verify_generations
 
 ###############################################################################
-# Backend diagnostics and legacy runaway logs remain strictly bounded
+# Backend diagnostics and per-run retention remain bounded
 ###############################################################################
 
 export LOG_MAX_BYTES=32768
-export LOG_KEEP=1
-export LOG_RETENTION_DAYS=30
+export RUN_LOG_KEEP=5
 export LOG_LINE_MAX_BYTES=1024
-export LOG_RUNAWAY_MULTIPLIER=4
 export BACKEND_DIAGNOSTIC_MAX_BYTES=8192
 export BACKEND_DIAGNOSTIC_MAX_LINES=10
 export MOCK_DIAGNOSTIC_BYTES=1048576
@@ -315,25 +320,21 @@ export MOCK_DIAGNOSTIC_BYTES=1048576
 expect_failure 6 native "$mock_helper" diagnostic_flood
 
 diagnostic_notice_count=$(
-    grep -h 'captured output is binary' "$log_dir/logs"/backup_boot_disk.log* 2>/dev/null |
+    grep -h 'captured output is binary' "$log_dir/logs"/current.log 2>/dev/null |
         awk 'END {print NR+0}'
 )
 [[ "$diagnostic_notice_count" -eq 1 ]]
 
-for bounded_log in "$log_dir/logs"/backup_boot_disk.log*; do
+for bounded_log in "$log_dir/logs"/current.log; do
     [[ -f "$bounded_log" ]] || continue
     [[ "$("$test_real_stat" -c '%s' "$bounded_log")" -le "$LOG_MAX_BYTES" ]]
 done
 
-head -c 200000 /dev/zero >"$log_dir/logs/backup_boot_disk.log"
-cp "$log_dir/logs/backup_boot_disk.log" "$log_dir/logs/backup_boot_disk.log.1"
-cp "$log_dir/logs/backup_boot_disk.log" "$log_dir/logs/backup_boot_disk.log.2"
-
+# A prior oversized log is archived without being mistaken for new-run output.
+head -c 200000 /dev/zero >"$log_dir/logs/current.log"
 run_backup native "$mock_helper" valid
-
-[[ ! -e "$log_dir/logs/backup_boot_disk.log.2" ]]
-[[ "$("$test_real_stat" -c '%s' "$log_dir/logs/backup_boot_disk.log")" -le "$LOG_MAX_BYTES" ]]
-grep -q 'oversized, expired, or obsolete log file' \
-    "$log_dir/logs/backup_boot_disk.log"
+[[ $(find "$log_dir/logs/archive" -type f -name 'run-*.log.gz' | wc -l) -le 4 ]]
+[[ "$("$test_real_stat" -c '%s' "$log_dir/logs/current.log")" -le "$LOG_MAX_BYTES" ]]
+for archive in "$log_dir/logs/archive"/run-*.log.gz; do gzip -t "$archive"; done
 
 printf 'backup_boot_disk fixture tests passed\n'

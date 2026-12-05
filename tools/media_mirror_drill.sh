@@ -119,6 +119,8 @@ md_sample_main() (
     usr_ops_storage_prepare "$LOG_DIR" || return 1
     mkdir -p "$DRILL_ROOT" "$LOG_DIR" "${result%/*}" || return 1
     exec {fd}>"$LOCK_FILE";flock -n "$fd" || { printf 'Restore drill already active\n';return 75; }
+    usr_run_log_start "$LOG_DIR" || return 1
+    log INFO "Media mirror restore sample started"
     while IFS= read -r -d '' stale;do
         [[ ! -L "$stale" && $(realpath -e "$stale") == "$stale" && -f "$stale/.media-drill-owned" && ! -L "$stale/.media-drill-owned" ]] || continue
         [[ $(cat "$stale/.media-drill-owned") == media-mirror-sample-v1 ]] || continue

@@ -50,7 +50,7 @@ Source: [backup_boot_disk.sh](../user_script/backup_boot_disk.sh).
 
 **Limits.** This protects boot configuration, not Docker appdata or media. A validated archive is not proof that replacement hardware will boot.
 
-**Reporting.** Report backup outcomes and failures with bounded diagnostics; retain failed notification delivery for retry.
+**Reporting.** Report backup outcomes and failures with bounded diagnostics; retain failed notification delivery for retry. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
 
 
 ## backup-cache-appdata
@@ -65,7 +65,7 @@ Source: [backup_cache_appdata.sh](../user_script/backup_cache_appdata.sh).
 
 **Limits.** Only the configured appdata root, discovered Plex backup sources and explicit extras are backed up; exclusions are intentional. Missing or ambiguous expected sources stop preflight. A verified staged copy protects an interrupted space-constrained handover. Container recovery takes priority over continuing archives.
 
-**Reporting.** Report archive results, non-container directories, space, container recovery and finalization; unsuccessful runs do not publish ISS completion requests.
+**Reporting.** Report archive results, non-container directories, space, container recovery and finalization; unsuccessful runs do not publish ISS completion requests. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
 
 
 ## backup-health-audit
@@ -80,7 +80,7 @@ Source: [backup_health_audit.sh](../user_script/backup_health_audit.sh).
 
 **Limits.** Metadata checks do not rehash every archive, wake ISS, restore applications or prove bootability. Unknown or missing evidence remains explicit.
 
-**Reporting.** Report new or changed warnings and 24-hour reminders. All zero-finding runs, including recovery, remain silent; current evidence stays in the saved report.
+**Reporting.** Report new or changed warnings and 24-hour reminders. All zero-finding runs, including recovery, remain silent; current evidence stays in the saved report. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
 
 
 ## backup-media-remote
@@ -95,7 +95,7 @@ Source: [backup_media_remote.sh](../user_script/backup_media_remote.sh).
 
 **Limits.** This is a mirror: source removals can propagate. Compatibility uses available features rather than requiring identical rsync versions. Shutdown acknowledgement and observed shutdown are separate results. Reconstruct Write is skipped when ISS has no parity; unknown resource evidence restricts concurrency. Priority is not a hard bandwidth or CPU limit.
 
-**Reporting.** Send a deduplicated transfer-start notice and a concise final result covering copy, verification, restore sample and shutdown. Keep detailed performance measurements in logs/receipts; failed delivery remains eligible for retry.
+**Reporting.** Send a deduplicated transfer-start notice and a concise final result covering copy, verification, restore sample and shutdown. Keep detailed performance measurements in logs/receipts; failed delivery remains eligible for retry. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
 
 
 ## backup-vault-remote
@@ -110,7 +110,7 @@ Source: [backup_vault_remote.sh](../user_script/backup_vault_remote.sh).
 
 **Limits.** An idle scheduled check does not start a transfer or wake ISS. Invalid, stale or changed requests are withheld. Dry run is disabled for production; hashing and transfer profiling remain separate. Reconstruct Write is skipped when ISS has no parity; unknown resource evidence restricts concurrency. Priority is not a hard bandwidth or CPU limit.
 
-**Reporting.** Report generation, verification, retention, restore-check and shutdown results, including unresolved failures; idle checks stay quiet. Send one startup notice per real request/transfer with a 24-hour same-request retry cooldown; idle checks and dry runs stay quiet.
+**Reporting.** Report generation, verification, retention, restore-check and shutdown results, including unresolved failures; idle checks stay quiet. Send one startup notice per real request/transfer with a 24-hour same-request retry cooldown; idle checks and dry runs stay quiet. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
 
 
 ## backup-restore-drill
@@ -125,7 +125,7 @@ Source: [backup_restore_drill.sh](../user_script/backup_restore_drill.sh).
 
 **Limits.** A sample passing does not certify every archive, a running restored application or a bootable server. Live appdata and container state are not replaced.
 
-**Reporting.** Report selected restore-check outcomes and failures with durable completion evidence.
+**Reporting.** Report selected restore-check outcomes and failures with durable completion evidence. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
 
 
 ## dns-redundancy-watchdog
@@ -170,7 +170,7 @@ Source: [host_health_monitor.sh](../user_script/host_health_monitor.sh).
 
 **Limits.** Unsupported endurance attributes remain unverified. Trends provide context, not predicted failure dates. Maintenance respects array/backup activity; no speculative disk replacement decision is made.
 
-**Reporting.** Coordinate actionable warnings, critical faults and recovery with the frequent watchdog; deferred or unavailable probes are shown separately.
+**Reporting.** Coordinate actionable warnings, critical faults and recovery with the frequent watchdog; deferred or unavailable probes are shown separately. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
 
 
 ## host-health-watchdog
@@ -200,7 +200,7 @@ Source: [media_cleanup.sh](../user_script/media_cleanup.sh).
 
 **Limits.** Whole-item retirement uses the configured 30-day hold and native record removal with deleteFiles=false; partial season deletion does not retire a surviving series. Unknown ownership, active work and Mover defer unsafe cleanup. Metadata sidecar quarantine expires after seven full days from its run timestamp; original file modification dates do not shorten retention. Recently changed runs still require 24 idle hours before purge. SAB completed leftovers become eligible after 24 hours, with exact import/disposition proof, fresh SAB/Arr queue checks and the existing 24-hour source-stability guard. Once moved, SAB payload quarantine retains them for seven days; ordinary leftovers therefore need roughly eight days plus scheduling delays, rather than 28 days. Verified policy rejections retain their six-hour eligibility grace; abandoned working folders retain their 48-hour/two-observation safeguards. SAB history retention and application schedules are unchanged.
 
-**Reporting.** Deliver one daily grouped account of actions, blockers, failures and recovery. A verified retirement or completed folder cleanup closes prior attention in the same outcome. File disposition distinguishes script-managed quarantine, no file movement and unverified native recycling; retained details keep original observation times.
+**Reporting.** Deliver one daily grouped account of actions, blockers, failures and recovery. A verified retirement or completed folder cleanup closes prior attention in the same outcome. File disposition distinguishes script-managed quarantine, no file movement and unverified native recycling; retained details keep original observation times. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
 
 
 ## media-health-monitor
@@ -230,7 +230,7 @@ Source: [media_integrity_audit.sh](../user_script/media_integrity_audit.sh).
 
 **Limits.** Automatic Arr-native recovery is enabled in the current configuration and remains controlled by AUTO_RECOVERY_ENABLED. Repeated controlled proof and exact monitored Arr identities gate native release selection; decoder disagreement, unknown ownership or inadequate proof prevents replacement. Originals remain in place and Arr owns import/recycling. A successful import alone does not prove integrity.
 
-**Reporting.** Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and delegate unchanged unresolved findings to media_stack_report while successful routine checks stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit; configured retention is not movement proof.
+**Reporting.** Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and delegate unchanged unresolved findings to media_stack_report while successful routine checks stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit; configured retention is not movement proof. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
 
 
 ## media-stack-report
@@ -260,7 +260,7 @@ Source: [media_plex_dbrepair.sh](../user_script/media_plex_dbrepair.sh).
 
 **Limits.** This is database maintenance, not a replacement for appdata backups or a Docker image update. Interrupted operations retain recovery evidence; a running container alone does not prove database health.
 
-**Reporting.** Report database findings, changes, advisories requiring review and recovery failures in operational language; harmless check banners do not become warnings. Unchanged findings are reviewed by media_stack_report; no separate weekly reminder is sent.
+**Reporting.** Report database findings, changes, advisories requiring review and recovery failures in operational language; harmless check banners do not become warnings. Unchanged findings are reviewed by media_stack_report; no separate weekly reminder is sent. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
 
 
 ## media-torrent-management
@@ -320,7 +320,7 @@ Source: [host_startup_audit.sh](../user_script/host_startup_audit.sh).
 
 **Limits.** No SMART tests, media scan, backup or restore drill, ISS wake, repair, restart, update or application configuration change. Historical job findings and VPN egress remain owned by existing monitors. It cannot run before a failed array start. Sleeping-device temperatures remain explicitly deferred rather than waking disks.
 
-**Reporting.** Send one grouped readiness report per boot after stable checks or deadline, retaining the latest two reports and bounded logs. A failed delivery stays pending; accepted reports do not repeat. --check performs one immediate diagnostic without mail, durable writes or a boot marker.
+**Reporting.** Send one grouped readiness report per boot after stable checks or deadline, retaining the latest two reports and bounded logs. A failed delivery stays pending; accepted reports do not repeat. --check performs one immediate diagnostic without mail, durable writes or a boot marker. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
 
 ## Retained compatibility and archived references
 

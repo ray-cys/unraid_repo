@@ -2,14 +2,13 @@
   "schema": 1,
   "scripts": {
     "backup_boot_disk": {
-      "backup_boot_disk.log": "logs/backup_boot_disk.log"
+      "current.log": "logs/current.log"
     },
     "backup_cache_appdata": {
-      "backup_cache_appdata-": "logs/backup_cache_appdata-",
-      "source-discovery.json": "state/source-discovery.json"
+      "source-discovery.json": "state/source-discovery.json",
+      "current.log": "logs/current.log"
     },
     "backup_health_audit": {
-      "audit.log": "logs/audit.log",
       "latest-report.txt.next": "reports/latest-report.txt.next",
       "latest-report.txt": "reports/latest-report.txt",
       "execution-inventory.json": "receipts/execution-inventory.json",
@@ -17,27 +16,28 @@
       "overdue-work.json": "reports/overdue-work.json",
       "overdue-work.txt.next": "reports/overdue-work.txt.next",
       "overdue-work.txt": "reports/overdue-work.txt",
-      "state.json": "state/state.json"
+      "state.json": "state/state.json",
+      "current.log": "logs/current.log"
     },
     "backup_media_remote": {
       "rsync_raw": "logs/rsync_raw",
-      "backup_media_remote_": "logs/backup_media_remote_",
       "start-notification.json": "state/start-notification.json",
       "performance-latest.json": "receipts/performance-latest.json",
       "performance-latest.json.previous": "receipts/performance-latest.json.previous",
-      "media-restore-latest.json": "receipts/media-restore-latest.json"
+      "media-restore-latest.json": "receipts/media-restore-latest.json",
+      "current.log": "logs/current.log"
     },
     "backup_restore_drill": {
-      "restore-drill-": "logs/restore-drill-",
       "restore-coverage.json": "receipts/restore-coverage.json",
-      "media-coverage.json": "receipts/media-coverage.json"
+      "media-coverage.json": "receipts/media-coverage.json",
+      "current.log": "logs/current.log"
     },
     "backup_vault_remote": {
-      "backup_vault_remote-": "logs/backup_vault_remote-",
       "notification-state.json": "state/notification-state.json",
       "start-notification.json": "state/start-notification.json",
       "restore-drill-latest.json": "receipts/restore-drill-latest.json",
-      "restore-drill-previous.json": "receipts/restore-drill-previous.json"
+      "restore-drill-previous.json": "receipts/restore-drill-previous.json",
+      "current.log": "logs/current.log"
     },
     "dns_redundancy_watchdog": {
       "state.json": "state/state.json",
@@ -51,9 +51,9 @@
       "jobs": "receipts/jobs"
     },
     "host_health_monitor": {
-      "disk_health_": "logs/disk_health_",
       "state/monitor_receipt.json": "receipts/monitor_receipt.json",
-      "state/backups": "archive/state"
+      "state/backups": "archive/state",
+      "current.log": "logs/current.log"
     },
     "host_health_watchdog": {
       "host-health.json": "state/host-health.json",
@@ -62,14 +62,13 @@
     "host_startup_audit": {
       "report-latest.json": "receipts/report-latest.json",
       "report-previous.json": "receipts/report-previous.json",
-      "host-startup-audit.log": "logs/host-startup-audit.log"
+      "current.log": "logs/current.log"
     },
     "media_cleanup": {
       "path-discovery.json": "state/path-discovery.json",
       "arr": "state/arr",
       "sab": "state/sab",
       "quarantine": "state/quarantine",
-      "media-cleanup.log": "logs/media-cleanup.log",
       "notification-outbox.json": "state/notification-outbox.json",
       "notification-latest.json": "reports/notification-latest.json",
       "notification-previous.json": "reports/notification-previous.json",
@@ -106,7 +105,8 @@
       "quarantine/pending-operations.json": "state/quarantine/pending-operations.json",
       "migration.json": "archive/migration.json",
       "sab/purge-receipts": "receipts/sab/purge-receipts",
-      "quarantine/latest-run.json": "receipts/quarantine/latest-run.json"
+      "quarantine/latest-run.json": "receipts/quarantine/latest-run.json",
+      "current.log": "logs/current.log"
     },
     "media_health_monitor": {
       "path-discovery.json": "state/path-discovery.json",
@@ -130,7 +130,6 @@
       "path-discovery.json": "state/path-discovery.json",
       "state.json.gz": "state/state.json.gz",
       "state.previous.json.gz": "state/state.previous.json.gz",
-      "media-integrity-audit.log": "logs/media-integrity-audit.log",
       "recovery.json": "state/recovery.json",
       "recovery.previous.json": "state/recovery.previous.json",
       "notified.json": "state/notified.json",
@@ -142,12 +141,13 @@
       "arr-api-capabilities.json": "state/arr-api-capabilities.json",
       "priority-dispatch.json": "state/priority-dispatch.json",
       "priority-worker.log": "logs/priority-worker.log",
-      "priority-worker.log.1": "logs/priority-worker.log.1"
+      "priority-worker.log.1": "logs/priority-worker.log.1",
+      "current.log": "logs/current.log"
     },
     "media_plex_dbrepair": {
-      "media_plex_dbrepair.log": "logs/media_plex_dbrepair.log",
       "notification-state.json": "state/notification-state.json",
-      "active-operation.json": "state/active-operation.json"
+      "active-operation.json": "state/active-operation.json",
+      "current.log": "logs/current.log"
     },
     "media_stack_report": {
       "path-discovery.json": "state/path-discovery.json",

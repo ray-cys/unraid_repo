@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.12.4"
+readonly SCRIPT_VERSION="1.12.5"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
@@ -14,8 +14,97 @@ fi
 #   restore or boot test.
 # COORDINATION: Read producer-discovered backups and media-mirror receipts; expose coverage to
 #   backup_health_audit and weekly reporting.
+# LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
 # REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
+# BEGIN PER-RUN LOGGING
+# Shared per-run operational logging. Caller acquires its normal script lock first.
+# current.log is the latest run; archive/ contains up to RUN_LOG_KEEP-1 prior runs.
+RUN_LOG_KEEP="${RUN_LOG_KEEP:-5}"
+RUN_LOG_MAX_BYTES="${RUN_LOG_MAX_BYTES:-2097152}"
+
+usr_run_log_bound() {
+    local file="$1" max="${2:-2097152}" size temp
+    [[ "$max" =~ ^[1-9][0-9]*$ ]] && ((max>=4096)) || return 1
+    [[ -f "$file" && ! -L "$file" && $(stat -c %h "$file") == 1 ]] || return 1
+    size=$(stat -c %s "$file") || return 1
+    ((size<=max)) && return 0
+    temp=$(mktemp "${file%/*}/.run-log-tail.XXXXXX") || return 1
+    { printf '[Earlier output omitted by the per-run size safeguard]\n'; tail -c "$((max-128))" -- "$file"; } >"$temp" || { rm -f -- "$temp";return 1; }
+    # Keep the inode: an existing tee/append descriptor must not become detached.
+    cat "$temp" >"$file";local rc=$?;rm -f -- "$temp";return "$rc"
+}
+
+usr_run_log_prune() {
+    local logs="$1" keep="${RUN_LOG_KEEP:-5}" retain file
+    local -a entries=()
+    [[ "$keep" =~ ^[1-9][0-9]*$ && -d "$logs/archive" && ! -L "$logs/archive" ]] || return 1
+    retain=$keep;[[ ! -f "$logs/current.log" ]] || retain=$((keep-1))
+    mapfile -t entries < <(find "$logs/archive" -maxdepth 1 -type f -name 'run-*.log.gz' -printf '%T@\t%f\n' | sort -nr | cut -f2-)
+    local i
+    for ((i=retain;i<${#entries[@]};i++));do
+        file=${entries[$i]}
+        [[ "$file" =~ ^run-[0-9]{8}_[0-9]{6}_[0-9]+_[0-9]+\.log\.gz$ && ! -L "$logs/archive/$file" ]] || return 1
+        rm -f -- "$logs/archive/$file" || return 1
+    done
+}
+
+usr_run_log_begin() (
+    # A short lock protects publication only. No inherited lock can strand workers.
+    local root="$1" logs="$1/logs" fd id old='' pid='' stamp='' boot='' current_boot current_stamp temp archive permissions mask
+    [[ "$RUN_LOG_KEEP" =~ ^[1-9][0-9]*$ && "$RUN_LOG_MAX_BYTES" =~ ^[1-9][0-9]*$ ]] && ((RUN_LOG_MAX_BYTES>=4096)) || return 1
+    [[ -d "$root" && ! -L "$root" && ! -L "$logs" ]] || return 1
+    mkdir -p -- "$logs" || return 1
+    for temp in "$logs/archive" "$logs/current.log" "$logs/.current-run" "$logs/.run-log.lock";do [[ ! -L "$temp" ]] || return 1;done
+    mkdir -p -- "$logs/archive" || return 1
+    exec {fd}>"$logs/.run-log.lock" || return 1
+    flock -w 5 "$fd" || return 75
+    current_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || current_boot=unavailable
+    if [[ -f "$logs/.current-run" ]];then
+        IFS='|' read -r old pid stamp boot <"$logs/.current-run" || return 1
+        [[ "$old" =~ ^[0-9]{8}_[0-9]{6}_[0-9]+_[0-9]+$ && "$pid" =~ ^[0-9]+$ && "$stamp" =~ ^[0-9]+$ && "$boot" =~ ^[a-zA-Z0-9-]+$ ]] || return 1
+        if [[ "$boot" == "$current_boot" ]] && kill -0 "$pid" 2>/dev/null;then
+            current_stamp=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}') || current_stamp=0
+            [[ -n "$current_stamp" ]] || current_stamp=0
+            # Parent Bash owns this call; the helper itself is a short subshell.
+            if [[ "$stamp" == "$current_stamp" ]];then
+                [[ "$pid" == "${USR_RUN_LOG_OWNER:-}" ]] && return 0
+                printf 'Run log is owned by an active invocation; no archive/truncation performed.\n' >&2;return 75
+            fi
+        fi
+    fi
+    mask=$(umask);permissions=$(printf '%o' "$((0666 & ~(8#$mask)))")
+    if [[ -f "$logs/current.log" ]];then
+        permissions=$(stat -c %a "$logs/current.log") || return 1
+        [[ $(stat -c %h "$logs/current.log") == 1 ]] || return 1
+        [[ -n "$old" ]] || old="$(date '+%Y%m%d_%H%M%S')_0_$RANDOM"
+        archive="$logs/archive/run-$old.log.gz"
+        if [[ -e "$archive" ]];then
+            [[ -f "$archive" && ! -L "$archive" ]] && gzip -t -- "$archive" || return 1
+            [[ $(gzip -dc -- "$archive" | sha256sum) == $(sha256sum <"$logs/current.log") ]] || return 1
+        else
+            temp=$(mktemp "$logs/archive/.run-log.XXXXXX") || return 1
+            gzip -n -1 -c -- "$logs/current.log" >"$temp" && gzip -t -- "$temp" || { rm -f -- "$temp";return 1; }
+            chmod "$permissions" "$temp" && mv -T -- "$temp" "$archive" || { rm -f -- "$temp";return 1; }
+        fi
+    fi
+    pid="${USR_RUN_LOG_OWNER:?Caller process identity missing}"
+    stamp=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}') || stamp=0
+    [[ -n "$stamp" ]] || stamp=0
+    id="$(date '+%Y%m%d_%H%M%S')_${pid}_$RANDOM"
+    temp=$(mktemp "$logs/.run-log-meta.XXXXXX") || return 1
+    printf '%s|%s|%s|%s\n' "$id" "$pid" "$stamp" "$current_boot" >"$temp" && chmod 600 "$temp" && mv -T -- "$temp" "$logs/.current-run" || { rm -f -- "$temp";return 1; }
+    temp=$(mktemp "$logs/.run-log-current.XXXXXX") || return 1
+    chmod "$permissions" "$temp" && mv -T -- "$temp" "$logs/current.log" || { rm -f -- "$temp";return 1; }
+    usr_run_log_prune "$logs"
+)
+
+usr_run_log_start() {
+    # Export only to the helper subshell, not to application workers.
+    USR_RUN_LOG_OWNER="${BASHPID:-$$}" usr_run_log_begin "$1" || return $?
+    USR_RUN_LOG_STARTED=true
+}
+# END PER-RUN LOGGING
 # BEGIN SHARED PATH DISCOVERY
 pd_backup_artifact_valid() {
     local root="$1" artifact="$2" kind="$3" expected
@@ -369,7 +458,6 @@ MAX_SUCCESSFUL_DRILLS="${MAX_SUCCESSFUL_DRILLS:-2}"
 KEEP_FAILED_DRILL="${KEEP_FAILED_DRILL:-false}"
 
 LOG_DIR="${LOG_DIR:-/mnt/vault/cloud/logs/script/backup_restore_drill}"
-MAX_LOGS="${MAX_LOGS:-5}"
 STATUS_DIR="${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}"
 NOTIFY_BIN="${NOTIFY_BIN:-/usr/local/emhttp/webGui/scripts/notify}"
 LOCK_FILE="${LOCK_FILE:-/run/backup_restore_drill.lock}"
@@ -381,7 +469,7 @@ LOCK_FILE="${LOCK_FILE:-/run/backup_restore_drill.lock}"
 RUN_STAMP="$(date '+%Y%m%d_%H%M%S')"
 WORK_DIR="${DRILL_ROOT}/drill_${RUN_STAMP}.partial"
 FINAL_DIR="${DRILL_ROOT}/drill_${RUN_STAMP}"
-LOG_FILE="$LOG_DIR/logs/restore-drill-${RUN_STAMP}.log"
+LOG_FILE="$LOG_DIR/logs/current.log"
 
 START_EPOCH="$(date +%s)"
 RESULT_STATUS="FAILED"
@@ -436,7 +524,7 @@ log() {
     local line
     line=$(usr_ops_log_line "$level" MAIN "$*")
     printf '%s\n' "$line"
-    [[ -d "$LOG_DIR" ]] && printf '%s\n' "$line" >>"$LOG_FILE" 2>/dev/null || true
+    [[ "${USR_RUN_LOG_STARTED:-false}" == true && -d "$LOG_DIR" ]] && printf '%s\n' "$line" >>"$LOG_FILE" 2>/dev/null || true
 }
 
 # Presentation consumes only committed check counters; it performs no restore I/O.
@@ -623,14 +711,8 @@ file_bytes() {
 
 
 prune_logs() {
-    local -a entries=()
-    mapfile -t entries < <(
-        find "$LOG_DIR/logs" -maxdepth 1 -type f -name 'restore-drill-*.log' \
-            -printf '%T@|%p\n' 2>/dev/null | sort -rn | cut -d'|' -f2-
-    )
-    for ((i=MAX_LOGS; i<${#entries[@]}; i++)); do
-        rm -f -- "${entries[$i]}" 2>/dev/null || true
-    done
+    [[ ! -f "$LOG_FILE" ]] || usr_run_log_bound "$LOG_FILE" "$RUN_LOG_MAX_BYTES" || return 1
+    usr_run_log_prune "$LOG_DIR/logs"
 }
 
 prune_drills() {
@@ -684,7 +766,7 @@ validate_environment() {
         "$SQLITE_MIN_SECONDS" "$SQLITE_SECONDS_PER_GIB" "$SQLITE_MAX_SECONDS" "$SQLITE_TOTAL_SECONDS" \
         "$EXTRA_FREE_MARGIN_BYTES" \
         "$MAX_SUCCESSFUL_DRILLS" \
-        "$MAX_LOGS"
+        "$RUN_LOG_KEEP"
     do
         [[ "$numeric" =~ ^[0-9]+$ ]] || {
             log ERROR "Numeric restore-drill configuration is invalid: $numeric"
@@ -1326,6 +1408,8 @@ md_sample_main() (
     usr_ops_storage_prepare "$LOG_DIR" || return 1
     mkdir -p "$DRILL_ROOT" "$LOG_DIR" "${result%/*}" || return 1
     exec {fd}>"$LOCK_FILE";flock -n "$fd" || { printf 'Restore drill already active\n';return 75; }
+    usr_run_log_start "$LOG_DIR" || return 1
+    log INFO "Media mirror restore sample started"
     while IFS= read -r -d '' stale;do
         [[ ! -L "$stale" && $(realpath -e "$stale") == "$stale" && -f "$stale/.media-drill-owned" && ! -L "$stale/.media-drill-owned" ]] || continue
         [[ $(cat "$stale/.media-drill-owned") == media-mirror-sample-v1 ]] || continue
@@ -1360,7 +1444,6 @@ md_sample_main() (
     mv "$tmp" "$result" || return 1
     jq -e '.status=="OK"' "$result" >/dev/null
 )
-
 # END MEDIA MIRROR DRILL
 
 # SECTION: Run orchestration
@@ -1396,7 +1479,7 @@ main() {
         printf 'Another restore drill is already active; its evidence is unchanged\n' >&2
         return 1
     fi
-    : >"$LOG_FILE" || return 1
+    usr_run_log_start "$LOG_DIR" || return 1
     prune_logs
 
     if [[ -n "$GENERATION_ROOT" ]];then

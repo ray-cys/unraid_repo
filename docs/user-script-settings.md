@@ -24,6 +24,15 @@ For commands and exact side effects use the [CLI reference](user-scripts-cli.md)
 for each script’s workflow and companion guides use the [script reference map](script-reference-map.md).
 
 
+## Per-run log retention
+
+The eleven scripts listed in the [storage layout](state-file-layout.md#per-run-operational-logs)
+use `RUN_LOG_KEEP=5`: the current run plus four compressed prior runs. Their main
+log is `logs/current.log`, with old runs in `logs/archive/`. Existing per-script
+byte limits remain size safeguards within one run; they do not create `.1`/`.2`
+main-log rotations. `RUN_LOG_MAX_BYTES` defaults to 2 MiB for callers without a
+more specific bound. Other scripts retain their existing rolling/console logging.
+
 ## backup_boot_disk
 
 [Source configuration](../user_script/backup_boot_disk.sh) · [Workflow](user-scripts-guide.md#backup-boot-disk)
