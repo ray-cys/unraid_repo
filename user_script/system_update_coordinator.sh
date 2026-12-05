@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.16.6"
+readonly SCRIPT_VERSION="1.16.7"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -51,6 +51,22 @@ usr_report_notify() (
     return "$rc"
 )
 
+
+# Format a completed producer report without calling the notifier or any API.
+# The caller holds its normal report lock; failed formatting preserves its input.
+usr_report_format_file() (
+    local report="$1" temp
+    [[ -f "$report" && ! -L "$report" ]] || return 1
+    temp=$(mktemp -d /tmp/user-report-format.XXXXXX) || return 1
+    trap 'rm -rf -- "$temp"' EXIT
+    usr_report_program >"$temp/format.php" || return 1
+    timeout --kill-after=5 20 php "$temp/format.php" format "$report" >"$temp/report.txt" || return $?
+    [[ -s "$temp/report.txt" ]] || return 1
+    # Publish beside the destination so replacement is atomic on the same mount.
+    local next;next=$(mktemp "${report%/*}/.readable-report.XXXXXX") || return 1
+    trap 'rm -rf -- "$temp";rm -f -- "${next:-}"' EXIT
+    cat "$temp/report.txt" >"$next" && chmod --reference="$report" "$next" && touch --reference="$report" "$next" && mv -f -- "$next" "$report"
+)
 
 usr_report_program() {
     cat <<'USR_REPORT_PHP'
@@ -170,8 +186,67 @@ function ur_attempt($path,$cfg,$native='ur_exec',$sender=null){
  ur_json($queue.'/latest.json',['schema'=>1,'status'=>'email_accepted','id'=>$r['id'],'acceptedAt'=>time(),'attempts'=>$r['attempts'],'attachmentName'=>$r['attachmentName'],'attachmentSha256'=>$r['sha256'],'attachmentBytes'=>strlen($report),'nativeSubmitted'=>$r['nativeSubmitted']]);
  unlink($path.'/report.txt');unlink($path.'/record.json');rmdir($path);return true;
 }
+// Group report prose, not operational identities. Different statuses, libraries,
+// owners and evidence remain explicit; no record is declared recovered here.
+function ur_readable_report($text){
+ $text=str_replace(["\r\n","\r"],"\n",$text);
+ $text=preg_replace('/^(- \[[^\]]+\] [^\n]+)\n(?=  S[0-9]+E[0-9]+ — )/m',"$1\n\n",$text);
+ $text=preg_replace('/^(?:State note|Stream checks):[ \t]*\n/m','',$text);
+ $text=preg_replace('/^(?:Replacement actions and results|Evidence reclassifications \(media unchanged\)):\n\s*\n(?=[A-Z])/m','',$text);
+ $paragraphs=preg_split('/\n[ \t]*\n+/',trim($text));$groups=[];$order=[];$parent='';
+ foreach($paragraphs as $paragraph){
+  $rows=array_map('rtrim',explode("\n",$paragraph));$heading=trim($rows[0]??'');
+  $heading=preg_replace('/^\d+\.\s*/','',$heading);
+  if(preg_match('/^- \[(?:Sonarr|Radarr)\]/',$heading))$parent=$heading;
+  if($parent!==''&&preg_match('/^(S[0-9]+E[0-9]+) — (.+)$/u',$heading,$episode)){
+   $heading=$parent.' | '.$episode[2];$rows[0]=$heading;array_splice($rows,1,0,['Scope: '.$episode[1]]);
+  }
+  // Only producer-owned, explicitly labelled records can share a template.
+  if(!preg_match('/^(?:- )?\[[^\]]+\]/u',$heading)||count($rows)<3){$order[]=['text'=>implode("\n",$rows)];continue;}
+  $library='';$record=[];
+  foreach(array_slice($rows,1) as $line){
+   if(preg_match('/^Library: (.*?); item: (.*)$/u',$line,$m)){$library=$m[1];$record[]='Library: '.$library;$record[]='Item: '.$m[2];}
+   else{$record[]=$line;if(str_starts_with($line,'Library: '))$library=substr($line,9);}
+  }
+  $key=$heading."\0".$library;
+  if(!isset($groups[$key])){$groups[$key]=['heading'=>$heading,'rows'=>[]];$order[]=['group'=>$key];}
+  $groups[$key]['rows'][]=$record;
+ }
+ $output=[];
+ foreach($order as $part){
+  if(isset($part['text'])){$output[]=$part['text'];continue;}
+  $g=$groups[$part['group']];$records=$g['rows'];
+  if(count($records)===1){$output[]=$g['heading']."\n".implode("\n",$records[0]);continue;}
+  $common=array_values(array_unique($records[0]));
+  foreach(array_slice($records,1) as $record)$common=array_values(array_intersect($common,$record));
+  // Identity, location and observation dates stay with their individual item.
+  $common=array_values(array_filter($common,fn($v)=>trim($v)!==''&&!preg_match('/^(?:Item|Identity|Finding ID|Issue ID|Reference|Scope|First observed|Observed|Last checked|Media path):/',$v)));
+  if(!$common){foreach($records as $record)$output[]=$g['heading']."\n".implode("\n",$record);continue;}
+  $lines=[$g['heading'].' — '.count($records).' records',...$common,'Affected items (individual evidence):'];
+  $variants=[];
+  foreach($records as $record){
+   $specific=array_values(array_filter($record,fn($v)=>!in_array($v,$common,true)&&trim($v)!==''));
+   $id=json_encode($specific);if(!isset($variants[$id]))$variants[$id]=['lines'=>$specific,'count'=>0];$variants[$id]['count']++;
+  }
+  foreach(array_values($variants) as $i=>$variant){
+   $specific=$variant['lines'];$label='Finding '.($i+1);$labelIndex=null;
+   foreach($specific as $j=>$line)if(preg_match('/^(?:Item|Scope): (.+)$/',trim($line),$m)&&!str_contains($m[1],'not identified')){$label=$m[1];$labelIndex=$j;break;}
+   $lines[]='- '.$label;foreach($specific as $j=>$line)if($j!==$labelIndex)$lines[]='  '.$line;
+   if($variant['count']>1)$lines[]='  Repeated identical records: '.$variant['count'];
+  }
+  $output[]=implode("\n",$lines);
+ }
+ return implode("\n\n",$output)."\n";
+}
+
 function ur_main($argv){
  $mode=$argv[1]??'';
+ if($mode==='format'){
+  $file=$argv[2]??'';
+  if(is_link($file)||!is_file($file)||filesize($file)>16777216)throw new RuntimeException('Report formatting input unavailable or oversized');
+  $text=file_get_contents($file);if(!is_string($text)||!preg_match('//u',$text))throw new RuntimeException('Report formatting input is not UTF-8');
+  echo ur_readable_report(ur_redact($text));return 0;
+ }
  if($mode==='send'){
   [$owner,$root,$report,$input,$context]=array_slice($argv,2);$args=explode("\0",file_get_contents($input));if(end($args)==="")array_pop($args);$notice=ur_parse($args);$cfg=ur_config($args[$notice['index']]);
   $queue=ur_directory($root);$lock=fopen($queue.'/.lock','c');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB))return 75;
@@ -1982,58 +2057,6 @@ log_update_queue_changes() {
        reason:(if $j!=null then ($j.reason // "Installed update outcome awaits native image/settings/readiness verification") else ([($i.holds.reasons // [])[]|.reason]|if length>0 then join("; ") else "Queued for the next eligible maintenance slot" end) end)}' "$STATE_FILE")
 }
 
-render_update_details() {
-    local now day start
-    now=$(date +%s);day=$(TZ=Asia/Singapore date +%F);start=$(TZ=Asia/Singapore date -d "$day 00:00:00" +%s)
-    TZ=Asia/Singapore jq -nr --slurpfile state "$STATE_FILE" --slurpfile policy "$POLICY_FILE" --argjson now "$now" --argjson start "$start" --arg day "$day" "$(update_version_format_jq)"'
-      $state[0] as $s | $policy[0] as $p |
-      def short: if type!="string" then "unknown" elif startswith("sha256:") then .[0:19] else . end;
-      def approval($i): (if $i.kind=="docker" then $p.docker[$i.name] else $p.plugins[$i.name] end) as $a | $a.allow==true and $a.identity==$i.identity;
-      def hold($i): (if $i.kind=="docker" then $p.docker[$i.name] else $p.plugins[$i.name] end).candidateHoldHours // $p.limits.candidateHoldHours // 24;
-      def latest($key): [$s.jobs[]|select(.item==$key)]|sort_by(.dispatchedAt // .startedAt // 0)|last;
-      def recorded_reason($key;$i): latest($key) as $j |
-        if $i.name=="unRAIDServer.plg" then "OS update is manual; no OS installation or reboot"
-        elif ($i.missingScans // 0)>0 then "Presence unconfirmed; waiting for a second complete inventory"
-        elif $j!=null and ($j.status|IN("INTENT","VERIFYING","ATTENTION")) then "Update outcome: "+$j.status+"; "+($j.reason // "scheduled verification/reconciliation pending")
-        elif $i.checkStatus=="PINNED_OR_UNMANAGED" then "Digest-pinned or unmanaged image; no mutable update channel is available"
-        elif $i.checkStatus!="VERIFIED" then "Update status unverified: "+($i.checkStatus // "not checked yet")+"; installed app left unchanged"
-        elif $i.available!=true then "Up to date at last successful check"
-        elif (approval($i)|not) then "Identity is not approved; reporting only"
-        elif $p.enabled!=true then "Automatic installation paused"
-        elif $j!=null and $j.candidate==$i.candidate and ($j.status|IN("CLOSED_BY_OPERATOR","RETIRED","COMPLETED")) then "This candidate already handled; no automatic reinstall"
-        elif $j!=null and $j.candidate==$i.candidate and $j.status=="DEFERRED" and ($j.retryAt // ($j.startedAt+21600))>$now then "Retry backoff after: "+($j.reason // "pre-installation deferral")
-        elif $now-($i.candidateSeenAt // $now)<(hold($i)*3600) then "Candidate stability hold: "+((($now-($i.candidateSeenAt // $now))/3600|floor)|tostring)+"/"+(hold($i)|tostring)+"h"
-        elif ($i.decision.at // 0)>=$start and $i.decision.candidate==$i.candidate then $i.decision.reason
-        elif any($s.jobs[];.status=="INTENT" or .status=="VERIFYING" or .status=="ATTENTION") then "Earlier update needs reconciliation; dependency scope is checked before dispatch"
-        elif ([$s.jobs[]|select((.dispatchedAt // 0)>$now-86400)]|length)>=($p.limits.dailyTotal // 8) then "Rolling 24-hour update limit reached"
-        elif $i.kind=="docker" and ([$s.jobs[]|select(.kind=="docker" and (.dispatchedAt // 0)>$now-86400)]|length)>=($p.limits.dailyDocker // $p.limits.dailyTotal // 6) then "Rolling 24-hour Docker update limit reached"
-        elif $i.kind=="plugin" and ([$s.jobs[]|select(.kind=="plugin" and (.dispatchedAt // 0)>$now-86400)]|length)>=($p.limits.dailyPlugins // 2) then "Rolling 24-hour plugin limit reached"
-        elif $i.kind=="docker" and $s.inventory.docker[$i.name].running!=true then "Installed container is stopped; left stopped"
-        else "Queued for the next eligible maintenance slot; one installer per run" end;
-      def reason($key;$i): latest($key) as $j |
-        if $i.holds!=null and $i.holds.candidate==$i.candidate then
-          (if ($i.missedUpdateWindows // 0)>=2 then "[WARNING] "+($i.missedUpdateWindows|tostring)+" eligible windows missed; priority increased. " else "" end)+(if ($i.holds.reasons|length)>0 then ($i.holds.reasons|map(.reason)|join("; ")) else "No observed hold; awaiting serialized installation slot and final checks" end)+
-          ". Next reassessment: "+($i.holds.nextAttemptAt|strflocaltime("%Y-%m-%d %H:%M SGT"))+"; assessment: "+($i.holds.at|strflocaltime("%Y-%m-%d %H:%M SGT"))
-        else recorded_reason($key;$i) end;
-      "Daily system update report - "+$day+" (Singapore)",
-      "Policy: "+(if $p.enabled then "automatic" else "paused" end)+"; windows "+(($p.windows // [$p.window])|map(.start+"-"+.end)|join(", "))+"; daily limits "+(($p.limits.dailyDocker // $p.limits.dailyTotal // 6)|tostring)+" Docker / "+(($p.limits.dailyPlugins // 2)|tostring)+" plugin(s).",
-      "", "UPDATED AND VERIFIED:",
-      ([$s.jobs[]|select(.status=="COMPLETED" and (.verifiedAt // 0)>=$start)] as $done |
-        if ($done|length)==0 then "- None verified today."
-        else $done[]|"- "+.kind+"/"+.name+": "+version_transition(.)+"; native result and follow-up verification passed. Recovery: "+(.recoveryPath // "not recorded") end),
-      "", "UPDATE JOBS REQUIRING VERIFICATION OR REVIEW:",
-      ([$s.jobs[]|select(.status|IN("INTENT","VERIFYING","ATTENTION"))] as $pending |
-        if ($pending|length)==0 then "- None."
-        else $pending[]|"- "+.kind+"/"+.name+": "+.status+"; candidate "+(.candidate|short)+". "+(.reason // "Digest/version, retained configuration and readiness require confirmation")+". Recovery: "+(.recoveryPath // "not recorded") end),
-      "", "UPDATE CANDIDATES / WAITING OR UNVERIFIED:",
-      ($s.items|to_entries|sort_by(.key)|.[]|
-        .key as $key|.value as $i|
-        if ($i.checkStatus=="VERIFIED" and $i.available!=true and ($i.missingScans // 0)==0) then empty
-        elif any($s.jobs[];.item==$key and ((.status|IN("INTENT","VERIFYING","ATTENTION")) or (.status=="COMPLETED" and .candidate==$i.candidate and (.verifiedAt // 0)>=$start))) then empty
-        else "- "+$i.kind+"/"+$i.name+": "+reason($key;$i)+". Update evidence checked: "+(if ($i.checkedAt // 0)>0 then ($i.checkedAt|strflocaltime("%Y-%m-%d %H:%M SGT")) else "not yet performed" end)+(if ($i.decision.at // 0)>0 then "; installation decision: "+($i.decision.at|strflocaltime("%Y-%m-%d %H:%M SGT")) else "" end) end),
-      "", "Removed items retire after two complete inventories. No OS installation, reboot or automatic database rollback is performed."'
-}
-
 update_report_model() {
     local mode="$1" events="${2:-}" input rc=0
     input=$(mktemp "${TMP_DIR:-/tmp}/update-report-input.XXXXXX") || return 1
@@ -2198,11 +2221,25 @@ UPDATE_REPORT_PHP
 }
 render_update_report(){ update_report_model preview | jq -er .body; }
 save_update_details() {
-    local temp
+    local temp model events
     [[ ! -L "$STATE_DIR/reports/latest-update-details.txt" ]] || return 1
     temp=$(mktemp "$TMP_DIR/update-details.XXXXXX") || return 1
-    if ! { render_update_details && printf '\nQUEUED SOURCE EVENTS (delivery history)\n' &&
-        jq -r '.outbox[]|"\n"+.subject+"\nObserved: "+(.at|tostring)+"\n"+.detail' "$STATE_FILE"; } >"$temp";then rm -f "$temp";return 1;fi
+    model=$(mktemp "$TMP_DIR/update-current.XXXXXX") || { rm -f "$temp";return 1; }
+    events=$(mktemp "$TMP_DIR/update-events.XXXXXX") || { rm -f "$temp" "$model";return 1; }
+    jq '.outbox // []' "$STATE_FILE" >"$events" && update_report_model preview "$events" >"$model" || { rm -f "$temp" "$model" "$events";return 1; }
+    rm -f "$events"
+    if ! { jq -r .body "$model" && printf '\nRECOVERY LOCATIONS\n' &&
+        jq -r --slurpfile current "$model" '
+          ($current[0].groups|map(.key)) as $keys |
+          [.jobs[]|select(.item as $key|$keys|index($key))|
+            select(.recoveryPath!=null and (.status|IN("INTENT","VERIFYING","ATTENTION","COMPLETED")))] |
+          group_by(.item) | if length==0 then "- No recovery bundle is associated with these current outcomes." else .[] |
+          sort_by(.dispatchedAt//.startedAt//0)|last|
+          "- "+(.kind//"application")+"/"+.name+": "+.status+"; "+.recoveryPath end' "$STATE_FILE";
+        printf '\nEarlier installer and verification transitions remain in the update journal. A later verified outcome supersedes its earlier pending status; unrelated alerts remain separate.\n';
+      } >"$temp";then rm -f "$temp" "$model";return 1;fi
+    rm -f "$model"
+    usr_report_format_file "$temp" || printf 'Report formatting unavailable; original report retained.\n' >&2
     publish "$temp" "$STATE_DIR/reports/latest-update-details.txt" || { rm -f "$temp";return 1; }
 }
 

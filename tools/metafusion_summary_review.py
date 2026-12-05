@@ -62,18 +62,26 @@ def metafusion_review():
             problems.append("Latest MetaFusion run is incomplete; these counts do not establish complete coverage.")
         if run.get("unreadable_audits"):
             problems.append("MetaFusion reported unreadable application audits; inspect native reports.")
+        def readable_counts(value):
+            if not isinstance(value, dict):
+                return "not supplied"
+            entries=[]
+            for key, val in sorted(value.items()):
+                label=safe(key.replace("_", " "),100)
+                if isinstance(val, dict):
+                    entries.append(label+" ["+readable_counts(val)+"]")
+                elif isinstance(val, (str, int, float, bool)):
+                    entries.append(label+"="+safe(str(val).lower() if isinstance(val,bool) else val,180))
+            return "; ".join(entries) or "no counts supplied"
         summaries = [
             "MetaFusion native findings: " + str(total) + " open; provider field gaps=" + str(gaps) + ".",
-            "MetaFusion open reasons: " + safe(json.dumps(reasons, ensure_ascii=False), 1800),
+            "MetaFusion open reasons: " + safe("; ".join(k+"="+str(v) for k,v in sorted(reasons.items())), 1800),
             "MetaFusion export: " + stamp(generated) + "; latest run: " + run["status"] + "; mode: " + safe(run.get("mode", "unknown"), 30) + ".",
-            "Latest native run changes: " + safe(json.dumps(changes, ensure_ascii=False), 1500) + ". These are this run's counts, not weekly totals or independently verified recoveries.",
-            "Latest run libraries: " + safe(json.dumps(run.get("libraries", {}), ensure_ascii=False), 1500),
-            "Latest run field actions: " + safe(json.dumps(run.get("fields_by_action", {}), ensure_ascii=False), 800),
-            "Latest artwork-present actions: " + safe(json.dumps(run.get("artwork_present_by_action", {}), ensure_ascii=False), 800),
-            "Latest cleanup counts: " + safe(json.dumps(run.get("cleanup", {}), ensure_ascii=False), 800),
-            "Enabled operations: " + safe(json.dumps(run.get("enabled_operations", {}), ensure_ascii=False), 1000),
-            "MetaFusion producer build: " + safe(json.dumps(run.get("build", {}), ensure_ascii=False), 600),
-            "Native issue groups: " + safe(json.dumps(groups, ensure_ascii=False), 2500),
+            "Latest native run changes: " + safe(readable_counts(changes), 1500) + ". These are this run's counts, not weekly totals or independently verified recoveries.",
+            "Latest run libraries: " + safe(readable_counts(run.get("libraries", {})), 1500),
+            "Latest run field actions: " + safe(readable_counts(run.get("fields_by_action", {})), 800),
+            "Latest artwork-present actions: " + safe(readable_counts(run.get("artwork_present_by_action", {})), 800),
+            "Latest cleanup counts: " + safe(readable_counts(run.get("cleanup", {})), 800),
             "Summary counts do not identify every affected item, prove Plex applied an output, or establish a weekly recovery total. MetaFusion owns corrective actions.",
         ]
         extraction_summary, extraction_problem, coverage = metafusion_extraction_review(run)

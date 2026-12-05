@@ -100,9 +100,25 @@ notification frequency, quiet-success rules or the full TXT report.
 
 If attachment preparation fails, the original native summary remains available
 with the local report path; it is not stripped by attachment-only presentation.
-TXT attachments remain complete and uncompressed. Sending fewer repeated records
-or changing report scope requires a separate producer change; no report content
-is silently truncated to make an email smaller.
+TXT reports are uncompressed and group repeated guidance once per explicitly
+labelled owner, status and library. Each affected item retains distinct identity,
+observation and evidence lines. Current health deliveries are not repeated in the
+additional-active-finding index. Update reports show the current verified/pending
+outcome, not a second chronology of superseded installer events. Recovery paths
+remain listed once per current update job; complete history stays in state and
+receipts. Cleanup retains selected action/path evidence without duplicating the
+whole email first. Integrity reports lead with current progress and append the
+listed file/stream evidence. Weekly reports keep all actionable/outcome groups,
+not just the paginated email selection, and omit routine healthy prose already
+covered by summary counts. Compact MetaFusion counts are displayed as labelled
+values rather than JSON dumps. No finding is declared resolved by formatting;
+missing/partial evidence remains explicit, and no record is byte-cut for size.
+
+The formatter runs under the producer's existing report lock and replaces only
+its completed TXT. If formatting fails the original report remains available.
+Pending mail snapshots are immutable; they are never rewritten by a later report
+or deployment. No scan, cleanup, retry action, notification schedule or retention
+policy is changed by presentation.
 
 The [transport source](../tools/report_attachment.php) and
 [standalone embedding tool](../tools/sync_report_attachments.py) are maintained in

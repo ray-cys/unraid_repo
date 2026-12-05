@@ -4,7 +4,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 source "$repo/user_script/media_integrity_audit.sh"
 f=$(mktemp -d /tmp/integrity-gpu-mail.XXXXXX);trap 'rm -rf -- "$f"' EXIT
-TMP_DIR=$f;STATE_DIR=$f;STATUS_DIR=$f/status;mkdir "$STATUS_DIR"
+TMP_DIR=$f;STATE_DIR=$f;STATUS_DIR=$f/status;mkdir "$STATUS_DIR";usr_ops_storage_prepare "$STATE_DIR"
 STATE_FILE=$f/absent.gz;RECOVERY_FILE=$f/recovery;STATE_EXPORT_LOCK=$f/export;LOG_FILE=$f/log
 NOTIFY_BIN=$f/notify;printf '#!/bin/sh\nexit 0\n' >"$NOTIFY_BIN";chmod 755 "$NOTIFY_BIN"
 printf '{"schema":1,"files":{},"resolved":[]}' >"$f/state.json"

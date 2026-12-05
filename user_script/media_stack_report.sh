@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.19.5"
+readonly SCRIPT_VERSION="3.19.6"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -51,6 +51,22 @@ usr_report_notify() (
     return "$rc"
 )
 
+
+# Format a completed producer report without calling the notifier or any API.
+# The caller holds its normal report lock; failed formatting preserves its input.
+usr_report_format_file() (
+    local report="$1" temp
+    [[ -f "$report" && ! -L "$report" ]] || return 1
+    temp=$(mktemp -d /tmp/user-report-format.XXXXXX) || return 1
+    trap 'rm -rf -- "$temp"' EXIT
+    usr_report_program >"$temp/format.php" || return 1
+    timeout --kill-after=5 20 php "$temp/format.php" format "$report" >"$temp/report.txt" || return $?
+    [[ -s "$temp/report.txt" ]] || return 1
+    # Publish beside the destination so replacement is atomic on the same mount.
+    local next;next=$(mktemp "${report%/*}/.readable-report.XXXXXX") || return 1
+    trap 'rm -rf -- "$temp";rm -f -- "${next:-}"' EXIT
+    cat "$temp/report.txt" >"$next" && chmod --reference="$report" "$next" && touch --reference="$report" "$next" && mv -f -- "$next" "$report"
+)
 
 usr_report_program() {
     cat <<'USR_REPORT_PHP'
@@ -170,8 +186,67 @@ function ur_attempt($path,$cfg,$native='ur_exec',$sender=null){
  ur_json($queue.'/latest.json',['schema'=>1,'status'=>'email_accepted','id'=>$r['id'],'acceptedAt'=>time(),'attempts'=>$r['attempts'],'attachmentName'=>$r['attachmentName'],'attachmentSha256'=>$r['sha256'],'attachmentBytes'=>strlen($report),'nativeSubmitted'=>$r['nativeSubmitted']]);
  unlink($path.'/report.txt');unlink($path.'/record.json');rmdir($path);return true;
 }
+// Group report prose, not operational identities. Different statuses, libraries,
+// owners and evidence remain explicit; no record is declared recovered here.
+function ur_readable_report($text){
+ $text=str_replace(["\r\n","\r"],"\n",$text);
+ $text=preg_replace('/^(- \[[^\]]+\] [^\n]+)\n(?=  S[0-9]+E[0-9]+ — )/m',"$1\n\n",$text);
+ $text=preg_replace('/^(?:State note|Stream checks):[ \t]*\n/m','',$text);
+ $text=preg_replace('/^(?:Replacement actions and results|Evidence reclassifications \(media unchanged\)):\n\s*\n(?=[A-Z])/m','',$text);
+ $paragraphs=preg_split('/\n[ \t]*\n+/',trim($text));$groups=[];$order=[];$parent='';
+ foreach($paragraphs as $paragraph){
+  $rows=array_map('rtrim',explode("\n",$paragraph));$heading=trim($rows[0]??'');
+  $heading=preg_replace('/^\d+\.\s*/','',$heading);
+  if(preg_match('/^- \[(?:Sonarr|Radarr)\]/',$heading))$parent=$heading;
+  if($parent!==''&&preg_match('/^(S[0-9]+E[0-9]+) — (.+)$/u',$heading,$episode)){
+   $heading=$parent.' | '.$episode[2];$rows[0]=$heading;array_splice($rows,1,0,['Scope: '.$episode[1]]);
+  }
+  // Only producer-owned, explicitly labelled records can share a template.
+  if(!preg_match('/^(?:- )?\[[^\]]+\]/u',$heading)||count($rows)<3){$order[]=['text'=>implode("\n",$rows)];continue;}
+  $library='';$record=[];
+  foreach(array_slice($rows,1) as $line){
+   if(preg_match('/^Library: (.*?); item: (.*)$/u',$line,$m)){$library=$m[1];$record[]='Library: '.$library;$record[]='Item: '.$m[2];}
+   else{$record[]=$line;if(str_starts_with($line,'Library: '))$library=substr($line,9);}
+  }
+  $key=$heading."\0".$library;
+  if(!isset($groups[$key])){$groups[$key]=['heading'=>$heading,'rows'=>[]];$order[]=['group'=>$key];}
+  $groups[$key]['rows'][]=$record;
+ }
+ $output=[];
+ foreach($order as $part){
+  if(isset($part['text'])){$output[]=$part['text'];continue;}
+  $g=$groups[$part['group']];$records=$g['rows'];
+  if(count($records)===1){$output[]=$g['heading']."\n".implode("\n",$records[0]);continue;}
+  $common=array_values(array_unique($records[0]));
+  foreach(array_slice($records,1) as $record)$common=array_values(array_intersect($common,$record));
+  // Identity, location and observation dates stay with their individual item.
+  $common=array_values(array_filter($common,fn($v)=>trim($v)!==''&&!preg_match('/^(?:Item|Identity|Finding ID|Issue ID|Reference|Scope|First observed|Observed|Last checked|Media path):/',$v)));
+  if(!$common){foreach($records as $record)$output[]=$g['heading']."\n".implode("\n",$record);continue;}
+  $lines=[$g['heading'].' — '.count($records).' records',...$common,'Affected items (individual evidence):'];
+  $variants=[];
+  foreach($records as $record){
+   $specific=array_values(array_filter($record,fn($v)=>!in_array($v,$common,true)&&trim($v)!==''));
+   $id=json_encode($specific);if(!isset($variants[$id]))$variants[$id]=['lines'=>$specific,'count'=>0];$variants[$id]['count']++;
+  }
+  foreach(array_values($variants) as $i=>$variant){
+   $specific=$variant['lines'];$label='Finding '.($i+1);$labelIndex=null;
+   foreach($specific as $j=>$line)if(preg_match('/^(?:Item|Scope): (.+)$/',trim($line),$m)&&!str_contains($m[1],'not identified')){$label=$m[1];$labelIndex=$j;break;}
+   $lines[]='- '.$label;foreach($specific as $j=>$line)if($j!==$labelIndex)$lines[]='  '.$line;
+   if($variant['count']>1)$lines[]='  Repeated identical records: '.$variant['count'];
+  }
+  $output[]=implode("\n",$lines);
+ }
+ return implode("\n\n",$output)."\n";
+}
+
 function ur_main($argv){
  $mode=$argv[1]??'';
+ if($mode==='format'){
+  $file=$argv[2]??'';
+  if(is_link($file)||!is_file($file)||filesize($file)>16777216)throw new RuntimeException('Report formatting input unavailable or oversized');
+  $text=file_get_contents($file);if(!is_string($text)||!preg_match('//u',$text))throw new RuntimeException('Report formatting input is not UTF-8');
+  echo ur_readable_report(ur_redact($text));return 0;
+ }
  if($mode==='send'){
   [$owner,$root,$report,$input,$context]=array_slice($argv,2);$args=explode("\0",file_get_contents($input));if(end($args)==="")array_pop($args);$notice=ur_parse($args);$cfg=ur_config($args[$notice['index']]);
   $queue=ur_directory($root);$lock=fopen($queue.'/.lock','c');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB))return 75;
@@ -1430,18 +1505,26 @@ def metafusion_review():
             problems.append("Latest MetaFusion run is incomplete; these counts do not establish complete coverage.")
         if run.get("unreadable_audits"):
             problems.append("MetaFusion reported unreadable application audits; inspect native reports.")
+        def readable_counts(value):
+            if not isinstance(value, dict):
+                return "not supplied"
+            entries=[]
+            for key, val in sorted(value.items()):
+                label=safe(key.replace("_", " "),100)
+                if isinstance(val, dict):
+                    entries.append(label+" ["+readable_counts(val)+"]")
+                elif isinstance(val, (str, int, float, bool)):
+                    entries.append(label+"="+safe(str(val).lower() if isinstance(val,bool) else val,180))
+            return "; ".join(entries) or "no counts supplied"
         summaries = [
             "MetaFusion native findings: " + str(total) + " open; provider field gaps=" + str(gaps) + ".",
-            "MetaFusion open reasons: " + safe(json.dumps(reasons, ensure_ascii=False), 1800),
+            "MetaFusion open reasons: " + safe("; ".join(k+"="+str(v) for k,v in sorted(reasons.items())), 1800),
             "MetaFusion export: " + stamp(generated) + "; latest run: " + run["status"] + "; mode: " + safe(run.get("mode", "unknown"), 30) + ".",
-            "Latest native run changes: " + safe(json.dumps(changes, ensure_ascii=False), 1500) + ". These are this run's counts, not weekly totals or independently verified recoveries.",
-            "Latest run libraries: " + safe(json.dumps(run.get("libraries", {}), ensure_ascii=False), 1500),
-            "Latest run field actions: " + safe(json.dumps(run.get("fields_by_action", {}), ensure_ascii=False), 800),
-            "Latest artwork-present actions: " + safe(json.dumps(run.get("artwork_present_by_action", {}), ensure_ascii=False), 800),
-            "Latest cleanup counts: " + safe(json.dumps(run.get("cleanup", {}), ensure_ascii=False), 800),
-            "Enabled operations: " + safe(json.dumps(run.get("enabled_operations", {}), ensure_ascii=False), 1000),
-            "MetaFusion producer build: " + safe(json.dumps(run.get("build", {}), ensure_ascii=False), 600),
-            "Native issue groups: " + safe(json.dumps(groups, ensure_ascii=False), 2500),
+            "Latest native run changes: " + safe(readable_counts(changes), 1500) + ". These are this run's counts, not weekly totals or independently verified recoveries.",
+            "Latest run libraries: " + safe(readable_counts(run.get("libraries", {})), 1500),
+            "Latest run field actions: " + safe(readable_counts(run.get("fields_by_action", {})), 800),
+            "Latest artwork-present actions: " + safe(readable_counts(run.get("artwork_present_by_action", {})), 800),
+            "Latest cleanup counts: " + safe(readable_counts(run.get("cleanup", {})), 800),
             "Summary counts do not identify every affected item, prove Plex applied an output, or establish a weekly recovery total. MetaFusion owns corrective actions.",
         ]
         extraction_summary, extraction_problem, coverage = metafusion_extraction_review(run)
@@ -2288,7 +2371,12 @@ def torrent_movement_summary(wrapper):
 movement_lines,movement_notify=torrent_movement_summary(data.get("torrentMovement"))
 footer+=movement_lines
 email_lines+=movement_lines
-full_body="\n".join(header+[line for block in all_blocks for line in block]+footer)
+# Healthy routine producer prose remains in compact coverage counts. Retain
+# every attention/pending/action group, not just the paginated email selection.
+report_blocks=[block if email_relevant(block) else
+               [line for line in block if not line.startswith("Next action:")]
+               for block in all_blocks]
+full_body="\n".join(header+[line for block in report_blocks for line in block]+footer)
 body="\n".join(email_lines+(["", "RECORDED COUNTS AND EVIDENCE SCOPE"]+scope_lines if scope_lines else [])+["", "Reference: weekly-report.txt retains detailed evidence and coverage. Corrective actions remain with the owning application/script."])
 if len(body.encode())>24000:
     body=body.encode()[:23000].decode(errors="ignore")+"\n[Email size limit reached; full details retained.]"
@@ -2309,7 +2397,11 @@ PYWEEKLY
     if ((rc!=0)) || ! jq -e '.state.schema==1 and (.body|type=="string")' "$result" >/dev/null 2>&1; then
         rm -f "$input" "$result" "$saved"; usr_ops_log_line ERROR reporting 'Weekly evidence collection failed; delivery deadline retained for retry; watchdog availability reporting remains active' >&2; return 1
     fi
-    if [[ "$preview" == true ]]; then jq -r .fullBody "$result"; rm -f "$input" "$result" "$saved"; return 0; fi
+    if [[ "$preview" == true ]]; then
+        jq -r .fullBody "$result" >"$input" || return 1
+        usr_report_format_file "$input" || printf 'Report formatting unavailable; original report retained.\n' >&2
+        cat "$input"; rm -f "$input" "$result" "$saved"; return 0
+    fi
     local pending="$STATE_DIR/state/weekly-pending-notification.json" pending_temp previous_temp
     if [[ -e "$pending" ]];then
       [[ ! -L "$pending" ]] && jq -e '.state.schema==1 and .send==true and (.body|type)=="string"' "$pending" >/dev/null || { rm -f "$input" "$result" "$saved";return 1; }
@@ -2323,6 +2415,7 @@ PYWEEKLY
     if [[ $(jq -r .due "$result") == true ]];then
         [[ ! -L "$STATE_DIR/reports/weekly-report.previous.txt" ]] || return 1
         jq -r .fullBody "$result" >"$input" || return 1
+        usr_report_format_file "$input" || printf 'Report formatting unavailable; original report retained.\n' >&2
         if ! cmp -s "$input" "$STATE_DIR/reports/weekly-report.txt";then
             if [[ -f "$STATE_DIR/reports/weekly-report.txt" ]];then
                 previous_temp=$(mktemp "$STATE_DIR/.weekly-report.previous.XXXXXX") || return 1

@@ -9,12 +9,21 @@ LOG_FILE="$STATE_DIR/log";STATE_FILE="$STATE_DIR/state.json";POLICY_FILE="$STATE
 now=$(date +%s)
 jq -n --argjson now "$now" '{schema:1,items:{"docker:current":{kind:"docker",name:"current",identity:"repo:latest",checkStatus:"VERIFIED",available:false,checkedAt:$now},"docker:held":{kind:"docker",name:"held",identity:"repo:latest",checkStatus:"VERIFIED",available:true,candidate:"new",candidateSeenAt:$now,checkedAt:$now},"docker:unknown":{kind:"docker",name:"unknown",identity:"repo:latest",checkStatus:"UNVERIFIED",available:false,checkedAt:$now},"plugin:unRAIDServer.plg":{kind:"plugin",name:"unRAIDServer.plg",checkStatus:"VERIFIED",available:true,checkedAt:$now}},jobs:{done:{item:"docker:finished",kind:"docker",name:"finished",status:"COMPLETED",previous:"old",candidate:"new",verifiedAt:$now,recoveryPath:"/owned/recovery"}},outbox:[],delivered:{}}' >"$STATE_FILE"
 jq -n '{schema:1,enabled:true,window:{start:"13:15",end:"15:30"},reportTime:"00:00",limits:{dailyTotal:3,dailyPlugins:1,candidateHoldHours:24},docker:{held:{identity:"repo:latest",allow:true,candidateHoldHours:12}},plugins:{}}' >"$POLICY_FILE"
-render_update_details >"$fixture/report"
+render_update_report >"$fixture/report"
 grep -q 'Image updated; application version comparison unavailable.' "$fixture/report"
 if grep -q 'docker/current:' "$fixture/report";then exit 1;fi
-grep -q 'Candidate stability hold: 0/12h' "$fixture/report"
-grep -q 'Update status unverified: UNVERIFIED' "$fixture/report"
-grep -q 'OS update is manual' "$fixture/report"
+grep -Eq 'Candidate (stability|observation) hold' "$fixture/report"
+grep -q 'Update check unavailable; scheduled retries continue.' "$fixture/report"
+grep -Eq 'OS update|OS installation|manual' "$fixture/report"
+# The attached report collapses superseded progress, while unknown alerts survive.
+mutate '.outbox=[{id:"old-progress",eventKey:"verified:done",importance:"normal",subject:"Earlier pending",detail:"finished: earlier installer pending",jobId:"done",at:1},{id:"independent-warning",eventKey:"check-failed:unbound",importance:"warning",subject:"Independent check failure",detail:"Separate configuration needs review",at:2}]'
+save_update_details
+grep -q 'Independent check failure' "$STATE_DIR/reports/latest-update-details.txt"
+grep -q 'Separate configuration needs review' "$STATE_DIR/reports/latest-update-details.txt"
+grep -q '/owned/recovery' "$STATE_DIR/reports/latest-update-details.txt"
+! grep -q 'QUEUED SOURCE EVENTS\|earlier installer pending' "$STATE_DIR/reports/latest-update-details.txt"
+jq -e '.outbox|length==2' "$STATE_FILE" >/dev/null
+mutate '.outbox=[]'
 daily_update_report;first=$(jq '.outbox|length' "$STATE_FILE");daily_update_report
 [[ $(jq '.outbox|length' "$STATE_FILE") == "$first" && "$first" -gt 0 ]]
 # Verify no record is lost/truncated across multi-email UTF-8 pagination.

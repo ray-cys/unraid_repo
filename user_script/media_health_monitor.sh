@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.39.7"
+readonly SCRIPT_VERSION="3.39.8"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -60,6 +60,22 @@ usr_report_retry_all() (
     usr_report_program >"$temp/delivery.php" || return 1
     timeout --signal=TERM --kill-after=5 40 php "$temp/delivery.php" retry || rc=$?
     return "$rc"
+)
+
+# Format a completed producer report without calling the notifier or any API.
+# The caller holds its normal report lock; failed formatting preserves its input.
+usr_report_format_file() (
+    local report="$1" temp
+    [[ -f "$report" && ! -L "$report" ]] || return 1
+    temp=$(mktemp -d /tmp/user-report-format.XXXXXX) || return 1
+    trap 'rm -rf -- "$temp"' EXIT
+    usr_report_program >"$temp/format.php" || return 1
+    timeout --kill-after=5 20 php "$temp/format.php" format "$report" >"$temp/report.txt" || return $?
+    [[ -s "$temp/report.txt" ]] || return 1
+    # Publish beside the destination so replacement is atomic on the same mount.
+    local next;next=$(mktemp "${report%/*}/.readable-report.XXXXXX") || return 1
+    trap 'rm -rf -- "$temp";rm -f -- "${next:-}"' EXIT
+    cat "$temp/report.txt" >"$next" && chmod --reference="$report" "$next" && touch --reference="$report" "$next" && mv -f -- "$next" "$report"
 )
 
 usr_report_program() {
@@ -180,8 +196,67 @@ function ur_attempt($path,$cfg,$native='ur_exec',$sender=null){
  ur_json($queue.'/latest.json',['schema'=>1,'status'=>'email_accepted','id'=>$r['id'],'acceptedAt'=>time(),'attempts'=>$r['attempts'],'attachmentName'=>$r['attachmentName'],'attachmentSha256'=>$r['sha256'],'attachmentBytes'=>strlen($report),'nativeSubmitted'=>$r['nativeSubmitted']]);
  unlink($path.'/report.txt');unlink($path.'/record.json');rmdir($path);return true;
 }
+// Group report prose, not operational identities. Different statuses, libraries,
+// owners and evidence remain explicit; no record is declared recovered here.
+function ur_readable_report($text){
+ $text=str_replace(["\r\n","\r"],"\n",$text);
+ $text=preg_replace('/^(- \[[^\]]+\] [^\n]+)\n(?=  S[0-9]+E[0-9]+ — )/m',"$1\n\n",$text);
+ $text=preg_replace('/^(?:State note|Stream checks):[ \t]*\n/m','',$text);
+ $text=preg_replace('/^(?:Replacement actions and results|Evidence reclassifications \(media unchanged\)):\n\s*\n(?=[A-Z])/m','',$text);
+ $paragraphs=preg_split('/\n[ \t]*\n+/',trim($text));$groups=[];$order=[];$parent='';
+ foreach($paragraphs as $paragraph){
+  $rows=array_map('rtrim',explode("\n",$paragraph));$heading=trim($rows[0]??'');
+  $heading=preg_replace('/^\d+\.\s*/','',$heading);
+  if(preg_match('/^- \[(?:Sonarr|Radarr)\]/',$heading))$parent=$heading;
+  if($parent!==''&&preg_match('/^(S[0-9]+E[0-9]+) — (.+)$/u',$heading,$episode)){
+   $heading=$parent.' | '.$episode[2];$rows[0]=$heading;array_splice($rows,1,0,['Scope: '.$episode[1]]);
+  }
+  // Only producer-owned, explicitly labelled records can share a template.
+  if(!preg_match('/^(?:- )?\[[^\]]+\]/u',$heading)||count($rows)<3){$order[]=['text'=>implode("\n",$rows)];continue;}
+  $library='';$record=[];
+  foreach(array_slice($rows,1) as $line){
+   if(preg_match('/^Library: (.*?); item: (.*)$/u',$line,$m)){$library=$m[1];$record[]='Library: '.$library;$record[]='Item: '.$m[2];}
+   else{$record[]=$line;if(str_starts_with($line,'Library: '))$library=substr($line,9);}
+  }
+  $key=$heading."\0".$library;
+  if(!isset($groups[$key])){$groups[$key]=['heading'=>$heading,'rows'=>[]];$order[]=['group'=>$key];}
+  $groups[$key]['rows'][]=$record;
+ }
+ $output=[];
+ foreach($order as $part){
+  if(isset($part['text'])){$output[]=$part['text'];continue;}
+  $g=$groups[$part['group']];$records=$g['rows'];
+  if(count($records)===1){$output[]=$g['heading']."\n".implode("\n",$records[0]);continue;}
+  $common=array_values(array_unique($records[0]));
+  foreach(array_slice($records,1) as $record)$common=array_values(array_intersect($common,$record));
+  // Identity, location and observation dates stay with their individual item.
+  $common=array_values(array_filter($common,fn($v)=>trim($v)!==''&&!preg_match('/^(?:Item|Identity|Finding ID|Issue ID|Reference|Scope|First observed|Observed|Last checked|Media path):/',$v)));
+  if(!$common){foreach($records as $record)$output[]=$g['heading']."\n".implode("\n",$record);continue;}
+  $lines=[$g['heading'].' — '.count($records).' records',...$common,'Affected items (individual evidence):'];
+  $variants=[];
+  foreach($records as $record){
+   $specific=array_values(array_filter($record,fn($v)=>!in_array($v,$common,true)&&trim($v)!==''));
+   $id=json_encode($specific);if(!isset($variants[$id]))$variants[$id]=['lines'=>$specific,'count'=>0];$variants[$id]['count']++;
+  }
+  foreach(array_values($variants) as $i=>$variant){
+   $specific=$variant['lines'];$label='Finding '.($i+1);$labelIndex=null;
+   foreach($specific as $j=>$line)if(preg_match('/^(?:Item|Scope): (.+)$/',trim($line),$m)&&!str_contains($m[1],'not identified')){$label=$m[1];$labelIndex=$j;break;}
+   $lines[]='- '.$label;foreach($specific as $j=>$line)if($j!==$labelIndex)$lines[]='  '.$line;
+   if($variant['count']>1)$lines[]='  Repeated identical records: '.$variant['count'];
+  }
+  $output[]=implode("\n",$lines);
+ }
+ return implode("\n\n",$output)."\n";
+}
+
 function ur_main($argv){
  $mode=$argv[1]??'';
+ if($mode==='format'){
+  $file=$argv[2]??'';
+  if(is_link($file)||!is_file($file)||filesize($file)>16777216)throw new RuntimeException('Report formatting input unavailable or oversized');
+  $text=file_get_contents($file);if(!is_string($text)||!preg_match('//u',$text))throw new RuntimeException('Report formatting input is not UTF-8');
+  echo ur_readable_report(ur_redact($text));return 0;
+ }
  if($mode==='send'){
   [$owner,$root,$report,$input,$context]=array_slice($argv,2);$args=explode("\0",file_get_contents($input));if(end($args)==="")array_pop($args);$notice=ur_parse($args);$cfg=ur_config($args[$notice['index']]);
   $queue=ur_directory($root);$lock=fopen($queue.'/.lock','c');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB))return 75;
@@ -2203,10 +2278,21 @@ notify() {
     fi
 
     if [[ "$NOTIFY" == /usr/local/emhttp/webGui/scripts/notify || "$NOTIFY" == /usr/local/emhttp/plugins/dynamix/scripts/notify ]];then
-    # Export current active findings through a field allowlist, not raw state/config.
-    { printf '%s\n\nCURRENT ACTIVE FINDINGS\n' "$message";
-      jq -r '.issues//{}|to_entries[]|select(.value.active==true)|.value|"\n["+(.app//.application//.source//"Monitor")+"] "+(.title//"Finding")+"\nClassification: "+(.classification//"UNKNOWN")+"; severity: "+(.severity//"UNKNOWN")+"\n"+(.normalizedMessage//.message//"")+"\nReference: "+(.ackId//"")' "$STATE_FILE"; } >"$STATE_DIR/reports/latest-notification-report.txt.next" &&
+    # This delivery owns current actions. Other active findings are a grouped
+    # index, not a second copy of entries already identified in the delivery.
+    { printf 'MEDIA HEALTH REPORT\n\nCURRENT DELIVERY\n%s\n\nOTHER ACTIVE FINDINGS\n' "$message";
+      jq -r --arg delivered "$message" '
+        [.issues//{}|to_entries[]|. as $entry|.value|select(.active==true)|
+         select((.ackId//"")=="" or ($delivered|contains($entry.value.ackId)|not))] |
+        group_by([.app//.application//.source//"Monitor",.classification//"UNKNOWN",.severity//"UNKNOWN",.normalizedMessage//.message//""]) |
+        if length==0 then "No additional active finding records outside this delivery." else .[] |
+          "\n["+(.[0].app//.[0].application//.[0].source//"Monitor")+"] "+(.[0].classification//"UNKNOWN")+" | "+(.[0].severity//"UNKNOWN")+
+          "\nCurrent records: "+(length|tostring)+"\nFinding: "+(.[0].normalizedMessage//.[0].message//"Reason not supplied; no recovery inferred.")+
+          "\nAffected items:\n"+(map("- "+(.title//"Title not supplied")+"; reference="+(.ackId//"not supplied"))|unique|join("\n")) end' "$STATE_FILE";
+      printf '\nCurrent findings remain open unless the owning workflow verifies recovery. Full event and automation history stays in monitor state and receipts.\n';
+    } >"$STATE_DIR/reports/latest-notification-report.txt.next" &&
       mv "$STATE_DIR/reports/latest-notification-report.txt.next" "$STATE_DIR/reports/latest-notification-report.txt" || return 1
+    usr_report_format_file "$STATE_DIR/reports/latest-notification-report.txt" || printf 'Report formatting unavailable; original report retained.\n' >&2
     fi
     local lease_released=false rc=0
     if [[ "${MONITOR_NOTIFY_DURABLE_PAGE:-false}" == true ]];then

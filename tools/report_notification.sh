@@ -42,3 +42,19 @@ usr_report_retry_all() (
     timeout --signal=TERM --kill-after=5 40 php "$temp/delivery.php" retry || rc=$?
     return "$rc"
 )
+
+# Format a completed producer report without calling the notifier or any API.
+# The caller holds its normal report lock; failed formatting preserves its input.
+usr_report_format_file() (
+    local report="$1" temp
+    [[ -f "$report" && ! -L "$report" ]] || return 1
+    temp=$(mktemp -d /tmp/user-report-format.XXXXXX) || return 1
+    trap 'rm -rf -- "$temp"' EXIT
+    usr_report_program >"$temp/format.php" || return 1
+    timeout --kill-after=5 20 php "$temp/format.php" format "$report" >"$temp/report.txt" || return $?
+    [[ -s "$temp/report.txt" ]] || return 1
+    # Publish beside the destination so replacement is atomic on the same mount.
+    local next;next=$(mktemp "${report%/*}/.readable-report.XXXXXX") || return 1
+    trap 'rm -rf -- "$temp";rm -f -- "${next:-}"' EXIT
+    cat "$temp/report.txt" >"$next" && chmod --reference="$report" "$next" && touch --reference="$report" "$next" && mv -f -- "$next" "$report"
+)
