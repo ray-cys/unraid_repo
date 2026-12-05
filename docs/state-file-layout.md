@@ -45,6 +45,52 @@ state. They protect ownership and interrupted archive publication. Do not edit
 or delete them while a script is running. Old-name log conversion is deployment
 work; scripts do not carry a runtime migration or recreate superseded log names.
 
+## Latest-report email attachments
+
+Attachments are enabled for the following report notifications. Only the current
+report is selected; previous reports, archived logs and raw application state are
+never attached.
+
+| Script | Latest attachment source under its owner directory |
+| --- | --- |
+| backup_health_audit | `reports/latest-report.txt` |
+| media_health_monitor | `reports/latest-notification-report.txt` (current notification and allowlisted active finding details) |
+| media_cleanup | `reports/latest-notification-report.txt` (the selected batch and its full action evidence) |
+| media_integrity_audit | `reports/latest-report.txt` |
+| media_plex_dbrepair | The current invocation's `reports/media_plex_dbrepair-<run>.txt` |
+| media_stack_report | `reports/weekly-report.txt` |
+| system_update_coordinator | `reports/latest-update-details.txt` |
+
+The existing concise message remains the email body. Attachment-capable messages
+use one email path through Unraid's existing PHP/sendmail configuration. Native
+browser/push routing remains enabled as configured; its built-in email bit is
+excluded for that particular message to prevent a second email. Other messages
+and scripts retain native delivery. No Unraid system scripts, RAM-based system
+configuration, SMTP configuration, startup hooks or schedules are edited.
+
+Pending delivery lives under `state/notification-delivery/pending/<id>/`. A frozen
+TXT copy and its checksum stay with the original message if sending fails. The
+five-minute media health run retries up to three eligible queued messages across
+these seven owners; there is no new cron. Retrying an email does not intentionally
+repeat an already submitted browser/push notice. Current email policy is checked
+again before retry. Each email contains one report, limited to 5 MiB; per-owner
+queues are bounded to 20 messages and 8 MiB of report snapshots. Credential-like
+values and emoji are removed from email content without editing source reports.
+
+`state/notification-delivery/latest.json` distinguishes durable queue acceptance,
+SMTP acceptance, policy-paused delivery and an uncertain interrupted submission.
+A successful transport submission does not prove inbox delivery. Pending payloads
+are deleted after acceptance; the latest small receipt remains. Interrupted SMTP
+submission is not blindly replayed: the snapshot is retained and a separate native
+attention notice is submitted once. Invalid/missing/oversized reports or changed
+native routing use the ordinary summary path with an attachment-unavailable note.
+Alerts without a current report continue without an old attachment.
+
+The [transport source](../tools/report_attachment.php) and
+[standalone embedding tool](../tools/sync_report_attachments.py) are maintained in
+GitHub. User Scripts contain their own reviewed copy; there is no runtime GitHub
+lookup, external mail service or additional installed package.
+
 ## Deliberate exceptions
 
 - Shared receipts, execution tracking, deployment hashes, notification delivery queues and ISS handoff files remain under `user_scripts_status/`. These are shared contracts, not duplicate per-script databases.

@@ -22,3 +22,12 @@ for name in run_logs:
  embedded=code.split("# BEGIN PER-RUN LOGGING\n",1)[1].split("# END PER-RUN LOGGING\n",1)[0]
  assert embedded==(root/"tools/run_logging.sh").read_text(),name
 print("All eleven per-run logging implementations match their standalone shared source")
+
+attachments=json.loads((root/'tools/report_notification_scripts.json').read_text())
+for name in attachments:
+ code=(root/'user_script'/(name+'.sh')).read_text()
+ php=code.split("cat <<'USR_REPORT_PHP'\n",1)[1].split('\nUSR_REPORT_PHP',1)[0]+'\n'
+ assert php==(root/'tools/report_attachment.php').read_text(),name
+ assert 'USR_REPORT_FILE=' in code,name
+ assert code.count('usr_report_retry_all()')==(1 if name=='media_health_monitor' else 0),name
+print('Seven standalone attachment transports match their shared source; one existing retry owner')

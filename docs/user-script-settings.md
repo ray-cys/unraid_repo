@@ -33,6 +33,16 @@ byte limits remain size safeguards within one run; they do not create `.1`/`.2`
 main-log rotations. `RUN_LOG_MAX_BYTES` defaults to 2 MiB for callers without a
 more specific bound. Other scripts retain their existing rolling/console logging.
 
+## Detailed-report attachments
+
+Seven report-producing scripts use the [latest-report attachment policy](state-file-layout.md#latest-report-email-attachments).
+Their existing notification switches, grouping, quiet-success rules and schedules
+still decide whether a message is generated. Unraid email settings decide whether
+email is enabled. There are no new SMTP credentials or sender/recipient settings.
+The attachment transport reuses current native settings and has a 5 MiB report
+limit, 20-pending-message limit and 8 MiB snapshot budget per script. Plain native
+summary delivery remains available when an attachment cannot be safely prepared.
+
 ## backup_boot_disk
 
 [Source configuration](../user_script/backup_boot_disk.sh) · [Workflow](user-scripts-guide.md#backup-boot-disk)

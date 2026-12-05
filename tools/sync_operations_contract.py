@@ -21,6 +21,9 @@ for path in (root / 'user_script').glob('*.sh'):
     if not match:
         continue
     actor_contract = contract
+    attachments = set(json.loads((root / "tools/report_notification_scripts.json").read_text()))
+    if path.stem not in attachments:
+        actor_contract = actor_contract.replace('    if [[ -n "${USR_REPORT_FILE:-}" ]] && declare -F usr_report_notify >/dev/null;then\n        usr_report_notify "${args[@]}" || delivery_rc=$?\n    else\n        "${args[@]}" || delivery_rc=$?\n    fi', '    "${args[@]}" || delivery_rc=$?')
     # Only these producers own the shared failed-notification outbox. Other
     # actors use their own durable delivery state; this callback is a no-op.
     if path.stem not in ('backup_boot_disk', 'backup_cache_appdata', 'backup_media_remote', 'backup_vault_remote', 'backup_restore_drill', 'media_plex_dbrepair', 'backup_health_audit'):

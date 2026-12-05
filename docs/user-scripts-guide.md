@@ -80,7 +80,7 @@ Source: [backup_health_audit.sh](../user_script/backup_health_audit.sh).
 
 **Limits.** Metadata checks do not rehash every archive, wake ISS, restore applications or prove bootability. Unknown or missing evidence remains explicit.
 
-**Reporting.** Report new or changed warnings and 24-hour reminders. All zero-finding runs, including recovery, remain silent; current evidence stays in the saved report. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
+**Reporting.** Report new or changed warnings and 24-hour reminders. All zero-finding runs, including recovery, remain silent; current evidence stays in the saved report. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention. Attach only the current readable TXT report to eligible emails; preserve native browser/push routing and existing notification suppression. Frozen pending report delivery is retried by the existing media health schedule.
 
 
 ## backup-media-remote
@@ -200,7 +200,7 @@ Source: [media_cleanup.sh](../user_script/media_cleanup.sh).
 
 **Limits.** Whole-item retirement uses the configured 30-day hold and native record removal with deleteFiles=false; partial season deletion does not retire a surviving series. Unknown ownership, active work and Mover defer unsafe cleanup. Metadata sidecar quarantine expires after seven full days from its run timestamp; original file modification dates do not shorten retention. Recently changed runs still require 24 idle hours before purge. SAB completed leftovers become eligible after 24 hours, with exact import/disposition proof, fresh SAB/Arr queue checks and the existing 24-hour source-stability guard. Once moved, SAB payload quarantine retains them for seven days; ordinary leftovers therefore need roughly eight days plus scheduling delays, rather than 28 days. Verified policy rejections retain their six-hour eligibility grace; abandoned working folders retain their 48-hour/two-observation safeguards. SAB history retention and application schedules are unchanged.
 
-**Reporting.** Deliver one daily grouped account of actions, blockers, failures and recovery. A verified retirement or completed folder cleanup closes prior attention in the same outcome. File disposition distinguishes script-managed quarantine, no file movement and unverified native recycling; retained details keep original observation times. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
+**Reporting.** Deliver one daily grouped account of actions, blockers, failures and recovery. A verified retirement or completed folder cleanup closes prior attention in the same outcome. File disposition distinguishes script-managed quarantine, no file movement and unverified native recycling; retained details keep original observation times. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention. Attach only the current readable TXT report to eligible emails; preserve native browser/push routing and existing notification suppression. Frozen pending report delivery is retried by the existing media health schedule.
 
 
 ## media-health-monitor
@@ -215,7 +215,7 @@ Source: [media_health_monitor.sh](../user_script/media_health_monitor.sh).
 
 **Limits.** No title-only import proof or blanket dismissal. Mutations use configured four-hour action windows; uncertain ownership or required pack media prevents rejection. Historical warnings remain distinct from active faults.
 
-**Reporting.** Group new/changed/reminder/restored and automated-action results. Weekly backlog review retains two reports; acknowledgement/dismissal commands are documented separately. Rejection reports distinguish download-client disposition from native Arr recycling; library media remains unchanged by rejection. Unchanged backlog is included by media_stack_report; no separate weekly report or recurring backlog email is produced.
+**Reporting.** Group new/changed/reminder/restored and automated-action results. Weekly backlog review retains two reports; acknowledgement/dismissal commands are documented separately. Rejection reports distinguish download-client disposition from native Arr recycling; library media remains unchanged by rejection. Unchanged backlog is included by media_stack_report; no separate weekly report or recurring backlog email is produced. Attach only the current readable TXT report to eligible emails; preserve native browser/push routing and existing notification suppression. Frozen pending report delivery is retried by the existing media health schedule.
 
 
 ## media-integrity-audit
@@ -230,7 +230,7 @@ Source: [media_integrity_audit.sh](../user_script/media_integrity_audit.sh).
 
 **Limits.** Automatic Arr-native recovery is enabled in the current configuration and remains controlled by AUTO_RECOVERY_ENABLED. Repeated controlled proof and exact monitored Arr identities gate native release selection; decoder disagreement, unknown ownership or inadequate proof prevents replacement. Originals remain in place and Arr owns import/recycling. A successful import alone does not prove integrity.
 
-**Reporting.** Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and delegate unchanged unresolved findings to media_stack_report while successful routine checks stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit; configured retention is not movement proof. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
+**Reporting.** Group required replacement, actions, blockers and verified completion; report truthful coverage/progress and delegate unchanged unresolved findings to media_stack_report while successful routine checks stay quiet. Native Arr recycle-bin movement remains explicitly unverified by this audit; configured retention is not movement proof. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention. Attach only the current readable TXT report to eligible emails; preserve native browser/push routing and existing notification suppression. Frozen pending report delivery is retried by the existing media health schedule.
 
 
 ## media-stack-report
@@ -245,7 +245,7 @@ Source: [media_stack_report.sh](../user_script/media_stack_report.sh).
 
 **Limits.** Stale and unsupported evidence stays unverified. Backup execution, verified copy and sampled restore are separate results. Only completed coordinator-verified installations count as updated; candidate age does not prove a continuous lock. Missing Plex identity requires repeated complete observations and 24-hour grace; unreleased, unmonitored and retired requests are excluded. Wanted subtitles remain waiting, not failures. Native history limits and first-enrollment coverage remain explicit.
 
-**Reporting.** Send one bounded Sunday weekly review focused on actionable findings, blocked automation, meaningful completed actions and evidence gaps. Group repeated titles/reasons and retain two full reports. Routine healthy diagnostics remain in those reports; passive provider waits do not make an attention email.
+**Reporting.** Send one bounded Sunday weekly review focused on actionable findings, blocked automation, meaningful completed actions and evidence gaps. Group repeated titles/reasons and retain two full reports. Routine healthy diagnostics remain in those reports; passive provider waits do not make an attention email. Attach only the current readable TXT report to eligible emails; preserve native browser/push routing and existing notification suppression. Frozen pending report delivery is retried by the existing media health schedule.
 
 
 ## media-plex-dbrepair
@@ -260,7 +260,7 @@ Source: [media_plex_dbrepair.sh](../user_script/media_plex_dbrepair.sh).
 
 **Limits.** This is database maintenance, not a replacement for appdata backups or a Docker image update. Interrupted operations retain recovery evidence; a running container alone does not prove database health.
 
-**Reporting.** Report database findings, changes, advisories requiring review and recovery failures in operational language; harmless check banners do not become warnings. Unchanged findings are reviewed by media_stack_report; no separate weekly reminder is sent. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
+**Reporting.** Report database findings, changes, advisories requiring review and recovery failures in operational language; harmless check banners do not become warnings. Unchanged findings are reviewed by media_stack_report; no separate weekly reminder is sent. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention. Attach only the current readable TXT report to eligible emails; preserve native browser/push routing and existing notification suppression. Frozen pending report delivery is retried by the existing media health schedule.
 
 
 ## media-torrent-management
@@ -305,7 +305,7 @@ Source: [system_update_coordinator.sh](../user_script/system_update_coordinator.
 
 **Limits.** Unraid OS updates are notification-only. Direct Plex playback and queued downloads do not inherently block updates; active transcodes, post-processing or protected maintenance can. Uncertain outcomes are reconciled, not blindly replayed; image rollback cannot reverse database migrations.
 
-**Reporting.** Group installed, failed and genuinely pending/deferred updates; omit up-to-date items. Successful updates include observed before/after versions and build revisions; unavailable versions are explicit. One outcome group per application replaces intermediate event repetition. Critical/uncertain outcomes bypass ordinary batching; delivery keeps each underlying event ID until accepted. Detailed references stay in one overwritten report.
+**Reporting.** Group installed, failed and genuinely pending/deferred updates; omit up-to-date items. Successful updates include observed before/after versions and build revisions; unavailable versions are explicit. One outcome group per application replaces intermediate event repetition. Critical/uncertain outcomes bypass ordinary batching; delivery keeps each underlying event ID until accepted. Detailed references stay in one overwritten report. Attach only the current readable TXT report to eligible emails; preserve native browser/push routing and existing notification suppression. Frozen pending report delivery is retried by the existing media health schedule.
 
 
 ## host-startup-audit

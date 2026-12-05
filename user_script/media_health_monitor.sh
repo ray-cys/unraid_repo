@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.39.5"
+readonly SCRIPT_VERSION="3.39.6"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -16,6 +16,169 @@ fi
 #   integrity holds; delegate weekly backlog to media_stack_report.
 # REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
+# BEGIN REPORT ATTACHMENTS
+# Latest-report attachments use the existing mail transport, never system-file edits.
+usr_report_notify() (
+    local arg native=false rc=0 temp reason message_index=-1 i
+    local -a command=("$@")
+    for arg in "${command[@]}";do case "$arg" in /usr/local/emhttp/webGui/scripts/notify|/usr/local/emhttp/plugins/dynamix/scripts/notify) native=true;;esac;done
+    if [[ "$native" != true ]];then "${command[@]}";return $?;fi
+    if ! mountpoint -q /mnt/vault;then "${command[@]}";return $?;fi
+    temp=$(mktemp -d /tmp/user-report-email.XXXXXX) || return 1
+    trap 'rm -rf -- "$temp"' EXIT
+    chmod 700 "$temp"
+    printf '%s\0' "${command[@]}" >"$temp/native.args";chmod 600 "$temp/native.args"
+    usr_report_program >"$temp/delivery.php" || return 1
+    timeout --signal=TERM --kill-after=5 35 php "$temp/delivery.php" send "$OPS_SCRIPT_ID" "/mnt/vault/cloud/logs/script/$OPS_SCRIPT_ID" "$USR_REPORT_FILE" "$temp/native.args" "${OPS_RUN_ID:-${RUN_ID:-${RUN_STAMP:-$$}}}" "$temp/queued-id" 2>"$temp/error" || rc=$?
+    if ((rc==0));then return 0;fi
+    if [[ -f "$temp/queued-id" ]];then
+        local queued_id root="/mnt/vault/cloud/logs/script/$OPS_SCRIPT_ID/state/notification-delivery"
+        queued_id=$(cat "$temp/queued-id")
+        if [[ "$queued_id" =~ ^[a-f0-9]{64}$ ]] && { [[ -f "$root/pending/$queued_id/record.json" ]] || jq -e --arg id "$queued_id" '.id==$id and .status=="email_accepted"' "$root/latest.json" >/dev/null 2>&1; };then
+            printf 'Report email is owned by the durable delivery queue; no native email replay performed.\n' >&2
+            return 0
+        fi
+    fi
+    # Once a message owns a durable snapshot, the PHP helper retains retry
+    # ownership. Code 72 means no attachment email was submitted: native fallback.
+    if ((rc==72));then
+        reason='Attachment unavailable; summary sent through Unraid. Review the latest local report.'
+        for ((i=0;i<${#command[@]};i++));do [[ "${command[$i]}" != -m ]] || message_index=$((i+1));done
+        if ((message_index>=0));then command[$message_index]+=$'\n\n'"$reason";else command+=(-m "$reason");fi
+        "${command[@]}";return $?
+    fi
+    cat "$temp/error" >&2
+    return "$rc"
+)
+
+usr_report_retry_all() (
+    local temp rc=0
+    case "$0" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;;*) return 0;;esac
+    mountpoint -q /mnt/vault || return 0
+    temp=$(mktemp -d /tmp/user-report-retry.XXXXXX) || return 1
+    trap 'rm -rf -- "$temp"' EXIT
+    usr_report_program >"$temp/delivery.php" || return 1
+    timeout --signal=TERM --kill-after=5 40 php "$temp/delivery.php" retry || rc=$?
+    return "$rc"
+)
+
+usr_report_program() {
+    cat <<'USR_REPORT_PHP'
+<?php
+/* Attachment transport for embedded User Scripts. No system/configuration writes. */
+const UR_REPORT_SCRIPTS=['backup_health_audit','media_health_monitor','media_cleanup','media_integrity_audit','media_plex_dbrepair','media_stack_report','system_update_coordinator'];
+const UR_REPORT_LIMIT=5242880;
+function ur_atomic($path,$data){$tmp=tempnam(dirname($path),'.delivery-');if($tmp===false)throw new RuntimeException('Delivery staging unavailable');try{if(file_put_contents($tmp,$data)===false||!chmod($tmp,0600)||!rename($tmp,$path))throw new RuntimeException('Delivery state publication failed');}finally{if(is_file($tmp))unlink($tmp);}}
+function ur_json($path,$data){ur_atomic($path,json_encode($data,JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR)."\n");}
+function ur_read($path){if(is_link($path)||!is_file($path))throw new RuntimeException('Delivery record unavailable');return json_decode(file_get_contents($path),true,512,JSON_THROW_ON_ERROR);}
+function ur_redact($text){
+ $text=preg_replace('/[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{FE0F}\x{200D}]/u','',$text);
+ $text=preg_replace('/((?:X-Api-Key|X-Plex-Token|api[_ -]?key|password|auth[_ -]?token|secret)\s*[=:]\s*[\x22\x27]?)[A-Za-z0-9+\/_=-]+/i','$1[REDACTED]',$text);
+ $text=preg_replace('/(Authorization:\s*(?:Bearer|Basic)\s+)\S+/i','$1[REDACTED]',$text);
+ $text=preg_replace('#(https?://)[^/\s:@]+:[^/\s@]+@#i','$1[REDACTED]@',$text);
+ return preg_replace('/([?&](?:token|apikey|api_key|auth|access_token|X-Plex-Token)=)[^&\s]+/i','$1[REDACTED]',$text);
+}
+function ur_parse($args){
+ $index=false;foreach($args as $i=>$v)if(in_array($v,['/usr/local/emhttp/webGui/scripts/notify','/usr/local/emhttp/plugins/dynamix/scripts/notify'],true)){$index=$i;break;}
+ if($index===false)throw new RuntimeException('Native notifier not recognised');
+ $out=['index'=>$index,'event'=>'Unraid Status','subject'=>'User Scripts report','description'=>'','message'=>'','importance'=>'normal','recipients'=>'','test'=>false,'severityIndex'=>null];
+ $keys=['-e'=>'event','-s'=>'subject','-d'=>'description','-m'=>'message','-i'=>'importance','-r'=>'recipients'];
+ for($i=$index+1;$i<count($args);$i++){if(isset($keys[$args[$i]])){if(!isset($args[$i+1]))throw new RuntimeException('Incomplete notification options');$key=$keys[$args[$i]];$out[$key]=$args[++$i];if($key==='importance')$out['severityIndex']=$i;}elseif($args[$i]==='-t')$out['test']=true;}
+ $parts=explode(' ',trim($out['importance']));$out['importance']=$parts[0];$out['override']=isset($parts[1])&&ctype_digit($parts[1])?(int)$parts[1]:null;
+ if(!in_array($out['importance'],['normal','warning','alert'],true))throw new RuntimeException('Notification severity unsupported');return $out;
+}
+function ur_config($native){
+ $source=file_get_contents($native);
+ foreach(['$overrule = strtok','($entity & 2)','$notify[$importance]'] as $marker)if(strpos($source,$marker)===false)throw new RuntimeException('Native channel routing changed');
+ $GLOBALS['docroot']='/usr/local/emhttp';require_once '/usr/local/emhttp/webGui/include/Wrappers.php';$cfg=parse_plugin_cfg('dynamix',true);
+ if(!isset($cfg['ssmtp'],$cfg['notify']))throw new RuntimeException('Native notification settings unavailable');return $cfg;
+}
+function ur_addresses($value){$list=preg_split('/[\s,;]+/',trim($value),-1,PREG_SPLIT_NO_EMPTY);if(!$list)throw new RuntimeException('No email recipient configured');foreach($list as $a)if(!filter_var($a,FILTER_VALIDATE_EMAIL))throw new RuntimeException('Configured email address unsupported');return implode(', ',$list);}
+function ur_header($s){if(preg_match('/[\r\n\x00]/',$s))throw new RuntimeException('Invalid email header');return $s;}
+function ur_subject($s){ur_header($s);$words=[];$chunk='';foreach(preg_split('//u',$s,-1,PREG_SPLIT_NO_EMPTY) as $ch){if(strlen($chunk.$ch)>39){$words[]='=?UTF-8?B?'.base64_encode($chunk).'?=';$chunk='';}$chunk.=$ch;}if($chunk!=='')$words[]='=?UTF-8?B?'.base64_encode($chunk).'?=';return implode("\r\n ",$words);}
+function ur_mime($record,$report,$cfg){
+ $p=$record['notice'];$smtp=$cfg['ssmtp'];$to=ur_addresses($p['recipients']!==''?$p['recipients']:(string)($smtp['RcptTo']??''));$from=ur_addresses((string)($smtp['root']??''));
+ $boundary='=_unraid_report_'.$record['id'];$body="Event: {$p['event']}\nSubject: {$p['subject']}\nDescription: {$p['description']}\nImportance: {$p['importance']}\n\n{$p['message']}\n\nDetailed report: attached ".$record['attachmentName']."\n";
+ if($record['attempts']>1)$body.='Delivery note: retry '.$record['attempts'].'; report captured '.date(DATE_RFC2822,$record['queuedAt']).".\n";
+ if(isset($record['nativeError']))$body.='Notification channel: '.$record['nativeError'].".\n";
+ $headers=['MIME-Version: 1.0','Date: '.date(DATE_RFC2822),'Message-ID: <'.$record['id'].'@unraid-user-scripts>','From: '.ur_header($from),'Reply-To: '.ur_header($from),'Content-Type: multipart/mixed; boundary="'.$boundary.'"'];
+ if(in_array($p['importance'],['warning','alert'],true)&&($smtp['SetEmailPriority']??'')==='True')$headers[]='X-Priority: 1';
+ $mime="--$boundary\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n".chunk_split(base64_encode(ur_redact($body)),76,"\r\n");
+ $mime.="--$boundary\r\nContent-Type: text/plain; charset=UTF-8; name=\"{$record['attachmentName']}\"\r\nContent-Disposition: attachment; filename=\"{$record['attachmentName']}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n".chunk_split(base64_encode($report),76,"\r\n")."--$boundary--\r\n";
+ return [$to,ur_subject((string)($smtp['Subject']??'').$p['subject']),$mime,implode("\r\n",$headers)];
+}
+function ur_native_args($record,$route){$args=$record['args'];$p=$record['notice'];$value=$p['importance'].' '.($route&~2);if($p['severityIndex']!==null)$args[$p['severityIndex']]=$value;else{$args[]='-i';$args[]=$value;}return $args;}
+function ur_exec($args){$p=proc_open($args,[0=>['file','/dev/null','r'],1=>['file','/dev/null','a'],2=>['file','/dev/null','a']],$pipes);return is_resource($p)?proc_close($p):1;}
+function ur_directory($root){
+ foreach([$root,$root.'/state'] as $p)if(!is_dir($p)||is_link($p))throw new RuntimeException('Required script storage unavailable');
+ $queue=$root.'/state/notification-delivery';foreach([$queue,$queue.'/pending'] as $p){if(is_link($p))throw new RuntimeException('Unsafe delivery storage');if(!is_dir($p)&&!mkdir($p,0700))throw new RuntimeException('Delivery storage unavailable');}return $queue;
+}
+function ur_queue($owner,$root,$reportPath,$args,$context,$cfg,$test=false){
+ if(!in_array($owner,UR_REPORT_SCRIPTS,true))throw new RuntimeException('Script attachment policy unavailable');
+ if(!$test&&$root!=='/mnt/vault/cloud/logs/script/'.$owner)throw new RuntimeException('Unexpected script delivery root');
+ $notice=ur_parse($args);$route=$notice['test']?2:($notice['override']??(int)($cfg['notify'][$notice['importance']]??0));
+ if(($route&2)===0)return ['nativeOnly'=>true,'args'=>$args];
+ if(is_link($reportPath)||!is_file($reportPath)||realpath($reportPath)!==$reportPath||strpos($reportPath,$root.'/reports/')!==0||strtolower(pathinfo($reportPath,PATHINFO_EXTENSION))!=='txt')throw new RuntimeException('Latest TXT report unavailable or outside report storage');
+ $size=filesize($reportPath);if($size===false||$size===0||$size>UR_REPORT_LIMIT)throw new RuntimeException('Latest report is empty or exceeds the 5 MiB attachment limit');
+ $report=file_get_contents($reportPath);if(!is_string($report)||strlen($report)===0||strlen($report)>UR_REPORT_LIMIT)throw new RuntimeException('Report changed or became unreadable during snapshot');if(!preg_match('//u',$report))throw new RuntimeException('Latest report is not readable UTF-8 text');$report=ur_redact($report);
+ // Validate configured addresses before suppressing native email.
+ ur_addresses($notice['recipients']!==''?$notice['recipients']:(string)($cfg['ssmtp']['RcptTo']??''));ur_addresses((string)($cfg['ssmtp']['root']??''));
+ $queue=ur_directory($root);$id=hash('sha256',$owner."\0".$context."\0".json_encode($args)."\0".hash('sha256',$report));$path="$queue/pending/$id";
+ if(is_link($path))throw new RuntimeException('Unsafe pending delivery');
+ if(is_file($queue.'/latest.json')){$latest=ur_read($queue.'/latest.json');if(($latest['id']??'')===$id&&($latest['status']??'')==='email_accepted')return ['alreadyAccepted'=>true,'nativeOnly'=>false];}
+ if(!is_dir($path)){
+  $count=0;$bytes=0;foreach(glob($queue.'/pending/*/record.json') as $r){$count++;$bytes+=filesize(dirname($r).'/report.txt');}
+  if($count>=20||$bytes+strlen($report)>8388608)throw new RuntimeException('Attachment queue is full; existing pending messages retained');
+  $staging=$queue.'/.pending-'.bin2hex(random_bytes(8));if(!mkdir($staging,0700))throw new RuntimeException('Queue staging unavailable');
+  $record=['schema'=>1,'id'=>$id,'owner'=>$owner,'queuedAt'=>time(),'lastAttemptAt'=>0,'attempts'=>0,'nativeSubmitted'=>false,'route'=>$route,'notice'=>$notice,'args'=>$args,'attachmentName'=>preg_replace('/[^A-Za-z0-9._-]/','_',basename($reportPath)),'sha256'=>hash('sha256',$report)];
+  ur_atomic($staging.'/report.txt',$report);ur_json($staging.'/record.json',$record);if(!rename($staging,$path))throw new RuntimeException('Delivery queue publication failed');ur_json($queue.'/latest.json',['schema'=>1,'id'=>$id,'status'=>'email_queued','queuedAt'=>time(),'attachmentName'=>$record['attachmentName']]);
+ }
+ return ['path'=>$path,'queue'=>$queue,'nativeOnly'=>false];
+}
+function ur_attempt($path,$cfg,$native='ur_exec',$sender=null){
+ $r=ur_read($path.'/record.json');$queue=dirname(dirname($path));if(($r['schema']??0)!==1||basename($path)!==($r['id']??''))throw new RuntimeException('Invalid pending email record');
+ if(($r['emailPhase']??'')==='accepted'){if(is_file($path.'/report.txt'))unlink($path.'/report.txt');unlink($path.'/record.json');rmdir($path);return true;}
+ if(($r['emailPhase']??'')==='uncertain')return false;
+ if(($r['emailPhase']??'')==='submitting'&&$r['lastAttemptAt']<=time()-300){$r['emailPhase']='uncertain';ur_json($path.'/record.json',$r);ur_json($queue.'/latest.json',['schema'=>1,'status'=>'email_uncertain','id'=>$r['id'],'observedAt'=>time(),'reason'=>'Interrupted SMTP submission; no blind replay']);$native([$r['args'][$r['notice']['index']],'-i','alert','-s','User Scripts report delivery','-d','Email submission outcome unverified','-m','Finding: Attachment email submission was interrupted; its acceptance is unknown. Action taken: Frozen report retained and automatic replay paused to avoid duplicates. Next step: Check the inbox and SMTP delivery evidence before retrying. Reference: '.$r['id']]);return false;}
+ if(!$r['notice']['test']&&(((int)($cfg['notify'][$r['notice']['importance']]??0))&2)===0){ur_json($queue.'/latest.json',['schema'=>1,'status'=>'email_paused_by_policy','id'=>$r['id'],'observedAt'=>time()]);return false;}
+ if($r['lastAttemptAt']>time()-300)return false;
+ $r['lastAttemptAt']=time();$r['attempts']++;ur_json($path.'/record.json',$r);
+ if(!$r['nativeSubmitted']&&!$r['notice']['test']){
+  // Record native submission separately so an email retry does not repeat UI/push.
+  $rc=$native(ur_native_args($r,$r['route']));if($rc!==0){$r['nativeError']='Native notification channel returned nonzero; email delivery remains independent';}else{$r['nativeSubmitted']=true;}ur_json($path.'/record.json',$r);
+ }
+ $report=file_get_contents($path.'/report.txt');if(hash('sha256',$report)!==$r['sha256'])throw new RuntimeException('Pending attachment checksum mismatch');
+ $mail=ur_mime($r,$report,$cfg);$r['emailPhase']='submitting';ur_json($path.'/record.json',$r);$accepted=$sender?$sender(...$mail):mail(...$mail);
+ if(!$accepted){$r['emailPhase']='pending';$r['lastError']='Mail transport did not accept the attachment email';if($r['attempts']>=3&&$r['queuedAt']<=time()-3600&&!($r['deliveryAlertSubmitted']??false)){$r['deliveryAlertSubmitted']=true;ur_json($path.'/record.json',$r);$native([$r['args'][$r['notice']['index']],'-i','alert','-s','User Scripts report delivery','-d','Report email delivery remains pending','-m','Finding: The mail transport has rejected a queued report for over one hour. Action taken: Report snapshot retained; bounded retries continue. Next step: Check Unraid email settings and SMTP availability. Reference: '.$r['id']]);}ur_json($path.'/record.json',$r);ur_json($queue.'/latest.json',['schema'=>1,'status'=>'email_pending','id'=>$r['id'],'observedAt'=>time(),'attempts'=>$r['attempts']]);return false;}
+ $r['emailPhase']='accepted';$r['emailAcceptedAt']=time();ur_json($path.'/record.json',$r);
+ ur_json($queue.'/latest.json',['schema'=>1,'status'=>'email_accepted','id'=>$r['id'],'acceptedAt'=>time(),'attempts'=>$r['attempts'],'attachmentName'=>$r['attachmentName'],'attachmentSha256'=>$r['sha256'],'attachmentBytes'=>strlen($report),'nativeSubmitted'=>$r['nativeSubmitted']]);
+ unlink($path.'/report.txt');unlink($path.'/record.json');rmdir($path);return true;
+}
+function ur_main($argv){
+ $mode=$argv[1]??'';
+ if($mode==='send'){
+  [$owner,$root,$report,$input,$context]=array_slice($argv,2);$args=explode("\0",file_get_contents($input));if(end($args)==="")array_pop($args);$notice=ur_parse($args);$cfg=ur_config($args[$notice['index']]);
+  $queue=ur_directory($root);$lock=fopen($queue.'/.lock','c');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB))return 75;
+  $entry=ur_queue($owner,$root,$report,$args,$context,$cfg);
+  if($entry['nativeOnly'])return ur_exec($entry['args']);
+  if($entry['alreadyAccepted']??false)return 0;
+  if(isset($argv[7])&&dirname($argv[7])===dirname($input)){file_put_contents($argv[7],basename($entry['path']));chmod($argv[7],0600);}
+  try{ur_attempt($entry['path'],$cfg);}catch(Throwable $e){fwrite(STDERR,'Attachment email remains queued; transport/state error requires retry or review.\n');}
+  // Durable queue acceptance transfers retry ownership away from the producer.
+  return 0;
+ }
+ if($mode==='retry'){
+  $total=0;$native='/usr/local/emhttp/webGui/scripts/notify';$cfg=ur_config($native);
+  foreach(UR_REPORT_SCRIPTS as $owner){if(!is_file("/boot/config/plugins/user.scripts/scripts/$owner/script"))continue;$queue="/mnt/vault/cloud/logs/script/$owner/state/notification-delivery";if(!is_dir($queue)||is_link($queue))continue;$lock=fopen($queue.'/.lock','c');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB))continue;
+   foreach(glob($queue.'/pending/*/record.json') as $file){if($total>=3)break 2;if(is_link($file)||is_link(dirname($file)))continue;$r=ur_read($file);if(($r['emailPhase']??'')==='uncertain'||($r['lastAttemptAt']??0)>time()-300)continue;ur_attempt(dirname($file),$cfg);$total++;}flock($lock,LOCK_UN);fclose($lock);
+  }return 0;
+ }
+ throw new RuntimeException('Unknown attachment delivery operation');
+}
+if(!defined('UR_REPORT_LIBRARY_ONLY')){try{exit(ur_main($argv));}catch(Throwable $e){fwrite(STDERR,'Report attachment unavailable: '.$e->getMessage()."\n");exit(72);}}
+USR_REPORT_PHP
+}
+# END REPORT ATTACHMENTS
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
     php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$@" <<'PATH_DISCOVERY_PHP'
@@ -292,7 +455,6 @@ usr_ops_log_line() {
     printf '%s\n' "$line"
 }
 
-
 usr_ops_notify() {
     local -a args=("$@")
     local i importance=normal summary='' message='' index=-1 status=UPDATE
@@ -313,7 +475,11 @@ usr_ops_notify() {
         if [[ " ${args[*]} " != *' --kill-after'* ]];then args=("${args[0]}" --kill-after=5 "${args[@]:1}");fi
     else args=(timeout --signal=TERM --kill-after=5 30 "${args[@]}");fi
     local delivery_rc=0
-    "${args[@]}" || delivery_rc=$?
+    if [[ -n "${USR_REPORT_FILE:-}" ]] && declare -F usr_report_notify >/dev/null;then
+        usr_report_notify "${args[@]}" || delivery_rc=$?
+    else
+        "${args[@]}" || delivery_rc=$?
+    fi
     return "$delivery_rc"
 }
 
@@ -2010,6 +2176,12 @@ notify() {
         return 1
     fi
 
+    if [[ "$NOTIFY" == /usr/local/emhttp/webGui/scripts/notify || "$NOTIFY" == /usr/local/emhttp/plugins/dynamix/scripts/notify ]];then
+    # Export current active findings through a field allowlist, not raw state/config.
+    { printf '%s\n\nCURRENT ACTIVE FINDINGS\n' "$message";
+      jq -r '.issues//{}|to_entries[]|select(.value.active==true)|.value|"\n["+(.app//.application//.source//"Monitor")+"] "+(.title//"Finding")+"\nClassification: "+(.classification//"UNKNOWN")+"; severity: "+(.severity//"UNKNOWN")+"\n"+(.normalizedMessage//.message//"")+"\nReference: "+(.ackId//"")' "$STATE_FILE"; } >"$STATE_DIR/reports/latest-notification-report.txt.next" &&
+      mv "$STATE_DIR/reports/latest-notification-report.txt.next" "$STATE_DIR/reports/latest-notification-report.txt" || return 1
+    fi
     local lease_released=false rc=0
     if [[ "${MONITOR_NOTIFY_DURABLE_PAGE:-false}" == true ]];then
         commit_state_transaction notification-before-send || return 1
@@ -2018,7 +2190,7 @@ notify() {
         exec {STATE_EXPORT_FD}>&-
         MONITOR_STATE_LEASE_HELD=false;lease_released=true
     fi
-    media_ops_notify timeout --signal=TERM --kill-after=5 "$MONITOR_NOTIFY_TIMEOUT_SECONDS" "$NOTIFY" \
+    USR_REPORT_FILE="$STATE_DIR/reports/latest-notification-report.txt" media_ops_notify timeout --signal=TERM --kill-after=5 "$MONITOR_NOTIFY_TIMEOUT_SECONDS" "$NOTIFY" \
         -i "$importance" \
         -s "Media Health Monitor" \
         -d "$description" \
@@ -17617,6 +17789,9 @@ appdata_backup_deferred() {
     fi
 }
 # END APPDATA BACKUP DEFERRAL
+
+# Retry frozen report emails without new scans, schedules or application actions.
+if [[ $# == 0 ]];then usr_report_retry_all || log "WARNING: Report attachment retries deferred; pending snapshots retained";fi
 
 ARR_BACKUP_GATE="${ARR_BACKUP_GATE:-/run/arr-appdata-coordination.lock}"
 ARR_BACKUP_GRACE="${ARR_BACKUP_GRACE:-/run/arr-appdata-recovery-until}"

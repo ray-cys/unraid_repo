@@ -66,6 +66,8 @@ for name in inventory:
             expected = originals[helper]
             if helper == 'usr_ops_notify' and 'usr_ops_delivery_record' not in bodies:
                 expected = re.sub(r'^    usr_ops_delivery_record .*\n', '', expected, flags=re.M)
+            if helper == 'usr_ops_notify' and '# BEGIN REPORT ATTACHMENTS' not in code:
+                expected = expected.replace('    if [[ -n "${USR_REPORT_FILE:-}" ]] && declare -F usr_report_notify >/dev/null;then\n        usr_report_notify "${args[@]}" || delivery_rc=$?\n    else\n        "${args[@]}" || delivery_rc=$?\n    fi', '    "${args[@]}" || delivery_rc=$?')
             assert body == expected, (name, helper, 'shared implementation drift')
         callers = code[:match.start()] + code[match.end():]
         # Every retained helper must be reachable, even via a quoted dispatch name.

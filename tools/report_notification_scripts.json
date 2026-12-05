@@ -1,0 +1,9 @@
+[
+  "backup_health_audit",
+  "media_health_monitor",
+  "media_cleanup",
+  "media_integrity_audit",
+  "media_plex_dbrepair",
+  "media_stack_report",
+  "system_update_coordinator"
+]

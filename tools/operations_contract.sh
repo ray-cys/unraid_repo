@@ -38,7 +38,11 @@ usr_ops_notify() {
         if [[ " ${args[*]} " != *' --kill-after'* ]];then args=("${args[0]}" --kill-after=5 "${args[@]:1}");fi
     else args=(timeout --signal=TERM --kill-after=5 30 "${args[@]}");fi
     local delivery_rc=0
-    "${args[@]}" || delivery_rc=$?
+    if [[ -n "${USR_REPORT_FILE:-}" ]] && declare -F usr_report_notify >/dev/null;then
+        usr_report_notify "${args[@]}" || delivery_rc=$?
+    else
+        "${args[@]}" || delivery_rc=$?
+    fi
     usr_ops_delivery_record "$delivery_rc" "$importance" "$summary" "$message" "${args[@]}" || printf 'Notification delivery evidence could not be queued; producer failure remains active.\n' >&2
     return "$delivery_rc"
 }
