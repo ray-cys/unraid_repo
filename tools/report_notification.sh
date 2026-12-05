@@ -43,18 +43,24 @@ usr_report_retry_all() (
     return "$rc"
 )
 
-# Format a completed producer report without calling the notifier or any API.
-# The caller holds its normal report lock; failed formatting preserves its input.
+# Publish a bounded outcome TXT and matching local detail without mail/API calls.
+# Raw detail follows the existing report lifetime; preview leaves no sidecar.
 usr_report_format_file() (
-    local report="$1" temp
+    local report="$1" logical="${2:-$1}" preview="${3:-false}" temp next detail_next=''
     [[ -f "$report" && ! -L "$report" ]] || return 1
+    [[ "$logical" == *.txt ]] || return 1
+    [[ ! -L "$logical.details.json" ]] || return 1
     temp=$(mktemp -d /tmp/user-report-format.XXXXXX) || return 1
-    trap 'rm -rf -- "$temp"' EXIT
+    trap 'rm -rf -- "$temp";rm -f -- "${next:-}" "${detail_next:-}"' EXIT
     usr_report_program >"$temp/format.php" || return 1
-    timeout --kill-after=5 20 php "$temp/format.php" format "$report" >"$temp/report.txt" || return $?
-    [[ -s "$temp/report.txt" ]] || return 1
-    # Publish beside the destination so replacement is atomic on the same mount.
-    local next;next=$(mktemp "${report%/*}/.readable-report.XXXXXX") || return 1
-    trap 'rm -rf -- "$temp";rm -f -- "${next:-}"' EXIT
+    local location="${logical%/*}/ (matching .txt.details.json file)" detail="$temp/detail.json"
+    [[ "$preview" != true ]] || { location='';detail=''; }
+    timeout --kill-after=5 20 php "$temp/format.php" format "$report" "$OPS_SCRIPT_ID" "$location" "$detail" >"$temp/report.txt" || return $?
+    [[ -s "$temp/report.txt" && $(stat -c %s "$temp/report.txt") -le 921600 ]] || return 1
+    next=$(mktemp "${report%/*}/.outcome-report.XXXXXX") || return 1
+    if [[ -f "$detail" ]];then
+        detail_next=$(mktemp "${logical%/*}/.report-detail.XXXXXX") || return 1
+        cat "$detail" >"$detail_next" && chmod 600 "$detail_next" && touch --reference="$report" "$detail_next" && mv -f -- "$detail_next" "$logical.details.json" || return 1
+    fi
     cat "$temp/report.txt" >"$next" && chmod --reference="$report" "$next" && touch --reference="$report" "$next" && mv -f -- "$next" "$report"
 )

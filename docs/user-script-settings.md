@@ -39,7 +39,7 @@ Seven report-producing scripts use the [latest-report attachment policy](state-f
 Their existing notification switches, grouping, quiet-success rules and schedules
 still decide whether a message is generated. Unraid email settings decide whether
 email is enabled. There are no new SMTP credentials or sender/recipient settings.
-The attachment transport reuses current native settings and has a 5 MiB report
+The attachment transport reuses current native settings and has a 900 KiB outcome-report
 limit, 20-pending-message limit and 8 MiB snapshot budget per script. Plain native
 summary delivery remains available when an attachment cannot be safely prepared.
 

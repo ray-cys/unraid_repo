@@ -7,17 +7,6 @@ $report=$base.'/reports/latest-report.txt';$original="Latest report: café\nX-Ap
 $cfg=['notify'=>['normal'=>7,'warning'=>3,'alert'=>3],'ssmtp'=>['RcptTo'=>'fixture@example.invalid','root'=>'unraid@example.invalid','Subject'=>'[Unraid] ','SetEmailPriority'=>'True']];
 $args=['timeout','--kill-after=5','30','/usr/local/emhttp/webGui/scripts/notify','-i','warning','-s','Fixture report','-d','Latest details','-m','Status: ATTENTION'];
 try{
- $records="REPORT\n\n[Kometa] [WARNING] Missing artwork | OPEN\nLibrary: TV\nMessage: Provider artwork unavailable\nRecommended action: Review provider source; no restart needed.\nItem: Title One\nReference: key-one\n\n[Kometa] [WARNING] Missing artwork | OPEN\nLibrary: TV\nMessage: Provider artwork unavailable\nRecommended action: Review provider source; no restart needed.\nItem: Title Two\nReference: key-two\n\n[Kometa] [WARNING] Missing artwork | RESOLVED\nLibrary: TV\nMessage: Provider artwork unavailable\nItem: Title Three\nReference: key-three\n\n[Kometa] [WARNING] Missing artwork | OPEN\nLibrary: Movies\nMessage: Different failure\nItem: Title Four\nReference: key-four\n";
- $readable=ur_readable_report($records);
- check(substr_count($readable,'Recommended action: Review provider source; no restart needed.')===1,'shared guidance once');
- foreach(['Title One','Title Two','Title Three','Title Four','key-one','key-two','key-three','key-four','RESOLVED','Different failure'] as $fact)check(strpos($readable,$fact)!==false,'distinct report fact retained: '.$fact);
- check(substr_count($readable,' — 2 records')===1,'only matching owner/status/library grouped');
- check(ur_readable_report($readable)===$readable,'formatting is idempotent');
- check(strlen($readable)<strlen($records),'repeated facts reduce TXT bytes without compression');
- $episodes="- [Sonarr] Exact parent A\n  S01E01 — Needs attention\n  Finding: Native reason one\n  Recommended next step: Review mapping.\n  Reference: ep-one\n\n  S01E02 — Needs attention\n  Finding: Native reason two\n  Recommended next step: Review mapping.\n  Reference: ep-two\n\n- [Sonarr] Exact parent B\n  S01E01 — Needs attention\n  Finding: Native reason one\n  Reference: ep-three\n";
- $grouped=ur_readable_report($episodes);
- foreach(['Exact parent A','Exact parent B','S01E01','S01E02','Native reason one','Native reason two','ep-one','ep-two','ep-three'] as $fact)check(strpos($grouped,$fact)!==false,'episode scope/evidence retained');
- check(substr_count($grouped,'Recommended next step: Review mapping.')===1,'episode guidance once within exact printed parent');
  $message="Status: ATTENTION\nSummary: Cleanup findings\n\nNEEDS ATTENTION\n- [Sonarr] Example S01E01\n  Finding: Imported destination not verified.\n  Action taken: Payload preserved; native Arr bin was not used.\n  Recommended next step: Review Sonarr mapping.\n  Reference: tracking-id\n  Full report: /mnt/vault/cloud/logs/script/media_cleanup/reports/latest.txt\n  Evidence: /mnt/vault/cloud/logs/script/media_cleanup/state/proof.json; payload retained.\n\nCOMPLETED\n- Purged 5 expired sidecars.\nWAITING\n- 3 retirement actions deferred; automatic retry.\nNext step: Run /bin/bash /boot/config/plugins/user.scripts/scripts/media_cleanup/script --status\nRecovery command: cp /mnt/vault/backup/system_updates/recovery/config.xml /tmp/review.xml\nOpen in Sonarr: https://sonarr.example.invalid/series/example\nLast checked: series/Example/Season 01/Example.S01E01.mkv\n";
  $body=ur_email_body($message);
  check(strpos($body,'tracking-id')===false&&strpos($body,'/cloud/logs/')===false,'internal references removed from attachment email');
@@ -48,7 +37,11 @@ try{
  $alert=function($a)use(&$alerts){$alerts++;check(ur_parse($a)['importance']==='alert','uncertain submission flagged');return 0;};
  check(!ur_attempt($uncertain['path'],$cfg,$alert,fn()=>throw new RuntimeException('uncertain SMTP replay')),'uncertain send paused');
  check(!ur_attempt($uncertain['path'],$cfg,$alert,fn()=>throw new RuntimeException('uncertain SMTP replay'))&&$alerts===1,'uncertain outcome raised once');
- file_put_contents($report,str_repeat('x',UR_REPORT_LIMIT+1));try{ur_queue('backup_health_audit',$base,$report,$args,'oversized',$cfg,true);throw new RuntimeException('oversized report accepted');}catch(RuntimeException $ex){check(strpos($ex->getMessage(),'5 MiB')!==false,'attachment size cap');}
+ file_put_contents($report,str_repeat('x',UR_REPORT_LIMIT+1));try{ur_queue('backup_health_audit',$base,$report,$args,'oversized',$cfg,true);throw new RuntimeException('oversized report accepted');}catch(RuntimeException $ex){check(strpos($ex->getMessage(),'900 KiB')!==false,'attachment size cap');}
+ file_put_contents($report,$original);$old=ur_queue('backup_health_audit',$base,$report,$args,'old-large-snapshot',$cfg,true);
+ $large=str_repeat('x',UR_REPORT_LIMIT+1);file_put_contents($old['path'].'/report.txt',$large);$r=ur_read($old['path'].'/record.json');$r['sha256']=hash('sha256',$large);ur_json($old['path'].'/record.json',$r);
+ check(!ur_attempt($old['path'],$cfg,fn()=>0,fn()=>throw new RuntimeException('oversized mail submitted')),'old snapshot above cap is held');
+ check(ur_read($old['path'].'/record.json')['emailPhase']==='oversized'&&filesize($old['path'].'/report.txt')===strlen($large),'held immutable snapshot retained');
  unlink($report);symlink('/etc/hostname',$report);try{ur_queue('backup_health_audit',$base,$report,$args,'symlink',$cfg,true);throw new RuntimeException('symlink accepted');}catch(RuntimeException $ex){check(strpos($ex->getMessage(),'outside report storage')!==false,'symlink refusal');}
  echo "Attachment fixtures passed: frozen latest-only report, MIME decoding, redaction, channel policy, retry ownership, no duplicate native email, size cap and symlink refusal\n";
 }finally{

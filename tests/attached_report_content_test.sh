@@ -14,9 +14,11 @@ media_ops_notify(){ cp "$USR_REPORT_FILE" "$f/delivered.txt"; }
 log(){ :; }
 jq -n '{issues:{in_batch:{active:true,app:"Sonarr",title:"Batch Title",classification:"IMPORT_BLOCKED",severity:"WARNING",normalizedMessage:"Current batch reason",ackId:"current-exact"},other_a:{active:true,app:"Sonarr",title:"Other A",classification:"PATH_UNAVAILABLE",severity:"WARNING",normalizedMessage:"Exact same storage blocker",ackId:"other-a-exact"},other_b:{active:true,app:"Sonarr",title:"Other B",classification:"PATH_UNAVAILABLE",severity:"WARNING",normalizedMessage:"Exact same storage blocker",ackId:"other-b-exact"},resolved:{active:false,app:"Sonarr",title:"Closed record",classification:"PATH_UNAVAILABLE",severity:"WARNING",normalizedMessage:"Resolved historical reason",ackId:"old-exact"}}}' >"$STATE_FILE"
 notify warning 'One current delivery' $'- [Sonarr] Batch Title\n  Action taken: Payload retained.\n  Reference: current-exact'
-[[ $(grep -c current-exact "$f/delivered.txt") == 1 ]]
-[[ $(grep -c 'Exact same storage blocker' "$f/delivered.txt") == 1 ]]
-for fact in 'Other A' 'Other B' 'other-a-exact' 'other-b-exact' 'Current records: 2' 'Payload retained';do grep -q "$fact" "$f/delivered.txt";done
+jq -e '.sourceSha256 and (.text|contains("current-exact"))' "$STATE_DIR/reports/latest-notification-report.txt.details.json" >/dev/null
+[[ $(jq -r .text "$STATE_DIR/reports/latest-notification-report.txt.details.json"|grep -c current-exact) == 1 ]]
+[[ $(grep -c 'Exact same storage blocker' "$f/delivered.txt") == 2 ]]
+for fact in 'Other A' 'Other B' 'Payload retained' 'Problem:' 'Action:' 'Result:' 'Next step:';do grep -q "$fact" "$f/delivered.txt";done
+for ref in other-a-exact other-b-exact;do jq -r .text "$STATE_DIR/reports/latest-notification-report.txt.details.json"|grep -q "$ref";done
 ! grep -q 'Resolved historical reason\|Closed record' "$f/delivered.txt"
 jq -e '.issues.resolved.active==false and .issues.other_a.active==true' "$STATE_FILE" >/dev/null
 printf 'Current delivery emitted once, active reason grouped with distinct references, closed history omitted and state unchanged; no native delivery performed\n'

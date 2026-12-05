@@ -10,8 +10,8 @@
       "sha256": "9375382db0835787df0d11e5e542f0d8dce69435d32b78769183f89284369f3a"
     },
     "backup_health_audit": {
-      "version": "1.25.5",
-      "sha256": "6ea7044ac6d1205addd679c2d242fb14f431484d526d0c00b05be565b989aad0"
+      "version": "1.25.6",
+      "sha256": "b3639c8bc352ff3b919eacfd26a7c309ef2620de87e745ce37bf9645ea049f2c"
     },
     "backup_media_remote": {
       "version": "2.18.5",
@@ -46,24 +46,24 @@
       "sha256": "33fdff182f684ee7c8004d5f7793c7a851a9284a7e214595ff372b3f97e2bde9"
     },
     "media_cleanup": {
-      "version": "1.20.10",
-      "sha256": "689a0306526d8f65a8cf5aa24a352d9245eec33b8f55cc1eb91717e9fd49e9f9"
+      "version": "1.20.11",
+      "sha256": "68c44a22c329c7a8c43578ab29ab989747ffee66fd5e246925c58a76156e52a5"
     },
     "media_health_monitor": {
-      "version": "3.39.8",
-      "sha256": "f48d139247c0432f145549be965231900a534c0b38607af8194ea9a0bd9e6f44"
+      "version": "3.39.9",
+      "sha256": "f8a29ffa651839135d54559715b0923237e65b0e74c5d527bd329982d30eba33"
     },
     "media_integrity_audit": {
-      "version": "4.2.9",
-      "sha256": "74796d4e9a2bb59c165bf52658bae53e03a3554845ca4e8151e6c839300d8a43"
+      "version": "4.2.10",
+      "sha256": "10898677cfff2fd90265153404823b50f0eceda8fc6ced2e9340613c8fae2095"
     },
     "media_plex_dbrepair": {
-      "version": "3.7.9",
-      "sha256": "28db25542f4af8a7d68a1c9e64f69e228f6ec6485832c8b2c711a098662bc02e"
+      "version": "3.7.10",
+      "sha256": "f9fd9a533a55546039bc9a2505fc33f9c1178259fc0e0154139d08d63733a9f1"
     },
     "media_stack_report": {
-      "version": "3.19.6",
-      "sha256": "b4da41c945bb04a16968171a08c645ebf54d8076a14d4955c788c0d2c8adcd52"
+      "version": "3.19.7",
+      "sha256": "64c8a6b70b73f6b492f493ec9bd6217a9d0d4ad27067e1135791c88988911330"
     },
     "media_torrent_management": {
       "version": "3.9.2",
@@ -74,8 +74,8 @@
       "sha256": "f9062480f31084d47df16015fdbe6baa341a227f3013ff4aefffcf42ea6c4f81"
     },
     "system_update_coordinator": {
-      "version": "1.16.7",
-      "sha256": "865519ff723d7bacc4070160ee80d0e79e347f540c167bccfc7825790d70de22"
+      "version": "1.16.8",
+      "sha256": "7d43773f46939ab0ada1c5972488904d5a3c27a0a4048a5eb1041e11fac8d8e4"
     }
   }
 }

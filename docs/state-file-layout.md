@@ -73,7 +73,7 @@ TXT copy and its checksum stay with the original message if sending fails. The
 five-minute media health run retries up to three eligible queued messages across
 these seven owners; there is no new cron. Retrying an email does not intentionally
 repeat an already submitted browser/push notice. Current email policy is checked
-again before retry. Each email contains one report, limited to 5 MiB; per-owner
+again before retry. Each email contains one report, limited to 900 KiB; per-owner
 queues are bounded to 20 messages and 8 MiB of report snapshots. Credential-like
 values and emoji are removed from email content without editing source reports.
 
@@ -96,29 +96,47 @@ ends with **Details: see attached report.** Cleanup groups each entity under
 **Needs attention**, **Completed** or **Waiting**, without splitting its action
 history. Disposal wording distinguishes Arr entries, script quarantine, proven
 native recycling and permanent purge. Presentation does not change actions,
-notification frequency, quiet-success rules or the full TXT report.
+notification frequency or quiet-success rules.
 
 If attachment preparation fails, the original native summary remains available
 with the local report path; it is not stripped by attachment-only presentation.
-TXT reports are uncompressed and group repeated guidance once per explicitly
-labelled owner, status and library. Each affected item retains distinct identity,
-observation and evidence lines. Current health deliveries are not repeated in the
-additional-active-finding index. Update reports show the current verified/pending
-outcome, not a second chronology of superseded installer events. Recovery paths
-remain listed once per current update job; complete history stays in state and
-receipts. Cleanup retains selected action/path evidence without duplicating the
-whole email first. Integrity reports lead with current progress and append the
-listed file/stream evidence. Weekly reports keep all actionable/outcome groups,
-not just the paginated email selection, and omit routine healthy prose already
-covered by summary counts. Compact MetaFusion counts are displayed as labelled
-values rather than JSON dumps. No finding is declared resolved by formatting;
-missing/partial evidence remains explicit, and no record is byte-cut for size.
+TXT attachments use a **900 KiB (921,600 byte)** decoded-file limit, including
+headers and footers. Mail's MIME encoding adds transport overhead; this is a TXT
+file-size limit, not a guarantee that the complete email is below 1 MiB.
 
-The formatter runs under the producer's existing report lock and replaces only
-its completed TXT. If formatting fails the original report remains available.
-Pending mail snapshots are immutable; they are never rewritten by a later report
-or deployment. No scan, cleanup, retry action, notification schedule or retention
-policy is changed by presentation.
+Each outcome entry contains **Problem**, **Action**, **Result** and **Next step**.
+Repeated observations of the same reported item share one entry. An exact entity
+reference is used when supplied; presentation grouping never establishes identity
+proof or changes an application's state. Unknown outcomes remain unverified.
+Critical/error entries precede other unresolved work, then completed outcomes.
+Coverage limitations remain visible. Passive provider waits are summarized by
+count and do not become claimed failures or recoveries.
+
+Large messages are explicitly marked as shortened. If the report reaches its
+budget, it includes whole entries only and states how many outcome entries were
+omitted in each priority class, plus the local review location. Omitted entries
+remain unresolved unless their producer independently verifies otherwise.
+
+The full redacted source is retained beside the TXT as
+`<report-name>.txt.details.json` (schema, owner, original observation time, source
+SHA-256 and text). This JSON is **local only**, never attached, and may exceed
+1 MiB. Its SHA-256 prefix matches the TXT's report reference. Latest reports and
+their detail files are overwritten together on a new publication; weekly
+latest/previous pairs rotate together, and DBRepair detail files expire with
+their associated TXT. No extra per-run diagnostic archives or schedules are added.
+Existing state, receipts and logs remain authoritative for operational history.
+
+The formatter runs under the producer's existing report lock. A formatting
+failure preserves the original report, and the transport refuses an oversized
+attachment, falling back to the native summary. Preview does not publish a detail
+file. Reformatting an existing outcome TXT is idempotent and preserves its full
+local detail and observation time. Existing immutable queued snapshots are not
+rewritten: any older snapshot above the new cap is held locally with
+`email_oversized_held` status instead of being emailed. Other retries retain their
+existing policy and do not repeat an accepted email.
+
+No scan, cleanup, recovery action, notification schedule, SMTP configuration or
+application settings are changed by report presentation.
 
 The [transport source](../tools/report_attachment.php) and
 [standalone embedding tool](../tools/sync_report_attachments.py) are maintained in

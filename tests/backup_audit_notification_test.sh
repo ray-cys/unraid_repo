@@ -11,7 +11,7 @@ audit_record_evidence media 'Media on ISS' 1796090000 'Completed copy recorded; 
 body=$(audit_render_report OK)
 [[ "$body" == *'No current findings require attention.'* && "$body" == *'Backup evidence'* && "$body" == *'Verification scope:'* && "$body" != *'Next step'* ]]
 [[ "$body" != *'backup_technical_id'* && "$body" != *'long-native-filename.zip'* && "$body" != *'overdue-work.txt'* ]]
-grep -q backup_technical_id "$STATE_DIR/reports/latest-report.txt"
+jq -r .text "$STATE_DIR/reports/latest-report.txt.details.json"|grep -q backup_technical_id
 # All healthy outcomes are silent, including first run and warning->OK recovery.
 for prior in '' prior-warning same;do
  if audit_notification_due OK new "$prior" 0;then echo 'healthy email incorrectly admitted';exit 1;fi

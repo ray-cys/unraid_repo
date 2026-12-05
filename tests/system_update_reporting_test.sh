@@ -20,7 +20,7 @@ mutate '.outbox=[{id:"old-progress",eventKey:"verified:done",importance:"normal"
 save_update_details
 grep -q 'Independent check failure' "$STATE_DIR/reports/latest-update-details.txt"
 grep -q 'Separate configuration needs review' "$STATE_DIR/reports/latest-update-details.txt"
-grep -q '/owned/recovery' "$STATE_DIR/reports/latest-update-details.txt"
+jq -r .text "$STATE_DIR/reports/latest-update-details.txt.details.json"|grep -q '/owned/recovery'
 ! grep -q 'QUEUED SOURCE EVENTS\|earlier installer pending' "$STATE_DIR/reports/latest-update-details.txt"
 jq -e '.outbox|length==2' "$STATE_FILE" >/dev/null
 mutate '.outbox=[]'
