@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.33.6"
+readonly SCRIPT_VERSION="1.33.7"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -430,6 +430,9 @@ REMOTE_VERSION_ROOT="/mnt/user/backup/vault_versions"
 BACKUP_JOBS=(
     "appdata|@producer:backup_cache_appdata"
     "flash|@producer:backup_boot_disk"
+    # Native Arr/SAB backups live outside appdata and require their own ISS job.
+    # Keep native retention local; this source joins each completed generation.
+    "arr_backup|/mnt/vault/backup/arr_backup"
     "user_scripts|/boot/config/plugins/user.scripts"
     "github|/mnt/vault/cloud/github"
     "photos|/mnt/vault/cloud/photos"

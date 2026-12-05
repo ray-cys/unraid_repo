@@ -22,8 +22,8 @@
       "sha256": "46d76d505ca7e638534bdd7e48b1742d8e830a2eb2b04c5855beb1a7ae1e32eb"
     },
     "backup_vault_remote": {
-      "version": "1.33.6",
-      "sha256": "96e8b2a21f4630b70a33f590fe802df5c3338534be0c36cfd1aebdcbf0aa9741"
+      "version": "1.33.7",
+      "sha256": "e215a603612c563681f8b35be2afe0acaf73ee3507739a8d923d7416729cf3da"
     },
     "dns_redundancy_watchdog": {
       "version": "1.7.3",

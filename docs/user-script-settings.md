@@ -100,13 +100,23 @@ for each script’s workflow and companion guides use the [script reference map]
 | Setting | Meaning and implications |
 | --- | --- |
 | `COMPLETION_DRIVEN` | Default true: hourly checks copy only a fresh, not-yet-delivered appdata request. Other source changes alone do not trigger an ISS generation. |
-| `BACKUP_JOBS` | Generation labels and configured sources. Appdata/boot roots are resolved from producer evidence. |
+| `BACKUP_JOBS` | Generation labels and configured sources. Appdata/boot roots are resolved from producer evidence. `arr_backup` copies native Sonarr, Radarr, Bazarr and SAB backup files from `/mnt/vault/backup/arr_backup`, including retained NZBs. Both external Plex database-backup sources are already archived inside the appdata generation. |
 | `REMOTE_KEEP` | Completed ISS generations to retain; default three, independently of Hubble appdata retention. |
 | `MAX_PRODUCER_AGE_SECONDS` | Reject stale appdata handoff requests; default 72 hours. |
 | `RUN_REMOTE_RESTORE_DRILL` | Perform a due bounded restore sample after a verified transfer; a drill failure does not invalidate the completed copy. |
 | `RESTORE_DRILL_INTERVAL_SECONDS` | Due interval for successful remote restore samples; default seven days. |
 | `OPERATIONS_STATE_MAX_BYTES` | Bound the control-plane export. Required journals cannot be evicted to fit optional bulk audit state. |
 | `DRY_RUN` | Controls actual transfer/disposition. Check the reviewed live value; a source example is not proof of Hubble’s current setting. |
+
+Native backup files remain on vault: no Docker mappings or application settings are changed.
+Local native retention and ISS generation retention are separate: an older source file can
+remain inside an already completed ISS generation until that generation expires. Adding
+a job does not replay an acknowledged request; it joins the next eligible appdata handoff.
+
+The Plex maintenance window currently overlaps the appdata start. To eliminate that
+overlap, review both Plex scheduled-task windows separately; changing the window affects
+all Plex scheduled tasks, not only database backups. Do not remove `/backup` mappings
+while Plex still points to them.
 
 ## dns_redundancy_watchdog
 
