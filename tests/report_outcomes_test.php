@@ -28,4 +28,6 @@ foreach(['Parent A','Parent B','Episodes: S01E01, S01E02','Native reason one','N
 expect(substr_count($episodes,'[Sonarr] Parent A')===1,'series episodes share one parent entry');
 $mixed=ur_outcome_report('media_cleanup',"[Sonarr] Same series\nEntity reference: series:1\nFinding: Prior stage finished.\nResult: COMPLETED\nNext step: No further action stated.\n\n[Sonarr] Same series\nEntity reference: series:1\nFinding: Storage unavailable.\nResult: CRITICAL; unresolved.\nNext step: Restore the mount.\n");
 expect(str_contains($mixed,'Mixed outcomes')&&str_contains($mixed,'Restore the mount.')&&!str_contains($mixed,'Next step: No further'),'a closed sub-stage cannot hide an unresolved critical finding');
+$scoped=ur_outcome_report('media_health_monitor',"[Sonarr] Parent title | Needs attention — 2 records\nRecommended next step: Review native imports.\nAffected items (individual evidence):\n- S01E01\n  Finding: Import held.\n- S01E02\n  Finding: Import held.\n");
+expect(substr_count($scoped,'[Sonarr] Parent title')===1&&str_contains($scoped,'Episodes: S01E01, S01E02')&&!str_contains($scoped,'[Sonarr] S01E01'),'scoped children retain their explicit series parent');
 echo 'Outcome entries, exact entity grouping, truthful unknowns, critical priority, 900 KiB overflow disclosure, UTF-8 summaries and coverage passed'."\n";

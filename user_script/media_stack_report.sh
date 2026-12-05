@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.19.7"
+readonly SCRIPT_VERSION="3.19.8"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -218,7 +218,13 @@ function ur_report_records($text,$owner){
   }
   if(in_array($s,['Affected items (individual evidence):','Affected items:'],true)&&$current!==null){$prototype=$current;$current=null;continue;}
   if($prototype!==null&&str_starts_with($s,'- ')){
-   $finish();$current=$prototype;$current['title']=preg_replace('/;\s*reference=.*$/i','',substr($s,2));$current['refs']=[];$current['entity']='';continue;
+   $finish();$current=$prototype;$label=preg_replace('/;\s*reference=.*$/i','',substr($s,2));$current['title']=$label;$current['refs']=[];$current['entity']='';
+   // A scoped child inherits its explicit parent; an episode code is not a title.
+   if(in_array($current['app'],['Sonarr','Radarr'],true)&&preg_match('/^S[0-9]+E[0-9]+$/',$label)){
+    $current['title']=preg_replace('/ \| (?:Needs attention|Waiting|Completed).*$/i','',$prototype['title']);$current['scopes'][]=$label;
+    if(preg_match('/ \| (Needs attention|Waiting|Completed)/i',$prototype['title'],$state))$current['status']=$state[1];
+   }
+   continue;
   }
   if(preg_match('/^(?:RECOVERY LOCATIONS|Technical references)/i',$section))continue;
   if($owner==='system_update_coordinator'&&str_starts_with($s,'- ')){

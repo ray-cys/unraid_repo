@@ -10,8 +10,8 @@
       "sha256": "9375382db0835787df0d11e5e542f0d8dce69435d32b78769183f89284369f3a"
     },
     "backup_health_audit": {
-      "version": "1.25.6",
-      "sha256": "b3639c8bc352ff3b919eacfd26a7c309ef2620de87e745ce37bf9645ea049f2c"
+      "version": "1.25.7",
+      "sha256": "8b2dc12d6ecbdea6e55939ae6ee2a2dc804f887fe18adc768d3936450ffb84bc"
     },
     "backup_media_remote": {
       "version": "2.18.5",
@@ -46,24 +46,24 @@
       "sha256": "33fdff182f684ee7c8004d5f7793c7a851a9284a7e214595ff372b3f97e2bde9"
     },
     "media_cleanup": {
-      "version": "1.20.11",
-      "sha256": "68c44a22c329c7a8c43578ab29ab989747ffee66fd5e246925c58a76156e52a5"
+      "version": "1.20.12",
+      "sha256": "c53fcb617e18513b3b6c88da3ec92e0e9cc2a7f7a225af3419e851b2fe0122b6"
     },
     "media_health_monitor": {
-      "version": "3.39.9",
-      "sha256": "f8a29ffa651839135d54559715b0923237e65b0e74c5d527bd329982d30eba33"
+      "version": "3.39.10",
+      "sha256": "4f8ea5403ceb7529fd8195840b7116a105e77700f29940a0c3de65b8864c886e"
     },
     "media_integrity_audit": {
-      "version": "4.2.10",
-      "sha256": "10898677cfff2fd90265153404823b50f0eceda8fc6ced2e9340613c8fae2095"
+      "version": "4.2.11",
+      "sha256": "62b04b1e684e0af38f63cd87dc97ed14c98de5ff0baff5f359e7156c81c205ac"
     },
     "media_plex_dbrepair": {
-      "version": "3.7.10",
-      "sha256": "f9fd9a533a55546039bc9a2505fc33f9c1178259fc0e0154139d08d63733a9f1"
+      "version": "3.7.11",
+      "sha256": "5bbd0bfe10414c9a810dfe4fdd72fcd45be1371cbce54129cca354149f54c55f"
     },
     "media_stack_report": {
-      "version": "3.19.7",
-      "sha256": "64c8a6b70b73f6b492f493ec9bd6217a9d0d4ad27067e1135791c88988911330"
+      "version": "3.19.8",
+      "sha256": "50f9b6223c3de9671bd12677c253caf40c0e347e33f9b8dd77afbabd0a1148b5"
     },
     "media_torrent_management": {
       "version": "3.9.2",
@@ -74,8 +74,8 @@
       "sha256": "f9062480f31084d47df16015fdbe6baa341a227f3013ff4aefffcf42ea6c4f81"
     },
     "system_update_coordinator": {
-      "version": "1.16.8",
-      "sha256": "7d43773f46939ab0ada1c5972488904d5a3c27a0a4048a5eb1041e11fac8d8e4"
+      "version": "1.16.9",
+      "sha256": "02664be2273da2aed10c52e5581c18fd9ce96ed6df1706916f997c120b44370e"
     }
   }
 }
