@@ -100,7 +100,7 @@ for each script’s workflow and companion guides use the [script reference map]
 | Setting | Meaning and implications |
 | --- | --- |
 | `COMPLETION_DRIVEN` | Default true: hourly checks copy only a fresh, not-yet-delivered appdata request. Other source changes alone do not trigger an ISS generation. |
-| `BACKUP_JOBS` | Generation labels and configured sources. Appdata/boot roots are resolved from producer evidence. `arr_backup` copies native Sonarr, Radarr, Bazarr and SAB backup files from `/mnt/vault/backup/arr_backup`, including retained NZBs. Both external Plex database-backup sources are already archived inside the appdata generation. |
+| `BACKUP_JOBS` | Generation labels and configured sources. Appdata/boot roots are resolved from producer evidence. `arr_backup` copies native Sonarr, Radarr, Bazarr and SAB backup files from `/mnt/vault/backup/arr_backup`, SAB selection includes only root-level `sabnzbd_backup_*.zip` configuration backups; retained NZBs and other SAB files are excluded from inventory, hashing, estimates and transfer. Both external Plex database-backup sources are already archived inside the appdata generation. |
 | `REMOTE_KEEP` | Completed ISS generations to retain; default three, independently of Hubble appdata retention. |
 | `MAX_PRODUCER_AGE_SECONDS` | Reject stale appdata handoff requests; default 72 hours. |
 | `RUN_REMOTE_RESTORE_DRILL` | Perform a due bounded restore sample after a verified transfer; a drill failure does not invalidate the completed copy. |
@@ -113,10 +113,11 @@ Local native retention and ISS generation retention are separate: an older sourc
 remain inside an already completed ISS generation until that generation expires. Adding
 a job does not replay an acknowledged request; it joins the next eligible appdata handoff.
 
-The Plex maintenance window currently overlaps the appdata start. To eliminate that
-overlap, review both Plex scheduled-task windows separately; changing the window affects
-all Plex scheduled tasks, not only database backups. Do not remove `/backup` mappings
-while Plex still points to them.
+Both Plex scheduled-task windows are 01:00–04:00, before the 05:38 appdata start.
+This window applies to all Plex scheduled tasks, not only database backups; tasks
+can overrun their start window. Do not remove `/backup` mappings while Plex still
+points to them. Local SAB NZB retention is unchanged. Previously completed ISS
+generations retain their original contents until normal generation retention expires.
 
 ## dns_redundancy_watchdog
 

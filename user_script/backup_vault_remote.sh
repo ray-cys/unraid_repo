@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.33.7"
+readonly SCRIPT_VERSION="1.33.8"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -431,7 +431,7 @@ BACKUP_JOBS=(
     "appdata|@producer:backup_cache_appdata"
     "flash|@producer:backup_boot_disk"
     # Native Arr/SAB backups live outside appdata and require their own ISS job.
-    # Keep native retention local; this source joins each completed generation.
+    # Keep native retention local; SAB selection is configuration ZIPs only.
     "arr_backup|/mnt/vault/backup/arr_backup"
     "user_scripts|/boot/config/plugins/user.scripts"
     "github|/mnt/vault/cloud/github"
@@ -939,6 +939,7 @@ backup_start_notify() (
     body+="Transfer attempt: $(date '+%Y-%m-%d %H:%M:%S %Z'); first job=$label."$'\n'
     body+="Current path: $source -> $destination"$'\n'
     body+="Configured jobs:"$'\n'"${BACKUP_START_JOBS:0:6000}"
+    body+="Arr native backup selection: SAB configuration ZIPs only; retained NZBs excluded."$'\n'
     body+="Completion and verification results follow separately."$'\n'"Log: $LOG_FILE"
     if [[ -x "$NOTIFY_BIN" ]] && USR_OPS_DELIVERY_CONTEXT="startup:$OPS_SCRIPT_ID:$BACKUP_START_ID" \
        usr_ops_notify timeout --kill-after=5 30 "$NOTIFY_BIN" -i normal -s "$NOTIFY_SUBJECT" -d 'ISS ready; backup transfer starting' -m "$body";then
@@ -1791,16 +1792,42 @@ RESTORE
     log INFO "Exported $total state bytes and $recovery_bytes recovery bytes; bulk logs excluded"
 }
 
+readonly VAULT_SOURCE_POLICY="arr-sab-config-only-v1"
+
+# Use the same selection for stability checks, checksums, space estimates and
+# transfer. SAB configuration ZIPs are at its backup root; NZBs stay local.
+vault_source_find() (
+    local source="$1" label="$2"
+    shift 2
+    cd "$source" || return 1
+    local -a ignored=(-name '*.partial' -o -name .rsync-partial -o -name '*.tmp' -o -name '*.sock')
+    if [[ "$label" == arr_backup ]]; then
+        ignored+=(-o '(' -path './sabnzbd/*' '!' -path './sabnzbd/sabnzbd_backup_*.zip' ')')
+    fi
+    find . '(' "${ignored[@]}" ')' -prune -o "$@"
+)
+
+vault_job_rsync_args() {
+    local label="$1"
+    local -n _vault_job_options="$2"
+    _vault_job_options=("${RSYNC_ARGS[@]}")
+    if [[ "$label" == arr_backup ]]; then
+        _vault_job_options+=(--include=/sabnzbd/ '--include=/sabnzbd/sabnzbd_backup_*.zip' '--exclude=/sabnzbd/***')
+    fi
+}
+
 vault_inventory() {
-    (cd "$1" && find . \( -name '*.partial' -o -name .rsync-partial -o -name '*.tmp' -o -name '*.sock' \) -prune -o -printf '%y:%s:%T@:%l:%p\0' | sort -z | sha256sum)
+    vault_source_find "$1" "${2:-}" -printf '%y:%s:%T@:%l:%p\0' | sort -z | sha256sum
 }
 vault_space_preflight() {
     local job label source required=0 estimated output available
+    local -a job_args=()
     backup_phase capacity
     for job in "${BACKUP_JOBS[@]}"; do
         IFS='|' read -r label source <<<"$job"
         output="$TMP_DIR/$label.estimate"
-        rsync "${RSYNC_ARGS[@]}" --dry-run "$source/" "$REMOTE:$REMOTE_PARTIAL/$label/" >"$output" 2>&1 || { log ERROR "Capacity estimate failed for $label"; return 1; }
+        vault_job_rsync_args "$label" job_args
+        rsync "${job_args[@]}" --dry-run "$source/" "$REMOTE:$REMOTE_PARTIAL/$label/" >"$output" 2>&1 || { log ERROR "Capacity estimate failed for $label"; return 1; }
         estimated=$(awk -F': ' '/^Total transferred file size:/ {gsub(/[^0-9]/,"",$2); print $2}' "$output")
         [[ "$estimated" =~ ^[0-9]+$ ]] || return 1
         required=$((required+estimated))
@@ -1815,8 +1842,8 @@ build_manifest() {
     local label="$1" source="$2" manifest="$3" row size path files=0 bytes=0 before after
     backup_phase "manifest-$label"
     backup_source_ready "$source" || return 1
-    before=$(vault_inventory "$source") || return 1
-    (cd "$source" && find . \( -name '*.partial' -o -name .rsync-partial -o -name '*.tmp' -o -name '*.sock' \) -prune -o -type f -printf '%s\t%p\0') >"$manifest.inventory" || return 1
+    before=$(vault_inventory "$source" "$label") || return 1
+    vault_source_find "$source" "$label" -type f -printf '%s\t%p\0' >"$manifest.inventory" || return 1
     : >"$manifest.files"
     while IFS= read -r -d '' row; do
         size=${row%%$'\t'*}; path=${row#*$'\t'}
@@ -1830,7 +1857,7 @@ build_manifest() {
     else
         (cd "$source" && sort -z "$manifest.files" | xargs -0 -r sha256sum) >"$manifest" || return 1
     fi
-    after=$(vault_inventory "$source") || return 1
+    after=$(vault_inventory "$source" "$label") || return 1
     [[ "$before" == "$after" ]] || { log WARN "Source changed while hashing $label; run will be retried"; return 1; }
     MANIFEST_FILES[$label]=$files; MANIFEST_BYTES[$label]=$bytes; SOURCE_FINGERPRINT[$label]=$after
     log INFO "Manifest $label: $files files, $bytes bytes"
@@ -1838,7 +1865,7 @@ build_manifest() {
 
 remote_prepare() {
     local signature job label source
-    signature=$(printf '%s\n' "$REMOTE" "$REMOTE_VERSION_ROOT" "${BACKUP_JOBS[@]}" | sha256sum); signature=${signature%% *}
+    signature=$(printf '%s\n' "$REMOTE" "$REMOTE_VERSION_ROOT" "$VAULT_SOURCE_POLICY" "${BACKUP_JOBS[@]}" | sha256sum); signature=${signature%% *}
     REMOTE_FINAL="$REMOTE_VERSION_ROOT/$GENERATION_NAME"
     REMOTE_PARTIAL="$REMOTE_VERSION_ROOT/.hubble-resume.partial"
     # All mutations are under the shared ISS lease. Unknown staging is not deleted.
@@ -1882,7 +1909,7 @@ transfer_job() {
         if [[ "$DRY_RUN" == true ]]; then log INFO "[DRY RUN] Would transfer ${MANIFEST_FILES[$label]} files from $source"; return 0; fi
         backup_phase "transfer-$label"
         backup_start_notify "$label" "$source" "$REMOTE:$destination"
-        profile_started=$(usr_ops_now_ms);started=$(date +%s); args=("${RSYNC_ARGS[@]}")
+        profile_started=$(usr_ops_now_ms);started=$(date +%s); vault_job_rsync_args "$label" args
         [[ "$force_checksum" != true ]] || args+=(--checksum)
         "${PRIORITY_PREFIX[@]}" rsync "${args[@]}" "$source/" "$REMOTE:$destination/" 2>&1 | tail --bytes="$MAX_RAW_LOG_BYTES" >"$output"
         local -a transfer_status=("${PIPESTATUS[@]}")
@@ -1892,7 +1919,7 @@ transfer_job() {
         tail -n 30 -- "$output" >>"$LOG_FILE"
         log INFO "$label attempt=$attempt duration=${elapsed}s rsync_exit=$rc"
         if (( rc == 0 )); then
-            after=$(vault_inventory "$source") || return 1
+            after=$(vault_inventory "$source" "$label") || return 1
             if [[ "$before" != "$after" ]]; then
                 log WARN "Source changed during $label transfer; rebuilding manifest and retrying"
             else
