@@ -23,6 +23,10 @@ mc_entity_email_body "$f/rendered" >"$f/mail"
 grep -q 'Complete.Release.Name.S01E01 — moved to download quarantine' "$f/mail"
 grep -q 'Arr entries removed: 1 | Retirement holds started: 2' "$f/mail"
 grep -q 'API unavailable — NEEDS ATTENTION' "$f/mail"
+grep -q '^Needs attention$' "$f/mail"
+grep -q '^Completed$' "$f/mail"
+grep -q '^Waiting$' "$f/mail"
+jq -e 'any(.[];.id=="retire" and .emailSection=="Completed") and any(.[];.id=="other" and .emailSection=="Waiting")' "$f/rendered" >/dev/null
 [[ $(grep -n 'API unavailable' "$f/mail"|cut -d: -f1) -lt $(grep -n '^\- \[Sonarr\]' "$f/mail"|head -1|cut -d: -f1) ]]
 ! grep -q 'Transient plex-deleted\|Old hold started\|References:\|Observed/queued:\|/mnt/' "$f/mail"
 jq -e --slurpfile raw "$f/raw" 'length==8 and all(.[];. as $e|any($raw[0].events[];.id==$e.id and .message==$e.originalMessage and (.message|length)==$e.consumed))' "$f/rendered" >/dev/null

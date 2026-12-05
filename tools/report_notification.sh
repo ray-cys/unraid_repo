@@ -23,7 +23,7 @@ usr_report_notify() (
     # Once a message owns a durable snapshot, the PHP helper retains retry
     # ownership. Code 72 means no attachment email was submitted: native fallback.
     if ((rc==72));then
-        reason='Attachment unavailable; summary sent through Unraid. Review the latest local report.'
+        reason="Attachment unavailable; summary sent through Unraid. Latest local report: $USR_REPORT_FILE"
         for ((i=0;i<${#command[@]};i++));do [[ "${command[$i]}" != -m ]] || message_index=$((i+1));done
         if ((message_index>=0));then command[$message_index]+=$'\n\n'"$reason";else command+=(-m "$reason");fi
         "${command[@]}";return $?

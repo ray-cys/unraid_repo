@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.39.6"
+readonly SCRIPT_VERSION="3.39.7"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -42,7 +42,7 @@ usr_report_notify() (
     # Once a message owns a durable snapshot, the PHP helper retains retry
     # ownership. Code 72 means no attachment email was submitted: native fallback.
     if ((rc==72));then
-        reason='Attachment unavailable; summary sent through Unraid. Review the latest local report.'
+        reason="Attachment unavailable; summary sent through Unraid. Latest local report: $USR_REPORT_FILE"
         for ((i=0;i<${#command[@]};i++));do [[ "${command[$i]}" != -m ]] || message_index=$((i+1));done
         if ((message_index>=0));then command[$message_index]+=$'\n\n'"$reason";else command+=(-m "$reason");fi
         "${command[@]}";return $?
@@ -96,9 +96,35 @@ function ur_config($native){
 function ur_addresses($value){$list=preg_split('/[\s,;]+/',trim($value),-1,PREG_SPLIT_NO_EMPTY);if(!$list)throw new RuntimeException('No email recipient configured');foreach($list as $a)if(!filter_var($a,FILTER_VALIDATE_EMAIL))throw new RuntimeException('Configured email address unsupported');return implode(', ',$list);}
 function ur_header($s){if(preg_match('/[\r\n\x00]/',$s))throw new RuntimeException('Invalid email header');return $s;}
 function ur_subject($s){ur_header($s);$words=[];$chunk='';foreach(preg_split('//u',$s,-1,PREG_SPLIT_NO_EMPTY) as $ch){if(strlen($chunk.$ch)>39){$words[]='=?UTF-8?B?'.base64_encode($chunk).'?=';$chunk='';}$chunk.=$ch;}if($chunk!=='')$words[]='=?UTF-8?B?'.base64_encode($chunk).'?=';return implode("\r\n ",$words);}
+// Presentation is applied only to a MIME email with a validated current report.
+// Original notices, reports and operational delivery IDs remain unchanged.
+function ur_email_body($message){
+ $lines=[];$blank=false;
+ foreach(preg_split('/\r\n|\r|\n/',$message) as $line){
+  $trim=trim($line);
+  if($trim===''){if(!$blank&&$lines)$lines[]='';$blank=true;continue;}
+  $blank=false;
+  // Commands and explicit recovery instructions may require their exact path.
+  $instruction=preg_match('~^(?:[-*]\s*)?(?:sudo\b|(?:/bin/)?bash\b|docker\b|ssh\b|rsync\b|\$\s|```)|(?:recovery (?:command|instructions))\s*:|(?:next step|recommended next step|required action)\s*:.*?\b(?:run|execute|restore|copy|edit)\b~i',$trim);
+  if(!$instruction){
+   if(preg_match('~^(?:Reference|Ack ID|Download ID|State|Log|Wrapper log|Container log|Run report|Full report|Detailed report|Details|Report|Index|Current index|Full receipt|Media path|Observed/queued|Collected(?: for delivery)?|Queued|Monitor schedule|Runtime)\s*:~i',$trim))continue;
+   // Drop report-storage Browse links; retain application links and commands.
+   if(preg_match('~^https?://\S*/(?:Main|Shares)/Browse\?~i',$trim)&&preg_match('~(?:logs|reports|state)(?:%2[fF]|/)~',$trim))continue;
+   $line=preg_replace('~(?:file://)?/mnt/(?:vault|user)/cloud/logs/script/[^\s;,)]+~','[attached report]',$line);
+   $line=preg_replace('~/(?:mnt/vault/backup|mnt/user/backup)/system_updates/[^\s;,)]+~','[recovery evidence in attached report]',$line);
+   if(preg_match('~^Last checked:\s*(.+)$~',$trim,$m))$line='Last checked: '.basename($m[1]);
+  }
+  $line=preg_replace('~^(\s*)(?:Recommended next step|Required action):~i','$1Next step:',$line);
+  $headings=['WHAT NEEDS ATTENTION'=>'Needs attention','NEEDS ATTENTION'=>'Needs attention','UPDATED SUCCESSFULLY'=>'Completed','WAITING FOR AUTOMATIC RETRY'=>'Waiting','VERIFICATION IN PROGRESS'=>'Waiting for verification','COMPLETED'=>'Completed','WAITING'=>'Waiting'];
+  if(isset($headings[strtoupper(trim($line))]))$line=$headings[strtoupper(trim($line))];
+  $lines[]=rtrim($line);
+ }
+ return rtrim(implode("\n",$lines))."\n\nDetails: see attached report.\n";
+}
+
 function ur_mime($record,$report,$cfg){
  $p=$record['notice'];$smtp=$cfg['ssmtp'];$to=ur_addresses($p['recipients']!==''?$p['recipients']:(string)($smtp['RcptTo']??''));$from=ur_addresses((string)($smtp['root']??''));
- $boundary='=_unraid_report_'.$record['id'];$body="Event: {$p['event']}\nSubject: {$p['subject']}\nDescription: {$p['description']}\nImportance: {$p['importance']}\n\n{$p['message']}\n\nDetailed report: attached ".$record['attachmentName']."\n";
+ $boundary='=_unraid_report_'.$record['id'];$body=ur_email_body($p['message']);
  if($record['attempts']>1)$body.='Delivery note: retry '.$record['attempts'].'; report captured '.date(DATE_RFC2822,$record['queuedAt']).".\n";
  if(isset($record['nativeError']))$body.='Notification channel: '.$record['nativeError'].".\n";
  $headers=['MIME-Version: 1.0','Date: '.date(DATE_RFC2822),'Message-ID: <'.$record['id'].'@unraid-user-scripts>','From: '.ur_header($from),'Reply-To: '.ur_header($from),'Content-Type: multipart/mixed; boundary="'.$boundary.'"'];

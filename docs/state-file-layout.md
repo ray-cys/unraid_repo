@@ -86,6 +86,24 @@ attention notice is submitted once. Invalid/missing/oversized reports or changed
 native routing use the ordinary summary path with an attachment-unavailable note.
 Alerts without a current report continue without an old attachment.
 
+### Reading an attachment email
+
+Attachment emails keep the finding, actions, waiting work and next step in the
+body. Internal log/state/report paths, tracking references, delivery timestamps
+and duplicate mail headers remain in the detailed report. Essential recovery
+commands and their paths are retained, as are useful application links. The body
+ends with **Details: see attached report.** Cleanup groups each entity under
+**Needs attention**, **Completed** or **Waiting**, without splitting its action
+history. Disposal wording distinguishes Arr entries, script quarantine, proven
+native recycling and permanent purge. Presentation does not change actions,
+notification frequency, quiet-success rules or the full TXT report.
+
+If attachment preparation fails, the original native summary remains available
+with the local report path; it is not stripped by attachment-only presentation.
+TXT attachments remain complete and uncompressed. Sending fewer repeated records
+or changing report scope requires a separate producer change; no report content
+is silently truncated to make an email smaller.
+
 The [transport source](../tools/report_attachment.php) and
 [standalone embedding tool](../tools/sync_report_attachments.py) are maintained in
 GitHub. User Scripts contain their own reviewed copy; there is no runtime GitHub
