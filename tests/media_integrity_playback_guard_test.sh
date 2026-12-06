@@ -15,9 +15,13 @@ plex_playback_transcode_guard fixture
 # Direct play and remux are not playback transcoding.
 printf '<MediaContainer size="1"><Video><Media videoDecision="copy" audioDecision="directplay"/><TranscodeSession videoDecision="copy" audioDecision="copy"/></Video></MediaContainer>' >"$fixture/sessions"
 plex_playback_transcode_guard fixture
-for decision in videoDecision audioDecision;do
- printf '<MediaContainer size="1"><Video><Media %s="transcode"/></Video></MediaContainer>' "$decision" >"$fixture/sessions"
- rc=0;plex_playback_transcode_guard fixture || rc=$?;[[ $rc == 1 ]]
+printf '<MediaContainer size="1"><Video><Media videoDecision="copy" audioDecision="transcode"/><TranscodeSession videoDecision="copy" audioDecision="transcode"/></Video></MediaContainer>' >"$fixture/sessions"
+plex_playback_transcode_guard fixture
+for xml in '<MediaContainer size="1"><Video><Player state="paused"/><TranscodeSession videoDecision="transcode" throttled="1" speed="0"/></Video></MediaContainer>' '<MediaContainer size="1"><Video><Player state="playing"/><TranscodeSession videoDecision="transcode" transcodeHwRequested="0"/></Video></MediaContainer>'; do
+ printf '%s' "$xml" >"$fixture/sessions";plex_playback_transcode_guard fixture
+done
+for xml in '<MediaContainer size="1"><Video><Media videoDecision="transcode"/></Video></MediaContainer>' '<MediaContainer size="1"><Video><Player state="paused"/><TranscodeSession videoDecision="transcode" throttled="0" speed="2"/></Video></MediaContainer>'; do
+ printf '%s' "$xml" >"$fixture/sessions";rc=0;plex_playback_transcode_guard fixture || rc=$?;[[ $rc == 1 ]]
 done
 printf '<MediaContainer size="1"><Video videoDecision="transcode"/></MediaContainer>' >"$fixture/sessions"
 rc=0;plex_playback_transcode_guard fixture || rc=$?;[[ $rc == 1 ]]

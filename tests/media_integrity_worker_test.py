@@ -71,9 +71,9 @@ with tempfile.TemporaryDirectory() as folder:
     # Missing metadata/probe success alone is not proof of decode health.
     duration=10;fail=True;calls=0
     broken=execute(state);issue=broken.state['files']['movies/Example.mkv']['issue']
-    assert issue['confirmed'] and issue['kind']=='decode_error' and calls==4
+    assert not issue['confirmed'] and issue['kind']=='unverified_stream_confirmation' and calls==4
     assert broken.state['files']['movies/Example.mkv']['offset']==0
-    assert issue['confirmedRuns']==1
+    assert issue['confirmedRuns']==0
     # Stale confirmed failures can be refreshed at the recorded failing range
     # even while ordinary seven-day error backoff remains set.
     refresh_cfg=copy.deepcopy(cfg);refresh_cfg.update(targeted=True,recoveryPriority=['movies/Example.mkv'],evidencePaths=['movies/Example.mkv'])
@@ -83,15 +83,11 @@ with tempfile.TemporaryDirectory() as folder:
     assert refreshed.state['files']['movies/Example.mkv']['issue']['lastSeen']>=int(time.time())-5
     assert refreshed.stats['targeted'] and refreshed.found=={'movies/Example.mkv'}
     # Same-invocation decoder repeats are not independent weekly observations.
-    again=m.Audit(cfg,copy.deepcopy(broken.state));again.runEpoch=issue['lastConfirmedRunAt']
-    e=again.state['files']['movies/Example.mkv']
-    again.issue('movies/Example.mkv',e,'decode_error','fixture',offset=0,confirmed=True,confirmation_key=issue['confirmationKey'])
+    again=m.Audit(cfg,copy.deepcopy(broken.state));again.runEpoch=100
+    e=again.state['files']['movies/Example.mkv'];e.pop('issue',None);e.pop('auditIssue',None)
+    again.issue('movies/Example.mkv',e,'decode_error','fixture',offset=600,confirmed=True,confirmation_key='dual-fixture')
+    again.issue('movies/Example.mkv',e,'decode_error','fixture',offset=600,confirmed=True,confirmation_key='dual-fixture')
     assert e['issue']['confirmedRuns']==1
-    again.runEpoch+=60
-    again.issue('movies/Example.mkv',e,'decode_error','fixture',offset=0,confirmed=True,confirmation_key=issue['confirmationKey'])
-    assert e['issue']['confirmedRuns']==2
-    # A different failing range/signature starts a fresh independent count.
-    again.runEpoch+=60
     again.issue('movies/Example.mkv',e,'decode_error','different',offset=600,confirmed=True,confirmation_key='different')
     assert e['issue']['confirmedRuns']==1
     upgraded=dict(cfg,toolset='different decoder runtime')
@@ -128,12 +124,12 @@ with tempfile.TemporaryDirectory() as folder:
     # Re-evaluate old probe-only evidence without inheriting replacement proof.
     duration=1300;fail=False
     legacy=copy.deepcopy(broken.state);le=legacy['files']['movies/Example.mkv']
-    le['issue'].pop('proofVersion',None);le['issue'].pop('origin',None);le['issue'].update(confirmedRuns=9,confirmed=True)
-    prior_decoder=copy.deepcopy(broken.state);prior_decoder['files']['movies/Example.mkv']['issue']['proofVersion']=2
+    le['issue']['kind']='decode_error';le['issue'].pop('proofVersion',None);le['issue'].pop('origin',None);le['issue'].update(confirmedRuns=9,confirmed=True)
+    prior_decoder=copy.deepcopy(broken.state);prior_decoder['files']['movies/Example.mkv']['issue'].update(kind='decode_error',proofVersion=5)
     prior_review=m.Audit(cfg,prior_decoder)
     assert prior_review.state['files']['movies/Example.mkv']['issue']['kind']=='unverified_prior_decoder_evidence'
     review=m.Audit(cfg,legacy)
-    assert review.state['files']['movies/Example.mkv']['issue']['kind']=='unverified_legacy_evidence'
+    assert review.state['files']['movies/Example.mkv']['issue']['kind']=='unverified_prior_decoder_evidence'
     with contextlib.redirect_stdout(io.StringIO()):review.inventory()
     le=review.state['files']['movies/Example.mkv'];fd=review.open_file('movies/Example.mkv',le)
     warning='[h264 @ 0x1234] SEI type 5 size 595 truncated at 593'
@@ -143,8 +139,8 @@ with tempfile.TemporaryDirectory() as folder:
         return result
     review.run_tool=warning_tool
     assert review.probe('movies/Example.mkv',le,fd)
-    assert not le.get('issue') and le['advisory'] and not le['verifiedAt']
-    assert review.state['resolved'][-1]['resolution'].startswith('Legacy probe-only')
+    assert le['issue']['kind']=='unverified_prior_decoder_evidence' and not le['issue']['confirmed'] and le['advisory'] and not le['verifiedAt']
+    le.pop('issue') # Isolate fresh range/context tests; metadata alone did not resolve the observation.
     assert review.segment('movies/Example.mkv',le,fd)=='next'
     assert le['offset']==600 and not le['verifiedAt']
     # A seek failure that disappears with wider context remains unconfirmed.

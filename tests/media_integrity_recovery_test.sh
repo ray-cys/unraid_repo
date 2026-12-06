@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Native replacement fixtures: no real Arr, Docker, library or download calls.
 set -euo pipefail
+if ! command -v rg >/dev/null;then rg(){ grep -E "$@"; };fi
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo/user_script/media_integrity_audit.sh"
+recovery_host_health_ready(){ return 0; }
 fixture=$(mktemp -d /tmp/arr-native-fixture.XXXXXX)
 trap 'rm -rf "$fixture"' EXIT
 STATE_DIR="$fixture/state";TMP_DIR="$fixture/tmp";MEDIA_HOST_ROOT="$fixture/media";STATE_EXPORT_LOCK="$fixture/export.lock";ARR_BACKUP_GATE="$fixture/backup.lock"
-mkdir -p "$STATE_DIR" "$TMP_DIR" "$MEDIA_HOST_ROOT/movies/Example" "$MEDIA_HOST_ROOT/series/Example"
+mkdir -p "$STATE_DIR" "$STATE_DIR/state" "$TMP_DIR" "$MEDIA_HOST_ROOT/movies/Example" "$MEDIA_HOST_ROOT/series/Example"
 RECOVERY_FILE="$STATE_DIR/recovery.json";SONARR_API_KEY=fixture;RADARR_API_KEY=fixture;RECOVERY_ALLOW_GRAB=true
 workload_guard() { return 0; };recovery_window_open() { return 0; };recovery_new_window_open() { return 0; };recovery_capacity_ready() { return 0; };recovery_platform_ready() { return 0; };recovery_runtime_matches() { return 0; }
 timeout() { shift;"$@"; }
@@ -52,7 +54,7 @@ setup() {
  if [[ "$app" == Radarr ]];then relative=movies/Example/film.mkv;else relative=series/Example/film.mkv;fi
  api_path="/data/$relative";printf original-damaged >"$MEDIA_HOST_ROOT/$relative"
  recovery_file_tool identity "$relative" >"$fixture/identity"
- jq -n --arg path "$relative" --argjson now "$(date +%s)" --slurpfile i "$fixture/identity" '{schema:1,toolset:"fixture",files:{($path):{identity:$i[0],issue:{id:"finding",kind:"decode_error",proofVersion:5,origin:"decode",confirmationMethod:"normal-isolated-streams-v1",streamEvidence:[{primary:true,kind:"decode_error",exit:1}],confirmationKey:"fixture",confirmed:true,confirmedRuns:2,lastSeen:$now,identity:$i[0]}}}}' >"$TMP_DIR/state.json"
+ jq -n --arg path "$relative" --argjson now "$(date +%s)" --slurpfile i "$fixture/identity" '{schema:1,toolset:"fixture",files:{($path):{identity:$i[0],issue:{id:"finding",kind:"decode_error",proofVersion:6,origin:"decode",confirmationMethod:"dual-normal-video-v2",streamEvidence:[{primary:true,type:"video",dualNormalFailed:true,kind:"decode_error",exit:1}],confirmationKey:"fixture",confirmed:true,confirmedRuns:2,lastSeen:$now,identity:$i[0]}}}}' >"$TMP_DIR/state.json"
 }
 setup Radarr;AUTO_RECOVERY_ENABLED=false;recovery_process;[[ ! -s "$requests" ]]
 AUTO_RECOVERY_ENABLED=true
@@ -64,7 +66,7 @@ recovery_process
 [[ ! -s "$requests" ]]
 jq -e '.actions|length==0' "$RECOVERY_FILE" >/dev/null
 # A claimed decoder failure without independent primary-stream evidence is vetoed.
-for veto in 'del(.files[].issue.confirmationMethod)' '.files[].issue.streamEvidence=[{primary:false,kind:"decode_error",exit:1}]' '.files[].issue.proofVersion=2';do
+for veto in 'del(.files[].issue.confirmationMethod)' '.files[].issue.streamEvidence=[{primary:false,kind:"decode_error",exit:1}]' '.files[].issue.proofVersion=5' '.files[].issue.streamEvidence=[{primary:true,type:"audio",dualNormalFailed:true,kind:"decode_error",exit:1}]' '.files[].issue.streamEvidence=[{primary:true,type:"video",dualNormalFailed:false,kind:"decode_error",exit:1}]' '.files[].auditIssue={kind:"unverified_decoder_agreement"}' '.files[].issue.cleanRechecks=1' '.files[] |= (.replacementVetoes=[{identity:.identity,start:0,end:30}] | .issue.failedRange={start:0,end:30})' '.files[].replacementVetoOverflow=true';do
  setup Radarr
  jq "$veto" "$TMP_DIR/state.json" >"$fixture/veto-state";mv "$fixture/veto-state" "$TMP_DIR/state.json"
  recovery_process;[[ ! -s "$requests" ]]

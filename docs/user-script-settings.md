@@ -267,6 +267,27 @@ declared stream timings before the decode plan changes. Packet checks never gran
 full-decode coverage. Unknown timing, early packet termination or decoder failure
 retains the file and pending evidence.
 
+GPU eligibility comes from the installed Intel driver's decode profiles. Audio-only
+Plex transcoding, explicit software video and idle throttled sessions do not reserve
+the GPU. Active hardware-video playback or unavailable playback evidence yields the
+GPU while CPU sampling continues. GPU deadlines scale with range length and observed
+speed; oversized ranges shrink without creating corruption evidence. Real device
+faults use a five-minute cooldown and a known-good decode control before retry.
+Successful GPU video and CPU audio checks are counted separately.
+
+Automatic replacement requires two separate runs with matching normal CPU and GPU
+failures on the same primary-video interval and unchanged file version. A clean
+decoder, playable alternate video, audio-only failure, incomplete confirmation or
+newer unresolved audit limitation vetoes replacement. Successful normal decodes
+record interval-specific vetoes; they persist until a complete healthy cycle or
+a changed physical file version supersedes them. All admission/report paths use
+the same evidence rule. Old confirmation evidence
+cannot qualify under this contract. New grabs also require fresh current-boot host
+health coverage without relevant storage, memory, CPU or GPU faults. Unsupported
+GPU formats can still be checked on CPU; CPU-only suspicion remains pending for
+review and never authorizes replacement. Native Arr ownership, profiles, import
+policy, recycling, action budgets and guarded verification remain in effect.
+
 ## media_plex_dbrepair
 
 [Source configuration](../user_script/media_plex_dbrepair.sh) · [Workflow](user-scripts-guide.md#media-plex-dbrepair)

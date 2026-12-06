@@ -79,8 +79,8 @@
   ],
   "media_integrity_audit": [
     "Detect actionable media corruption and coordinate native Arr replacement.",
-    "Inventory exact file versions; run bounded sample/full decode checks; confirm evidence; track replacement and re-verification.",
-    "Samples are not full verification; preserve originals for Arr-owned import/recycling; require confirmed eligible corruption before recovery.",
+    "Inventory exact file versions; run bounded sample/full decode checks; confirm matching normal CPU/GPU primary-video failures; track replacement and re-verification.",
+    "Samples are not full verification; preserve originals for Arr-owned import/recycling; require two-run primary-video proof and fresh host health before recovery.",
     "Use Bazarr verifier/GPU capabilities; share media leases and recovery holds with health, cleanup and updates; publish weekly evidence."
   ],
   "media_plex_dbrepair": [

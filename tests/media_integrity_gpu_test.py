@@ -9,6 +9,7 @@ with tempfile.TemporaryDirectory() as d:
  scenario='gpu';calls=[]
  def runner(args,fd,seconds,beat,memory):
   calls.append(args)
+  if args[0]=='python3':return dict(code=0,out=json.dumps(['VAProfileH264High','VAProfileHEVCMain','VAProfileHEVCMain10']),err='',stop='',wall=.001)
   if args[0]=='ffprobe':return dict(code=0,out=json.dumps({'format':{'duration':3600},'streams':[{'index':0,'codec_type':'video','codec_name':'h264','pix_fmt':'yuv420p','profile':'High','width':1920,'height':1080},{'index':1,'codec_type':'audio','codec_name':'aac'}]}),err='',stop='',wall=.001)
   if '-f' in args and 'lavfi' in args:
    return dict(code=1 if scenario=='missing' else 0,out='',err='Driver unavailable' if scenario=='missing' else '',stop='',wall=.001)
@@ -31,15 +32,16 @@ with tempfile.TemporaryDirectory() as d:
  a=execute();assert a.stats['gpuSamplesPassed']==3 and a.stats['cpuSamplesPassed']==0 and a.stats['cyclesCompleted']==0
  assert all(c['backend']=='intel-vaapi' for c in a.state['files']['movies/a.mkv']['sample']['checks'].values())
  # GPU failure/absence/unsupported output cannot create a media issue when CPU passes.
- a=execute('silent_cpu');assert a.stats['gpuFallbacks']==3 and a.stats['gpuSamplesPassed']==0 and a.stats['cpuSamplesPassed']==3 and a.stats['gpuStatus']=='unavailable'
+ a=execute('silent_cpu');assert a.stats['gpuFallbacks']==3 and a.stats['gpuSamplesPassed']==0 and a.stats['cpuSamplesPassed']==3 and a.stats['gpuStatus']=='unverified_acceleration'
  a=execute('missing');assert a.stats['gpuStatus']=='unavailable' and a.stats['sampleFilesPassed']==1 and sum('lavfi' in v for v in calls)==1
  a=execute('busy');assert a.stats['gpuYields']==3 and not any('-hwaccel' in v for v in calls) and a.stats['sampleFilesPassed']==1
  a=execute('yield');assert a.stats['gpuYields']>=1 and a.stats['cpuSamplesPassed']==3 and not a.state['files']['movies/a.mkv'].get('issue')
  # A genuine CPU failure still requires the existing two-run confirmation contract.
  a=execute('failure');issue=a.state['files']['movies/a.mkv'].get('issue',{})
  assert a.stats['gpuSamplesPassed']==0 and a.stats['sampleFilesPassed']==0 and issue.get('confirmedRuns',0)<=1
- for mode in ('gpu_only_failure','short_gpu','short_audio'):
+ for mode in ('gpu_only_failure','short_gpu'):
   a=execute(mode);assert a.stats['gpuSamplesPassed']==0 and a.stats['cpuSamplesPassed']==3 and a.stats['sampleFilesPassed']==1 and not a.state['files']['movies/a.mkv'].get('issue'),mode
+ a=execute('short_audio');assert a.stats['gpuVideoRangesPassed']==1 and a.stats['gpuFallbacks']==0 and a.stats['sampleFilesPassed']==0 and a.state['files']['movies/a.mkv']['issue']['kind']=='unverified_audio_sample'
  # Full all-stream coverage uses GPU plus independent software witnesses.
  deep=copy.deepcopy(cfg);deep.update(targeted=True,recoveryPriority=['movies/a.mkv'])
  a=execute('gpu',deep);assert any('-hwaccel' in v for v in calls) and a.stats['cyclesCompleted']==1
