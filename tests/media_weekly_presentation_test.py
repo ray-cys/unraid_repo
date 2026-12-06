@@ -1,0 +1,63 @@
+"""Action groups retain exact identities, proof and historical uncertainty."""
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+root=Path(__file__).resolve().parents[1]
+spec=importlib.util.spec_from_file_location('weekly',root/'tools/media_weekly_presentation.py')
+module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+now=2000000
+safe=lambda v,n=900:str(v)[:n]
+stamp=lambda v:str(v)
+def show(families=None,issues=None,latest=0,data=None):
+ return module.weekly_presentation(families or {},issues or [],latest,data or {},now,now-604800,safe,stamp,lambda m,c:('Native configuration','Review the named configuration.','owner'),8,0,[])
+health=['','[Media health] Sonarr | River','Current findings: 26; cleared/administratively closed this period: 2.',
+ '- Review: MANUAL; 26 related record(s).','  River - S01E01; matching series via grab history; release identity mismatch; reference: exact',
+ 'Entity key: sonarr:series:42']
+pipe=['','[Media pipeline] River | NEEDS ATTENTION','Entity key: sonarr:series:42','Pipeline stages:','Arr: 20 released episodes missing.']
+r=show({'pipeline':[pipe],'health':[health]})
+assert r['actionable']==1 and r['progressGroups']==0
+assert r['body'].count('[Media pipeline] River')==1
+assert 'manual (26)' in r['body'] and '20 released episodes' in r['body']
+assert 'reference: exact' not in r['body'] and 'reference: exact' in r['fullBody']
+# Identical display titles never join different native IDs or unidentified producers.
+other=list(pipe);other[2]='Entity key: sonarr:series:43'
+r=show({'pipeline':[other],'health':[health]})
+assert r['actionable']==1 and r['progressGroups']==1
+issue={'id':'one','message':'YAML invalid mapping','context':{'library':'TV Shows'},'lastSeen':now-100,'affectedRuns':[now-200]}
+r=show(issues=[issue],latest=now-50)
+assert r['actionable']==0 and 'YAML invalid' not in r['body']
+assert 'historical; not re-observed, resolution unverified' in r['fullBody']
+r=show(issues=[issue],latest=now-200)
+assert r['actionable']==1 and 'YAML invalid' in r['body']
+fixed={**issue,'resolvedAt':now-10};r=show(issues=[fixed],latest=now-200)
+assert r['actionable']==0 and r['completedGroups']==1 and 'Two completed runs' in r['body']
+# A healthy integrity receipt cannot inherit urgency from another producer.
+healthy=['','[Media integrity] VERIFICATION AND REPLACEMENT','Finding: 0 actionable checks.']
+r=show({'health':[health],'media':[healthy]},data={'mediaProducers':{'integrity':{'snapshot':{'actionableFindings':0,'replacementCandidates':0,'recoveryAttention':0}}}})
+assert '[Media integrity]' not in r['body'] and r['actionable']==1
+# The normal maintenance-window wait does not become an error based on age alone.
+candidate=['','[Media container updates] PROLONGED CANDIDATE | 1 app(s) | window','- kometa; first candidate observed=old','  Recorded hold: outside maintenance window']
+r=show({'protection':[candidate]})
+assert r['actionable']==0 and r['progressGroups']==1
+candidate[1]=candidate[1].replace('window','producer')
+assert show({'protection':[candidate]})['actionable']==1
+# Bound complete email groups without dropping retained evidence from the TXT.
+rows=[['',f'[MetaFusion] Title {i}','Finding: distinct native mismatch'] for i in range(20)]
+r=show({'metafusion':rows})
+assert r['actionable']==20 and r['body'].count('Finding:')==8 and 'Title 19' in r['fullBody']
+assert len(r['body'].encode())<12000 and len(r['fullBody'].encode())<921600
+# Exercise the actual backup adapter: only current-boot, PID/start-verified
+# execution proof collected by the shell can supersede the previous terminal state.
+code=(root/'user_script/media_stack_report.sh').read_text().split("<<'PYWEEKLY'\n",1)[1].split('\nPYWEEKLY\n',1)[0]
+base={'saved':{'schema':1,'nextDue':now-1},'catalogue':{'schema':1,'lastScanAt':now,'issues':{},'runs':[]},'protectionProducers':{'mediaBackup':{'status':'available','snapshot':{'name':'backup_media_remote','status':'FAILED','epoch':now-1000,'summary':'Preflight failed','currentExecution':{'schema':1,'name':'backup_media_remote','executionStatus':'RUNNING','startedAt':now-100,'finishedAt':None,'liveProof':True}}}}}
+def render():return json.loads(subprocess.check_output([sys.executable,'-c',code,str(now),'Asia/Singapore','7','11','55','8','true'],input=json.dumps(base).encode()))
+r=render();assert '[Media backup] RUNNING' in r['body'] and '[Media backup] FAILED' not in r['body']
+assert 'Last proven' not in r['body'] # no invented successful copy.
+execution=base['protectionProducers']['mediaBackup']['snapshot']['currentExecution']
+for field,value in [('liveProof',False),('name','different'),('startedAt',now-2000),('startedAt',now+500),('finishedAt',now-1)]:
+ old=execution[field];execution[field]=value
+ assert '[Media backup] FAILED' in render()['body'],(field,value)
+ execution[field]=old
+print('Exact-ID groups, current/historical separation, verified closures, healthy isolation, bounded email and live-backup proof passed')

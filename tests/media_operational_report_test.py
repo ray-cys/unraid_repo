@@ -16,9 +16,9 @@ def render(h=health,i=integrity,c=cleanup,saved=None):
     data['mediaProducers']={k:{'status':'available','snapshot':v} for k,v in [('health',h),('integrity',i),('cleanup',c)]}
     return json.loads(subprocess.check_output([sys.executable,'-c',program,str(now),'Asia/Singapore','7','11','55','20','false'],input=json.dumps(data).encode()))
 r=render()
-assert '[Media cleanup]' in r['body'] and '[Media integrity]' in r['body'] # owner reservation survives urgency sorting
-for value in ['attention=100','Current findings: 1; cleared/administratively closed this period: 0','administrative closures=1 (not recoveries)','pending verification=9900','entries retired=10','1 distinct observed production run(s)','SAB payloads quarantined=2','GROUPED FINDINGS AND ACTIONS']:
-    assert value in r['body'],value
+assert '[Media cleanup]' in r['body'] and '[Media integrity]' not in r['body'] # Healthy integrity cannot inherit unrelated Arr urgency
+for value in ['attention=100','Current findings: 1; cleared/administratively closed this period: 0','administrative closures=1 (not recoveries)','pending verification=9900','retired=10','1 distinct observed production run(s)','SAB payloads quarantined=2','NEEDS YOUR ATTENTION']:
+    assert value in r['fullBody'] or value in r['body'],value
 assert 'private-secret' not in r['fullBody'] and len(r['body'].encode())<=24000
 assert r['resolved']==0 # Retained recovered-action counter is not a weekly recovery.
 r2=render(saved=r['state']);assert len(r2['state']['cleanupObservedRuns'])==1

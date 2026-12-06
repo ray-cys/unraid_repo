@@ -38,10 +38,19 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
             if obj.get('name')!=expected or not isinstance(obj.get('status'),str):problem(label,'Producer identity/status mismatch.');continue
             if not timestamp(label,obj,age_limit(key,default)):continue
             status=obj['status'];reason=safe(obj.get('summary','No producer summary supplied'),900)
+            execution=obj.get('currentExecution',{})
+            running=(key in ('mediaBackup','vaultBackup') and isinstance(execution,dict)
+                and execution.get('schema')==1 and execution.get('name')==expected
+                and execution.get('liveProof') is True and execution.get('executionStatus')=='RUNNING'
+                and execution.get('finishedAt') is None and moment(execution.get('startedAt'))
+                and execution['startedAt']>obj['epoch'])
+            if running: status='RUNNING'
             operated=operated or (max(cutoff,saved.get('lastReportAt',0)+1)<=obj['epoch']<=now and status in ('OK','WARNING'))
             if status_attention(status):active+=1
             summary.append(f'{label}: recorded status={safe(status,30)}; observed {stamp(obj["epoch"])}'+(' (historical)' if not states[label] else '')+'.')
-            lines=['',f'[{label}] {safe(status,30)}','Observed: '+stamp(obj['epoch'])+'; runtime seconds='+count(obj,'duration_seconds')+'.','Recorded outcome: '+reason]
+            lines=['',f'[{label}] {safe(status,30)}','Observed: '+stamp(obj['epoch'])+'; runtime seconds='+count(obj,'duration_seconds')+'.',('Previous attempt: ' if running else 'Recorded outcome: ')+reason]
+            if running:
+                lines.append('Current execution: Newer backup retry is running since '+stamp(execution['startedAt'])+'; the previous attempt '+obj['status'].lower()+'. Completion and new protection remain unverified.')
             if key=='plex':
                 if isinstance(obj.get('details'),str) and obj['details']:
                     lines.append('Producer findings and actions: '+safe(obj['details'],3500))
@@ -50,7 +59,7 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
                 if counters:lines.append('Latest maintenance counts: '+'; '.join(name+'='+value for name,value in counters.items())+'.')
                 lines.append('Scope: latest recorded DBRepair run across its configured Plex instances; no new database check was performed by reporting.')
             elif key in ('mediaBackup','vaultBackup'):
-                lines.append('Latest execution: copy='+safe(obj.get('copy','unverified'),40)+'; verification='+safe(obj.get('verification','unverified'),80)+'; phase='+safe(obj.get('phase','unknown'),40)+'; shutdown='+safe(obj.get('shutdown','not recorded'),40)+'.')
+                lines.append(('Previous completed attempt: copy=' if running else 'Latest execution: copy=')+safe(obj.get('copy','unverified'),40)+'; verification='+safe(obj.get('verification','unverified'),80)+'; phase='+safe(obj.get('phase','unknown'),40)+'; shutdown='+safe(obj.get('shutdown','not recorded'),40)+'.')
                 if key=='mediaBackup':
                     success=read('mediaSuccess',label)
                     if success is not None:
@@ -109,6 +118,7 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
                         lines.append('- '+safe(r.get('name','unknown'),80)+'; job='+safe(r.get('id','not recorded'),100)+'; state='+safe(r.get('status','unknown'),30)+'; verified='+stamp(r.get('verifiedAt',0)))
                         if status=='VERIFICATION PENDING':lines.append('  Evidence: '+safe(r.get('verificationDetail') or r.get('reason') or 'Native installation/readiness verification remains unresolved; native exit zero alone is not proof of success.',500))
                     if len(rows)>4:lines.append('Additional matching updates: '+str(len(rows)-4)+'; exact jobs remain in the update journal.')
+                    if status=='VERIFICATION PENDING':lines.append('Review required outcomes: '+str(sum(r.get('status')=='ATTENTION' for r in rows))+'.')
                     lines.append('Next action: '+('No reinstall or rollback was performed; the coordinator verified the installed identity/configuration/readiness.' if status=='VERIFIED INSTALLED' else 'Allow scheduled verification to reconcile. Review ATTENTION outcomes using the coordinator recovery evidence; this report never forces an update or rollback.'))
                     blocks.append(lines)
                 groups=defaultdict(list)

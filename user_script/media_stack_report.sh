@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.19.8"
+readonly SCRIPT_VERSION="3.20.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -783,7 +783,7 @@ stack_report_finish() {
 # Only the Python worker actually used by this report coordinates with updates.
 # Native JSON producers remain independent; no scheduled preflight relationship.
 stack_report_render() {
-    local program="$1" epoch="$2" input="$3" result="$4" preview="$5" renderer attribution fd attempt rc seen='|'
+    local program="$1" epoch="$2" input="$3" result="$4" preview="$5" renderer fd attempt rc seen='|'
     [[ ! -L "$STACK_REPORT_RENDERER_LOCK_DIR" && $(realpath -m "$STACK_REPORT_RENDERER_LOCK_DIR") == "$STACK_REPORT_RENDERER_LOCK_DIR" ]] || return 1
     mkdir -p "$STACK_REPORT_RENDERER_LOCK_DIR" || return 1
     for renderer in "$KOMETA_CONTAINER" "$REPORT_FALLBACK_CONTAINER";do
@@ -797,16 +797,15 @@ stack_report_render() {
         exec {fd}>"$STACK_REPORT_RENDERER_LOCK_DIR/$renderer.lock" || return 1
         if ! flock -x -n "$fd";then exec {fd}>&-;continue;fi
         attempt=$(mktemp "$STATE_DIR/.renderer-result.XXXXXX") || { exec {fd}>&-;return 1; }
-        attribution=false;[[ "$renderer" != "$KOMETA_CONTAINER" ]] || attribution=true
         rc=0
         timeout --kill-after=3 25 docker exec -i "$renderer" python3 -c "$program" "$epoch" \
           "$WEEKLY_REPORT_TIMEZONE" "$WEEKLY_REPORT_WEEKDAY" "$WEEKLY_REPORT_HOUR" "$WEEKLY_REPORT_MINUTE" \
-          "$WEEKLY_REPORT_MAX_ITEMS" "$preview" "$attribution" "$renderer" <"$input" >"$attempt" 2>"$attempt.err" || rc=$?
+          "$WEEKLY_REPORT_MAX_ITEMS" "$preview" "$renderer" <"$input" >"$attempt" 2>"$attempt.err" || rc=$?
         if ((rc==0)) && jq -e '.state.schema==1 and (.body|type=="string")' "$attempt" >/dev/null 2>&1;then
             mv "$attempt" "$result" || { rm -f "$attempt" "$attempt.err";exec {fd}>&-;return 1; }
             rm -f "$attempt.err";exec {fd}>&-
             STACK_REPORT_RENDERER="$renderer"
-            [[ "$renderer" == "$KOMETA_CONTAINER" ]] || log INFO "Weekly report rendered by $renderer; Kometa configuration attribution omitted"
+            [[ "$renderer" == "$KOMETA_CONTAINER" ]] || log INFO "Weekly report rendered by fallback worker $renderer"
             return 0
         fi
         rm -f "$attempt" "$attempt.err";exec {fd}>&-
@@ -1335,6 +1334,22 @@ weekly_media_report() {
             stack_report_read_producer "$file" 'select(type=="object") | {schema,name,status,summary,details,epoch,duration_seconds,phase,copy,verification,shutdown,mediaRestore,restoreDrill,restoreDrillEpoch,runId,policySha256,jobs,verifiedAt,requestId,source,generation,manifestSha256,completedAt}' "$producer_dir/$key" || { rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1; }
         fi
     done
+    local producer_name execution_file execution_pid execution_start execution_actual execution_boot
+    execution_boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
+    for key in mediaBackup vaultBackup;do
+        case "$key" in mediaBackup) producer_name=backup_media_remote;; vaultBackup) producer_name=backup_vault_remote;; esac
+        execution_file="$STATUS_DIR/execution/$producer_name.json"
+        stack_report_read_producer "$execution_file" 'select(type=="object") | {schema,name,boot,executionStatus,startedAt,finishedAt,pid,processStart}' "$producer_dir/$key-execution" || return 1
+        if jq -e --arg name "$producer_name" --arg boot "$execution_boot" '.status=="available" and .snapshot.schema==1 and .snapshot.name==$name and .snapshot.boot==$boot and .snapshot.executionStatus=="RUNNING" and .snapshot.finishedAt==null and (.snapshot.pid|type=="number" and .>0 and .==floor) and (.snapshot.processStart|type=="string" and test("^[0-9]+$"))' "$producer_dir/$key-execution" >/dev/null;then
+            read -r execution_pid execution_start < <(jq -r '.snapshot|[.pid,.processStart]|@tsv' "$producer_dir/$key-execution")
+            execution_actual=$(sed 's/.*) //' "/proc/$execution_pid/stat" 2>/dev/null | awk '{print $20}')
+            if [[ "$execution_actual" == "$execution_start" ]] && kill -0 "$execution_pid" 2>/dev/null;then
+                jq '.snapshot+{liveProof:true}' "$producer_dir/$key-execution" >"$producer_dir/live-execution" || return 1
+                jq --slurpfile execution "$producer_dir/live-execution" '.snapshot.currentExecution=$execution[0]' "$producer_dir/$key" >"$producer_dir/with-execution" || return 1
+                mv "$producer_dir/with-execution" "$producer_dir/$key"
+            fi
+        fi
+    done
     if ! jq --slurpfile plex "$producer_dir/plex" --slurpfile media "$producer_dir/mediaBackup" --slurpfile success "$producer_dir/mediaSuccess" \
         --slurpfile vault "$producer_dir/vaultBackup" --slurpfile ack "$producer_dir/vaultAck" --slurpfile request "$producer_dir/vaultRequest" \
         --slurpfile restore "$producer_dir/restore" --slurpfile updates "$producer_dir/updates" \
@@ -1355,37 +1370,6 @@ weekly_media_report() {
 import datetime, json, re, sys
 from collections import defaultdict, Counter
 from zoneinfo import ZoneInfo
-from pathlib import Path
-# Optional read-only attribution using current local config. Never print its
-# credentials or assign an ambiguous/shared source to one library.
-library_files = {}
-file_libraries = {}
-def normal_path(value):
-    value = str(value).replace("\\", "/")
-    while value.startswith("./"):
-        value = value[2:]
-    return value.removeprefix("/config/").removeprefix("config/")
-try:
-    if len(sys.argv)>8 and sys.argv[8]!="true":
-        raise ValueError("Kometa configuration attribution disabled for fallback renderer")
-    import yaml
-    config_path = Path("/config/config.yml")
-    if config_path.is_file() and config_path.stat().st_size <= 4*1024*1024:
-        config = yaml.safe_load(config_path.read_text())
-        for library, settings in (config.get("libraries") or {}).items():
-            library_files[library] = []
-            for kind in ("collection_files", "overlay_files", "metadata_files", "playlist_files"):
-                entries = settings.get(kind) or []
-                if not isinstance(entries, list):
-                    entries = [entries]
-                for entry in entries:
-                    path = entry.get("file") if isinstance(entry, dict) else None
-                    if isinstance(path, str):
-                        if path not in library_files[library]:
-                            library_files[library].append(path)
-                        file_libraries.setdefault(normal_path(path), set()).add(library)
-except Exception:
-    library_files, file_libraries = {}, {}
 now, zone, weekday, hour, minute, maximum, preview = sys.argv[1:8]
 now, weekday, hour, minute, maximum = map(int, (now, weekday, hour, minute, maximum))
 if not 1 <= weekday <= 7 or not 0 <= hour <= 23 or not 0 <= minute <= 59 or not 1 <= maximum <= 50:
@@ -2093,10 +2077,19 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
             if obj.get('name')!=expected or not isinstance(obj.get('status'),str):problem(label,'Producer identity/status mismatch.');continue
             if not timestamp(label,obj,age_limit(key,default)):continue
             status=obj['status'];reason=safe(obj.get('summary','No producer summary supplied'),900)
+            execution=obj.get('currentExecution',{})
+            running=(key in ('mediaBackup','vaultBackup') and isinstance(execution,dict)
+                and execution.get('schema')==1 and execution.get('name')==expected
+                and execution.get('liveProof') is True and execution.get('executionStatus')=='RUNNING'
+                and execution.get('finishedAt') is None and moment(execution.get('startedAt'))
+                and execution['startedAt']>obj['epoch'])
+            if running: status='RUNNING'
             operated=operated or (max(cutoff,saved.get('lastReportAt',0)+1)<=obj['epoch']<=now and status in ('OK','WARNING'))
             if status_attention(status):active+=1
             summary.append(f'{label}: recorded status={safe(status,30)}; observed {stamp(obj["epoch"])}'+(' (historical)' if not states[label] else '')+'.')
-            lines=['',f'[{label}] {safe(status,30)}','Observed: '+stamp(obj['epoch'])+'; runtime seconds='+count(obj,'duration_seconds')+'.','Recorded outcome: '+reason]
+            lines=['',f'[{label}] {safe(status,30)}','Observed: '+stamp(obj['epoch'])+'; runtime seconds='+count(obj,'duration_seconds')+'.',('Previous attempt: ' if running else 'Recorded outcome: ')+reason]
+            if running:
+                lines.append('Current execution: Newer backup retry is running since '+stamp(execution['startedAt'])+'; the previous attempt '+obj['status'].lower()+'. Completion and new protection remain unverified.')
             if key=='plex':
                 if isinstance(obj.get('details'),str) and obj['details']:
                     lines.append('Producer findings and actions: '+safe(obj['details'],3500))
@@ -2105,7 +2098,7 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
                 if counters:lines.append('Latest maintenance counts: '+'; '.join(name+'='+value for name,value in counters.items())+'.')
                 lines.append('Scope: latest recorded DBRepair run across its configured Plex instances; no new database check was performed by reporting.')
             elif key in ('mediaBackup','vaultBackup'):
-                lines.append('Latest execution: copy='+safe(obj.get('copy','unverified'),40)+'; verification='+safe(obj.get('verification','unverified'),80)+'; phase='+safe(obj.get('phase','unknown'),40)+'; shutdown='+safe(obj.get('shutdown','not recorded'),40)+'.')
+                lines.append(('Previous completed attempt: copy=' if running else 'Latest execution: copy=')+safe(obj.get('copy','unverified'),40)+'; verification='+safe(obj.get('verification','unverified'),80)+'; phase='+safe(obj.get('phase','unknown'),40)+'; shutdown='+safe(obj.get('shutdown','not recorded'),40)+'.')
                 if key=='mediaBackup':
                     success=read('mediaSuccess',label)
                     if success is not None:
@@ -2164,6 +2157,7 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
                         lines.append('- '+safe(r.get('name','unknown'),80)+'; job='+safe(r.get('id','not recorded'),100)+'; state='+safe(r.get('status','unknown'),30)+'; verified='+stamp(r.get('verifiedAt',0)))
                         if status=='VERIFICATION PENDING':lines.append('  Evidence: '+safe(r.get('verificationDetail') or r.get('reason') or 'Native installation/readiness verification remains unresolved; native exit zero alone is not proof of success.',500))
                     if len(rows)>4:lines.append('Additional matching updates: '+str(len(rows)-4)+'; exact jobs remain in the update journal.')
+                    if status=='VERIFICATION PENDING':lines.append('Review required outcomes: '+str(sum(r.get('status')=='ATTENTION' for r in rows))+'.')
                     lines.append('Next action: '+('No reinstall or rollback was performed; the coordinator verified the installed identity/configuration/readiness.' if status=='VERIFIED INSTALLED' else 'Allow scheduled verification to reconcile. Review ATTENTION outcomes using the coordinator recovery evidence; this report never forces an update or rollback.'))
                     blocks.append(lines)
                 groups=defaultdict(list)
@@ -2197,7 +2191,6 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
 
 pipeline_blocks,pipeline_summary,pipeline_active,pipeline_partial,pipeline_state,pipeline_notify=media_pipeline_review(data,now,cutoff,saved,safe,stamp)
 mf_blocks,mf_summary,mf_active,mf_partial,mf_coverage,mf_changes,mf_open,mf_new=metafusion_review()
-mf_email_blocks=mf_blocks
 job_blocks,job_summary,job_active,job_resolved,job_partial,job_handoff=scheduled_job_reviews(data,now,cutoff,saved,safe,stamp)
 media_blocks,media_summary,media_active,media_resolved,media_partial,media_states,cleanup_runs,media_notify=media_operational_reviews(data,now,cutoff,saved,safe,stamp)
 protection_blocks,protection_summary,protection_active,protection_partial,protection_states,updates_completed,protection_notify=media_protection_reviews(data,now,cutoff,saved,safe,stamp)
@@ -2222,212 +2215,15 @@ def informational_kometa_notice(issue):
     return issue.get("severity") in ("INFO", "WARNING", "WARN") and (
         message == "This file not scheduled to run" or bool(re.fullmatch(
         r"No Items found for Overlay File \(\d+\) \S[^\r\n]*", message)))
-informational_notices = [v for v in catalogue.get("issues", {}).values() if informational_kometa_notice(v)]
-maintenance_issues=[dict(value) for value in catalogue.get("issues",{}).values() if not informational_kometa_notice(value) and maintenance_only(value) and value.get("lastSeen",0)>=max(cutoff,saved.get("lastReportAt",0)+1)]
 issues = [dict(value) for value in catalogue.get("issues", {}).values()
           if not informational_kometa_notice(value) and not maintenance_only(value) and (not value.get("resolvedAt") or value.get("resolvedAt", 0) >= max(cutoff, saved.get("lastReportAt",0)+1))]
 issues.sort(key=lambda issue: (bool(issue.get("resolvedAt")), issue.get("severity") not in ("FATAL", "CRITICAL", "ERROR"), -issue.get("lastSeen", 0)))
 resolved = sum(bool(issue.get("resolvedAt")) for issue in issues)
-active = len(issues)-resolved
 runs = [run for run in catalogue.get("runs", []) if run.get("finished", 0) >= cutoff]
 partial = bool(data.get("gap") or data.get("backlog") or catalogue.get("dropped") or catalogue.get("trackingSince", now)>cutoff)
-lines = ["Media stack weekly maintenance review", "Period: "+stamp(cutoff)+" to "+stamp(now)+" ("+str(zone)+")",
-         f"Kometa recorded normal runs: {len(runs)}; findings needing review: {active}; verified resolved: {resolved}.",
-         "Tracking started: "+stamp(catalogue.get("trackingSince", 0))+"; last scan: "+stamp(scan)+"."]
-if partial:
-    lines.append("Coverage is partial: collection started within this period, a log gap/backlog exists, or a capture limit was reached. Missing findings do not establish a clean week.")
-if catalogue.get("dropped"):
-    lines.append("Capture-limit events recorded: "+str(catalogue["dropped"])+"; the catalogue is bounded to 256 issues/128 distinct findings per run.")
-if informational_notices:
-    lines.append("Informational only: "+str(len(informational_notices))+" distinct routine Kometa notices retained; excluded from attention, recovery counts and email findings.")
 latest_run = max(runs, key=lambda run: run.get("finished", 0), default={})
 latest_start = latest_run.get("started", 0)
-lines += mf_summary + job_summary + media_summary + protection_summary + pipeline_summary
-if kometa_problem:
-    lines.append(kometa_problem)
-lines[0]="MEDIA STACK WEEKLY REVIEW"
-lines.insert(2,"SUMMARY | Issues below are grouped by owner, classification and workflow state; counts are issue records, not repeated log lines.")
-header = lines.copy()
-if len(sys.argv)>8 and sys.argv[8]!="true":
-    header.append("Renderer: "+safe(sys.argv[9] if len(sys.argv)>9 else "fallback",80)+"; Kometa configuration attribution omitted. Native source/library evidence is retained; missing attribution stays unknown.")
-blocks = []
-if maintenance_issues:
-    history=["", "[Kometa] MAINTENANCE-BLOCKED | historical native failures",
-             "Verified Plex stop/start intervals cover these connection-only failures. Native runs remain failed; this is not a claim that processing succeeded.",
-             "Reasons: "+"; ".join(sorted({safe(issue["message"],250) for issue in maintenance_issues})),
-             "Action: no YAML change is indicated by these maintenance-only findings. The watchdog awaits a later scheduled completion and keeps normal deadlines active."]
-    blocks.append(history);lines.extend(history)
-for number, issue in enumerate(issues, 1):
-    block_start = len(lines)
-    context = dict(issue.get("context", {}))
-    libraries = file_libraries.get(normal_path(context.get("file", "")), set())
-    if not context.get("library") and len(libraries)==1:
-        context["library"] = next(iter(libraries))
-    category, action, ownership = advice(issue["message"], context)
-    fixed = issue.get("resolvedAt", 0)
-    state = "RESOLVED: two completed runs processed the same scope without findings" if fixed else (
-        "OBSERVED in latest recorded run" if latest_start in issue.get("affectedRuns", []) else "NOT RE-OBSERVED; resolution unverified")
-    lines += ["", f"{number}. [Kometa] [{safe(issue.get('severity','WARNING'),20)}] {category} | {state}",
-              "Library: "+safe(context.get("library") or "not identified",180),
-              "YAML/source: "+safe(context.get("file") or "not identified in log context",300),
-              "Scope: "+safe(context.get("kind") or "not identified",40)+"; item: "+safe(context.get("item") or "not identified",220),
-              "Issue ID: "+safe(issue.get("id","unknown"),30), "Message: "+safe(issue["message"]),
-              "Affected recorded runs this week: "+str(sum(epoch>=cutoff for epoch in issue.get("affectedRuns",[])))+
-              "; occurrences in last affected run: "+str(issue.get("occurrencesInLatestRun",1)),
-              "First observed: "+stamp(issue["firstSeen"])+"; last observed: "+stamp(issue["lastSeen"])+("; verified resolved: "+stamp(fixed) if fixed else ""),
-              "Recommended action: "+action, "File ownership: "+ownership]
-    if not context.get("file") and context.get("library") in library_files:
-        lines.append("Configured local sources (candidates, not proven origin): "+safe("; ".join(library_files[context["library"]][:5]),700))
-    blocks.append(lines[block_start:])
-# Round-robin producer sections share the existing item/byte budget.
-all_blocks=[]
-email_candidates=[]
-if kometa_problem:
-    warning=["","[Kometa] COVERAGE UNVERIFIED",kometa_problem]
-    all_blocks.append(warning);email_candidates.append(warning)
-job_groups={label:[block for block in job_blocks if block[1].startswith("["+label+"]")] for label in ("Recyclarr","ImageMaid")}
-media_groups={label:[block for block in media_blocks if len(block)>1 and block[1].startswith("["+label+"]")] for label in ("Media health","Media integrity","Media cleanup")}
-protection_groups={label:[block for block in protection_blocks if len(block)>1 and block[1].startswith("["+label+"]")] for label in ("Plex database maintenance","Media backup","Vault backup","Restore drill","Media container updates")}
-for groups,target in (([pipeline_blocks,mf_blocks,blocks,*job_groups.values(),*media_groups.values(),*protection_groups.values()],all_blocks),([pipeline_blocks,mf_email_blocks,blocks,*job_groups.values(),*media_groups.values(),*protection_groups.values()],email_candidates)):
-    for index in range(max((len(group) for group in groups),default=0)):
-        for group in groups:
-            if index<len(group):target.append(group[index])
-footer=["", "Reporting performed no YAML edits, cleanup, sync, restarts or corrective actions. Native verified recoveries describe the owning application's evidence. Urgent availability/fatal/deadline failures remain with their owning watchdog or media script. Weekly reporting does not replace immediate alerts. media_stack_report owns weekly reminders; producers retain immediate new/changed incident and verified-action delivery."]
-# Group repeated Kometa/job reasons in email; the full report retains exact records.
-def grouped_email_blocks(candidates):
-    groups={};ordered=[]
-    for block in candidates:
-        heading=block[1] if len(block)>1 else ""
-        if not heading.startswith(("[Kometa]","[Recyclarr]","[ImageMaid]")) and "[Kometa]" not in heading:
-            ordered.append(block);continue
-        clean_heading=re.sub(r"^\d+\. ","",heading)
-        reasons=tuple(line for line in block if line.startswith(("Message:","Reason:","Library:","YAML/source:")))
-        # Only group when a concrete reason/context is available.
-        if not reasons:ordered.append(block);continue
-        key=(clean_heading,reasons)
-        if key not in groups:groups[key]=[];ordered.append(key)
-        groups[key].append(block)
-    result=[]
-    for value in ordered:
-        if isinstance(value,list):result.append(value);continue
-        rows=groups[value]
-        if len(rows)==1:result.append(rows[0]);continue
-        merged=list(rows[0]);merged.insert(2,f"Matching findings: {len(rows)}; same reason, source and workflow status.")
-        merged.extend("Related example: "+safe(next((line for line in row if line.startswith(('Scope:','Container:'))),'Exact record retained in full report'),350) for row in rows[1:3])
-        if len(rows)>3:merged.append(f"Additional matching findings: {len(rows)-3}; full report retains their exact evidence.")
-        result.append(merged)
-    return result
-def concise_email_block(block):
-    heading=block[1] if len(block)>1 else "[Media] Review"
-    if (heading.startswith("[Media pipeline]") and "Pipeline stages:" in block) or (heading.startswith("[MetaFusion]") and any(line.startswith("Related native findings:") for line in block)) or (heading.startswith("[Media health]") and any(line.startswith("Current findings:") for line in block)):
-        # These are already bounded entity groups. Re-shortening to eight facts
-        # would drop another output/episode outcome from the same media item.
-        return ["",safe(heading,240)]+[safe(line,1800) for line in block[2:] if not line.startswith("Entity key: ")]
-    rows=[safe(line,600) for line in block[2:] if line.strip()]
-    # Bulk request IDs and transport syntax are evidence, not useful email prose.
-    rows=[re.sub(r"(?:\(redacted\)|https?://[^ ]+)?/library/sections/[^ ]*\?[^ ]+", "Plex bulk library request (query IDs retained in full report)", line) for line in rows]
-    if heading.startswith('[Media integrity]'):
-        rows=[line for line in rows if not line.startswith(('Latest run checks:','Decoder:','Recovery attention=0;','- movies:','- series:','- formula1:'))]
-    reasons=[line for line in rows if line.startswith(("Message:","Reason:","Finding:","Condition:","Evidence:","Meaning:"))]
-    finding=" ".join(reasons[:2] or rows[:1])
-    steps=[line.split(":",1)[1].strip() for line in rows if line.startswith(("Recommended action:","Next action:","Recommended next step:","Next eligible native retry:"))]
-    facts=[line for line in rows if line not in reasons and (bool(reasons) or line != rows[0]) and not line.startswith(("Entity key:","Recommended action:","Next action:","Recommended next step:","Issue ID:","YAML/source:","File ownership:"))]
-    refs=[line for line in rows if line.startswith(("Issue ID:","YAML/source:","Reference:","Container:"))]
-    terminal=bool(re.search(r"\] (RESOLVED|RECOVERED|COMPLETED|OK|SUCCESS|VERIFIED INSTALLED)\b| \| COMPLETED\b",heading))
-    result=["",safe(heading,200),"Finding: "+safe(finding or heading,650)]+[safe(line,450) for line in facts[:8]]
-    if not terminal:
-        result += ["Recommended next step: "+safe(" ".join(steps[:2]) or "Review the owning application and the stated finding; retain uncertain outcomes for verification.",650)]
-        if refs: result += ["Reference: "+safe("; ".join(refs[:2]),350)]
-    return result
-def email_relevant(block):
-    heading=block[1] if len(block)>1 else ""
-    if "COVERAGE UNVERIFIED" in heading:return True
-    if any(re.search(r"Pending ISS protection|sample: (FAILED|WARNING|ATTENTION)|copy=(FAILED|ERROR)|verification=(FAILED|unverified)",line) for line in block):return True
-    if heading.startswith(("[Media backup] OK", "[Vault backup] OK", "[Restore drill] OK")):return False
-    if heading.startswith("[Plex database maintenance] OK"):
-        return any(re.search(r"(?:repaired|recovered|failed|errors|warnings)=[1-9]",line) for line in block)
-    if heading.startswith("[Media cleanup]") and "COMPLETED" in heading:
-        return any(re.search(r"(?:retired|quarantined|removed|purged|errors)=[1-9]",line) for line in block)
-    if heading.startswith("[Media integrity]"):
-        return bool(media_active or media_partial or any("Recovery attention=" in line and not line.startswith("Recovery attention=0;") for line in block))
-    return True
-# Merge workflow and subtitle stages only on proven native parent IDs.
-# Title similarity is never cross-application identity proof.
-merged_pipeline={}
-for block in email_candidates:
-    if len(block)>1 and block[1].startswith('[Media pipeline]'):
-        key=next((line[12:] for line in block if line.startswith('Entity key: ')),None)
-        if key:merged_pipeline[key]=block
-remaining=[]
-for block in email_candidates:
-    key=next((line[12:] for line in block if line.startswith('Entity key: ')),None)
-    if len(block)>1 and block[1].startswith('[Media health]') and key in merged_pipeline:
-        target=merged_pipeline[key]
-        target.extend(['Arr monitoring:']+[line for line in block[2:] if not line.startswith('Entity key: ')])
-        if not any(line.startswith('Current findings: 0;') for line in block):target[1]=target[1].replace('AUTOMATION PENDING','NEEDS ATTENTION')
-    else:remaining.append(block)
-email_candidates=remaining
-# Routine acquisition/provider waits cannot crowd out failures and meaningful outcomes.
-pending_examples=0
-focused=[]
-for block in email_candidates:
-    if len(block)>1 and block[1].startswith('[Media pipeline]') and 'AUTOMATION PENDING' in block[1]:
-        pending_examples+=1
-        if pending_examples>2:continue
-    focused.append(block)
-if pending_examples>2:
-    focused.append(['','[Media pipeline] Additional automation pending','Finding: '+str(pending_examples-2)+' additional title group(s) remain under native acquisition/subtitle automation.','Recommended next step: No manual intervention is implied by waiting alone; full title details remain in weekly-report.txt.'])
-email_candidates=focused
-email_candidates=[block for block in email_candidates if email_relevant(block)]
-email_candidates=grouped_email_blocks(email_candidates)
-def email_priority(block):
-    heading=block[1] if len(block)>1 else ""
-    if heading.startswith('[Media health]'):
-        if any(line.startswith('Current findings: 0;') for line in block):return 2
-        return 0
-    if re.search(r"COVERAGE UNVERIFIED|REVIEW REQUIRED|FAILED|CRITICAL|NEEDS ATTENTION|\bWARNING\b|\bATTENTION\b",heading): return 0
-    if re.search(r"RESOLVED|RECOVERED|COMPLETED",heading): return 2
-    return 1
-email_candidates.sort(key=email_priority)
-email_candidates=[concise_email_block(block) for block in email_candidates]
-email_header=["MEDIA STACK WEEKLY REVIEW",lines[1],
-    "Finding: "+str(active+mf_active+job_active+media_active+protection_active+pipeline_active)+" retained findings need review; "+str(resolved+job_resolved+media_resolved)+" recorded resolutions/recoveries.",
-    "Coverage: "+("partial/unverified evidence exists; see the affected producer groups." if partial or mf_partial or kometa_problem or job_partial or media_partial or protection_partial or pipeline_partial else "producer evidence available; this does not certify every media file or output."),
-    "Grouped by owner and outcome; this report does not perform corrective actions."]
-# Keep counts and proof limits visible after the actionable groups.
-scope_lines = [line for line in mf_summary if line.startswith("MetaFusion actionable findings:")]
-scope_lines += [line for line in media_summary if line.startswith(("Media health current issues:","Media health actions this period:","Integrity sampling:","Integrity coverage:","Cleanup sampled seven-day"))]
-scope_lines += [line for line in protection_summary if line.startswith("Media-container updates:")]
-healthy_protection=[label for label,ok in protection_states.items() if ok]
-if healthy_protection:scope_lines.append("Current protection evidence available: "+", ".join(healthy_protection)+". Detailed outcomes and scope remain in the full report.")
-scope_lines += [line for line in pipeline_summary if not line.startswith("Optional playback history")]
-scope_lines=[safe(line,700) for line in scope_lines]
-
-scope_bytes=len("\n".join(scope_lines).encode())
-email_lines=email_header+["", "GROUPED FINDINGS AND ACTIONS", "---------------------------"]
-shown=0
-email_total_groups=len(email_candidates)
-# Reserve one entry per owner so a large metadata catalogue cannot hide backup,
-# integrity or update attention. Rotate the remaining detail within the budget.
-if len(email_candidates)>maximum:
-    fixed=[];rotating=[];seen_owners=set()
-    for block in email_candidates:
-        match=re.search(r"\[([^]]+)\]",block[1] if len(block)>1 else "")
-        owner=match.group(1) if match else "unknown"
-        if owner not in seen_owners and len(fixed)<maximum:
-            seen_owners.add(owner);fixed.append(block)
-        else:rotating.append(block)
-    offset=int(saved.get("reviewOffset",0))%len(rotating) if rotating else 0
-    email_candidates=fixed+(rotating[offset:]+rotating[:offset])[:max(0,maximum-len(fixed))]
-email_candidates.sort(key=email_priority)
-for block in email_candidates[:maximum]:
-    if len("\n".join(email_lines+block+["Reference: weekly-report.txt"]).encode())>max(8000,22000-scope_bytes):
-        break
-    email_lines.extend(block); shown+=1
-if shown<email_total_groups:
-    email_lines += ["",f"Email includes {shown} of {email_total_groups} review entries/groups. {email_total_groups-shown} additional entries/groups are retained with details in weekly-report.txt. All installed producers share the item/byte budget."]
-if not all_blocks:
-    footer.insert(0,"No actionable findings recorded. This does not certify unprocessed items or disabled operations.")
+# Completed scoped runs, not log absence, decide native resolutions.
 # Completed units only: interrupted rsync units are never counted as proven movement.
 def torrent_movement_summary(wrapper):
     if not isinstance(wrapper,dict): return [],False
@@ -2452,26 +2248,230 @@ def torrent_movement_summary(wrapper):
     except (KeyError,TypeError,ValueError):
         return ["", "TORRENT MOVEMENT (7 DAYS)", "Movement receipt invalid; totals unverified. Existing transfers are unchanged."],True
 movement_lines,movement_notify=torrent_movement_summary(data.get("torrentMovement"))
-footer+=movement_lines
-email_lines+=movement_lines
-# Healthy routine producer prose remains in compact coverage counts. Retain
-# every attention/pending/action group, not just the paginated email selection.
-report_blocks=[block if email_relevant(block) else
-               [line for line in block if not line.startswith("Next action:")]
-               for block in all_blocks]
-full_body="\n".join(header+[line for block in report_blocks for line in block]+footer)
-body="\n".join(email_lines+(["", "RECORDED COUNTS AND EVIDENCE SCOPE"]+scope_lines if scope_lines else [])+["", "Reference: weekly-report.txt retains detailed evidence and coverage. Corrective actions remain with the owning application/script."])
-if len(body.encode())>24000:
-    body=body.encode()[:23000].decode(errors="ignore")+"\n[Email size limit reached; full details retained.]"
+# BEGIN WEEKLY ACTION PRESENTATION
+"""Action-focused presentation of validated weekly producer blocks.
+
+Adapters retain native identities and proof. This reducer changes reporting only:
+no title-based cross-producer joins, absence-based recovery or corrective actions.
+"""
+def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe, stamp,
+                        advice, maximum, completed_updates, summaries):
+    from collections import defaultdict
+    import re
+    buckets={name:{} for name in ('attention','progress','completed','history')}
+    def add(section,key,title,finding,action='',step='',detail=()):
+        group=buckets[section].setdefault(key,dict(title=title,findings=[],actions=[],steps=[],details=[]))
+        for field,value in (('findings',finding),('actions',action),('steps',step)):
+            if value and value not in group[field]:group[field].append(value)
+        for line in detail:
+            line=safe(line,4000)
+            if line and line not in group['details']:group['details'].append(line)
+    def value(block,prefixes):
+        return next((line.split(':',1)[1].strip() for line in block[2:] if line.startswith(prefixes)), '')
+    def compact_reason(text):
+        text=re.sub(r'; reference: .*$', '',text)
+        text=re.sub(r'(?:\(redacted\)|https?://\S+)?/library/sections/\S*\?\S+', 'Plex bulk request',text)
+        return safe(text,480)
+    # Current native parent IDs are the only cross-producer join key. A title
+    # remains local to its producer when no such proof is available.
+    pipeline_ids={}
+    for family,blocks in families.items():
+        for block in blocks:
+            if len(block)<2:continue
+            heading=re.sub(r'^\d+\. ', '',block[1]);owner=heading.split(']',1)[0].lstrip('[')
+            entity=value(block,('Entity key:',))
+            title=heading.split('] ',1)[-1].split(' | ')[0]
+            key=('entity',entity) if entity else (family,heading)
+            if family=='pipeline' and entity:pipeline_ids[entity]=heading.split(' | ')[0]
+            if entity in pipeline_ids: title=pipeline_ids[entity]
+            else:title=heading.split(' | ')[0] if family!='health' else heading
+            details=[line for line in block[2:] if not line.startswith(('Entity key:','Action taken:','Next action:','Next step:','Recommended next step:'))]
+            step=value(block,('Recommended next step:','Next step:','Next action:','Recommended action:'))
+            if 'COVERAGE UNVERIFIED' in heading:
+                add('attention',key,'['+owner+'] Evidence unavailable',value(block,('Finding:',)) or ' '.join(details),step=step,detail=details);continue
+            if family=='health':
+                # Shorten release labels for display only. Identity keys above
+                # remain exact native IDs or the original producer heading.
+                if entity not in pipeline_ids:
+                    display=heading.split(' | ',1)[-1]
+                    match=re.match(r'^(.*?)[. _-]+(S[0-9]{1,2}(?:E[0-9]{1,3})?)(?:[. _-]|$)',display,re.I)
+                    if match:title='['+owner+'] '+match[1].replace('.',' ')+' — '+match[2].upper()
+                counts=re.search(r'Current findings: (\d+);.*?: (\d+)', '\n'.join(block))
+                current=int(counts[1]) if counts else 0
+                if not current:
+                    # Lifecycle closure alone does not establish successful import.
+                    add('history',key,title,'Producer closed reporting records; import/recovery is not inferred.',detail=details);continue
+                reasons=[]
+                for line in block:
+                    m=re.match(r'- Review: (.*?); (\d+) related record',line)
+                    if m:reasons.append(m[1].replace('_',' ').lower()+' ('+m[2]+')')
+                evidence=next((compact_reason(line.strip()) for line in block if line.startswith('  ') and not line.lstrip().startswith('Additional')), '')
+                add('attention',key,title,'; '.join(reasons) or str(current)+' current warning(s)',
+                    'Producer retained the finding; no verified corrective outcome is recorded.',
+                    'Check the native import identity/mapping.' if any('manual' in r or 'pack' in r for r in reasons) else 'Confirm the historical import/cancellation before dismissing the attempt.' if any('download flow review required' in reason for reason in reasons) else 'Confirm the payload is still wanted; guarded cleanup requires verified Arr destination/import proof.' if any('sab stranded media' in reason for reason in reasons) else 'Review the native import/storage blocker shown above.',detail=details)
+                if any('manual' in reason for reason in reasons) and 'matching series via grab history' in evidence:
+                    evidence='Sonarr matched grab history, but release identity did not meet its automatic-import rules.'
+                elif any('sab stranded media' in reason for reason in reasons):
+                    evidence='Completed payload remains on disk; Arr no longer tracks this download.'
+                elif any('download flow review required' in reason for reason in reasons):
+                    evidence='Download is absent from current queues/history; import or cancellation remains unverified.'
+                if evidence:add('attention',key,title,evidence)
+                continue
+            if family=='pipeline':
+                facts=[line for line in block[2:] if line and not line.startswith(('Entity key:','Pipeline stages:','Action taken:','Next step:','Recommended next step:'))]
+                # Missing monitored media and subtitle waits belong to native
+                # acquisition. Promote only explicit failed/error evidence.
+                failure=any(re.search(r'\bfailed\b|\bunreachable\b|\berror\b',line,re.I) for line in facts)
+                section='attention' if failure else 'progress'
+                if key in buckets['attention']:section='attention'
+                add(section,key,title,' '.join(facts),'Native acquisition/import/subtitle automation owns the next action.',step if failure else '',detail=details);continue
+            if family=='metafusion':
+                add('attention',key,title,(value(block,('Finding:',)) or ' '.join(details))+(' '+value(block,('Related native findings:',)).split(';',1)[0]+' related native findings.' if 'episode_order_unresolved' in value(block,('Related native findings:',)) else ' '+value(block,('Related native findings:',))),
+                    'MetaFusion retained the finding for its own processing.',step,details);continue
+            if family=='jobs':
+                terminal=bool(re.search(r'\] (?:RESOLVED|RECOVERED|COMPLETED|OK)\b',heading))
+                section='completed' if terminal else 'attention'
+                add(section,key,title,value(block,('Reason:','Finding:','Condition:')) or ' '.join(details[:2]),step=step,detail=details);continue
+            if family=='media':
+                if owner=='Media integrity':
+                    native=data.get('mediaProducers',{}).get('integrity',{}).get('snapshot',{})
+                    actionable=any(type(native.get(k)) is int and native[k]>0 for k in ('actionableFindings','replacementCandidates','recoveryAttention'))
+                    if not actionable:
+                        add('history',key,'[Media integrity] Coverage',value(block,('Finding:',)),detail=details);continue
+                    add('attention',key,'[Media integrity] Verification/replacement',value(block,('Finding:',)),step=step,detail=details);continue
+                if owner=='Media cleanup':
+                    section='attention' if re.search(r'\bFAILED\b|\bWARNING\b',heading) else 'progress' if re.search(r'\bDEFERRED\b|\bRUNNING\b',heading) else 'completed'
+                    if section=='completed':continue # Seven-day proven counters below.
+                    add(section,key,title,value(block,('Reason:',)) or ' '.join(details),step=step,detail=details);continue
+            if family=='protection':
+                if owner=='Media container updates':
+                    if 'VERIFIED INSTALLED' in heading:continue # One verified total, no job dump.
+                    if 'CANDIDATE' in heading:
+                        unknown='CHECK UNVERIFIED' in heading or any('stale/unverified' in x or 'older than 24 hours' in x for x in block)
+                        prolonged='PROLONGED CANDIDATE' in heading and not re.search(r'\| (?:window|schedule|observation|stability)(?:,|$)',heading,re.I)
+                        section='attention' if unknown or prolonged else 'progress'
+                        # Age alone is not a continuous lock or failed update.
+                        add(section,(owner,'candidates'),'[Media container updates] Waiting candidates',
+                            ', '.join(line[2:].split(';',1)[0] for line in details if line.startswith('- ')),
+                            'Coordinator will reassess available candidates in its maintenance windows.',detail=details);continue
+                    needs_review=any(re.match(r'Review required outcomes: [1-9][0-9]*\.',line) for line in block)
+                    add('attention' if needs_review else 'progress',key,title,
+                        'Installed update verification needs review.' if needs_review else 'Installation recorded; follow-up verification is pending.',step=step if needs_review else '',detail=details);continue
+                running='RUNNING' in heading
+                if running:
+                    add('progress',key,title,value(block,('Current execution:',)) or 'Backup retry is running; completion remains unverified.',detail=details);continue
+                failed=bool(re.search(r'\bFAILED\b|\bWARNING\b|\bATTENTION\b|\bERROR\b',heading)) or any('Pending ISS protection' in x or re.search(r'sample: (FAILED|WARNING|ATTENTION)',x) for x in block)
+                if failed:add('attention',key,title,next((line for line in details if 'Pending ISS protection' in line),value(block,('Recorded outcome:','Finding:')) or ' '.join(details[:2])),step='Review the owning backup/maintenance failure; retained protection is not a new successful run.',detail=details)
+                elif owner=='Plex database maintenance' and any(re.search(r'(?:repaired|recovered)=[1-9]',line) for line in details):
+                    add('completed',key,title,value(block,('Latest maintenance counts:',)) or 'Native repair/recovery completed.',detail=details)
+                else:add('history',key,title,'Latest recorded protection evidence.',detail=details)
+                continue
+            add('attention',key,title,' '.join(details[:2]),step=step,detail=details)
+    # Merge pending pipeline facts into a current blocker for the same proven ID.
+    for key in list(buckets['progress']):
+        if key in buckets['attention']:
+            pending=buckets['progress'].pop(key);target=buckets['attention'][key]
+            for field in ('findings','actions','steps','details'):
+                target[field].extend(x for x in pending[field] if x not in target[field])
+    for issue in issues:
+        context=issue.get('context') or {};category,step,_=advice(issue.get('message',''),context)
+        current=bool(latest_start and latest_start in issue.get('affectedRuns',[]))
+        resolved=bool(issue.get('resolvedAt'))
+        section='completed' if resolved else 'attention' if current else 'history'
+        library=context.get('library') or 'Library not identified';item=context.get('item') or ''
+        key=('kometa',library,item,category)
+        title='[Kometa] '+library+' — '+category
+        message=compact_reason(str(issue.get('message','')))
+        add(section,key,title,message,
+            'Two completed runs checked the same scope without this finding.' if resolved else '',
+            step if current and not resolved else '',
+            ['Message: '+str(issue.get('message','')),'Last observed: '+stamp(issue.get('lastSeen',0)),
+             'Reference: '+str(issue.get('id','not recorded')),
+             'Status: '+('verified resolved' if resolved else 'observed in latest recorded run' if current else 'historical; not re-observed, resolution unverified')])
+    if completed_updates:
+        add('completed',('updates','verified'),'[Media container updates]',str(completed_updates)+' installation(s) verified; no unresolved outcome is counted as successful.')
+    for summary in summaries:
+        if summary.startswith('Media health actions this period:'):
+            count=re.search(r'exact-target reconciliations=([0-9]+)',summary)
+            if count and int(count[1]):add('completed',('health','reconciliations'),'[Media health]',count[1]+' exact-target reconciliation(s) recorded.',detail=[summary])
+        if summary.startswith('Cleanup sampled seven-day') and re.search(r'(?:retired|quarantined|removed|purged|purged bytes)=[1-9]',summary):
+            add('completed',('cleanup','counters'),'[Media cleanup]',summary.replace('Cleanup sampled seven-day known-counter totals','Observed seven-day actions'))
+    attention=list(buckets['attention'].values());progress=list(buckets['progress'].values());completed=list(buckets['completed'].values());history=list(buckets['history'].values())
+    # Prioritize protection/collector failures, then current content blockers.
+    attention.sort(key=lambda x:(not bool(re.search(r'backup|Evidence unavailable|Restore|verification',x['title'],re.I)),x['title']))
+    limit=min(8,max(1,maximum));email=['MEDIA STACK WEEKLY REVIEW',
+        'Period: '+stamp(cutoff)+' to '+stamp(now),
+        str(len(attention))+' action group(s) need attention. Counts group related reasons, not raw warning records.','', 'NEEDS YOUR ATTENTION']
+    def render(group,detailed=False):
+        facts=group['findings'] if detailed else group['findings'][:3]
+        rows=['',group['title'],'Finding: '+safe(' '.join(facts),1800 if detailed else 650)]
+        if group['actions']:rows.append('Action: '+safe(' '.join(group['actions']),900 if detailed else 250))
+        if group['steps']:rows.append('Next step: '+safe(' '.join(group['steps']),900 if detailed else 350))
+        if detailed:
+            rows+=['Evidence:']+group['details']
+        return rows
+    selected=[];seen_owners=set()
+    for group in attention:
+        owner=group['title'].split(']',1)[0]
+        if owner not in seen_owners and len(selected)<limit:
+            selected.append(group);seen_owners.add(owner)
+    for group in attention:
+        if len(selected)>=limit:break
+        if group not in selected:selected.append(group)
+    # Priority ordering stays stable; reserve visibility for each affected owner.
+    for group in attention:
+        if group in selected:email+=render(group)
+    if not attention:email+=['No current blocker reported by the available producer evidence.']
+    if len(attention)>limit:email+=['',str(len(attention)-limit)+' additional action group(s) are in the attachment.']
+    email+=['','AUTOMATION IN PROGRESS']
+    # Keep ordinary acquisition waits compact, while naming non-routine retries.
+    native_waits=[g for g in progress if g['title'].startswith('[Media pipeline]')]
+    others=[g for g in progress if g not in native_waits]
+    for group in others[:4]:email+=render(group)
+    if len(others)>4:email.append(str(len(others)-4)+' additional in-progress group(s) are in the attachment.')
+    if native_waits:email.append(str(len(native_waits))+' title group(s) have pending native acquisition/import/subtitle work; waiting alone is not a failure.')
+    if not progress:email.append('No additional in-progress workflow reported.')
+    email+=['','COMPLETED THIS WEEK']
+    for group in completed[:4]:email+=render(group)
+    if len(completed)>4:email.append(str(len(completed)-4)+' additional verified/completed action group(s) are in the attachment.')
+    if not completed:email.append('No verified completed action recorded in this reporting period.')
+    email+=['','Historical warnings and lifecycle closures are listed separately in the attachment; they are not counted as current blockers or proven imports.']
+    detailed=['USER SCRIPT OUTCOME REPORT v1','Media Stack Weekly Review','Period: '+stamp(cutoff)+' to '+stamp(now)]
+    for heading,groups in [('NEEDS YOUR ATTENTION',attention),('AUTOMATION IN PROGRESS',progress),('COMPLETED THIS WEEK',completed),('HISTORICAL / RECOVERY UNVERIFIED',history)]:
+        detailed+=['',heading]
+        for group in groups:detailed+=render(group,True)
+    detailed+=['','EVIDENCE COUNTS AND LIMITS']+list(dict.fromkeys(summaries))
+    # Leave room below the attachment limit; omit whole evidence lines, never
+    # truncate a Unicode character or mislabel a partial export as complete.
+    bounded=[];used=0
+    for line in detailed:
+        size=len(line.encode('utf-8'))+1
+        if used+size>880000:
+            bounded+=['','Report size limit reached; remaining native detail stays in producer state.'];break
+        bounded.append(line);used+=size
+    detailed=bounded
+    return {'body':'\n'.join(email),'fullBody':'\n'.join(detailed),'actionable':len(attention),
+            'actionGroups':len(attention),'progressGroups':len(progress),'completedGroups':len(completed),
+            'historicalGroups':len(history)}
+# END WEEKLY ACTION PRESENTATION
+families={'pipeline':pipeline_blocks,'metafusion':mf_blocks,'jobs':job_blocks,
+          'health':[b for b in media_blocks if len(b)>1 and b[1].startswith('[Media health]')],
+          'media':[b for b in media_blocks if len(b)>1 and not b[1].startswith('[Media health]')],
+          'protection':protection_blocks}
+if kometa_problem: families['jobs']=job_blocks+[['','[Kometa] COVERAGE UNVERIFIED',kometa_problem]]
+presentation=weekly_presentation(families,issues,latest_start,data,now,cutoff,safe,stamp,advice,maximum,updates_completed,
+    mf_summary+job_summary+media_summary+protection_summary+pipeline_summary+movement_lines)
+body=presentation['body']+'\n'+'\n'.join(movement_lines)+'\n\nDetails: see attached report.'
+full_body=presentation['fullBody']
 schedule_key = f"{zone}/{weekday}/{hour}/{minute}"
 next_due = saved.get("nextDue", next_review()) if saved.get("scheduleKey")==schedule_key else next_review()
 due = now >= next_due
-new_state = { "schema":1, "pipeline":pipeline_state, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
-             "renderer":(sys.argv[9] if len(sys.argv)>9 else "not supplied"), "lastEvidenceAt":scan, "kometaEvidenceOk":not bool(kometa_problem),
-             "metafusionEvidenceOk":not mf_partial,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-summary-v2","metafusion-actionable-v1","weekly-notification-owner-v1","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1","torrent-movement-v1","compact-pipeline-v1"],"lastReportAt":saved.get("lastReportAt",0),"reviewOffset":int(saved.get("reviewOffset",0))+(max(1,maximum-4) if due else 0)}
+new_state = { "schema":1, "presentationVersion":2, "pipeline":pipeline_state, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
+             "renderer":(sys.argv[8] if len(sys.argv)>8 else "not supplied"), "lastEvidenceAt":scan, "kometaEvidenceOk":not bool(kometa_problem),
+             "metafusionEvidenceOk":not mf_partial,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-summary-v2","metafusion-actionable-v1","weekly-notification-owner-v1","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1","torrent-movement-v1","compact-pipeline-v1","action-groups-v2"],"lastReportAt":saved.get("lastReportAt",0)}
 if due:
     new_state["lastReportAt"] = now
-print(json.dumps({"state":new_state,"due":due,"send":due and (bool(mf_blocks or blocks or job_blocks or kometa_problem) or media_notify or protection_notify or movement_notify or pipeline_notify),"actionable":active+mf_active+job_active+media_active+protection_active+pipeline_active,"resolved":resolved+job_resolved+media_resolved,
+print(json.dumps({"state":new_state,"due":due,"send":due and bool(presentation["actionGroups"] or presentation["progressGroups"] or presentation["completedGroups"] or movement_notify),"actionable":presentation["actionable"],"actionGroups":presentation["actionGroups"],"progressGroups":presentation["progressGroups"],"completedGroups":presentation["completedGroups"],"historicalGroups":presentation["historicalGroups"],"resolved":resolved+job_resolved,"lifecycleClosures":media_resolved,
                   "metafusionOpen":mf_open,"metafusionActionable":mf_active,"metafusionNewActionable":mf_new,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,
                   "coverageWarnings":int(bool(kometa_problem))+int(mf_partial)+job_partial+media_partial+protection_partial+pipeline_partial,"partial":partial or mf_partial or bool(kometa_problem) or bool(job_partial) or bool(media_partial) or bool(protection_partial) or bool(pipeline_partial),"verifiedMediaUpdates":updates_completed,"body":body,"fullBody":full_body,"preview":preview=="true"}))
 PYWEEKLY
@@ -2483,7 +2483,7 @@ PYWEEKLY
     if [[ "$preview" == true ]]; then
         jq -r .fullBody "$result" >"$input" || return 1
         usr_report_format_file "$input" "$STATE_DIR/reports/weekly-report.txt" true || printf 'Report formatting unavailable; original report retained.\n' >&2
-        cat "$input"; rm -f "$input" "$result" "$saved"; return 0
+        jq -r .body "$result"; printf '\n--- ATTACHMENT PREVIEW ---\n'; cat "$input"; rm -f "$input" "$result" "$saved"; return 0
     fi
     local pending="$STATE_DIR/state/weekly-pending-notification.json" pending_temp previous_temp
     if [[ -e "$pending" ]];then
@@ -2512,7 +2512,7 @@ PYWEEKLY
     if [[ $(jq -r .send "$result") == true ]]; then
         local importance=warning
         if jq -e '.actionable==0 and .coverageWarnings==0' "$result" >/dev/null; then importance=normal; fi
-        if [[ ! -x "$NOTIFY_BIN" ]] || ! USR_REPORT_FILE="$STATE_DIR/reports/weekly-report.txt" stack_report_notify timeout 30 "$NOTIFY_BIN" -i "$importance" -s 'Media Stack Weekly Review' -d "Weekly findings: $(jq -r .actionable "$result"); recorded resolutions: $(jq -r .resolved "$result"); coverage warnings: $(jq -r .coverageWarnings "$result")" -m "$(jq -r .body "$result")"; then
+        if [[ ! -x "$NOTIFY_BIN" ]] || ! USR_REPORT_FILE="$STATE_DIR/reports/weekly-report.txt" stack_report_notify timeout 30 "$NOTIFY_BIN" -i "$importance" -s 'Media Stack Weekly Review' -d "Weekly review: $(jq -r .actionable "$result") action group(s); $(jq -r .progressGroups "$result") in progress" -m "$(jq -r .body "$result")"; then
             rm -f "$result" "$saved"; usr_ops_log_line ERROR notification 'Notification delivery failed; exact report retained for retry; delivery deadline unchanged' >&2; return 1
         fi
         usr_ops_log_line INFO notification 'Completed weekly notification delivery'

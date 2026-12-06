@@ -11,7 +11,7 @@ x=copy.deepcopy(base);x['jobProducers']=[producer('recyclarr'),producer('imagema
 r=run(x);assert not r['send'] and all(r['state']['producerEvidenceOk'].values())
 issue={'id':'a','message':'Plex path permission denied; password=secret-value','severity':'ERROR','firstSeen':now-100,'lastSeen':now-20,'resolvedAt':0,'source':'/config/logs/imagemaid.log','occurrences':1}
 x['jobProducers'][1]['catalogue']['issues']['a']=issue
-r=run(x);assert r['send'] and '[ImageMaid]' in r['body'] and 'Recommended next step:' in r['body'] and 'secret-value' not in r['body']
+r=run(x);assert r['send'] and '[ImageMaid]' in r['body'] and 'Next step:' in r['body'] and 'secret-value' not in r['body']
 x['jobProducers'][1]['catalogue']['issues']['a']['resolvedAt']=now-10
 x['jobProducers'][1]['catalogue']['issues']['a']['resolution']='Subsequent complete native job verified a clean outcome.'
 r=run(x);assert r['resolved']==1 and r['actionable']==0 and 'RESOLVED' in r['body']
@@ -27,6 +27,6 @@ x=copy.deepcopy(base);x['jobProducers']=[producer('recyclarr'),producer('imagema
 for p in x['jobProducers']:
  p['catalogue']['issues']={str(i):dict(issue,id=str(i),message=p['name']+' invalid mapping '+str(i)) for i in range(30)}
 x['catalogue']['issues']={'k':dict(id='k',message='YAML invalid key',severity='ERROR',context={},firstSeen=now-100,lastSeen=now-20,resolvedAt=0,affectedRuns=[])}
-r=run(x);assert '[Kometa]' in r['body'] and '[ImageMaid]' in r['body'] and '[Recyclarr]' in r['body'] and len(r['body'].encode())<=24000
+r=run(x);assert '[Kometa]' in r['fullBody'] and '[ImageMaid]' in r['body'] and '[Recyclarr]' in r['body'] and len(r['body'].encode())<=24000
 assert 'invalid mapping 29' in r['fullBody']
 print('Quiet healthy/retired, exact recovery, stale/missing coverage, redaction and balanced four-producer report fixtures passed')

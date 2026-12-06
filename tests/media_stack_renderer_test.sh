@@ -24,20 +24,20 @@ docker(){
         if [[ "${failure:-none}" == invalid ]];then printf 'invalid';return 0;fi
     fi
     [[ "${failure:-none}" != both ]] || return 125
-    jq -n --arg attribution "${@: -2:1}" --arg renderer "${@: -1}" '{state:{schema:1},body:($attribution+"|"+$renderer)}'
+    jq -n --arg renderer "${@: -1}" '{state:{schema:1},body:$renderer}'
 }
-program='import json,sys;json.dump({"state":{"schema":1},"body":sys.argv[8]+"|"+sys.argv[9]},sys.stdout)'
+program='import json,sys;json.dump({"state":{"schema":1},"body":sys.argv[8]},sys.stdout)'
 printf '{}' >"$fixture/input"
 stack_report_render "$program" 100 "$fixture/input" "$fixture/result" true
 [[ "$STACK_REPORT_RENDERER" == kometa ]]
-jq -e '.body=="true|kometa"' "$fixture/result" >/dev/null
+jq -e '.body=="kometa"' "$fixture/result" >/dev/null
 failure=transport
 stack_report_render "$program" 100 "$fixture/input" "$fixture/result" true
 [[ "$STACK_REPORT_RENDERER" == imagemaid ]]
-jq -e '.body=="false|imagemaid"' "$fixture/result" >/dev/null
+jq -e '.body=="imagemaid"' "$fixture/result" >/dev/null
 failure=invalid
 stack_report_render "$program" 100 "$fixture/input" "$fixture/result" true
-jq -e '.body=="false|imagemaid"' "$fixture/result" >/dev/null
+jq -e '.body=="imagemaid"' "$fixture/result" >/dev/null
 handoff=true;failure=none
 stack_report_render "$program" 100 "$fixture/input" "$fixture/result" true
 [[ "$STACK_REPORT_RENDERER" == imagemaid ]]
@@ -63,4 +63,4 @@ target_coordination docker metafusion ghcr.io/ray-cys/metafusion
 target_coordination docker plex-media plex
 [[ "${COORD_LOCKS[*]}" == /run/media_plex_dbrepair.lock ]]
 UPDATER
-printf 'Primary/fallback attribution, invalid renderer output, update handoff, mutual renderer leases and independent app-update guards passed\n'
+printf 'Primary/fallback rendering, invalid renderer output, update handoff, mutual renderer leases and independent app-update guards passed\n'

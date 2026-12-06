@@ -60,7 +60,8 @@ covered['run']['extraction_coverage']={'Movies':{'fields':{'verified':2},'poster
 r=report(covered)
 assert r['metafusionExtractionCoverage']['Movies']['fields']['verified']==2
 # One broken producer cannot hide Kometa's actionable findings.
-cat=copy.deepcopy(catalogue);cat['issues']={'k':dict(id='k',severity='ERROR',message='YAML Error: duplicate key',firstSeen=now-100,lastSeen=now-50,context={},affectedRuns=[],resolvedAt=0)}
+cat=copy.deepcopy(catalogue);cat['issues']={'k':dict(id='k',severity='ERROR',message='YAML Error: duplicate key',firstSeen=now-100,lastSeen=now-50,context={},affectedRuns=[now-100],resolvedAt=0)}
+cat['runs']=[{'started':now-100,'finished':now-20}]
 r=report({'schema_version':1},cat)
 assert '[Kometa]' in r['body'] and '[MetaFusion]' in r['body']
 print('Compact-only schema/counts, grouped unknown reasons, latest-run changes, quiet healthy, malformed/stale coverage, extraction coverage and producer isolation passed')
@@ -87,7 +88,7 @@ x=copy.deepcopy(native)
 x.update(open_count=6155,open_by_reason={'source_missing':6136,'awaiting_provider_episode':9,'different':10},provider_field_gaps=6136,actionable_count=10,new_actionable_count=0,
  actionable_examples=[{'finding_id':'one','reason_code':'different','title':'Same Movie','library':'Movies','last_checked_at':stamp(100)},{'finding_id':'two','reason_code':'different','title':'Same Movie','library':'Movies','last_checked_at':stamp(100)}])
 xr=report(x)
-assert xr['actionable']==10 and xr['metafusionNewActionable']==0 and xr['metafusionOpen']==6155
+assert xr['actionable']==2 and xr['metafusionActionable']==10 and xr['metafusionNewActionable']==0 and xr['metafusionOpen']==6155
 assert xr['body'].count('[MetaFusion] Same Movie')==1 and 'Additional actionable findings' in xr['body']
 assert 'provider field gaps=6136' not in xr['body'] and 'Native issue groups:' not in xr['body']
 for field,value in [('actionable_count',True),('new_actionable_count',2),('actionable_examples',None)]:
@@ -103,6 +104,6 @@ health=dict(version=17,epoch=now,status='ATTENTION',collectionCoverage={'radarr'
 merged_data=dict(saved=saved,catalogue=catalogue,metafusion={'status':'available','snapshot':zero},pipelineSnapshot=pipe,mediaProducers={'health':{'status':'available','snapshot':health}})
 merged=json.loads(subprocess.check_output([sys.executable,'-c',reporter,str(now),'Asia/Singapore','7','11','55','20','false'],input=json.dumps(merged_data).encode()))
 assert merged['body'].count('[Media pipeline] Joined Movie')==1 and '[Media health] Radarr | Joined Movie' not in merged['body']
-assert 'Native import blocked' in merged['body'] and 'Seerr recorded a failed request' in merged['body'] and 'exact-ack' in merged['body']
+assert 'Native import blocked' in merged['body'] and 'Seerr recorded a failed request' in merged['body'] and 'exact-ack' in merged['fullBody']
 assert 'Entity key:' not in merged['body']
 print('Pipeline merges existing import blockers by exact native ID and retains both stages without exposing internal grouping keys')

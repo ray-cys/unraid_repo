@@ -311,7 +311,7 @@ policy, recycling, action budgets and guarded verification remain in effect.
 | `WEEKLY_REPORT_WEEKDAY` | ISO weekday, Sunday seven. |
 | `WEEKLY_REPORT_HOUR` | Weekly email hour, default 11. |
 | `WEEKLY_REPORT_MINUTE` | Weekly email minute, default 55. The existing six daily invocations refresh evidence and retry delivery. |
-| `WEEKLY_REPORT_MAX_ITEMS` | Bounded email examples; omitted detail remains in the two retained full reports. |
+| `WEEKLY_REPORT_MAX_ITEMS` | Priority action groups shown in email, capped at eight even when an older setting is larger. All remaining groups stay in the two retained TXT reports. Native automation waits and verified actions use separate compact summaries. |
 | `METAFUSION_FINDINGS_FILE` | Optional explicit compact-summary override; normally discover it through current Docker mounts. |
 | `KOMETA_CONTAINER` | Existing primary Python renderer; ImageMaid is the configured fallback, not an application task started by this report. |
 
@@ -356,3 +356,9 @@ policy, recycling, action budgets and guarded verification remain in effect.
 | `MAX_RUNTIME_SECONDS` | Fourteen-minute invocation bound; one native installer is admitted per invocation. |
 
 The current policy uses two Singapore windows (13:15–15:30 and 21:15–23:00), daily caps of six Docker and two plugin installations, and identity-specific candidate holds. These are persisted policy values, not safe assumptions about every future installation. `--status`, `--window`, `--add-window`, `--hold` and `--limits` are documented in the CLI reference. Unraid OS installation/reboot remains manual.
+
+### Weekly media report interpretation
+
+The email separates **Needs your attention**, **Automation in progress** and **Completed this week**. The attention count is the number of action groups, not raw issue records. Same-title records join across pipeline and health only with an exact native series/movie ID. Historical warnings are retained without claiming recovery from absence. A closed reporting record does not prove import. Current backup retries are labeled running only with current-boot process identity proof; the prior successful copy retains its own date and freshness checks.
+
+`--report-preview` prints the exact email body followed by the grouped attachment preview. It does not send email or advance the weekly deadline. TXT attachments remain below 900 KiB; details beyond bounded producer examples remain in native state.

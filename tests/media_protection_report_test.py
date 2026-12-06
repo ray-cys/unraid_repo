@@ -18,7 +18,7 @@ def render(p=producers,saved=None):
  if saved is not None:data['saved']=saved
  return json.loads(subprocess.check_output([sys.executable,'-c',program,str(now),'Asia/Singapore','7','11','55','20','false'],input=json.dumps(data).encode()))
 r=render();assert r['send'] and r['verifiedMediaUpdates']==1
-for text in ('repaired=1','successful jobs=1','not a full mirror rehash','not exported by this backup receipt','matches the delivered request','not-due/skipped sample is not a newly passed test','producer-selected restore sample','VERIFICATION PENDING','PROLONGED CANDIDATE','Candidate age is not continuous-lock duration'):
+for text in ('repaired=1','successful jobs=1','not a full mirror rehash','not exported by this backup receipt','matches the delivered request','not-due/skipped sample is not a newly passed test','producer-selected restore sample','VERIFICATION PENDING','first candidate observed'):
  assert text in r['fullBody'],text
 assert 'secret123' not in r['body']
 p=copy.deepcopy(producers);p['vaultAck']['requestId']='old:'+manifest
@@ -30,9 +30,9 @@ assert 'historical' in render(p)['body'] # Latest script execution cannot freshe
 p=copy.deepcopy(producers);p['updates']['jobs'][0]['verifiedAt']=now+600
 r=render(p);assert r['verifiedMediaUpdates']==0 and not r['state']['protectionEvidenceOk']['Media container updates']
 p=copy.deepcopy(producers);p['updates']['items'][0].update(available=False)
-assert 'PROLONGED CANDIDATE' not in render(p)['body']
+assert 'Waiting candidates' not in render(p)['body']
 p=copy.deepcopy(producers);p['updates']['items'][0]['holds']['at']=now-7200
-assert 'no continuing lock is inferred' in render(p)['body']
+assert 'no continuing lock is inferred' in render(p)['fullBody']
 p=copy.deepcopy(producers);p['updates']['items'][0]['holds']['reasons']='invalid'
 r=render(p);assert 'Malformed update journal' in r['body'] and '[Restore drill]' in r['fullBody']
 # Failed delivery can retry the same report; after acceptance older installs are not new.
