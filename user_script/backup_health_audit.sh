@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.25.7"
+readonly SCRIPT_VERSION="1.25.8"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1125,6 +1125,36 @@ audit_cleanup_repaired() {
     audit_log "$summary";ACTIONS+=("$summary")
 }
 
+# A failed post-copy check must not be described as a failed data transfer.
+# Require both receipts to belong to this exact execution; old success cannot
+# explain away a newer failed invocation. Do not edit historical exit evidence.
+audit_media_postcopy_outcome() {
+    local record="$1" native="$STATUS_DIR/backup_media_remote.json" success="$STATUS_DIR/backup_media_remote.last-success.json" start end restore result=''
+    [[ -f "$native" && ! -L "$native" && -f "$success" && ! -L "$success" ]] || return 1
+    start=$(jq -er '.startedAt|select(type=="number" and .>0)' "$record") || return 1
+    end=$(jq -er '.lastCompletedAt|select(type=="number" and .>0)' "$record") || return 1
+    jq -e '.executionStatus=="FAILED" and .lastExitCode==1' "$record" >/dev/null || return 1
+    jq -e --argjson start "$start" --argjson end "$end" '
+      .name=="backup_media_remote" and .status=="WARNING" and .copy=="OK" and .verification=="rsync_transfer_verified" and
+      (.phase|IN("notification","completed")) and (.epoch|type=="number") and .epoch>=$start-2 and .epoch<=$end+5 and
+      (.mediaRestore.status|IN("FAILED","UNVERIFIED"))' "$native" >/dev/null || return 1
+    jq -e --argjson start "$start" --argjson end "$end" '
+      .schema==2 and .name=="backup_media_remote" and .status=="OK" and .copy=="OK" and .verification=="rsync_transfer_verified" and
+      (.epoch|type=="number") and .epoch>=$start-2 and .epoch<=$end+5 and
+      (.startedAt|type=="number") and .startedAt>=$start-2 and .startedAt<=$start+2 and
+      (.jobs|type=="array" and length>0 and all(.[];.exitCode==0))' "$success" >/dev/null || return 1
+    restore=$(jq -r .mediaRestore.status "$native")
+    if [[ "$restore" == FAILED ]];then
+        result='Backup copied and transfer-verified; restore sample failed. Next: inspect the restore-sample result before relying on sampled recovery.'
+    else
+        result='Backup copied and transfer-verified; restore sample was not completed. Next: retry the bounded restore sample during the next backup.'
+    fi
+    [[ $(jq -r '.retention // ""' "$native") != FAILED ]] || result+=' Retention also failed.'
+    case $(jq -r '.notification // ""' "$native") in failed|unavailable) result+=' Notification delivery also needs review.';;esac
+    case $(jq -r '.shutdown // ""' "$native") in offline_observed) result+=' ISS shutdown observed.';; deferred) result+=' ISS shutdown deferred to another backup.';; *) result+=' ISS shutdown outcome needs review.';;esac
+    printf '%s\n' "$result"
+}
+
 audit_execution_outcome() {
     local role="$1" record="$2" native_summary check="$STATUS_DIR/$1.last-check.json" started completed receipt_epoch=0
     native_summary=$(jq -r '.summary // "No separate producer summary was saved"' "$STATUS_DIR/$role.json" 2>/dev/null) || native_summary='No separate producer summary was saved'
@@ -1234,8 +1264,14 @@ audit_script_executions() {
         record="$AUDIT_EXECUTION_SNAPSHOT"
         status=$(jq -r .executionStatus "$record");epoch=$(jq -r '.lastCompletedAt // 0' "$record")
         if [[ "$status" == FAILED ]] && ! { [[ "$role" == media_cleanup ]] && audit_cleanup_repaired; };then
-          native_summary=$(audit_execution_outcome "$role" "$record")
-          execution_finding "$role" "$name: latest execution failed (exit=$(jq -r .lastExitCode "$record")). Outcome: ${native_summary:0:1500}"
+          if [[ "$role" == backup_media_remote ]] && native_summary=$(audit_media_postcopy_outcome "$record");then
+              execution_finding "$role" "$name: $native_summary"
+          else
+              native_summary=$(audit_execution_outcome "$role" "$record")
+              # Producer logs/receipts retain performance and worker details.
+              native_summary=${native_summary//$'\n'/ }
+              execution_finding "$role" "$name: execution failed (exit=$(jq -r .lastExitCode "$record")). ${native_summary:0:320}$(if ((${#native_summary}>320));then printf '… Details retained in the producer report.';fi)"
+          fi
         fi
         if [[ "$status" == RUNNING ]];then
             if [[ "$AUDIT_EXECUTION_WORKER_ACTIVE" != true ]];then

@@ -100,6 +100,8 @@ summary delivery remains available when an attachment cannot be safely prepared.
 | `MAX_RETRIES` | Bounded retry count; uncertainty and failed preflight are not permission for blind replay. |
 | `SHUTDOWN_REMOTE_ON_SUCCESS` | Request shutdown after verified success and lease/critical-operation checks. Offline observation is not electrical power-off proof. |
 
+A successful remote copy is separate from the bounded restore sample. If only the sample is unverified, the audit reports that gap rather than implying transfer failure. Restore-sample receipt paths are resolved to canonical pool paths before worker validation; detailed performance data remains in the producer receipts/logs.
+
 ## backup_restore_drill
 
 [Source configuration](../user_script/backup_restore_drill.sh) · [Workflow](user-scripts-guide.md#backup-restore-drill)

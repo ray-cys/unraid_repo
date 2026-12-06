@@ -113,9 +113,9 @@ md_sample_worker() {
 md_sample_main() (
     local plan=$1 result=$2 work='' pid='' rc=0 tmp run fd stale
     md_validate_plan "$plan" || { printf 'Invalid media drill plan\n' >&2;return 2; }
-    mountpoint -q "$VAULT_MOUNT" || return 1
-    [[ "$DRILL_ROOT" == "$VAULT_MOUNT/"* && $(realpath -m "$DRILL_ROOT") == "$DRILL_ROOT" && ! -L "$DRILL_ROOT" && ! -L "$LOG_DIR" ]] || return 1
-    [[ "$result" == /* && ! -L "$result" && $(realpath -m "$result") == "$result" ]] || return 1
+    mountpoint -q "$VAULT_MOUNT" || { printf 'Media restore sample: vault mount unavailable\n' >&2;return 1; }
+    [[ "$DRILL_ROOT" == "$VAULT_MOUNT/"* && $(realpath -m "$DRILL_ROOT") == "$DRILL_ROOT" && ! -L "$DRILL_ROOT" && ! -L "$LOG_DIR" ]] || { printf 'Media restore sample: staging/log path safety validation failed\n' >&2;return 1; }
+    [[ "$result" == /* && ! -L "$result" && $(realpath -m "$result") == "$result" ]] || { printf 'Media restore sample: receipt path is not canonical or is a symlink: %s\n' "$result" >&2;return 1; }
     usr_ops_storage_prepare "$LOG_DIR" || return 1
     mkdir -p "$DRILL_ROOT" "$LOG_DIR" "${result%/*}" || return 1
     exec {fd}>"$LOCK_FILE";flock -n "$fd" || { printf 'Restore drill already active\n';return 75; }

@@ -8,7 +8,7 @@ fixture=$(mktemp -d /tmp/media-backup-checks.XXXXXX)
 fixture=$(realpath "$fixture")
 trap 'rm -rf -- "$fixture"' EXIT
 export VAULT_MOUNT="$fixture" DRILL_ROOT="$fixture/staging" LOG_DIR="$fixture/logs" LOCK_FILE="$fixture/drill.lock"
-mkdir -p "$fixture/bin" "$fixture/source/movies" "$fixture/source/series" "$fixture/mirror/movies" "$fixture/mirror/series" "$LOG_DIR"
+mkdir -p "$LOG_DIR/receipts" "$fixture/bin" "$fixture/source/movies" "$fixture/source/series" "$fixture/mirror/movies" "$fixture/mirror/series" "$LOG_DIR"
 printf 'movie bytes\n' >"$fixture/source/movies/Movie [2026].mkv"
 printf 'episode bytes\n' >"$fixture/source/series/Show S01E01.mkv"
 cp -R "$fixture/source/." "$fixture/mirror/"
@@ -89,7 +89,7 @@ backup_ssh(){ cat >/dev/null;mp_snapshot; }
 log(){ :; }
 sleep 0.05 & MP_PID=$!
 mp_finish
-jq -e '.run=="fixture" and (.jobAttempts|length)==1 and (.hosts|length)==2' "$LOG_DIR/performance-latest.json" >/dev/null
+jq -e '.run=="fixture" and (.jobAttempts|length)==1 and (.hosts|length)==2' "$LOG_DIR/receipts/performance-latest.json" >/dev/null
 [[ "$MP_SUMMARY" == *'1 MiB/s sent'* ]]
 if [[ $(uname -s) == Linux ]];then
     MEDIA_PERFORMANCE_INTERVAL=30
@@ -101,7 +101,7 @@ if [[ $(uname -s) == Linux ]];then
     sleep 1
     flock -n "$fixture/sampler.lock" true
     mp_finish
-    [[ -z "$MP_PID" && -f "$LOG_DIR/performance-latest.json.previous" ]]
+    [[ -z "$MP_PID" && -f "$LOG_DIR/receipts/performance-latest.json.previous" ]]
     # Exercise the real CLI worker/timeout/cleanup on Linux with only private
     # fixture paths permitted. Production validator is separately checked above.
     sed -e "s|startswith(\"/mnt/\")|startswith(\"$fixture/\")|g" \

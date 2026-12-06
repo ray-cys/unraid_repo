@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.18.6"
+readonly SCRIPT_VERSION="2.18.7"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_media_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -846,7 +846,7 @@ media_completion_evidence() {
 }
 
 backup_finish() {
-    local rc=$? status=OK temp summary
+    local rc=$? status=OK temp summary importance=alert description='Backup failed' detail
     trap - EXIT INT TERM PIPE
     mp_finish || { MP_SUMMARY="Performance measurements: incomplete; summary could not be persisted; transfer evidence is separate";log PERFORMANCE WARNING "$MP_SUMMARY"; }
     ba_cleanup || { rc=1;BACKUP_LAST_ERROR="$BA_SUMMARY"; }
@@ -858,18 +858,23 @@ backup_finish() {
     [[ "$SHUTDOWN_RESULT" == deferred || -z "${REMOTE_SHUTDOWN_SKIPPED_REASON:-}" ]] || SHUTDOWN_RESULT=skipped
     if (( rc == 0 )); then BACKUP_PHASE=completed; fi
     [[ "$MD_STATUS" != FAILED && "$MD_STATUS" != UNVERIFIED || "$status" != OK ]] || status=WARNING
-    summary="${SCRIPT_ID} v${SCRIPT_VERSION}; copy=$BACKUP_RESULT; verify=$VERIFICATION_RESULT; retention=$RETENTION_RESULT; phase=$BACKUP_PHASE; duration=$(( $(date +%s)-BACKUP_STARTED ))s; shutdown=$SHUTDOWN_RESULT ${REMOTE_SHUTDOWN_SKIPPED_REASON:-}; $BA_SUMMARY; $MD_SUMMARY; $MP_SUMMARY"
+    summary="Copy: $BACKUP_RESULT; transfer verification: $VERIFICATION_RESULT; restore sample: $MD_STATUS; retention: $RETENTION_RESULT; ISS shutdown: $SHUTDOWN_RESULT."
     if (( rc != 0 )) && [[ "$BACKUP_NOTIFIED" != true && -x "${NOTIFY_BIN:-}" ]]; then
-        if usr_ops_notify timeout 30 "$NOTIFY_BIN" -i alert -s "$NOTIFY_SUBJECT" -d 'Backup failed' -m "$summary
-Failure detail: ${BACKUP_LAST_ERROR:-No detailed error recorded; inspect the failed phase above.}
+        detail=${BACKUP_LAST_ERROR:-No detailed error recorded; inspect the failed phase above.}
+        if [[ "$BACKUP_RESULT" == OK && "$VERIFICATION_RESULT" == rsync_transfer_verified ]];then
+            importance=warning;description='Backup copied; follow-up requires attention'
+            [[ "$MD_STATUS" != FAILED && "$MD_STATUS" != UNVERIFIED ]] || detail=$MD_SUMMARY
+        fi
+        if usr_ops_notify timeout 30 "$NOTIFY_BIN" -i "$importance" -s "$NOTIFY_SUBJECT" -d "$description" -m "$summary
+Follow-up detail: $detail
 Log: $LOG_FILE" >/dev/null 2>&1; then NOTIFICATION_RESULT=sent; else NOTIFICATION_RESULT=failed; fi
     fi
     [[ "$NOTIFICATION_RESULT" != failed && "$NOTIFICATION_RESULT" != unavailable || "$status" != OK ]] || status=WARNING
     if mountpoint -q /mnt/vault && command -v jq >/dev/null; then
         mkdir -p -- "$STATUS_DIR"
         temp=$(mktemp "$STATUS_DIR/.${SCRIPT_ID}.XXXXXX") &&
-            jq -n --arg name "$SCRIPT_ID" --arg status "$status" --arg summary "$summary" --arg phase "$BACKUP_PHASE" --arg copy "$BACKUP_RESULT" --arg verification "$VERIFICATION_RESULT" --arg retention "$RETENTION_RESULT" --arg notification "$NOTIFICATION_RESULT" --arg shutdown "$SHUTDOWN_RESULT" --arg shutdown_reason "${REMOTE_SHUTDOWN_SKIPPED_REASON:-}" --arg version "$SCRIPT_VERSION" --arg log "$LOG_FILE" --arg drillStatus "$MD_STATUS" --arg drillSummary "$MD_SUMMARY" --arg performance "$MP_SUMMARY" --argjson duration "$(( $(date +%s)-BACKUP_STARTED ))" --argjson epoch "$(date +%s)" \
-            '{name:$name,status:$status,summary:$summary,phase:$phase,copy:$copy,verification:$verification,retention:$retention,notification:$notification,shutdown:$shutdown,shutdown_reason:$shutdown_reason,scriptVersion:$version,duration_seconds:$duration,log:$log,epoch:$epoch,mediaRestore:{status:$drillStatus,summary:$drillSummary},performanceSummary:$performance}' >"$temp" && mv -f -- "$temp" "$STATUS_DIR/$SCRIPT_ID.json"
+            jq -n --arg name "$SCRIPT_ID" --arg status "$status" --arg summary "$summary" --arg phase "$BACKUP_PHASE" --arg copy "$BACKUP_RESULT" --arg verification "$VERIFICATION_RESULT" --arg retention "$RETENTION_RESULT" --arg notification "$NOTIFICATION_RESULT" --arg shutdown "$SHUTDOWN_RESULT" --arg shutdown_reason "${REMOTE_SHUTDOWN_SKIPPED_REASON:-}" --arg version "$SCRIPT_VERSION" --arg log "$LOG_FILE" --arg drillStatus "$MD_STATUS" --arg drillSummary "$MD_SUMMARY" --arg performance "$MP_SUMMARY" --arg adaptive "$BA_SUMMARY" --arg error "${BACKUP_LAST_ERROR:-}" --argjson duration "$(( $(date +%s)-BACKUP_STARTED ))" --argjson epoch "$(date +%s)" \
+            '{name:$name,status:$status,summary:$summary,phase:$phase,copy:$copy,verification:$verification,retention:$retention,notification:$notification,shutdown:$shutdown,shutdown_reason:$shutdown_reason,scriptVersion:$version,duration_seconds:$duration,log:$log,epoch:$epoch,mediaRestore:{status:$drillStatus,summary:$drillSummary},performanceSummary:$performance,adaptiveSummary:$adaptive,lastError:$error}' >"$temp" && mv -f -- "$temp" "$STATUS_DIR/$SCRIPT_ID.json"
     fi
     [[ "$BACKUP_RESULT" == OK && "$VERIFICATION_RESULT" == rsync_transfer_verified ]] || media_completion_evidence UNVERIFIED "$BACKUP_PHASE" || true
     [[ -z "$LEASE_INPUT" ]] || exec {LEASE_INPUT}>&-
@@ -3472,7 +3477,10 @@ media_mirror_drill() {
         jobs=$(jq -c --arg source "$source" --arg dest "$dest" '.+[{source:$source,destination:$dest}]' <<<"$jobs") || return 1
     done
     options=$(printf '%s\0' "${TRANSPORT_OPTIONS[@]}" | jq -Rsc 'split("\u0000")[:-1]') || return 1
-    plan="$BACKUP_TMP/media-drill-plan.json";result="$LOG_DIR/receipts/media-restore-latest.json"
+    plan="$BACKUP_TMP/media-drill-plan.json"
+    # The drill rejects non-canonical output paths. User-share log aliases can
+    # resolve to a pool path; resolve the receipt before invoking that guard.
+    result=$(realpath -m -- "$LOG_DIR/receipts/media-restore-latest.json") || { MD_SUMMARY='Media restore drill: receipt path cannot be resolved';return 1; }
     jq -n --argjson jobs "$jobs" --argjson sshOptions "$options" --arg remote "$REMOTE" --arg lease "$LEASE_TOKEN" --arg run "$RUN_STAMP" \
       --argjson maxBytes "$MEDIA_RESTORE_DRILL_MAX_BYTES" --argjson maxFiles "$MEDIA_RESTORE_DRILL_FILES" --argjson seconds "$MEDIA_RESTORE_DRILL_SECONDS" \
       '{schema:1,jobs:$jobs,sshOptions:$sshOptions,remote:$remote,lease:$lease,run:$run,maxBytes:$maxBytes,maxFiles:$maxFiles,seconds:$seconds}' >"$plan" || return 1
