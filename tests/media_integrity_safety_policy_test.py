@@ -34,6 +34,14 @@ with tempfile.TemporaryDirectory() as folder:
   a.run_tool=lambda *args:dict(code=-15,err='',out='',stop='timeout',wall=30)
   resized=a.sample_decode('movies/a.mkv',e,fd,a.decode_args(fd,0,600,e['streamDetails']),600)
   assert resized['stop']=='range_resize' and e['chunkSeconds']==300 and a.stats['gpuBudgetDeferrals']==1 and a.stats['gpuFallbacks']==0 and not e.get('issue')
+  # A historical resource timeout must not force software video forever.
+  e['streamDetails']=base[:2];e.update(chunkSeconds=30,offset=0,verifiedAt=0)
+  e['issue']={'id':'timeout','kind':'unverified_timeout','identity':e['identity'],'stage':'decode','failedRange':{'start':0,'end':30}}
+  def healthy(args,fd,seconds):
+   length=float(args[args.index('-t')+1])
+   return dict(code=0,err='[info] Video: wrapped_avframe, vaapi(tv)' if '-hwaccel' in args else '',out=f'frame=100\nout_time_us={int(length*1e6)}\n',stop='',wall=.01)
+  a.run_tool=healthy
+  assert a.segment('movies/a.mkv',e,fd)=='recheck' and a.stats['gpuVideoRangesPassed']>0 and a.stats['cpuAudioRangesPassed']>0
   # Recovery from a device circuit break is bounded and retried later.
   b=m.Audit(cfg,{'schema':1,'files':{}});b.gpu_checked=True;b.gpu_retry_at=time.monotonic()+300
   assert not b.gpu_prepare(fd) and b.stats['gpuReprobes']==0

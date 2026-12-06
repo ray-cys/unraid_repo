@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.3.1"
+readonly SCRIPT_VERSION="4.3.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -3334,9 +3334,8 @@ class Audit:
         args+=['-sn','-dn','-vf','setpts=PTS-STARTPTS','-af','asetpts=PTS-STARTPTS','-fps_mode:v','passthrough','-enc_time_base:v','demux','-filter_threads','1','-filter_complex_threads','1','-threads',str(self.control_threads),
                '-progress','pipe:1','-f','null','/dev/null']
         self.deep_backend='software'
-        review_kind=(entry.get('issue') or {}).get('kind')
         if self.sample_active:result=self.sample_decode(path,entry,fd,args,length)
-        elif (self.cfg.get('gpuEnabled') or entry.get('packetTimelineAt')) and entry.get('streamDetails') and (not entry.get('issue') or entry.get('replacementPending') or quiet_limitation(review_kind,(entry.get('issue') or {}).get('evidence',''))):
+        elif (self.cfg.get('gpuEnabled') or entry.get('packetTimelineAt')) and entry.get('streamDetails'):
             result=self.deep_decode(path,entry,fd,args,length)
         else:result=self.run_tool(args,fd,self.cfg['segmentWallSeconds'])
         kind=classify(result,codecs=[v.get('codec') for v in entry.get('streamDetails',[])])
