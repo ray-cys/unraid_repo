@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.2.13"
+readonly SCRIPT_VERSION="4.2.14"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -2488,6 +2488,12 @@ def selected_diagnostics(text,codecs):
     return '\n'.join(line for line in text.splitlines() if not (codecs and re.search(
         r'\[(?:hdmv_pgs_subtitle|pgssub|dvdsub|dvbsub|srt|subrip|ass|ssa)\s*@|Could not find codec parameters for stream \d+ \(Subtitle: [^\n]*\): unspecified size',line,re.I)))
 
+def quiet_limitation(kind,evidence=''):
+    if kind in ('unverified_empty_decode','unverified_short_decode','unverified_decoder_warning'):return True
+    # Null-sink timestamp rejection is an audit/output limitation. Keep it
+    # pending without claiming successful decode or authorizing replacement.
+    return kind=='unverified_pipeline_error' and '[null @' in evidence and 'non monotonically increasing dts to muxer' in evidence
+
 def timestamp_seconds(value):
     try:
         if isinstance(value,str) and ':' in value:
@@ -2598,7 +2604,7 @@ class Audit:
         for entry in self.state['files'].values():
             for slot in ('issue','auditIssue'):
                 incident=entry.get(slot) or {}
-                if incident.get('kind') in ('unverified_empty_decode','unverified_short_decode','unverified_decoder_warning'):
+                if quiet_limitation(incident.get('kind'),incident.get('evidence','')):
                     incident['alertable']=False
                     incident['reviewClass']='verification_pending; not confirmed media damage'
                     if entry.get('timelinePolicy')!=1:entry.update(probeAt=0,notBefore=0)
@@ -2697,7 +2703,7 @@ class Audit:
                         'confirmedRuns':runs if confirmed else 0,'lastConfirmedRunAt':self.runEpoch if confirmed else 0,
                         'confirmationHistory':old.get('confirmationHistory',[]) if same else [],
                         'proofVersion':PROOF_VERSION,'origin':'decode' if confirmation_key else 'unverified','confirmationKey':confirmation_key,
-                        'observationRuns':observations,'lastObservedRunAt':self.runEpoch,'alertable':False if kind in ('unverified_empty_decode','unverified_short_decode','unverified_decoder_warning') else not transient or observations>=2 or (observation_same and now-old.get('firstSeen',now)>=86400),
+                        'observationRuns':observations,'lastObservedRunAt':self.runEpoch,'alertable':False if quiet_limitation(kind,evidence) else not transient or observations>=2 or (observation_same and now-old.get('firstSeen',now)>=86400),
                         'stage':self.active_stage or ('decode' if offset is not None else 'storage'),'failedRange':dict(self.active_range) if offset is not None and self.active_range else old.get('failedRange'),
                         'offset':offset,'evidence':evidence[-3000:],'identity':entry['identity'],'cleanRechecks':0}
         if old.get('identity')==entry['identity'] and old.get('failedRange') and entry[slot].get('failedRange'):
@@ -3202,7 +3208,7 @@ class Audit:
         if not self.sample_active and not entry.get('replacementPending'):
             for slot in ('issue','auditIssue'):
                 incident=entry.get(slot) or {};failed=incident.get('failedRange')
-                if failed and incident.get('kind') in ('unverified_empty_decode','unverified_short_decode','unverified_decoder_warning') and failed['start']<=offset<failed['end']:
+                if failed and quiet_limitation(incident.get('kind'),incident.get('evidence','')) and failed['start']<=offset<failed['end']:
                     span=min(span,failed['end']-offset)
         if self.cfg.get('confirmationRanges',{}).get(path) and not self.sample_active:
             span=min(span,max(0,self.cfg['confirmationRanges'][path]['end']-offset))
@@ -3224,7 +3230,7 @@ class Audit:
         self.deep_backend='software'
         review_kind=(entry.get('issue') or {}).get('kind')
         if self.sample_active:result=self.sample_decode(path,entry,fd,args,length)
-        elif (self.cfg.get('gpuEnabled') or entry.get('packetTimelineAt')) and entry.get('streamDetails') and (not entry.get('issue') or entry.get('replacementPending') or review_kind in ('unverified_empty_decode','unverified_short_decode','unverified_decoder_warning')):
+        elif (self.cfg.get('gpuEnabled') or entry.get('packetTimelineAt')) and entry.get('streamDetails') and (not entry.get('issue') or entry.get('replacementPending') or quiet_limitation(review_kind,(entry.get('issue') or {}).get('evidence',''))):
             result=self.deep_decode(path,entry,fd,args,length)
         else:result=self.run_tool(args,fd,self.cfg['segmentWallSeconds'])
         kind=classify(result,codecs=[v.get('codec') for v in entry.get('streamDetails',[])])

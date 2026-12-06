@@ -260,7 +260,8 @@ The native `boot` schedule means first array start after reboot. A missing compl
 Verification uses the selected video/audio streams. Unmapped subtitle diagnostics
 do not establish GPU failure; a successful, complete decode with only the known
 HEVC PPS diagnostic is retained as an advisory. Short/empty decode observations
-remain quiet pending verification, without authorizing replacement. For mismatched
+and null-output timestamp limitations remain quiet pending verification, without
+authorizing replacement. For mismatched
 container tails, bounded per-stream packet checks must reach EOF and agree with
 declared stream timings before the decode plan changes. Packet checks never grant
 full-decode coverage. Unknown timing, early packet termination or decoder failure

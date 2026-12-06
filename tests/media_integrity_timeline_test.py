@@ -9,6 +9,9 @@ assert m.classify(result('[hdmv_pgs_subtitle @ 0x12] [warning] Subtitle decode f
 assert m.classify(result('[hevc @ 0x12] [error] Invalid NAL; error while decoding',1),codecs=['hevc'])=='decode_error'
 assert m.classify(result('[hevc @ 0x12] PPS changed between slices.\nLast message repeated 6 times'),codecs=['hevc'])=='passed'
 assert m.classify(result('[hevc @ 0x12] Unexpected stream diagnostic'),codecs=['hevc'])=='unverified_decoder_warning'
+assert m.quiet_limitation('unverified_pipeline_error','[null @ 0x12] Application provided invalid, non monotonically increasing dts to muxer in stream 1: 12 >= 10')
+assert not m.quiet_limitation('unverified_pipeline_error','Failed to configure decoder output')
+assert not m.quiet_limitation('read_error','Input/output error')
 with tempfile.TemporaryDirectory() as folder:
  root=Path(folder).resolve();(root/'movies').mkdir();(root/'movies/a.mkv').write_bytes(b'fixture')
  cfg=dict(root=str(root),hostRoot='/media',libraries=['movies'],mode='scan',budgetSeconds=120,maxStateBytes=1048576,segmentSeconds=600,segmentWallSeconds=10,fileSliceSeconds=30,recheckDays=180,settleSeconds=0,threads=2,memoryMiB=2048,toolset='fixture')
