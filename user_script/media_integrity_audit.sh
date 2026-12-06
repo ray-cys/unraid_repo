@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.3.0"
+readonly SCRIPT_VERSION="4.3.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1653,7 +1653,7 @@ render_report() {
         ["", "PROGRESS",
          "Files inspected this run: "+(($stats[0].uniqueFilesAttempted // $progress[0].run.uniqueFilesAttempted // 0)|tostring)+"; samples passed="+(($stats[0].sampleFilesPassed // 0)|tostring)+"; fully verified="+(($stats[0].cyclesCompleted // 0)|tostring)+".",
          "Coverage: samples current="+($progress[0].overall.sampledCurrent|tostring)+"/"+($progress[0].overall.total|tostring)+"; full verification remaining="+($progress[0].overall.awaitingVerification|tostring)+". Samples do not certify the whole file.",
-         "Decoder checks: GPU video="+(($stats[0].gpuVideoRangesPassed // 0)|tostring)+"; CPU="+((($stats[0].cpuSamplesPassed // 0)+($stats[0].cpuDeepRangesPassed // 0))|tostring)+"; GPU-to-CPU retries="+(($stats[0].gpuFallbacks // 0)|tostring)+".",
+         "Decoder checks: GPU video="+(($stats[0].gpuVideoRangesPassed // 0)|tostring)+"; CPU="+((($stats[0].cpuSamplesPassed // 0)+($stats[0].cpuDeepRangesPassed // 0))|tostring)+"; CPU audio="+(($stats[0].cpuAudioRangesPassed // 0)|tostring)+"; GPU-to-CPU video retries="+(($stats[0].gpuFallbacks // 0)|tostring)+".",
          "Last checked: "+(($progress[0].lastActivity.attempt.path // "No decoder work this invocation")|.[0:180]),
          "File handling: Arr owns native replacement/recycling. This script never moves or deletes library media.",
          "Showing "+($displayed|length|tostring)+"/"+($actionable|length|tostring)+" findings and "+([$notices[:$max][]]|length|tostring)+" replacement updates; full evidence retained in latest-report.txt."]|join("\n")),
@@ -3071,7 +3071,9 @@ class Audit:
                 result=self.sample_decode(path,isolated,fd,selected,expected)
                 gpu=gpu or self.sample_backend=='intel-vaapi'
                 if expected>video_expected:video_result=result;video_expected=expected
-            else:result=self.run_tool(selected,fd,self.cfg['segmentWallSeconds'])
+            else:
+                result=self.run_tool(selected,fd,self.cfg['segmentWallSeconds'])
+                if classify(result,codecs=[stream.get('codec')])=='passed' and complete_progress(result,expected,video=False):self.stats['cpuAudioRangesPassed']+=1
             wall+=result['wall'];last_result=result
             if classify(result,codecs=[stream.get('codec')])!='passed' or not complete_progress(result,expected,video=stream['type']=='video'):
                 if stream['type']=='audio':

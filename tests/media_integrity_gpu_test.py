@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as d:
  a=execute('short_audio');assert a.stats['gpuVideoRangesPassed']==1 and a.stats['gpuFallbacks']==0 and a.stats['sampleFilesPassed']==0 and a.state['files']['movies/a.mkv']['issue']['kind']=='unverified_audio_sample'
  # Full all-stream coverage uses GPU plus independent software witnesses.
  deep=copy.deepcopy(cfg);deep.update(targeted=True,recoveryPriority=['movies/a.mkv'])
- a=execute('gpu',deep);assert any('-hwaccel' in v for v in calls) and a.stats['cyclesCompleted']==1
+ a=execute('gpu',deep);assert any('-hwaccel' in v for v in calls) and a.stats['cyclesCompleted']==1 and a.stats['cpuAudioRangesPassed']>0
  assert a.state['files']['movies/a.mkv']['fullVerificationMethod']=='gpu-assisted-all-streams-with-cpu-checks'
  assert any(v[0]=='ffmpeg' and '-hwaccel' not in v and '-t' in v and float(v[v.index('-t')+1])==30 for v in calls)
  a=execute('cpu_witness_failure',deep);assert a.stats['cyclesCompleted']==0 and not a.state['files']['movies/a.mkv'].get('verifiedAt')
