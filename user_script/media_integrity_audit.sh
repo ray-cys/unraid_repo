@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.2.12"
+readonly SCRIPT_VERSION="4.2.13"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -3196,6 +3196,14 @@ class Audit:
                 if offset<failed['start'] or offset>=failed['end']:offset=failed['start'];entry['offset']=offset
 
         span=min(float(self.sample_range[1] if self.sample_active else entry.get('chunkSeconds',self.cfg['segmentSeconds'])),duration-offset)
+        # Recheck the recorded limitation, rather than expanding a 30-second
+        # warning into the normal ten-minute full-coverage chunk. Full recovery
+        # and confirmed-corruption ranges keep their existing verification scope.
+        if not self.sample_active and not entry.get('replacementPending'):
+            for slot in ('issue','auditIssue'):
+                incident=entry.get(slot) or {};failed=incident.get('failedRange')
+                if failed and incident.get('kind') in ('unverified_empty_decode','unverified_short_decode','unverified_decoder_warning') and failed['start']<=offset<failed['end']:
+                    span=min(span,failed['end']-offset)
         if self.cfg.get('confirmationRanges',{}).get(path) and not self.sample_active:
             span=min(span,max(0,self.cfg['confirmationRanges'][path]['end']-offset))
         if span<=0:return self.finish_deep(path,entry,fd)

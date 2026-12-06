@@ -47,6 +47,16 @@ with tempfile.TemporaryDirectory() as folder:
    trial=copy.deepcopy(e);trial.pop('packetTimelineAt');trial['duration']=200
    a.run_tool=lambda *args,r=response:r
    assert not a.verify_timeline('movies/a.mkv',trial,fd) and trial['duration']==200
+  # A warning range stays bounded even when the normal chunk is ten minutes.
+  e.update(duration=1000,video=[0],audio=[],offset=0,chunkSeconds=600,packetTimelineAt=1)
+  e['streamDetails']=[];e['issue']={'identity':e['identity'],'kind':'unverified_decoder_warning','failedRange':{'start':100,'end':130},'id':'range'}
+  calls=[]
+  def checked(args,fd,seconds):
+   length=float(args[args.index('-t')+1]);calls.append(length)
+   return result(out=f'frame=100\nout_time_us={int(length*1000000)}\n')
+  a.run_tool=checked
+  assert a.segment('movies/a.mkv',e,fd)=='recheck' and calls==[32]
+  assert e['reviewResumeOffset']==0 and not e.get('verifiedAt')
   for kind in ('unverified_short_decode','unverified_decoder_warning'):
    a.issue('movies/a.mkv',e,kind,'Pending evidence',0)
    assert not e['issue']['alertable'] and not e['issue']['confirmed']
