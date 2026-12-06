@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.18.5"
+readonly SCRIPT_VERSION="2.18.6"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_media_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -823,7 +823,7 @@ media_completion_evidence() {
     local status="$1" phase="$2" now temp data='[]' descriptor label src dest excludes bw policy run
     mountpoint -q "${MEDIA_EVIDENCE_MOUNT:-/mnt/vault}" || return 1
     mkdir -p "$STATUS_DIR" || return 1
-    policy=$(printf '%s\0' "$REMOTE" "${BACKUP_JOBS[@]}" "${DEFAULT_EXCLUDES[@]}" "${RSYNC_BASE_ARGS[@]}"|sha256sum|cut -d ' ' -f1)
+    policy=$(printf '%s\0' "$REMOTE" "${BACKUP_JOBS[@]}" "${MIRROR_PROTECTED_PATHS[@]}" "${DEFAULT_EXCLUDES[@]}" "${RSYNC_BASE_ARGS[@]}"|sha256sum|cut -d ' ' -f1)
     run="${RUN_STAMP:-$BACKUP_STARTED}-$BACKUP_STARTED";now=$(date +%s)
     for descriptor in "${BACKUP_JOBS[@]}";do
         IFS='|' read -r label src dest excludes bw <<<"$descriptor"
@@ -894,6 +894,12 @@ MAX_PLANNED_DELETE_BYTES=$((100 * 1024 * 1024 * 1024))
 MIRROR_DELETION_POLICIES=(
     "/mnt/user/media|2000|20|0"
     "/mnt/user/secure|2000|20|0"
+)
+# Exact ISS destination|anchored subtree retained outside this mirror's scope.
+# Photos now belong to backup_vault_remote. Preserve the older ISS copy here.
+# Both sender hide and receiver protect are required with --delete-excluded.
+MIRROR_PROTECTED_PATHS=(
+    "/mnt/user/secure|/photos/"
 )
 
 backup_destination() {
@@ -1621,6 +1627,7 @@ build_rsync_args() {
     local extra_excludes="$2"
     local bwlimit="${3:-0}"
     local mode="${4:-actual}"
+    local destination="${5:-}" row owner subtree
 
     local -n output="$output_name"
 
@@ -1632,12 +1639,28 @@ build_rsync_args() {
     output=(
         "${RSYNC_BASE_ARGS[@]}"
         "--timeout=$RSYNC_IO_TIMEOUT"
-        "--max-delete=$MAX_DELETIONS"
         "--filter=P /.hubble-backup-identity"
         "--rsync-path=${BA_RSYNC_PATH:-LC_ALL=C rsync}"
-        "${DEFAULT_EXCLUDES[@]}"
         -e "$rsync_ssh_command"
     )
+    # Preflight must see the complete deletion plan; only real transfers carry
+    # the runtime ceiling. The complete plan still must pass count/percent guards.
+    if [[ "$mode" == actual ]]; then
+        output+=("--max-delete=$MAX_DELETIONS")
+    fi
+    for row in "${MIRROR_PROTECTED_PATHS[@]}"; do
+        IFS='|' read -r owner subtree <<<"$row"
+        [[ "$owner" == "$destination" ]] || continue
+        # Literal anchored directories only; reject malformed/glob filter rules.
+        if [[ "$subtree" != /*/ || "$subtree" == / || "$subtree" == *'..'* ||
+              "$subtree" == *'//'* || "$subtree" == *[\*\?\[\]\\\|]* ||
+              "$subtree" == *$'\n'* || "$subtree" == *$'\r'* ]]; then
+            PREFLIGHT_FAILURE_DETAIL="Invalid protected subtree for $destination; transfer withheld"
+            return 1
+        fi
+        output+=("--filter=H ${subtree}***" "--filter=P ${subtree}***")
+    done
+    output+=("${DEFAULT_EXCLUDES[@]}")
 
     [[ "$PRESERVE_HARD_LINKS" != true ]] || output+=(-H)
 
@@ -1823,7 +1846,7 @@ estimate_job_change() {
         rsync_args \
         "$extra_excludes" \
         "$bwlimit" \
-        "preflight"
+        "preflight" "$dest" || return 1
 
     rsync_args+=(
         "--dry-run"
@@ -1902,12 +1925,8 @@ mirror_deletion_guard() {
     local byte_report='not measured (byte cap disabled)'
     mirror_deletion_policy "$dest" || { PREFLIGHT_FAILURE_DETAIL="Invalid or duplicate deletion policy for $dest; job withheld";return 1; }
     local -a args=()
-    build_rsync_args args "$excludes" "$bandwidth" preflight
-    # The dry-run ceiling is removed so planning is complete; the real rsync
-    # still retains --max-delete as an independent last line of defense.
-    local -a clean=();local item
-    for item in "${args[@]}";do [[ "$item" == --max-delete=* ]] || clean+=("$item");done
-    if [[ -z "${6:-}" ]];then LC_ALL=C rsync "${clean[@]}" --dry-run --out-format='%i|%l|%n' "${src%/}/" "$REMOTE:${dest%/}/" >"$plan" 2>&1 || rc=$?;fi
+    build_rsync_args args "$excludes" "$bandwidth" preflight "$dest" || return 1
+    if [[ -z "${6:-}" ]];then LC_ALL=C rsync "${args[@]}" --dry-run --out-format='%i|%l|%n' "${src%/}/" "$REMOTE:${dest%/}/" >"$plan" 2>&1 || rc=$?;fi
     if ((rc!=0));then PREFLIGHT_FAILURE_DETAIL="Deletion plan unavailable for $label (exit=$rc); no real transfer authorized";return 1;fi
     count=$(awk -F'|' '$1 ~ /^\*deleting/ {n++} END {print n+0}' "$plan")
     bytes=$(awk -F'|' '$1 ~ /^\*deleting/ && $2 ~ /^[0-9]+$/ {n+=$2} END {printf "%.0f",n}' "$plan")
@@ -2233,7 +2252,7 @@ rsync_label() {
             rsync_args \
             "$extra_excludes" \
             "$bwlimit" \
-            "actual"
+            "actual" "$dest" || return 1
 
         command=(
             "${PRIORITY_PREFIX[@]}"

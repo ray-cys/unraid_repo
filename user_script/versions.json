@@ -14,8 +14,8 @@
       "sha256": "8b2dc12d6ecbdea6e55939ae6ee2a2dc804f887fe18adc768d3936450ffb84bc"
     },
     "backup_media_remote": {
-      "version": "2.18.5",
-      "sha256": "096f371a9a1de15de39652c44fbf70360bb7e055b36f6855ab7e1bad538b0400"
+      "version": "2.18.6",
+      "sha256": "b580bbafae9dde0fc816ffa07e6e8e393f4eaca7a8615e62bd8145589e5883ae"
     },
     "backup_restore_drill": {
       "version": "1.12.5",

@@ -94,6 +94,9 @@ if [[ "$SCRIPT_ID_TEST" == backup_media_remote ]]; then
     STATUS_DIR="$TEST_ROOT/mirror-main-status"
     NOTIFY_BIN="$TEST_ROOT/main-notify"; printf '#!/bin/sh\nexit 0\n' >"$NOTIFY_BIN"; chmod 755 "$NOTIFY_BIN"
     BACKUP_JOBS=("Media|$src|$dst||0")
+    # This tiny fixture intentionally removes one of three entries; real shares
+    # retain their production percentage limits.
+    MIRROR_DELETION_POLICIES=("$dst|1|100|107374182400")
     exec {LEASE_INPUT}>&-; wait "$LEASE_PID"; LEASE_INPUT=""; LEASE_PID=""
     if (main) >"$TEST_ROOT/mirror-main.log" 2>&1; then :; else cat "$TEST_ROOT/mirror-main.log"; fail 'complete mirror workflow failed'; fi
     cmp "$src/media.mkv" "$dst/media.mkv" || fail 'main mirror data mismatch'

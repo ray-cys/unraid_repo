@@ -83,7 +83,11 @@ disabled. Configure `MIRROR_DELETION_POLICIES` as `destination|entries|percent|b
 only bytes accepts zero to disable that cap. Duplicate/invalid matching policies,
 exceeded limits or incomplete planning withhold the affected job. Retired job
 policies are not acted on; new destinations inherit conservative fallback limits. The existing rsync
-10,000-deletion ceiling remains secondary protection. This is not a filesystem
+10,000-deletion ceiling remains secondary protection during real transfers only;
+dry-run planning has no rsync deletion ceiling so the complete plan reaches the
+count/percentage guard. `MIRROR_PROTECTED_PATHS` hides and receiver-protects
+`/mnt/user/secure/photos/`; that older ISS photo copy is outside this media mirror,
+while current photos are backed up by `backup_vault_remote`. This is not a filesystem
 transaction: changes after planning remain possible. No automatic bypass exists;
 review intentional bulk removals before changing the configured thresholds.
 

@@ -92,6 +92,7 @@ summary delivery remains available when an attachment cannot be safely prepared.
 | Setting | Meaning and implications |
 | --- | --- |
 | `BACKUP_JOBS` | Explicit source/destination jobs. This is a mirror: intentional source deletions can propagate. |
+| `MIRROR_PROTECTED_PATHS` | Exact destination and anchored subtree excluded from copying and explicitly protected from receiver deletion, including `--delete-excluded`. Secure’s older `photos/` copy is retained; current photos are handled by Vault backup. |
 | `MIRROR_DELETION_POLICIES` | Per-destination deletion-count, percentage and optional byte limits. A zero byte cap does not disable the count/percentage guards. |
 | `PREFLIGHT_MODE` | Controls space/planning preflight. A dry-run deletion plan is still required before a real mirrored transfer. |
 | `BACKUP_ADAPTIVE_MAX_WORKERS` | One or two admitted transfer jobs; default two after sustained quiet. More workers are not supported by this controller. |
