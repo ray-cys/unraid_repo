@@ -21,4 +21,10 @@ printf '{"inventoryComplete":true,"gpuStatus":"available","gpuReason":"Intel GPU
 render_report OK fixture
 [[ $(cat "$f/deliveries") == x ]]
 jq -e '.status=="OK" and .notification=="suppressed"' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
+# Unverified timing/decoder observations remain visible in evidence without
+# presenting an otherwise successful audit as media damage or sending mail.
+printf '{"schema":1,"files":{"movies/pending.mkv":{"identity":["1","2","3","4","5"],"issue":{"id":"pending","kind":"unverified_short_decode","confirmed":false,"confirmedRuns":0,"alertable":false,"evidence":"Awaiting stream timing proof"}}},"resolved":[]}' >"$f/state.json"
+render_report OK fixture
+jq -e '.status=="OK" and .notification=="suppressed" and .activeFindings==1 and .actionableFindings==0 and .replacementCandidates==0' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
+[[ $(cat "$f/deliveries") == x ]]
 printf 'GPU setup limitation is operational attention, not media corruption; unchanged reminders bounded and healthy checks silent\n'

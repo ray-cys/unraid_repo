@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.2.11"
+readonly SCRIPT_VERSION="4.2.12"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1609,7 +1609,7 @@ render_report() {
         (.value.status=="verifying" and $now>=(.value.verificationAttentionAt // ((.value.importedAt // .value.startedAt)+86400))))|
         select(.notice as $k|($receipt[0].recoveryEvents // []|index($k))==null)] as $notices |
       [$jobs[]|select(.value.status=="required" or .value.status=="blocked" or .value.status=="review" or .value.status=="retry_wait" or (.value.status=="verifying" and $now>=(.value.verificationAttentionAt // ((.value.importedAt // .value.startedAt)+86400))))] as $attention |
-      (if $status=="FAILED" then "FAILED" elif ($issues|length)>0 or ($attention|length)>0 or $note!="" or $progress[0].capacity.attention==true or $stats[0].gpuStatus=="unavailable" then "WARNING" else $status end) as $effective |
+      (if $status=="FAILED" then "FAILED" elif ($actionable|length)>0 or ($attention|length)>0 or $note!="" or $progress[0].capacity.attention==true or $stats[0].gpuStatus=="unavailable" then "WARNING" else $status end) as $effective |
       {schema:1,name:"media_integrity_audit",progress:($progress[0]|del(.body)),status:$effective,epoch:$now,mode:$mode,recoveryEnabled:$enabled,stats:$stats[0],
        coverage:{sampledCurrent:$progress[0].overall.sampledCurrent,sampleRemaining:$progress[0].overall.sampleRemaining,knownFiles:$progress[0].overall.total,fullyVerified:$progress[0].overall.verified,
         pendingVerification:$progress[0].overall.awaitingVerification,
@@ -2438,6 +2438,8 @@ def run_process(args,fd,seconds,beat,memory_mib):
         memory=int(memory_mib)*1024*1024
         resource.setrlimit(resource.RLIMIT_AS,(memory,memory))
     started=time.monotonic(); buffers={'out':b'','err':b''}; stopped=''
+    packets={} ; packet_buffer=b''
+    packet_mode=args[0]=='ffprobe' and '-show_packets' in args
     try:
         ACTIVE=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                                 pass_fds=(fd,),start_new_session=True,preexec_fn=limits)
@@ -2451,10 +2453,20 @@ def run_process(args,fd,seconds,beat,memory_mib):
                     data=os.read(key.fileobj.fileno(),65536)
                     if not data:selector.unregister(key.fileobj);continue
                     buffers[key.data]=(buffers[key.data]+data)[-262144:]
+                    if packet_mode and key.data=='out':
+                        packet_buffer+=data
+                        lines=packet_buffer.split(b'\n');packet_buffer=lines.pop()[-4096:]
+                        for line in lines:
+                            fields=dict(v.split('=',1) for v in line.decode(errors='replace').split('|') if '=' in v)
+                            try:
+                                index=int(fields['stream_index']);pts=float(fields['pts_time']);duration=float(fields.get('duration_time','0').replace('N/A','0'))
+                                if math.isfinite(pts) and math.isfinite(duration) and duration>=0:
+                                    packets[index]=max(packets.get(index,0),pts+duration)
+                            except (KeyError,ValueError):pass
                 if stopped and ACTIVE.poll() is not None and not selector.get_map():break
         code=ACTIVE.wait(timeout=2)
         return {'code':code,'out':buffers['out'].decode(errors='replace'),'err':buffers['err'].decode(errors='replace'),
-                'stop':stopped,'wall':time.monotonic()-started}
+                'stop':stopped,'wall':time.monotonic()-started,'packetEnds':packets}
     finally:
         kill_child(ACTIVE)
         if ACTIVE:
@@ -2470,10 +2482,31 @@ GPU_ACTIVE=False
 # requires positive frames and complete range progress; unknown stderr is reviewed.
 PROOF_VERSION=5
 
+def selected_diagnostics(text,codecs):
+    # Input probing can complain about an unmapped subtitle. It is outside the
+    # video/audio audit, and must not disable a working video decoder.
+    return '\n'.join(line for line in text.splitlines() if not (codecs and re.search(
+        r'\[(?:hdmv_pgs_subtitle|pgssub|dvdsub|dvbsub|srt|subrip|ass|ssa)\s*@|Could not find codec parameters for stream \d+ \(Subtitle: [^\n]*\): unspecified size',line,re.I)))
+
+def timestamp_seconds(value):
+    try:
+        if isinstance(value,str) and ':' in value:
+            h,m,sec=value.split(':');number=int(h)*3600+int(m)*60+float(sec)
+        else:number=float(value)
+        return number if math.isfinite(number) and number>0 else None
+    except (ValueError,TypeError):return None
+
+def stream_expected(entry,stream,seek,length):
+    duration=timestamp_seconds(stream.get('duration'))
+    if duration is None:return length
+    try:start=float(stream.get('start') or 0)-float(entry.get('formatStart') or 0)
+    except (TypeError,ValueError):return length
+    return max(0,min(seek+length,start+duration)-max(seek,start))
+
 def benign_diagnostics(text):
     lines=[line.strip() for line in text.splitlines() if line.strip()]
     lines=[re.sub(r'^(?:\[[^\]]+\]\s*)+','',line) for line in lines]
-    return bool(lines) and any(not line.lower().startswith('last message repeated') for line in lines) and all(re.fullmatch(r'SEI type 5 size \d+ truncated at \d+|number of reference frames \(0\+\d+\) exceeds max \(\d+; probably corrupt input\), discarding one|Last message repeated \d+ times',line,re.I) for line in lines)
+    return bool(lines) and any(not line.lower().startswith('last message repeated') for line in lines) and all(re.fullmatch(r'SEI type 5 size \d+ truncated at \d+|number of reference frames \(0\+\d+\) exceeds max \(\d+; probably corrupt input\), discarding one|PPS changed between slices\.|File is broken, keyframes not correctly marked!|Last message repeated \d+ times',line,re.I) for line in lines)
 
 def failure_signature(text):
     # Normalise presentation noise only; preserve stream numbers, error numbers,
@@ -2499,7 +2532,7 @@ def complete_progress(result,expected,video=True):
 def classify(result,stage='decode',codecs=()):
     if result.get('stop')=='paused':return 'paused'
     if result['stop']:return result['stop']
-    text=result['err'].lower()
+    text=selected_diagnostics(result['err'],codecs).lower()
     if result['code']<0 or result['code'] in (126,127,137,139,143):return 'unverified_process_exit'
     if re.search(r'cannot allocate memory|out of memory|resource temporarily unavailable|pthread_create|permission denied|operation not permitted|decoder .*not found|unknown decoder|unsupported codec|not implemented',text):
         return 'unverified_tool_or_resource'
@@ -2562,6 +2595,13 @@ class Audit:
                 old.update(kind='unverified_prior_decoder_evidence' if old.get('origin')=='decode' else 'unverified_legacy_evidence',confirmed=False,confirmedRuns=0,lastConfirmedRunAt=0)
                 entry.update(notBefore=0,probeAt=0,verifiedAt=0,offset=old.get('offset') or 0)
                 entry.pop('coverage',None)
+        for entry in self.state['files'].values():
+            for slot in ('issue','auditIssue'):
+                incident=entry.get(slot) or {}
+                if incident.get('kind') in ('unverified_empty_decode','unverified_short_decode','unverified_decoder_warning'):
+                    incident['alertable']=False
+                    incident['reviewClass']='verification_pending; not confirmed media damage'
+                    if entry.get('timelinePolicy')!=1:entry.update(probeAt=0,notBefore=0)
         self.stats={'startedAt':int(time.time()),'inventoryComplete':False,'inventoryFiles':0,'inventoryErrors':0,'symlinksSkipped':0,
                     'unsupportedImages':0,'newChanged':0,'quickPassed':0,'segmentsPassed':0,'cyclesCompleted':0,
                     'decodeWallSeconds':0.0,'mediaSecondsDecoded':0.0,'pauseWallSeconds':0.0,'sampleRangesPassed':0,'sampleFilesPassed':0,'throttledChecks':0,'gpuSamplesPassed':0,'cpuSamplesPassed':0,'gpuDeepRangesPassed':0,'cpuDeepRangesPassed':0,'gpuFallbacks':0,'gpuYields':0,'gpuUnsupported':0,'gpuProbeSeconds':0.0,'gpuConfirmations':0,'cpuConfirmations':0,'decoderDisagreements':0,'gpuStatus':'not_checked' if cfg.get('gpuEnabled') else 'disabled','gpuReason':'','reason':'','mode':cfg['mode'],'invocationId':cfg.get('invocationId')}
@@ -2657,7 +2697,7 @@ class Audit:
                         'confirmedRuns':runs if confirmed else 0,'lastConfirmedRunAt':self.runEpoch if confirmed else 0,
                         'confirmationHistory':old.get('confirmationHistory',[]) if same else [],
                         'proofVersion':PROOF_VERSION,'origin':'decode' if confirmation_key else 'unverified','confirmationKey':confirmation_key,
-                        'observationRuns':observations,'lastObservedRunAt':self.runEpoch,'alertable':not transient or observations>=2 or (observation_same and now-old.get('firstSeen',now)>=86400),
+                        'observationRuns':observations,'lastObservedRunAt':self.runEpoch,'alertable':False if kind in ('unverified_empty_decode','unverified_short_decode','unverified_decoder_warning') else not transient or observations>=2 or (observation_same and now-old.get('firstSeen',now)>=86400),
                         'stage':self.active_stage or ('decode' if offset is not None else 'storage'),'failedRange':dict(self.active_range) if offset is not None and self.active_range else old.get('failedRange'),
                         'offset':offset,'evidence':evidence[-3000:],'identity':entry['identity'],'cleanRechecks':0}
         if old.get('identity')==entry['identity'] and old.get('failedRange') and entry[slot].get('failedRange'):
@@ -2790,7 +2830,7 @@ class Audit:
     def select_decode_maps(self,args,indices,audio_only=False):
         selected=[];i=0
         while i<len(args):
-            if args[i]=='-map' or (audio_only and args[i] in ('-threads:v','-fps_mode:v','-enc_time_base:v')):i+=2;continue
+            if args[i]=='-map' or (audio_only and args[i] in ('-threads:v','-fps_mode:v','-enc_time_base:v','-vf')):i+=2;continue
             selected.append(args[i]);i+=1
         at=selected.index('-sn')
         maps=[]
@@ -2799,8 +2839,9 @@ class Audit:
         return selected
     def gpu_command(self,args,index):
         command=self.select_decode_maps(args,[index]);command[command.index('-v')+1]='repeat+level+verbose'
-        if '-threads:a' in command:
-            i=command.index('-threads:a');del command[i:i+2]
+        for flag in ('-threads:a','-af'):
+            if flag in command:
+                i=command.index(flag);del command[i:i+2]
         i=command.index('-i')
         command[i:i]=['-init_hw_device','vaapi=audit:'+self.gpu_device,'-hwaccel','vaapi','-hwaccel_device','audit','-hwaccel_output_format','vaapi']
         return command
@@ -2879,7 +2920,7 @@ class Audit:
             # A selected device/build flag is not proof of actual GPU decoding.
             # Require hardware frames in the output stream plus complete progress.
             hardware=bool(re.search(r'Video:\s*wrapped_avframe[^\n]*\bvaapi\b',r['err']))
-            diagnostics='\n'.join(line for line in r['err'].splitlines() if re.search(r'\[(?:warning|error|fatal|panic)\]|libva error|MFX_ERR',line,re.I))
+            diagnostics='\n'.join(line for line in selected_diagnostics(r['err'],[codec]).splitlines() if re.search(r'\[(?:warning|error|fatal|panic)\]|libva error|MFX_ERR',line,re.I))
             cleaned=dict(r,err=diagnostics)
             video_ok=hardware and classify(cleaned,codecs=[codec])=='passed' and complete_progress(cleaned,length)
             if video_ok:
@@ -2892,7 +2933,8 @@ class Audit:
                     a=self.run_tool(self.select_decode_maps(args,[audio['index']],True),fd,self.cfg['segmentWallSeconds'])
                     gpu_wall+=a['wall'];cleaned['wall']+=a['wall']
                     if not self.unchanged(path,entry,fd) or a.get('stop') in ('paused','cancelled'):return a
-                    audio_ok=classify(a,codecs=[audio.get('codec')])=='passed' and complete_progress(a,length,video=False)
+                    audio_expected=stream_expected(entry,audio,float(args[args.index('-ss')+1]),length)
+                    audio_ok=audio_expected==0 or (classify(a,codecs=[audio.get('codec')])=='passed' and complete_progress(a,audio_expected,video=False))
                     if not audio_ok:diagnostics=a['err'] or 'Primary audio sample progress could not be verified'
                 if audio_ok:
                     self.sample_backend='intel-vaapi';self.gpu_failure_streak=0
@@ -2901,7 +2943,8 @@ class Audit:
             else:self.stats['gpuFallbacks']+=1
             unsupported=bool(re.search(r'unsupported|not supported|no support|no device available|hardware does not support',r['err'],re.I))
             if unsupported and len(self.gpu_rejected)<128:self.gpu_rejected.add(signature)
-            unverified_gpu=not unsupported and r.get('stop')!='gpu_yield'
+            # Per-file warnings/short tails do not establish device failure.
+            unverified_gpu=not unsupported and r.get('stop')!='gpu_yield' and (not hardware or bool(re.search(r'libva error|MFX_ERR|device.*(?:failed|lost)|driver.*failed',diagnostics,re.I)))
             entry.setdefault('sample',{})['gpuFallback']={'at':int(time.time()),'reason':'GPU check unverified; software retry required','evidence':(diagnostics or ('Hardware frame/progress proof missing' if not hardware else r['err'][-400:]))[-400:]}
         elif self.cfg.get('gpuEnabled') and not supported:self.stats['gpuUnsupported']+=1
         # GPU failure cannot enter the corruption classifier. Only the independent
@@ -2915,22 +2958,18 @@ class Audit:
             self.gpu_failure_streak+=1
             if self.gpu_failure_streak>=3:
                 self.gpu_device=None;self.gpu_checked=True
-                self.stats.update(gpuStatus='unavailable',gpuReason='Three GPU checks were unverified while software passed; CPU decoding selected for the remaining run. Review GPU fallback evidence.')
+                self.stats.update(gpuStatus='unavailable',gpuReason='Three hardware-frame/device checks failed while software passed; GPU acceleration could not be verified for this run. CPU decoding continues.')
         return r
     def decode_args(self,fd,seek,length,streams):
         args=['ffmpeg','-hide_banner','-nostdin','-v','error','-xerror','-max_error_rate','0','-nostats','-stats_period','5','-protocol_whitelist','file','-threads:v',str(self.control_threads),'-threads:a','1','-ss',str(seek),'-i',f'/proc/self/fd/{fd}','-t',str(length)]
         for stream in streams:args+=['-map','0:'+str(stream['index'])]
-        return args+['-sn','-dn','-fps_mode:v','passthrough','-enc_time_base:v','demux','-filter_threads','1','-filter_complex_threads','1','-threads',str(self.control_threads),'-progress','pipe:1','-f','null','/dev/null']
+        return args+['-sn','-dn','-vf','setpts=PTS-STARTPTS','-af','asetpts=PTS-STARTPTS','-fps_mode:v','passthrough','-enc_time_base:v','demux','-filter_threads','1','-filter_complex_threads','1','-threads',str(self.control_threads),'-progress','pipe:1','-f','null','/dev/null']
     def deep_decode(self,path,entry,fd,args,length):
         # Hardware acceleration is independently proved for each video stream.
         # Every audio stream is decoded in software; no primary-only full claim.
-        wall=0;video_result=None;video_expected=-1;gpu=False
+        wall=0;video_result=None;last_result=None;video_expected=-1;gpu=False
         for stream in entry.get('streamDetails',[]):
-            expected=length;seek=float(args[args.index('-ss')+1])
-            try:
-                duration=float(stream.get('duration'));start=float(stream.get('start') or 0)-float(entry.get('formatStart') or 0)
-                if math.isfinite(duration) and duration>0 and math.isfinite(start):expected=max(0,min(seek+length,start+duration)-max(seek,start))
-            except (ValueError,TypeError):pass
+            seek=float(args[args.index('-ss')+1]);expected=stream_expected(entry,stream,seek,length)
             if expected==0:continue
             selected=self.select_decode_maps(args,[stream['index']],stream['type']=='audio')
             if stream['type']=='video':
@@ -2939,14 +2978,18 @@ class Audit:
                 gpu=gpu or self.sample_backend=='intel-vaapi'
                 if expected>video_expected:video_result=result;video_expected=expected
             else:result=self.run_tool(selected,fd,self.cfg['segmentWallSeconds'])
-            wall+=result['wall']
+            wall+=result['wall'];last_result=result
             if classify(result,codecs=[stream.get('codec')])!='passed' or not complete_progress(result,expected,video=stream['type']=='video'):
                 # Retry the entire range on CPU; only CPU evidence can accuse it.
                 retry=self.run_tool(args,fd,self.cfg['segmentWallSeconds']);retry['wall']+=wall
                 return retry
-        if video_result is None:return self.run_tool(args,fd,self.cfg['segmentWallSeconds'])
+        if video_result is None:
+            if last_result is None:return self.run_tool(args,fd,self.cfg['segmentWallSeconds'])
+            return dict(last_result,wall=wall,videoRequired=False,out=last_result['out']+'\nout_time_us='+str(int(length*1000000))+'\n')
         if gpu:entry['gpuDeepUsed']=True;self.deep_backend='intel-vaapi'
-        return dict(video_result,wall=wall)
+        # Each selected stream passed its own timeline above. Report range
+        # progress separately from a shorter video's final output timestamp.
+        return dict(video_result,wall=wall,out=video_result['out']+'\nout_time_us='+str(int(length*1000000))+'\n')
     def finish_deep(self,path,entry,fd):
         if entry.get('auditIssue') or (entry.get('issue') and not entry.get('replacementPending')):return 'issue'
         if entry.get('gpuDeepUsed'):
@@ -2980,7 +3023,7 @@ class Audit:
     def probe(self,path,entry,fd):
         self.active_stage='probe'
         args=['ffprobe','-v','error','-protocol_whitelist','file','-show_entries',
-              'format=duration,start_time:stream=index,codec_type,codec_name,profile,pix_fmt,width,height,duration,start_time:stream_disposition=attached_pic,default','-of','json',f'/proc/self/fd/{fd}']
+              'format=duration,start_time:stream=index,codec_type,codec_name,profile,pix_fmt,width,height,duration,start_time:stream_tags=DURATION:stream_disposition=attached_pic,default','-of','json',f'/proc/self/fd/{fd}']
         result=self.run_tool(args,fd,20);kind=classify(result,stage="probe")
         if not self.unchanged(path,entry,fd):
             entry['notBefore']=int(time.time())+300;return False
@@ -3003,13 +3046,65 @@ class Audit:
             if (entry.get('issue') or {}).get('kind')=='unverified_legacy_evidence':
                 self.resolve(path,entry,'Legacy probe-only corruption classification withdrawn: valid metadata with nonfatal diagnostic; media unchanged, full decode verification still pending')
         entry.update(probeAt=int(time.time()),duration=duration,video=videos,audio=audio,
-                     streamDetails=[{'index':v['index'],'type':v.get('codec_type'),'codec':v.get('codec_name'),'profile':v.get('profile'),'pix_fmt':v.get('pix_fmt'),'width':v.get('width'),'height':v.get('height'),'default':bool(v.get('disposition',{}).get('default')),'duration':v.get('duration'),'start':v.get('start_time')} for v in streams if v['index'] in videos+audio])
+                     streamDetails=[{'index':v['index'],'type':v.get('codec_type'),'codec':v.get('codec_name'),'profile':v.get('profile'),'pix_fmt':v.get('pix_fmt'),'width':v.get('width'),'height':v.get('height'),'default':bool(v.get('disposition',{}).get('default')),'duration':v.get('duration'),'tagEnd':timestamp_seconds(v.get('tags',{}).get('DURATION')),'start':v.get('start_time')} for v in streams if v['index'] in videos+audio])
         entry['formatStart']=data.get('format',{}).get('start_time',0)
-        entry['gpuMetadataVersion']=1
+        entry['gpuMetadataVersion']=2
+        entry['timelinePolicy']=1
         for slot in ('issue','auditIssue'):
             if (entry.get(slot) or {}).get('stage')=='probe':self.resolve(path,entry,'Metadata probe succeeded on the unchanged file; prior probe limitation resolved; deep coverage remains separate',slot)
         self.run_paths['probed'].add(path);self.activity(path,entry,'metadata_probe_passed')
         self.stats['quickPassed']+=1;self.dirty=True
+        return True
+    def verify_timeline(self,path,entry,fd):
+        if entry.get('packetTimelineAt') or self.remaining()<12:return False
+        details=entry.get('streamDetails',[])
+        if not details:return False
+        candidates=[v.get('tagEnd') or timestamp_seconds(v.get('duration')) or entry.get('duration') for v in details]
+        if any(v is None for v in candidates):return False
+        if len(details)>8:return False
+        # Keep the video reference stream for seeking; selecting only an audio
+        # stream can make Matroska seek from the beginning. Collect packet ends
+        # incrementally so verbose/TrueHD tails cannot overflow the output window.
+        args=['ffprobe','-v','error','-protocol_whitelist','file','-read_intervals',str(max(0,min(candidates)-5))+'%',
+              '-show_packets','-show_entries','packet=stream_index,pts_time,duration_time',
+              '-of','compact=p=0:nk=0',f'/proc/self/fd/{fd}']
+        result=self.run_tool(args,fd,10)
+        if not self.unchanged(path,entry,fd) or classify(result,stage='probe')!='passed':return False
+        ends=dict(result.get('packetEnds',{}))
+        for line in result['out'].splitlines():
+            fields=dict(v.split('=',1) for v in line.split('|') if '=' in v)
+            try:
+                index=int(fields['stream_index']);pts=float(fields['pts_time']);duration=float(fields.get('duration_time','0').replace('N/A','0'))
+                if math.isfinite(pts) and math.isfinite(duration) and duration>=0:ends[index]=max(ends.get(index,0),pts+duration)
+            except (KeyError,ValueError):continue
+        if any(v['index'] not in ends for v in details):return False
+        declared=[v.get('tagEnd') or (timestamp_seconds(v.get('duration')) if abs((timestamp_seconds(v.get('duration')) or entry['duration'])-entry['duration'])>1 else None) for v in details]
+        if any(hint is not None and abs(ends[v['index']]-hint)>1 for v,hint in zip(details,declared)):return False
+        # Without declared stream ends, retain the container's overall endpoint:
+        # an earlier-ending audio track is valid, but a shortened whole file is
+        # not accepted merely because a truncated packet scan reached EOF.
+        if any(hint is None for hint in declared) and max(ends[v['index']] for v in details)<entry['duration']-1:return False
+        ends={v['index']:ends[v['index']] for v in details}
+        actual=max(ends.values())-float(entry.get('formatStart') or 0)
+        if not 0<actual<=entry['duration']+1:return False
+        for v in details:
+            v['duration']=max(0,ends[v['index']]-float(v.get('start') or 0))
+        entry.update(containerDuration=entry['duration'],duration=actual,packetTimelineAt=int(time.time()),packetEnds=ends)
+        entry['advisory']={'kind':'packet_timeline_verified','evidence':'Video/audio packet ends verified through EOF; subtitle/container-only tail excluded. Decode coverage remains separate.','observedAt':int(time.time())}
+        # A prior sample planned against a container-only tail must be replanned.
+        entry.pop('sample',None);entry['offset']=min(entry.get('offset',0),max(0,actual-30))
+        for slot in ('issue','auditIssue'):
+            incident=entry.get(slot) or {}
+            if incident.get('kind') not in ('unverified_empty_decode','unverified_short_decode'):continue
+            failed=incident.get('failedRange')
+            if failed and failed['end']>actual:
+                # An adjusted tail cannot certify an undecoded prefix.
+                entry.setdefault('reviewResumeOffset',0)
+                incident['containerRange']=dict(failed)
+                incident['failedRange']={'start':min(failed['start'],max(0,actual-30)),'end':actual}
+                incident['cleanRechecks']=0
+                incident.pop('cleanUntil',None)
+        self.dirty=True
         return True
     def retry_transient(self,entry):
         issue=entry.get('auditIssue') or entry.get('issue') or {}
@@ -3116,10 +3211,15 @@ class Audit:
                 group=[v for v in entry.get('streamDetails',[]) if v['type']==kind_name]
                 if group:selected.append(next((v['index'] for v in group if v.get('default')),group[0]['index']))
         for index in selected:args+=['-map',f'0:{index}']
-        args+=['-sn','-dn','-fps_mode:v','passthrough','-enc_time_base:v','demux','-filter_threads','1','-filter_complex_threads','1','-threads',str(self.control_threads),
+        args+=['-sn','-dn','-vf','setpts=PTS-STARTPTS','-af','asetpts=PTS-STARTPTS','-fps_mode:v','passthrough','-enc_time_base:v','demux','-filter_threads','1','-filter_complex_threads','1','-threads',str(self.control_threads),
                '-progress','pipe:1','-f','null','/dev/null']
         self.deep_backend='software'
-        result=(self.sample_decode(path,entry,fd,args,length) if self.sample_active else (self.deep_decode(path,entry,fd,args,length) if self.cfg.get('gpuEnabled') and (not entry.get('issue') or entry.get('replacementPending')) else self.run_tool(args,fd,self.cfg['segmentWallSeconds'])));kind=classify(result,codecs=[v.get('codec') for v in entry.get('streamDetails',[])])
+        review_kind=(entry.get('issue') or {}).get('kind')
+        if self.sample_active:result=self.sample_decode(path,entry,fd,args,length)
+        elif (self.cfg.get('gpuEnabled') or entry.get('packetTimelineAt')) and entry.get('streamDetails') and (not entry.get('issue') or entry.get('replacementPending') or review_kind in ('unverified_empty_decode','unverified_short_decode','unverified_decoder_warning')):
+            result=self.deep_decode(path,entry,fd,args,length)
+        else:result=self.run_tool(args,fd,self.cfg['segmentWallSeconds'])
+        kind=classify(result,codecs=[v.get('codec') for v in entry.get('streamDetails',[])])
         if kind=='unverified_tool_error' and not entry.get('streamDetails') and self.remaining()>25:
             if self.probe(path,entry,fd):kind=classify(result,codecs=[v.get('codec') for v in entry.get('streamDetails',[])])
         self.active_stage='decode'
@@ -3162,13 +3262,15 @@ class Audit:
             self.issue(path,entry,kind,result['err'],offset);return 'retry' if self.retry_transient(entry) else 'issue'
         frames=[int(v) for v in re.findall(r'^frame=\s*([0-9]+)',result['out'],re.M)]
         output_times=[int(v) for v in re.findall(r'^out_time_us=([0-9]+)',result['out'],re.M)]
-        if not frames or max(frames)==0 or not output_times or max(output_times)<=0:
+        if (result.get('videoRequired',True) and (not frames or max(frames)==0)) or not output_times or max(output_times)<=0:
+            if self.verify_timeline(path,entry,fd):return 'timeline_replanned'
             self.issue(path,entry,'unverified_empty_decode','Decoder returned success without positive video/frame progress; range not verified',offset)
             return 'issue'
         expected_end=offset+span
         # A successful but substantially short decode is not silently credited
         # for a duration advertised only by a broken/truncated container header.
-        if not complete_progress(result,length):
+        if not complete_progress(result,length,video=result.get('videoRequired',True)):
+            if self.verify_timeline(path,entry,fd):return 'timeline_replanned'
             self.issue(path,entry,'unverified_short_decode','Decoded output ended before the planned range; duration/header review required',offset)
             return 'issue'
         if result['err'].strip():entry['advisory']={'kind':'nonfatal_decode_diagnostic','evidence':result['err'][-3000:],'observedAt':int(time.time())}
@@ -3257,7 +3359,7 @@ class Audit:
             if not entry.get('probeAt') and not self.probe(path,entry,fd):
                 if not self.retry_transient(entry) or not self.probe(path,entry,fd):return
             if probe_only:outcome='metadata_probe_passed';return
-            if self.cfg.get('gpuEnabled') and entry.get('gpuMetadataVersion')!=1:
+            if self.cfg.get('gpuEnabled') and entry.get('gpuMetadataVersion')!=2:
                 if not self.probe(path,entry,fd):return
             if sampling:outcome=self.sample_work(path,entry,fd);return
             while not self.stopped() and time.monotonic()<self.file_deadline:

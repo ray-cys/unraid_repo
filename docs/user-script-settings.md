@@ -257,6 +257,15 @@ The native `boot` schedule means first array start after reboot. A missing compl
 | `RECOVERY_MAX_NEW_PER_RUN` | Own ceiling of four new recovery grabs; shared action budgets and existing pending verification can lower effective admission. |
 | `RECHECK_DAYS` | Default 180 days before an unchanged completed sampling cycle is due again. |
 
+Verification uses the selected video/audio streams. Unmapped subtitle diagnostics
+do not establish GPU failure; a successful, complete decode with only the known
+HEVC PPS diagnostic is retained as an advisory. Short/empty decode observations
+remain quiet pending verification, without authorizing replacement. For mismatched
+container tails, bounded per-stream packet checks must reach EOF and agree with
+declared stream timings before the decode plan changes. Packet checks never grant
+full-decode coverage. Unknown timing, early packet termination or decoder failure
+retains the file and pending evidence.
+
 ## media_plex_dbrepair
 
 [Source configuration](../user_script/media_plex_dbrepair.sh) · [Workflow](user-scripts-guide.md#media-plex-dbrepair)
