@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.2.14"
+readonly SCRIPT_VERSION="4.2.15"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -3412,6 +3412,7 @@ class Audit:
                      pendingInitial=sum(not f.get('verifiedAt') and f.get('cycleLane')!='old' for f in files.values()),
                      pendingPeriodic=sum(f.get('cycleLane')=='old' or (bool(f.get('verifiedAt')) and now-f['verifiedAt']>=self.cfg['recheckDays']*86400) for f in files.values()),
                      activeFindings=sum(bool(f.get('issue'))+bool(f.get('auditIssue')) for f in files.values()),
+                     actionableFindings=sum(bool(f.get(slot)) and f[slot].get('alertable',True) for f in files.values() for slot in ('issue','auditIssue')),
                      deferredFiles=sum(f.get('notBefore',0)>now for f in files.values()),
                      inProgress=sum(f.get('offset',0)>0 for f in files.values()))
         self.state['resolved']=[r for r in self.state['resolved'] if now-r['resolvedAt']<=30*86400]
@@ -3761,7 +3762,7 @@ main() {
         status=FAILED;reason='Worker interrupted/unavailable without maintenance evidence; last completed checkpoint retained'
     else
         reason=$(jq -r '.reason // "Completed scan slice"' "$TMP_DIR/stats.json")
-        if jq -e '.activeFindings>0 or .inventoryErrors>0 or (.inventoryComplete!=true and (.targeted // false)!=true)' "$TMP_DIR/stats.json" >/dev/null; then status=WARNING;fi
+        if jq -e '(.actionableFindings // .activeFindings)>0 or .inventoryErrors>0 or (.inventoryComplete!=true and (.targeted // false)!=true)' "$TMP_DIR/stats.json" >/dev/null; then status=WARNING;fi
         [[ "$MODE" != inventory ]] || status=INVENTORY_ONLY
     fi
     if [[ "$MODE" == scan && "$status" == DEFERRED ]] && (( $(date +%s)-invocation_started<MAX_RUNTIME_SECONDS-120 ));then

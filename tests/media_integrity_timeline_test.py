@@ -63,5 +63,8 @@ with tempfile.TemporaryDirectory() as folder:
   for kind in ('unverified_short_decode','unverified_decoder_warning'):
    a.issue('movies/a.mkv',e,kind,'Pending evidence',0)
    assert not e['issue']['alertable'] and not e['issue']['confirmed']
+  e['issue']['alertable']=False
+  with contextlib.redirect_stdout(io.StringIO()):a.finish()
+  assert a.state['lastRun']['activeFindings']==1 and a.state['lastRun']['actionableFindings']==0
  finally:os.close(fd)
 print('Selected subtitle exclusion, genuine error retention, zero-exit PPS advisory, per-stream EOF proof, truncation veto and quiet pending checks passed')
