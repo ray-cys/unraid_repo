@@ -7,9 +7,9 @@
   ],
   "backup_cache_appdata": [
     "Create verified Docker appdata backups and optional share mirrors.",
-    "Discover mounted sources; stop affected containers; archive and verify each app; restore containers; publish the generation.",
+    "Discover mounted sources; journal owned stops; pause idle Plex jobs; archive and verify; recover Plex before dependents; publish the generation.",
     "Preserve container recovery checkpoints and at least two successful generations; reject unsafe paths or insufficient space.",
-    "Publish maintenance leases for monitors, watchdogs and updates; hand completed generations to backup_vault_remote."
+    "Publish maintenance leases; the Docker watchdog recovers interrupted owned stops; hand only completed generations to backup_vault_remote."
   ],
   "backup_health_audit": [
     "Check that scheduled protection and its recorded evidence remain current.",
@@ -43,8 +43,8 @@
   ],
   "docker_service_watchdog": [
     "Monitor Docker availability and apply bounded service recovery.",
-    "Discover current containers; evaluate policy, readiness and scheduled-job evidence; reconcile state; restart only eligible failed services.",
-    "Separate job/content errors from restart authority; honour cooldowns, dependency guards and maintenance suppression.",
+    "Discover current containers; evaluate readiness and job evidence; recover interrupted backup-owned stops through the producer; restart eligible failed services.",
+    "Separate content errors from restart authority; preserve dependency order, exact identities, retry caps and maintenance suppression; report backup overruns.",
     "Coordinate with appdata backups, database repair and updates; delegate weekly content findings to media_stack_report."
   ],
   "host_health_monitor": [

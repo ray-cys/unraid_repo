@@ -6,8 +6,8 @@
       "sha256": "cc26940d01139324d871dab83890090a3b20e39868b6492d2e1c59a38c2c3b9e"
     },
     "backup_cache_appdata": {
-      "version": "3.16.6",
-      "sha256": "9375382db0835787df0d11e5e542f0d8dce69435d32b78769183f89284369f3a"
+      "version": "3.17.0",
+      "sha256": "98a471529cc1e2239065b3015b9946f17adb6e3b408bd04ce6adfe7d9ea1d1eb"
     },
     "backup_health_audit": {
       "version": "1.25.8",
@@ -30,8 +30,8 @@
       "sha256": "48f3341366312d9bc746a20bfc691011c1bbd425983fb410edb084b835fcdad1"
     },
     "docker_service_watchdog": {
-      "version": "3.25.4",
-      "sha256": "3d41721221b8588610f4564dd701d844dd885139e4a97e1ea695b3af9868e06f"
+      "version": "3.26.0",
+      "sha256": "231faf21dbab258749140a172a564a25c12e6e9998ed40c129a8931ef18c5d88"
     },
     "host_health_monitor": {
       "version": "3.7.5",

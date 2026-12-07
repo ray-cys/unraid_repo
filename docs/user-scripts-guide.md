@@ -59,11 +59,11 @@ Source: [backup_cache_appdata.sh](../user_script/backup_cache_appdata.sh).
 
 **Purpose.** Create verified Docker appdata archives, including configured directories without a container owner, and optionally mirror additional shares.
 
-**Workflow.** Discover appdata owners and Plex database-backup sources from installed Docker mounts and server settings, estimate space, stop required owners, then archive, verify and recover each owner. Retain at least two verified generations. A space-constrained staged transfer preserves the newest previous vault generation alongside its verified staged replacement; interrupted handovers retain both recovery copies and the journal. After successful promotion, retain two vault generations by default; a higher configured count is supported.
+**Workflow.** Discover appdata owners and Plex database-backup sources from installed Docker mounts and server settings, estimate space, stop required owners, then archive, verify and recover each owner. Retain at least two verified generations. A space-constrained staged transfer preserves the newest previous vault generation alongside its verified staged replacement; interrupted handovers retain both recovery copies and the journal. After successful promotion, retain two vault generations by default; a higher configured count is supported. Before a Plex capture, wait for idle native MetaFusion, Kometa and ImageMaid work, journal their exact container identities and pause them. Independent applications return after their archives; Plex-dependent schedulers wait for local Plex captures and backend readiness.
 
-**Coordination.** A whole-run backup lease defers dependent monitoring and updates. Successful completion requests an ISS copy through backup_vault_remote; backup_health_audit and backup_restore_drill inspect its evidence.
+**Coordination.** A process-verified maintenance lease defers dependent monitoring and updates through container recovery, followed by two minutes of grace. The existing frequent Docker watchdog invokes only bounded recovery for an interrupted owner. A 77-minute recovery target reports an overrun without aborting a safe backup. Successful completed recovery and finalization permit an ISS request through backup_vault_remote; backup_health_audit and backup_restore_drill inspect evidence.
 
-**Limits.** Only the configured appdata root, discovered Plex backup sources and explicit extras are backed up; exclusions are intentional. Missing or ambiguous expected sources stop preflight. A verified staged copy protects an interrupted space-constrained handover. Container recovery takes priority over continuing archives.
+**Limits.** Only the configured appdata root, discovered Plex backup sources and explicit extras are backed up; exclusions are intentional. Missing or ambiguous expected sources stop preflight. A verified staged copy protects an interrupted space-constrained handover. Container recovery takes priority over continuing archives. Recovery restarts only exact journaled, initially running containers with saved stop intent, never a recreated identity or a container initially stopped by the user. Each container has at most three recorded start attempts per recovery journal. The current and previous compact journals are retained; mount/storage failure prevents a new stop.
 
 **Reporting.** Report archive results, non-container directories, space, container recovery and finalization; unsuccessful runs do not publish ISS completion requests. Main operational logs use logs/current.log and compressed logs/archive/, retaining five runs total; failed and interrupted runs remain eligible for retention.
 
@@ -149,11 +149,11 @@ Source: [docker_service_watchdog.sh](../user_script/docker_service_watchdog.sh).
 
 **Purpose.** Monitor installed Docker availability, health and application readiness, with bounded recovery for eligible service failures.
 
-**Workflow.** Discover installed containers, apply their policy, combine Docker health with backend probes or scheduled-job evidence, and verify any permitted restart.
+**Workflow.** Discover installed containers, apply their policy, combine Docker health with backend probes or scheduled-job evidence, and verify any permitted restart. Read the appdata producer recovery journal, leave a live owner alone and invoke its bounded recovery CLI after interruption; exact pending backup-owned stops remain outside generic restart policy.
 
 **Coordination.** Honours appdata backup and updater maintenance. DNS belongs to dns_redundancy_watchdog; content/job findings are shared with media_stack_report. Dynamic inventory retires removed applications. Arr update-readiness checks discover supported API contracts and report the selected capability to the update coordinator. Supplies read-only startup policy and readiness for host_startup_audit, without job-history or update-idle gates.
 
-**Limits.** Content errors and unverified job outcomes are not availability restart reasons. Global appdata maintenance suppresses dependent probes and notifications until its recovery grace ends.
+**Limits.** Content errors and unverified job outcomes are not availability restart reasons. Global appdata maintenance suppresses dependent probes and notifications until its recovery grace ends. Backup overrun or invalid recovery evidence can send a scoped exception without leaking unrelated findings. Orphan recovery is grouped once and does not claim that an interrupted backup succeeded.
 
 **Reporting.** Report actionable availability/job conditions, actions and recovery; avoid routine healthy emails and duplicate delegated content reports.
 

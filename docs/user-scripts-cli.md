@@ -64,6 +64,9 @@ passing `--help` is not a safe way to inspect this backup wrapper.
 - `us backup_cache_appdata`: run configured appdata backup, container coordination,
   archive verification, retention and optional share copies.
 - `us backup_cache_appdata --version`: release only.
+- `us backup_cache_appdata --help`: supported options and side effects.
+- `us backup_cache_appdata --recovery-status`: read the persistent container recovery journal as JSON; no backup or container action.
+- `us backup_cache_appdata --recover-containers`: recover exact owned stops after an interrupted backup. Refuses a live owner; starts only eligible saved identities under the three-attempt cap, with Plex readiness before dependent jobs. Does not create archives, wake ISS or publish a backup completion request.
 
 Appdata runs automatically coordinate blanket Docker watchdog deferral through a
 verified runtime lease, followed by two minutes of recovery grace. No schedule
@@ -78,7 +81,14 @@ directory records verified mappings; each generation manifest retains them.
 Optional `PLEX_BACKUP_SOURCE_OVERRIDES` entries use `"appdata-directory|/host/path"`
 for unusual mappings. There is no separate source-discovery CLI.
 
-No help, preview or restore CLI is implemented. Storage-mode overrides are
+The existing Docker watchdog invokes recovery automatically after owner death or a
+host reboot, when the journal mount is available. The current and previous
+records are `state/container-recovery.json` and `.json.previous` beneath the
+backup log root. An unresolved or invalid journal blocks new backup stops.
+`pending` or nonzero recovery exit means recovery is incomplete; inspect the
+saved identities and Plex readiness rather than deleting the journal.
+
+No restore CLI is implemented. Storage-mode overrides are
 configuration inputs, not CLI options. A supported one-run example is:
 
 ```bash

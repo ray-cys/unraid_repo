@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.25.4"
+readonly SCRIPT_VERSION="3.26.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -8,10 +8,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Monitor Docker availability and apply bounded service recovery.
-# WORKFLOW: Discover current containers; evaluate policy, readiness and scheduled-job evidence;
-#   reconcile state; restart only eligible failed services.
-# SAFETY LIMITS: Separate job/content errors from restart authority; honour cooldowns,
-#   dependency guards and maintenance suppression.
+# WORKFLOW: Discover current containers; evaluate readiness and job evidence; recover
+#   interrupted backup-owned stops through the producer; restart eligible failed services.
+# SAFETY LIMITS: Separate content errors from restart authority; preserve dependency order,
+#   exact identities, retry caps and maintenance suppression; report backup overruns.
 # COORDINATION: Coordinate with appdata backups, database repair and updates; delegate weekly
 #   content findings to media_stack_report.
 # REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
@@ -716,6 +716,53 @@ finish_observations() {
 ###############################################################################
 # Blanket suppression is runtime driven, never inferred from the backup schedule.
 # A dead owner, old boot or expired lease resumes monitoring and raises attention.
+# BEGIN WATCHDOG APPDATA RECOVERY
+# The backup owns stop/restart policy. The frequent watchdog only invokes its
+# bounded recovery mode and reports the result; it never guesses journal IDs.
+APPDATA_RECOVERY_HOLDS='{}'
+BACKUP_EXCEPTION_NOTIFY=false
+watchdog_appdata_recovery() {
+    BACKUP_EXCEPTION_NOTIFY=false;APPDATA_RECOVERY_HOLDS='{}'
+    local script="${APPDATA_BACKUP_SCRIPT:-/boot/config/plugins/user.scripts/scripts/backup_cache_appdata/script}" result rc=0 run
+    [[ -f "$script" && ! -L "$script" ]] || return 0
+    grep -q '^ad_status() {' "$script" && grep -Fq -- '--recovery-status)' "$script" || return 0
+    result=$(timeout --kill-after=2 12 /bin/bash "$script" --recovery-status 2>/dev/null) || return 0
+    jq -e '.schema==1 and (.present|type)=="boolean"' <<<"$result" >/dev/null || return 0
+    jq -e '.present==true' <<<"$result" >/dev/null || return 0
+    if jq -e '.status=="invalid"' <<<"$result" >/dev/null;then
+      BACKUP_EXCEPTION_NOTIFY=true
+      observe monitor:backup-recovery CRITICAL 'Appdata recovery journal invalid; automatic recovery withheld. Existing containers unchanged; inspect the saved recovery record.' 1
+      return
+    fi
+    APPDATA_RECOVERY_HOLDS=$(jq -c '.holds // {}' <<<"$result") || APPDATA_RECOVERY_HOLDS='{}'
+    if jq -e '.ownerAlive==true' <<<"$result" >/dev/null;then
+      if jq -e '.overdue==true' <<<"$result" >/dev/null;then
+        BACKUP_EXCEPTION_NOTIFY=true
+        observe monitor:backup-overrun WARNING 'Appdata maintenance exceeded its configured recovery target. Backup continues under its live lease; no forced abort or restart. The next media cycle may be deferred.' 1 || return 1
+      fi
+      return 0
+    fi
+    if jq -e '.recoverable==true' <<<"$result" >/dev/null;then
+      timeout --signal=TERM --kill-after=5 90 /bin/bash "$script" --recover-containers >"$TMP_DIR/appdata-recovery.json" 2>"$TMP_DIR/appdata-recovery.err" || rc=$?
+      result=$(timeout --kill-after=2 12 /bin/bash "$script" --recovery-status 2>/dev/null) || result='{}'
+      if jq -e '.ownerAlive==true' <<<"$result" >/dev/null && ((rc==75));then return 0;fi
+      if ! jq -e '.schema==1 and .status=="complete"' <<<"$result" >/dev/null;then
+        observe monitor:backup-recovery WARNING 'Interrupted appdata maintenance recovery is pending. Only exact backup-owned stops are eligible; Plex readiness, changed/removed identity or the three-start limit can hold recovery. Check the backup recovery status; no archive or ISS transfer was started.' 1 || return 1
+      fi
+    fi
+    if jq -e '.status=="complete" and .interruptedRecovery==true and (.restored|length)>0' <<<"$result" >/dev/null;then
+      run=$(jq -r .runId <<<"$result")
+      if ! jq -e --arg run "$run" '(.backupRecoveryReported // {})|has($run)' "$STATE_WORK" >/dev/null;then
+        mutate --arg run "$run" --argjson now "$NOW" --argjson result "$result" '
+          .backupRecoveryReported //= {} | .backupRecoveryReported[$run]=$now |
+          .backupRecoveryReported=(.backupRecoveryReported|to_entries|sort_by(.value)|.[-16:]|from_entries) |
+          .inventoryOutbox //= {} | .inventoryOutbox[("backup-recovery:"+$run)]={at:$now,kind:"recovery",message:("Appdata maintenance recovered: "+($result.restored|join(", "))+". Exact backup-owned containers verified running; no stopped-by-user container started. This is container recovery, not a successful backup claim.")}' || return 1
+      fi
+    fi
+    APPDATA_RECOVERY_HOLDS=$(jq -c '.holds // {}' <<<"$result") || APPDATA_RECOVERY_HOLDS='{}'
+}
+# END WATCHDOG APPDATA RECOVERY
+
 watchdog_backup_suppressed() {
     local file="$DOCKER_MAINTENANCE_DIR/backup-active.json" now pid start actual phase expires boot
     [[ -e "$file" ]] || return 1
@@ -2793,6 +2840,11 @@ check_service() {
     fi
     (( rc == 1 )) || return 1
     info="$(docker_cmd inspect "$name" 2>/dev/null)"; rc=$?
+    if ((rc==0)) && jq -e --arg name "$name" --argjson info "$info" '.[$name]!=null and .[$name]==$info[0].Id and $info[0].State.Running==false' <<<"$APPDATA_RECOVERY_HOLDS" >/dev/null 2>&1;then
+        FROZEN["$name"]=1
+        log INFO "$name: exact backup-owned stop is under dependency-aware recovery; generic restart held"
+        return 0
+    fi
     if (( rc != 0 )); then
         missing="$(docker_cmd container ls -a --filter "name=^/${name}$" --format '{{.Names}}' 2>/dev/null)"; rc=$?
         if (( rc == 0 )) && [[ -z "$missing" ]]; then
@@ -3076,7 +3128,7 @@ weekly_job_delegates() {
 # Presentation only: group exact container keys; report changes and persistent
 # critical conditions without repeating every unchanged warning in each email.
 watchdog_notification_body() {
-    jq -r --argjson now "$NOW" --argjson current "$1" --argjson previous "$2" '
+    jq -r --arg scope "${3:-all}" --argjson now "$NOW" --argjson current "$1" --argjson previous "$2" '
       def concise: gsub("[\\r\\n]+";" ")|if length>1200 then .[0:1200]+"… (additional evidence retained)" else . end;
       . as $state |
       [ .observations|to_entries[]|.key as $key|select($current|has($key))|
@@ -3100,43 +3152,48 @@ watchdog_notification_body() {
         elif ($key|endswith(":job-failed")) and ($state.observations[(($key|split(":")[0])+":job-partial")].active // false) then "Job outcome reclassified: "+$key+"; partial item failures remain in weekly review; job success is not asserted."
         elif ($key|endswith(":job-failed")) and ($state.jobs[($key|split(":")[0])].maintenanceOutcome // null)!=null then "Job outcome reclassified: "+$key+"; maintenance blocked execution; success is unverified."
         else "Resolved: "+$key end]+
-      [(.inventoryOutbox // {})|to_entries[]|"Inventory: "+.key+" — "+.value.message] |
+      [(.inventoryOutbox // {})|to_entries[]|select($scope=="all")|(if .value.kind=="recovery" then "Recovery: " else "Inventory: "+.key+" — " end)+.value.message] |
       join("\n")' "$STATE_WORK"
 }
 
 # SECTION: Grouped notification
 # Deliver actionable lifecycle changes and retain failed delivery.
 notify_changes() {
-    local current previous body importance=normal description delegates
+    local current previous body importance=normal description delegates scope="${1:-all}"
     delegates=$(weekly_job_delegates) || return 1
-    current="$(jq -cS --argjson delegates "$delegates" '. as $state | .observations | with_entries(select(.value.active) | select((.key|endswith(":job-maintenance"))|not) |
+    current="$(jq -cS --arg scope "$scope" --argjson delegates "$delegates" '. as $state | .observations | with_entries(select(.value.active) | select($scope=="all" or (.key|startswith($scope))) | select((.key|endswith(":job-maintenance"))|not) |
         select(((.key|split(":")[0]) as $name|($delegates|index($name))!=null and (.key|test(":job-(errors|warnings|partial)$")))|not) |
         select((.key | test(":(availability|missing)$") | not) or
             (($state.flapping[(.key | split(":")[0])].unstable // false | not) and
              ($state.observations["monitor:shared-dependency"].active // false | not)))) | map_values(.severity)' "$STATE_WORK")" || return 1
-    previous="$(jq -cS --argjson delegates "$delegates" '.notification.issues | with_entries(select((.key|endswith(":job-maintenance"))|not) | select(((.key|split(":")[0]) as $name|($delegates|index($name))!=null and (.key|test(":job-(errors|warnings|partial)$")))|not))' "$STATE_WORK")" || return 1
+    previous="$(jq -cS --arg scope "$scope" --argjson delegates "$delegates" '.notification.issues | with_entries(select($scope=="all" or (.key|startswith($scope))) | select((.key|endswith(":job-maintenance"))|not) | select(((.key|split(":")[0]) as $name|($delegates|index($name))!=null and (.key|test(":job-(errors|warnings|partial)$")))|not))' "$STATE_WORK")" || return 1
     local retired_pending
-    retired_pending=$(jq -r '(.inventoryOutbox // {})|length' "$STATE_WORK")
-    if [[ "$current" == "$previous" && "$retired_pending" == 0 ]]; then mutate --argjson current "$current" '.notification.issues=$current'; return $?; fi
+    retired_pending=0
+    [[ "$scope" != all ]] || retired_pending=$(jq -r '(.inventoryOutbox // {})|length' "$STATE_WORK")
+    if [[ "$current" == "$previous" && "$retired_pending" == 0 ]]; then mutate --arg scope "$scope" --argjson current "$current" '.notification.issues=(if $scope=="all" then $current else ((.notification.issues|with_entries(select(.key|startswith($scope)|not)))+$current) end)'; return $?; fi
     description="Docker watchdog: active findings require review"
     if [[ "$current" != '{}' ]] && jq -e 'all(keys[];test(":job-(errors|warnings|partial)$"))' <<<"$current" >/dev/null;then
         description="Docker watchdog: processing findings remain active"
     fi
     [[ "$current" != '{}' ]] || description="Docker watchdog findings cleared"
     if [[ "$current" == '{}' ]] && jq -e 'any(.observations|to_entries[];.value.active and (.key|endswith(":job-partial")))' "$STATE_WORK" >/dev/null;then description="Service availability clear; partial job findings delegated to weekly review";fi
-    if ((retired_pending>0));then description='Monitoring inventory updated';fi
+    if ((retired_pending>0));then
+        description='Monitoring inventory updated'
+        if jq -e 'all(.inventoryOutbox[];.kind=="recovery")' "$STATE_WORK" >/dev/null;then description='Appdata maintenance recovery completed';fi
+    fi
+    [[ "$scope" != 'monitor:backup-' ]] || description='Appdata maintenance requires attention'
     if jq -e 'any(.[]; . == "CRITICAL")' <<<"$current" >/dev/null; then importance=alert
     elif [[ "$current" != '{}' ]]; then importance=warning; fi
     if [[ "$current" != '{}' ]] && jq -e 'all(keys[];endswith(":recovery-action"))' <<<"$current" >/dev/null;then
         description='Docker watchdog: recovery verification pending';importance=normal
     fi
-    body=$(watchdog_notification_body "$current" "$previous") || return 1
+    body=$(watchdog_notification_body "$current" "$previous" "$scope") || return 1
     body+=$'\n\n'"Detailed condition and recovery evidence: $LOG_FILE"
     if [[ ! -x "$NOTIFY_BIN" ]] || ! usr_ops_notify timeout 30 "$NOTIFY_BIN" -i "$importance" -s "Docker Service Watchdog" -d "$description" -m "$body"; then
         log ERROR "Notification failed; delivery checkpoint unchanged"
         return 1
     fi
-    mutate --argjson current "$current" '.notification.issues=$current | .inventoryOutbox={}'
+    mutate --arg scope "$scope" --argjson current "$current" '.notification.issues=(if $scope=="all" then $current else ((.notification.issues|with_entries(select(.key|startswith($scope)|not)))+$current) end) | if $scope=="all" then .inventoryOutbox={} else . end'
 }
 
 write_receipt() {
@@ -3230,13 +3287,16 @@ main() {
     STATE_WORK="$TMP_DIR/state.json"
     load_state || return 1
     wd_prune_downtime || return 1
+    watchdog_appdata_recovery || return 1
     local backup_gate_rc=0
     watchdog_backup_suppressed || backup_gate_rc=$?
     ((backup_gate_rc!=2)) || return 1
     if ((backup_gate_rc==0));then
         watchdog_capture_backup_plex_windows || log WARNING 'Plex maintenance timing capture unavailable; historical job classification remains conservative'
         mutate --argjson now "$NOW" --arg reason "$BACKUP_SUPPRESSION_REASON" '.backupMonitoring={status:"DEFERRED",observedAt:$now,reason:$reason}' || return 1
-        log INFO "$BACKUP_SUPPRESSION_REASON; existing findings preserved; no notification sent"
+        # Only backup-owned exceptions may notify during blanket maintenance.
+        if [[ "${BACKUP_EXCEPTION_NOTIFY:-false}" == true ]];then notify_changes 'monitor:backup-' || return 1;fi
+        log INFO "$BACKUP_SUPPRESSION_REASON; unrelated findings preserved; only backup recovery/overrun changes can notify"
         save_state && write_receipt DEFERRED || return 1
         EXECUTION_COMPLETE=true
         return 0

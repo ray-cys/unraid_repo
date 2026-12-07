@@ -71,6 +71,9 @@ summary delivery remains available when an attachment cannot be safely prepared.
 | `PREFLIGHT_SIZE_MODE` | History-based estimation avoids repeatedly traversing large appdata trees; unknown applications need measurement. |
 | `MIN_FREE_RESERVE_BYTES` | Free-space reserve; default 10 GiB. Estimates cannot guarantee another writer will not consume capacity. |
 | `GZIP_LEVEL` | Default one: favors archive speed. The current implementation uses gzip; do not add nonexistent pigz-worker controls. |
+| `APPDATA_MAINTENANCE_SECONDS` | Default 4620 seconds (77 minutes) from run start. The watchdog reports an overrun; it does not abort the backup or expire a live maintenance lease. Tue/Thu/Sat 05:38 remains the native schedule, targeting recovery by 06:55 before the 07:05 SAB cycle. |
+| `APPDATA_DEPENDENCY_WAIT_SECONDS` | Default 900 seconds. Wait for native idle evidence before pausing Plex-dependent schedulers. An active/unverified job defers the backup instead of being killed. |
+| `APPDATA_RECOVERY_FILE` | Default `state/container-recovery.json` under the backup log root. Durable exact-container stop/start journal; retain the current and previous record. Keep it on the mounted persistent log storage. |
 
 ## backup_health_audit
 

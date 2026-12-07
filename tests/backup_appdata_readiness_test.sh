@@ -8,7 +8,7 @@ export DOCKER_MAINTENANCE_DIR="$work/maintenance"
 source "$root/user_script/backup_cache_appdata.sh"
 mkdir -p "$DOCKER_MAINTENANCE_DIR"
 log(){ printf '%s | %s | %s\n' "$1" "$2" "$3" >> "$work/log"; }
-MOCK_RUNNING=true;MOCK_START=true
+MOCK_RUNNING=false;MOCK_START=true
 TARGET_CONTAINERS=(bazarr)
 APP_CONTAINERS[bazarr]=bazarr
 CONTAINER_PENDING_APPS[bazarr]=1

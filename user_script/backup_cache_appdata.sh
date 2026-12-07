@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.16.6"
+readonly SCRIPT_VERSION="3.17.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
@@ -8,12 +8,12 @@ if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Create verified Docker appdata backups and optional share mirrors.
-# WORKFLOW: Discover mounted sources; stop affected containers; archive and verify each app;
-#   restore containers; publish the generation.
+# WORKFLOW: Discover mounted sources; journal owned stops; pause idle Plex jobs; archive and
+#   verify; recover Plex before dependents; publish the generation.
 # SAFETY LIMITS: Preserve container recovery checkpoints and at least two successful
 #   generations; reject unsafe paths or insufficient space.
-# COORDINATION: Publish maintenance leases for monitors, watchdogs and updates; hand completed
-#   generations to backup_vault_remote.
+# COORDINATION: Publish maintenance leases; the Docker watchdog recovers interrupted owned
+#   stops; hand only completed generations to backup_vault_remote.
 # LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
 # REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
@@ -2360,6 +2360,11 @@ discover_target_containers() {
 publish_iss_request() {
     local generation="${APPDATA_BACKUP_PATH:-}" digest tmp
     [[ "$generation" == "$DEST_DIR"/backup_* && -d "$generation" ]] || return 1
+    [[ "$APPDATA_FAILED" == 0 && "$APPDATA_FINALIZE_FAILED" == 0 && "$RESTART_FAILED" == 0 && "$CONTAINERS_NEED_RESTART" != true ]] || return 1
+    if [[ "$APPDATA_RECOVERY_ACTIVE" == true ]];then
+        ad_valid && [[ $(jq -r .status "$APPDATA_RECOVERY_FILE") == complete ]] || return 1
+    fi
+    [[ "$MAX_BACKUPS" =~ ^[0-9]+$ ]] && ((MAX_BACKUPS>=2)) || return 1
     manifest_checksum_valid "$generation" || return 1
     command -v jq >/dev/null || return 1
     pd_publish_backup backup_cache_appdata "$DEST_DIR" "$APPDATA_BACKUP_PATH" appdata || return 1
@@ -2465,59 +2470,224 @@ backup_maintenance_begin() {
     return "$rc"
 }
 
+stop_container_for_appdata() {
+    local container="$1" running_state
+    [[ "${CONTAINER_STOPPED[$container]:-false}" != true ]] || return 0
+    backup_maintenance_begin "$container" || return 1
+    ad_before_stop "$container" || return 1
+    CONTAINERS_NEED_RESTART=true;CONTAINER_STOPPED["$container"]=true
+    CONTAINER_STOP_STARTED["$container"]=$(date +%s)
+    log DOCKER INFO "Stopping backup-owned container: $container"
+    docker stop "$(ad_command_target "$container")" >/dev/null 2>&1 || true
+    running_state=$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null || true)
+    if [[ "$running_state" == false ]];then ad_transition "$container" stopped;return $?;fi
+    log DOCKER ERROR "Container did not stop successfully: $container";return 1
+}
 stop_containers_for_app() {
-    local app_name="$1"
-    local container=""
-    local running_state=""
-    local failed=0
-    local owners="${APP_CONTAINERS[$app_name]:-}"
-
-    if [ -z "$owners" ]; then
-        log "DOCKER" "INFO" \
-            "[${app_name}] No running container owns this appdata directory"
-        return 0
-    fi
-
-    for container in $owners; do
-        [ "${CONTAINER_STOPPED[$container]:-false}" = "true" ] && continue
-
-        if ! backup_maintenance_begin "$container"; then
-            log "DOCKER" "ERROR" "Unable to establish watchdog maintenance lease: $container; stop skipped"
-            failed=1
-            continue
-        fi
-
-        # Mark before stopping so the EXIT trap can recover if interruption
-        # occurs during docker stop or its subsequent state inspection.
-        CONTAINERS_NEED_RESTART=true
-        CONTAINER_STOPPED["$container"]=true
-        CONTAINER_STOP_STARTED["$container"]=$(date +%s)
-
-        log "DOCKER" "INFO" \
-            "[${app_name}] Stopping owning container: $container"
-        docker stop "$container" >/dev/null 2>&1 || true
-
-        running_state="$(
-            docker inspect \
-                -f '{{.State.Running}}' \
-                "$container" \
-                2>/dev/null ||
-                true
-        )"
-
-        if [ "$running_state" = "false" ]; then
-            log "DOCKER" "INFO" \
-                "[${app_name}] Stopped owning container: $container"
-        else
-            log "DOCKER" "ERROR" \
-                "[${app_name}] Container did not stop successfully: $container"
-            failed=1
-        fi
-    done
-
+    local container failed=0
+    for container in ${APP_CONTAINERS[$1]:-};do stop_container_for_appdata "$container" || failed=1;done
     return "$failed"
 }
 
+
+# BEGIN APPDATA CONTAINER RECOVERY
+# Persistent, exact-container recovery for backup-owned stops only. No archive,
+# import, application configuration or image changes occur in recovery mode.
+APPDATA_RECOVERY_FILE="${APPDATA_RECOVERY_FILE:-$LOG_DIR/state/container-recovery.json}"
+APPDATA_MAINTENANCE_SECONDS="${APPDATA_MAINTENANCE_SECONDS:-4620}"
+APPDATA_DEPENDENCY_WAIT_SECONDS="${APPDATA_DEPENDENCY_WAIT_SECONDS:-900}"
+APPDATA_RECOVERY_ACTIVE=false
+APPDATA_RESCUE_MODE=false
+
+ad_owner() {
+    local start boot
+    boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
+    start=$(sed 's/.*) //' "/proc/$$/stat" | awk '{print $20}')
+    [[ "$start" =~ ^[0-9]+$ ]] || return 1
+    jq -nc --arg boot "$boot" --arg start "$start" --argjson pid "$$" '{boot:$boot,pid:$pid,processStart:$start}'
+}
+ad_valid() {
+    [[ -f "$APPDATA_RECOVERY_FILE" && ! -L "$APPDATA_RECOVERY_FILE" && $(stat -c %s "$APPDATA_RECOVERY_FILE") -le 524288 && $(stat -c %u "$APPDATA_RECOVERY_FILE") == "$(id -u)" ]] || return 1
+    jq -e '.schema==1 and .producer=="backup_cache_appdata" and (.runId|type=="string") and
+      (.startedAt|type=="number" and .>0) and (.targetAt|type=="number" and .>0) and
+      (.owner.boot|type=="string") and (.owner.pid|type=="number" and .>0 and .==floor) and
+      (.owner.processStart|type=="string" and test("^[0-9]+$")) and
+      (.status|IN("active","pending","complete","attention")) and
+      (.containers|type=="object" and length<=256 and all(to_entries[];
+        (.key|test("^[A-Za-z0-9][A-Za-z0-9_.-]*$")) and (.value.id|test("^[a-f0-9]{64}$")) and
+        .value.initialRunning==true and (.value.role|IN("plex","dependent","independent")) and
+        (.value.state|IN("planned","stop_intent","stopped","start_intent","running","ready","blocked","untouched","retired")) and
+        (.value.attempts|type=="number" and .>=0 and .<=3)))' "$APPDATA_RECOVERY_FILE" >/dev/null 2>&1
+}
+ad_alive() {
+    local pid start boot actual
+    read -r pid start boot < <(jq -r '.owner|[.pid,.processStart,.boot]|@tsv' "$APPDATA_RECOVERY_FILE")
+    [[ "$boot" == "$(cat /proc/sys/kernel/random/boot_id)" ]] && kill -0 "$pid" 2>/dev/null || return 1
+    actual=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}')
+    [[ -n "$actual" && "$actual" == "$start" ]]
+}
+ad_write() (
+    local tmp fd export_fd
+    is_exact_mountpoint "$DEST_MOUNT_ROOT" || return 1
+    exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 1
+    flock -s -w 5 "$export_fd" || return 1
+    [[ ! -L "${APPDATA_RECOVERY_FILE%/*}" && ! -L "$APPDATA_RECOVERY_FILE" ]] || return 1
+    mkdir -p "${APPDATA_RECOVERY_FILE%/*}" || return 1
+    exec {fd}>"$APPDATA_RECOVERY_FILE.lock";flock -w 5 "$fd" || { exec {fd}>&-;return 1; }
+    tmp=$(mktemp "${APPDATA_RECOVERY_FILE%/*}/.container-recovery.XXXXXX") || { exec {fd}>&-;return 1; }
+    if cat >"$tmp" && jq -e 'type=="object"' "$tmp" >/dev/null && chmod 600 "$tmp" && sync -f "$tmp" && mv -f "$tmp" "$APPDATA_RECOVERY_FILE";then
+      exec {fd}>&-;return 0
+    fi
+    rm -f "$tmp";exec {fd}>&-;return 1
+)
+
+ad_update() {
+    local tmp
+    tmp=$(mktemp /tmp/appdata-recovery-update.XXXXXX) || return 1
+    jq "$@" "$APPDATA_RECOVERY_FILE" >"$tmp" && ad_write <"$tmp"
+    local rc=$?;rm -f "$tmp";return "$rc"
+}
+ad_status() {
+    if [[ ! -e "$APPDATA_RECOVERY_FILE" ]];then printf '{"schema":1,"present":false}\n';return;fi
+    if ! ad_valid;then printf '{"schema":1,"present":true,"status":"invalid","ownerAlive":false,"recoverable":false}\n';return;fi
+    local live=false now
+    ad_alive && live=true;now=$(date +%s)
+    jq -c --argjson live "$live" --argjson now "$now" '{schema:1,present:true,runId,status,ownerAlive:$live,holds:(.containers|with_entries(select(.value.state|IN("stop_intent","stopped","start_intent","blocked")))|map_values(.id)),
+      recoverable:(($live|not) and .status!="complete"),interruptedRecovery:(.interruptedRecovery // false),
+      overdue:(.status!="complete" and $now>.targetAt),startedAt,targetAt,
+      restored:[.containers|to_entries[]|select(.value.state=="ready" or .value.state=="running")|.key],
+      pending:[.containers|to_entries[]|select(.value.state|IN("stop_intent","stopped","start_intent","blocked"))|.key]}' "$APPDATA_RECOVERY_FILE"
+}
+ad_prepare() {
+    local inventory targets rows owner count started
+    (( ${#TARGET_CONTAINERS[@]}>0 )) || return 0
+    inventory=$(docker inspect "${RUNNING_CONTAINERS[@]}") || return 1
+    targets=$(printf '%s\n' "${TARGET_CONTAINERS[@]}" | jq -Rsc 'split("\n")|map(select(length>0))') || return 1
+    rows=$(jq -c --argjson targets "$targets" 'def role:
+      ((.Config.Image // "")+" "+.Name|ascii_downcase) as $s |
+      if $s|test("kometa|lometa|metafusion|imagemaid") then "dependent"
+      elif $s|test("plexinc/pms|linuxserver/plex|binhex.*plex|/plex-media(-server)?$") then "plex" else "independent" end;
+      [.[]|select(.State.Running==true)|{key:(.Name|ltrimstr("/")),value:{id:.Id,initialRunning:true,role:role,state:"planned",attempts:0}}] as $rows |
+      ($rows|map(select(.value.role=="plex" and (.key as $k|$targets|index($k)!=null)))|length>0) as $plex |
+      $rows|map(select((.key as $k|$targets|index($k)!=null) or ($plex and .value.role=="dependent")))|from_entries' <<<"$inventory") || return 1
+    count=$(jq '[.[]|select(.role=="plex")]|length' <<<"$rows")
+    if ((count==0));then rows=$(jq 'with_entries(.value.role="independent")' <<<"$rows");fi
+    local name
+    while IFS= read -r name;do
+      if array_contains "$name" "${SKIP_CONTAINERS[@]}";then log DOCKER ERROR "Skipped Plex dependency $name prevents a coordinated backup";return 1;fi
+      if ! array_contains "$name" "${TARGET_CONTAINERS[@]}";then TARGET_CONTAINERS+=("$name");CONTAINER_PENDING_APPS["$name"]=0;CONTAINER_STOPPED["$name"]=false;fi
+    done < <(jq -r 'to_entries[]|select(.value.role=="dependent")|.key' <<<"$rows")
+    owner=$(ad_owner) || return 1
+    started=${START_TIME:-0};((started>0)) || started=$(date +%s)
+    # One previous compact journal, never an unbounded per-run directory.
+    [[ ! -f "$APPDATA_RECOVERY_FILE" ]] || cp -p "$APPDATA_RECOVERY_FILE" "$APPDATA_RECOVERY_FILE.previous" || return 1
+    jq -n --arg run "$RUN_STAMP" --argjson now "$(date +%s)" --argjson seconds "$APPDATA_MAINTENANCE_SECONDS" --argjson started "$started" --argjson owner "$owner" --argjson rows "$rows" \
+      '{schema:1,producer:"backup_cache_appdata",runId:$run,owner:$owner,startedAt:$now,targetAt:($started+$seconds),status:"active",interruptedRecovery:false,containers:$rows}' | ad_write || return 1
+    ad_valid || return 1
+    APPDATA_RECOVERY_ACTIVE=true
+}
+ad_command_target() {
+    if [[ "$APPDATA_RECOVERY_ACTIVE" == true ]];then jq -er --arg name "$1" '.containers[$name].id' "$APPDATA_RECOVERY_FILE";else printf '%s\n' "$1";fi
+}
+ad_verify_running() {
+    [[ "$APPDATA_RECOVERY_ACTIVE" == true ]] || return 0
+    local info;info=$(docker inspect "$1") || return 1
+    jq -e --arg id "$(ad_command_target "$1")" 'length==1 and .[0].Id==$id and .[0].State.Running==true' <<<"$info" >/dev/null
+}
+ad_transition() {
+    [[ "$APPDATA_RECOVERY_ACTIVE" == true ]] || return 0
+    local name="$1" state="$2"
+    ad_update --arg name "$name" --arg state "$state" --argjson now "$(date +%s)" \
+      '.containers[$name].state=$state | .containers[$name].observedAt=$now |
+       if $state=="stop_intent" then .containers[$name].stopIntentAt=$now
+       elif $state=="stopped" then .containers[$name].stoppedAt=$now
+       elif $state=="ready" or $state=="running" then .containers[$name].verifiedRunningAt=$now | .containers[$name].downtimeObservedSeconds=($now-(.containers[$name].stopIntentAt // $now)) else . end'
+}
+ad_before_stop() {
+    [[ "$APPDATA_RECOVERY_ACTIVE" == true ]] || return 0
+    local name="$1" info id
+    info=$(docker inspect "$name") || return 1;id=$(jq -r --arg name "$name" '.containers[$name].id' "$APPDATA_RECOVERY_FILE")
+    jq -e --arg id "$id" 'length==1 and .[0].Id==$id and .[0].State.Running==true' <<<"$info" >/dev/null || return 1
+    ad_transition "$name" stop_intent
+}
+ad_plex_ready() {
+    [[ "$APPDATA_RECOVERY_ACTIVE" == true ]] || return 0
+    local name info provider="${DOCKER_WATCHDOG_SCRIPT:-/boot/config/plugins/user.scripts/scripts/docker_service_watchdog/script}" evidence
+    while IFS= read -r name;do
+      if [[ "$APPDATA_RESCUE_MODE" != true ]] && (( ${CONTAINER_PENDING_APPS[$name]:-0}>0 ));then return 1;fi
+      info=$(docker inspect "$name") || return 1
+      jq -e --arg id "$(jq -r --arg name "$name" '.containers[$name].id' "$APPDATA_RECOVERY_FILE")" '.[0].Id==$id and .[0].State.Running==true' <<<"$info" >/dev/null || return 1
+      [[ -f "$provider" && ! -L "$provider" ]] || return 1
+      evidence=$(timeout --kill-after=2 15 /bin/bash "$provider" --readiness "$name") || return 1
+      jq -e '.schema==1 and .ready==true' <<<"$evidence" >/dev/null || return 1
+    done < <(jq -r '.containers|to_entries[]|select(.value.role=="plex")|.key' "$APPDATA_RECOVERY_FILE")
+}
+ad_before_start() {
+    [[ "$APPDATA_RECOVERY_ACTIVE" == true ]] || return 0
+    local name="$1" role info id state attempts
+    read -r id role state attempts < <(jq -r --arg name "$name" '.containers[$name]|[.id,.role,.state,.attempts]|@tsv' "$APPDATA_RECOVERY_FILE")
+    if [[ "$role" == dependent ]] && ! ad_plex_ready;then log DOCKER INFO "Holding Plex-dependent scheduler until required local Plex backups and backend readiness complete: $name";return 75;fi
+    info=$(docker inspect "$name") || return 1
+    if ! jq -e --arg id "$id" 'length==1 and .[0].Id==$id' <<<"$info" >/dev/null;then ad_transition "$name" blocked;return 1;fi
+    if jq -e '.[0].State.Running==true' <<<"$info" >/dev/null;then return 0;fi
+    ((attempts<3)) || { ad_transition "$name" blocked;return 1; }
+    ad_update --arg name "$name" --argjson now "$(date +%s)" '.containers[$name].state="start_intent" | .containers[$name].attempts+=1 | .containers[$name].lastAttemptAt=$now'
+}
+ad_quiet_dependencies() {
+    [[ "$APPDATA_RECOVERY_ACTIVE" == true ]] || return 0
+    local name evidence provider="${DOCKER_WATCHDOG_SCRIPT:-/boot/config/plugins/user.scripts/scripts/docker_service_watchdog/script}" deadline=$(( $(date +%s)+APPDATA_DEPENDENCY_WAIT_SECONDS )) ready
+    # Check all native activity before stopping any dependent job.
+    while :;do
+      ready=true
+      while IFS= read -r name;do
+        [[ -f "$provider" && ! -L "$provider" ]] || return 1
+        evidence=$(timeout --kill-after=2 20 /bin/bash "$provider" --update-readiness "$name") || evidence='{}'
+        jq -e '.schema==1 and .ready==true' <<<"$evidence" >/dev/null || ready=false
+      done < <(jq -r '.containers|to_entries[]|select(.value.role=="dependent")|.key' "$APPDATA_RECOVERY_FILE")
+      [[ "$ready" != true ]] || break
+      (( $(date +%s)<deadline )) || { log DOCKER ERROR 'Plex metadata job activity could not be safely quiesced within the configured allowance; no new backup stops sent';return 1; }
+      sleep 5
+    done
+    while IFS= read -r name;do stop_container_for_appdata "$name" || return 1;done < <(jq -r '.containers|to_entries[]|select(.value.role=="dependent")|.key' "$APPDATA_RECOVERY_FILE")
+}
+ad_ordered_targets() {
+    if [[ "$APPDATA_RECOVERY_ACTIVE" == true ]];then
+      jq -r '.containers|to_entries|sort_by(if .value.role=="plex" then 0 elif .value.role=="independent" then 1 else 2 end)|.[].key' "$APPDATA_RECOVERY_FILE"
+    else printf '%s\n' "${TARGET_CONTAINERS[@]}";fi
+}
+ad_finish() {
+    [[ "$APPDATA_RECOVERY_ACTIVE" == true ]] || return 0
+    ad_update --argjson now "$(date +%s)" '
+      .status=(if any(.containers[];.state|IN("stop_intent","stopped","start_intent","blocked")) then "pending" else "complete" end) |
+      .lastCheckedAt=$now | if .status=="complete" then .completedAt=(.completedAt // $now) else . end'
+}
+ad_recover() {
+    local own_lock="${1:-false}" status live name state id info failed=0
+    [[ "$own_lock" != true ]] || acquire_lock >/dev/null || return 75
+    [[ -e "$APPDATA_RECOVERY_FILE" ]] || { ad_status;return 0; }
+    ad_valid || { ad_status;return 1; }
+    if ad_alive;then ad_status;return 75;fi
+    [[ $(jq -r .status "$APPDATA_RECOVERY_FILE") != complete ]] || { ad_status;return 0; }
+    APPDATA_RECOVERY_ACTIVE=true;APPDATA_RESCUE_MODE=true
+    ad_update --argjson owner "$(ad_owner)" '.owner=$owner | .interruptedRecovery=true' || return 1
+    while IFS= read -r name;do
+      state=$(jq -r --arg n "$name" '.containers[$n].state' "$APPDATA_RECOVERY_FILE")
+      case "$state" in planned|untouched|ready|running|retired) continue;;esac
+      id=$(jq -r --arg n "$name" '.containers[$n].id' "$APPDATA_RECOVERY_FILE")
+      if ! info=$(docker inspect "$name" 2>/dev/null);then ad_transition "$name" blocked;failed=1;continue;fi
+      if ! jq -e --arg id "$id" 'length==1 and .[0].Id==$id' <<<"$info" >/dev/null;then ad_transition "$name" blocked;failed=1;continue;fi
+      CONTAINER_STOPPED["$name"]=true;CONTAINER_STOP_STARTED["$name"]=$(jq -r --arg n "$name" '.containers[$n].observedAt // .startedAt' "$APPDATA_RECOVERY_FILE")
+      start_container_with_retry "$name" || failed=1
+    done < <(ad_ordered_targets)
+    ad_finish || return 1
+    if [[ $(jq -r .status "$APPDATA_RECOVERY_FILE") == complete ]];then
+        local lease="$DOCKER_MAINTENANCE_DIR/backup-active.json"
+        if [[ -f "$lease" ]] && jq -e '.producer=="backup_cache_appdata"' "$lease" >/dev/null;then rm -f "$lease";fi
+    fi
+    ad_status
+    [[ $(jq -r .status "$APPDATA_RECOVERY_FILE") == complete && "$failed" == 0 ]]
+}
+# END APPDATA CONTAINER RECOVERY
 
 appdata_wait_readiness() {
     local container="$1" deadline=$(( $(date +%s)+${APPDATA_READINESS_WAIT_SECONDS:-90} )) provider="${DOCKER_WATCHDOG_SCRIPT:-/boot/config/plugins/user.scripts/scripts/docker_service_watchdog/script}" result state
@@ -2553,7 +2723,12 @@ start_container_with_retry() {
     [ "${CONTAINER_STOPPED[$container]:-false}" = "true" ] || return 0
 
     for attempt in 1 2; do
-        docker start "$container" >/dev/null 2>&1 || true
+        local gate_rc=0
+        ad_before_start "$container" || gate_rc=$?
+        ((gate_rc!=75)) || return 0
+        ((gate_rc==0)) || return 1
+        running_state=$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null || true)
+        if [[ "$running_state" != true ]];then docker start "$(ad_command_target "$container")" >/dev/null 2>&1 || true;fi
 
         running_state="$(
             docker inspect \
@@ -2564,6 +2739,7 @@ start_container_with_retry() {
         )"
 
         if [ "$running_state" = "true" ]; then
+            if ! ad_verify_running "$container";then ad_transition "$container" blocked;return 1;fi
             CONTAINER_STOPPED["$container"]=false
             local ready_rc=0
             appdata_wait_readiness "$container" || ready_rc=$?
@@ -2579,6 +2755,8 @@ start_container_with_retry() {
                 CONTAINER_READINESS_PENDING["$container"]="$APPDATA_READINESS_REASON"
                 log DOCKER WARNING "Container restart verified: $container; application readiness pending. Backup continues; the final check and Docker watchdog retain the outstanding condition."
             else unset 'CONTAINER_READINESS_PENDING[$container]';fi
+            if ! ad_verify_running "$container";then CONTAINER_STOPPED["$container"]=true;ad_transition "$container" blocked;return 1;fi
+            if ((ready_rc==0));then ad_transition "$container" ready || return 1;else ad_transition "$container" running || return 1;fi
             log "DOCKER" "INFO" "Container started: $container; readiness result=$ready_rc; stop-to-startup-check elapsed=${downtime}s"
             return 0
         fi
@@ -2659,15 +2837,9 @@ complete_container_scope_for_app() {
 
 
 emergency_restart_containers() {
-    local container=""
-
-    [ "$CONTAINERS_NEED_RESTART" = "true" ] || return 0
-
-    for container in "${TARGET_CONTAINERS[@]}"; do
-        [ "${CONTAINER_STOPPED[$container]:-false}" = "true" ] || continue
-        docker start "$container" >/dev/null 2>&1 || true
-        rm -f -- "$DOCKER_MAINTENANCE_DIR/$container.appdata.json"
-    done
+    [[ "$CONTAINERS_NEED_RESTART" == true ]] || return 0
+    APPDATA_RESCUE_MODE=true
+    restart_target_containers || true
 }
 
 
@@ -2684,16 +2856,16 @@ restart_target_containers() {
     log "DOCKER" "INFO" \
         "Checking ${#TARGET_CONTAINERS[@]} appdata-owned container(s) for pending restart"
 
-    for container in "${TARGET_CONTAINERS[@]}"; do
+    while IFS= read -r container; do
         [ "${CONTAINER_STOPPED[$container]:-false}" = "true" ] || continue
 
         if ! start_container_with_retry "$container"; then
             RESTART_FAILED=$((RESTART_FAILED + 1))
         fi
-    done
+    done < <(ad_ordered_targets)
 
     refresh_restart_requirement
-
+    [[ "$CONTAINERS_NEED_RESTART" != true ]] || RESTART_FAILED=$((RESTART_FAILED+1))
     [ "$RESTART_FAILED" -eq 0 ]
 }
 
@@ -2720,13 +2892,21 @@ Log: ${LOG_FILE}"
 
 
 handle_exit() {
-    local exit_code="$1"
+    local exit_code="$1" had_owned_stops="$CONTAINERS_NEED_RESTART"
 
     if [ "$CONTAINERS_NEED_RESTART" = "true" ]; then
         log "DOCKER" "WARN" \
             "Unexpected exit detected while containers may be stopped; attempting emergency restart"
 
         emergency_restart_containers
+    fi
+    if [[ "$APPDATA_RECOVERY_ACTIVE" == true ]];then
+        [[ "$exit_code" == 0 || "$had_owned_stops" != true ]] || ad_update '.interruptedRecovery=true' || true
+        ad_finish || true
+        if [[ $(jq -r .status "$APPDATA_RECOVERY_FILE" 2>/dev/null) != complete ]];then
+            KEEP_PARTIAL=true
+            log DOCKER ERROR 'Container recovery remains pending; verified/partial capture preserved and persistent journal retained for the watchdog'
+        fi
     fi
     release_arr_backup_gate
     backup_watchdog_end "$exit_code" || log DOCKER WARNING "Unable to finalize watchdog backup grace; lease validation will resume normal checks"
@@ -4081,6 +4261,18 @@ main() {
     local runtime_human=""
     local final_exit=0
     local recovery_status=0
+    case "${1:-}" in
+      --recovery-status) [[ $# == 1 ]] || return 2;ad_status;return;;
+      --recover-containers)
+        [[ $# == 1 ]] || return 2
+        (
+          log(){ usr_ops_log_line "$2" "$1" "$3" >&2; }
+          ad_recover true
+        );return $?;;
+      --help) printf '%s\n' 'Usage: bash script [--version|--help|--recovery-status|--recover-containers]' 'Default creates verified appdata backups. --recovery-status reads only the persistent stop/recovery journal. --recover-containers starts only exact containers stopped by an interrupted backup; never creates archives, wakes ISS, pulls images or starts intentionally stopped containers. A live owner is never taken over. The watchdog retries bounded recovery and reports unresolved conditions.';return;;
+      '') ;;
+      *) return 2;;
+    esac
 
     if ! acquire_lock; then
         return 1
@@ -4127,6 +4319,20 @@ main() {
 
     log "BACKUP" "INFO" \
         "Destination: $DEST_DIR"
+
+    if [[ -e "$APPDATA_RECOVERY_FILE" ]];then
+        if ! ad_valid;then
+            notify_unraid alert 'Backup deferred - recovery journal invalid' 'No new containers were stopped. Review the saved container recovery journal.'
+            return 1
+        fi
+        if [[ $(jq -r .status "$APPDATA_RECOVERY_FILE") != complete ]];then
+            if ! ad_recover false >"$TEMP_DIR/prior-container-recovery.json";then
+                notify_unraid alert 'Backup deferred - container recovery pending' 'Previous backup-owned container recovery remains unresolved. No new archive or stop was started; the watchdog retains recovery ownership.'
+                return 1
+            fi
+            APPDATA_RECOVERY_ACTIVE=false;APPDATA_RESCUE_MODE=false
+        fi
+    fi
 
     # Keep log retention independent from successful-backup retention.
     # Backup pruning is deferred until configuration and source validation
@@ -4315,8 +4521,16 @@ ${LOG_FILE}"
     # -----------------------------------------------------------------------
 
     discover_installed_appdata_owners
+    if ! ad_prepare;then
+        notify_unraid alert 'Backup deferred - recovery preparation failed' 'Persistent exact-container recovery evidence could not be prepared. No new backup stop was sent.'
+        return 1
+    fi
     if ! backup_watchdog_begin;then
         log DOCKER ERROR "Unable to establish watchdog backup coordination; no containers stopped"
+        return 1
+    fi
+    if ! ad_quiet_dependencies;then
+        notify_unraid warning 'Backup deferred - Plex metadata work active' 'Scheduled Plex-dependent jobs could not be safely paused. Recovery checkpoints retained; no archive started.'
         return 1
     fi
     run_backup_cache_appdata || final_exit=1
@@ -4338,7 +4552,11 @@ ${LOG_FILE}"
     # Optional share backup
     # -----------------------------------------------------------------------
 
+    ad_finish || final_exit=1
+    if [[ "$APPDATA_RECOVERY_ACTIVE" == true && $(jq -r .status "$APPDATA_RECOVERY_FILE") != complete ]];then final_exit=1;fi
     release_arr_backup_gate
+    # Long share/ISS work must not extend suppression after application recovery.
+    backup_watchdog_end "$final_exit" || final_exit=1
 
     if ! run_shares_backup; then
         final_exit=1
