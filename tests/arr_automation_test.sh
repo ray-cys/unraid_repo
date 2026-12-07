@@ -8,6 +8,7 @@ export MEDIA_INTEGRITY_RECOVERY_FILE="$fixture/recovery.json"
 printf '{"schema":1,"workflow":"arr-native","actions":{}}' >"$MEDIA_INTEGRITY_RECOVERY_FILE"
 trap 'rm -rf -- "$fixture"' EXIT
 TMP_DIR="$fixture"; STATE_DIR="$fixture"; STATE_FILE="$fixture/monitor.json"; AUTOMATION_STATE_FILE="$fixture/actions.json"
+mkdir -p "$STATE_DIR/state" "$STATE_DIR/receipts"
 SONARR_API_ROOT=http://sonarr/api/v3; RADARR_API_ROOT=http://radarr/api/v3
 SONARR_API_KEY=fixture; RADARR_API_KEY=fixture
 SONARR_QUEUE="$fixture/sonarr-queue.json"; RADARR_QUEUE="$fixture/radarr-queue.json"
@@ -29,7 +30,7 @@ reset_state() {
  printf '{"queue":{"slots":[]}}' >"$SAB_QUEUE"
  : >"$fixture/requests"; : >"$fixture/issues"; : >"$fixture/notifications"
 }
-START_TIME=$(TZ=Asia/Singapore date -d '2026-11-23 00:05:00' +%s)
+START_TIME=$(TZ=Asia/Singapore date -d '2026-11-23 01:05:00' +%s)
 fixture_now="$START_TIME"
 fixture_profiles='[{"id":2,"name":"HD","minFormatScore":10,"cutoff":7,"items":[{"allowed":true,"quality":{"id":7}}],"formatItems":[{"format":1,"score":100}]}]'
 fixture_formats='[{"id":1,"specifications":[]}]'
@@ -66,8 +67,8 @@ policy_mutate() { printf '%s %s\n' "$1" "$2" >>"$fixture/mutations"; printf '%s'
 reset_state
 # Approved Singapore windows, not host timezone.
 automation_window_open
-START_TIME=$((fixture_now+5*60)); if automation_window_open; then exit 1; fi
-START_TIME=$((fixture_now+4*3600)); automation_window_open
+START_TIME=$((fixture_now+10*60)); if automation_window_open; then exit 1; fi
+START_TIME=$((fixture_now+2*3600)); automation_window_open
 START_TIME=$((fixture_now+3600)); if automation_window_open; then exit 1; fi
 START_TIME="$fixture_now"
 automation_prepare
@@ -134,7 +135,7 @@ printf '{"history":{"slots":[{"nzo_id":"abc-123","name":"Show.S01E01","storage":
 printf '[{"id":123,"downloadId":"abc-123","eventType":"downloadFolderImported","episodeId":11,"seriesId":1,"date":"2026-11-22T08:00:00.123Z","sourceTitle":"Show.S01E01","data":{"fileId":"21","downloadClient":"SABnzbd","importedPath":"/data/series/show/old-name.mkv"},"episode":{"seasonNumber":1,"episodeNumber":1}}]' >"$SONARR_AUDIT_HISTORY"
 fixture_history='{"totalRecords":0,"records":[]}'
 capture_durable_import_receipts
-jq -e '.receipts["Sonarr:abc-123"].targets["episode:11:21"].fileId==21 and .receipts["Sonarr:abc-123"].conflict==false' "$STATE_DIR/import-receipts.json" >/dev/null
+jq -e '.receipts["Sonarr:abc-123"].targets["episode:11:21"].fileId==21 and .receipts["Sonarr:abc-123"].conflict==false' "$STATE_DIR/receipts/import-receipts.json" >/dev/null
 # Once a target is known to have imported, do not resurrect it through search
 # when its file later goes missing and native deletion history has aged out.
 missing_hold
@@ -145,18 +146,18 @@ fixture_series=$(jq '.tvdbId=1001' <<<"$fixture_series")
 fixture_file='{"id":21,"seriesId":1,"path":"/data/series/show/old-name.mkv","size":1000}'
 START_TIME=$((START_TIME+86401))
 capture_durable_import_receipts
-jq -e '.receipts["Sonarr:abc-123"].targets["episode:11:21"].parentExternalId==1001' "$STATE_DIR/import-receipts.json" >/dev/null
+jq -e '.receipts["Sonarr:abc-123"].targets["episode:11:21"].parentExternalId==1001' "$STATE_DIR/receipts/import-receipts.json" >/dev/null
 capture_durable_import_receipts
-jq -e '.receipts["Sonarr:abc-123"].targets["episode:11:21"].parentExternalId==1001' "$STATE_DIR/import-receipts.json" >/dev/null
+jq -e '.receipts["Sonarr:abc-123"].targets["episode:11:21"].parentExternalId==1001' "$STATE_DIR/receipts/import-receipts.json" >/dev/null
 fixture_episode=$(jq '.hasFile=false|.episodeFileId=0' <<<"$fixture_episode")
 # Receipt conflicts never overwrite original payload ownership evidence.
 jq '.history.slots[0].storage="/data/net/complete/series/different"' "$SAB_HISTORY" >"$fixture/new"; mv "$fixture/new" "$SAB_HISTORY"
 capture_durable_import_receipts
-jq -e '.receipts["Sonarr:abc-123"].conflict==true and .receipts["Sonarr:abc-123"].sab.storage=="/data/net/complete/series/show"' "$STATE_DIR/import-receipts.json" >/dev/null
+jq -e '.receipts["Sonarr:abc-123"].conflict==true and .receipts["Sonarr:abc-123"].sab.storage=="/data/net/complete/series/show"' "$STATE_DIR/receipts/import-receipts.json" >/dev/null
 printf 'Approved windows, profile drift, missing/deletion guards, exact command readback, unknown outcomes, baseline and durable receipt tests passed\n'
 # A real transient-lock workflow observes twice before an Auto scan and still
 # respects the four-hour retry cooldown, deletion veto and permanent reasons.
-reset_state; rm -f "$STATE_DIR/import-receipts.json"
+reset_state; rm -f "$STATE_DIR/receipts/import-receipts.json"
 START_TIME=$((fixture_now-300))
 fixture_history='{"records":[{"downloadId":"abc-123","episodeId":11,"seriesId":1,"eventType":"grabbed","date":"2026-11-20T00:00:00Z"}],"totalRecords":1}'
 fixture_retry=$(jq -nc '{id:9,downloadId:"abc-123",protocol:"usenet",status:"completed",trackedDownloadState:"importPending",trackedDownloadStatus:"warning",added:"2026-11-20T00:00:00Z",episodeId:11,seriesId:1,seasonNumber:1,title:"Show.S01E01",outputPath:"/data/net/complete/series/show",statusMessages:[{messages:["File is being used by another process"]}]}')
@@ -190,7 +191,7 @@ fixture_episode=$(jq '.hasFile=true|.episodeFileId=21' <<<"$fixture_episode")
 fixture_profiles=$(jq '.[0].minFormatScore=10' <<<"$fixture_profiles")
 fixture_added=$(date -u -d "@$START_TIME" +%Y-%m-%dT%H:%M:%SZ)
 fixture_file=$(jq -nc --arg added "$fixture_added" '{id:21,seriesId:1,path:"/library/show.mkv",size:1000,dateAdded:$added,customFormatScore:100,quality:{quality:{id:7}}}')
-jq -n --argjson job '{"nzo_id":"abc-123"}' --argjson epoch "$START_TIME" '{version:1,receipts:{"Sonarr:abc-123":{app:"Sonarr",downloadId:"abc-123",conflict:false,sab:$job,targets:{one:{kind:"episode",targetId:11,parentId:1,fileId:21,importedAt:$epoch,pathAtImport:"/library/show.mkv"}}}}}' >"$STATE_DIR/import-receipts.json"
+jq -n --argjson job '{"nzo_id":"abc-123"}' --argjson epoch "$START_TIME" '{version:1,receipts:{"Sonarr:abc-123":{app:"Sonarr",downloadId:"abc-123",conflict:false,sab:$job,targets:{one:{kind:"episode",targetId:11,parentId:1,fileId:21,importedAt:$epoch,pathAtImport:"/library/show.mkv"}}}}}' >"$STATE_DIR/receipts/import-receipts.json"
 automation_followup_imports
 jq -e 'all(.actions[];.proofRuns==1 and .outcome=="pending")' "$AUTOMATION_STATE_FILE" >/dev/null
 fixture_episode=$(jq '.hasFile=false|.episodeFileId=0' <<<"$fixture_episode")
@@ -203,7 +204,7 @@ jq -e 'all(.actions[];.outcome=="import_verified" and .verifiedFileId==21)' "$AU
 printf 'Fresh exact native file, matching download receipt and two positive scans required for action recovery\n'
 # A newly missing item beyond the baseline gets one exact native search only
 # after two independent approved-window scans. Legacy baseline IDs stay held.
-reset_state; rm -f "$STATE_DIR/import-receipts.json"
+reset_state; rm -f "$STATE_DIR/receipts/import-receipts.json"
 START_TIME=$(TZ=Asia/Singapore date -d '2026-11-30 00:00:00' +%s)
 fixture_episode=$(jq '.hasFile=false|.episodeFileId=0' <<<"$fixture_episode")
 fixture_history='{"records":[],"totalRecords":0}'

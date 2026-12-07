@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.39.10"
+readonly SCRIPT_VERSION="3.39.11"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -1427,11 +1427,13 @@ POLICY_CLEANUP_EXPECTED_HOURS=48
 IMPORT_RECEIPTS_ENABLED=true
 IMPORT_RECEIPT_RETENTION_DAYS=365
 
-# New Arr actions run only within these Singapore-time four-hour windows.
-# 0 means 00:00/04:00/08:00/12:00/16:00/20:00; each window lasts ten minutes.
+# New Arr actions use odd-hour Singapore windows, :05 through :14:59,
+# matching SAB post-processing admission. Existing eligibility/cooldowns remain.
 ARR_AUTOMATION_ENABLED=true
 AUTOMATION_TIMEZONE="Asia/Singapore"
-AUTOMATION_BATCH_HOUR_OFFSET=0
+AUTOMATION_BATCH_INTERVAL_HOURS=2
+AUTOMATION_BATCH_HOUR_OFFSET=1
+AUTOMATION_BATCH_START_MINUTE=5
 AUTOMATION_BATCH_WINDOW_MINUTES=10
 AUTOMATION_MISSING_SURVEY_HOURS=168
 AUTOMATION_MISSING_CANDIDATES_PER_APP=4
@@ -8678,8 +8680,8 @@ arr_queue_presentation() {
         else empty end),
        (if ($retries|length)>=$maximum then "Retry limit reached: further automatic import retries are prohibited for this download."
         elif any($retries[];.status=="intent") then "Retry held: previous command outcome is uncertain; no request is replayed."
-        elif ($retries|length)>0 then "Next retry spacing: not before "+(($retries[-1].startedAt+14400)|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+"; four-hour action windows and fresh safety checks still apply."
-        elif $transient then "Retry not submitted: native Auto import is eligible only after six-hour grace, stable exact evidence, budget and a four-hour action window."
+        elif ($retries|length)>0 then "Next retry spacing: not before "+(($retries[-1].startedAt+14400)|strflocaltime("%Y-%m-%d %H:%M:%S %Z"))+"; two-hour action windows and fresh safety checks still apply."
+        elif $transient then "Retry not submitted: native Auto import is eligible only after six-hour grace, stable exact evidence, budget and a two-hour action window."
         else "Automatic retry not eligible for the reported reasons; policy, identity, storage and unknown failures are preserved for their specific workflow." end),
        "Completed scan/search commands do not prove import. Payload and library media remain unchanged by this report."]|join("\n")' "$queue"
 }
@@ -14244,7 +14246,7 @@ review_print_status() {
            elif .classification=="DOWNLOAD_FLOW_REVIEW_REQUIRED" then
             "\n  Next action: recheck exact files against minimum accepted policy; two positive scans close only this obsolete attempt, leaving upgrades monitored."
            elif .classification=="CF_REJECT_LOWER_SCORE" then
-            "\n  Next action: guarded redundant-download disposal in the next eligible four-hour action window; preserve library media."
+            "\n  Next action: guarded redundant-download disposal in the next eligible two-hour action window; preserve library media."
            else "" end)]|join("\n"))),
       "\nArchival retains UNKNOWN outcomes. File records are API evidence, not physical integrity verification. No acknowledgement or dismissal was performed."' "$file"
 }
@@ -16338,7 +16340,9 @@ automation_window_open() {
     local hour minute
     hour=$(TZ="$AUTOMATION_TIMEZONE" date -d "@$START_TIME" +%H)
     minute=$(TZ="$AUTOMATION_TIMEZONE" date -d "@$START_TIME" +%M)
-    (( (10#$hour-AUTOMATION_BATCH_HOUR_OFFSET+24)%4==0 && 10#$minute<AUTOMATION_BATCH_WINDOW_MINUTES ))
+    (( (10#$hour-AUTOMATION_BATCH_HOUR_OFFSET+24)%AUTOMATION_BATCH_INTERVAL_HOURS==0 &&
+       10#$minute>=AUTOMATION_BATCH_START_MINUTE &&
+       10#$minute<AUTOMATION_BATCH_START_MINUTE+AUTOMATION_BATCH_WINDOW_MINUTES ))
 }
 
 automation_api_ready() {

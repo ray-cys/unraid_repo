@@ -236,7 +236,10 @@ The native `boot` schedule means first array start after reboot. A missing compl
 | --- | --- |
 | `ARR_AUTOMATION_ENABLED` | Enable bounded transient-import retry/missing-search workflows; read-only monitoring and recovery evidence are separate. |
 | `POLICY_AUTOMATION_ENABLED` | Enable exact proven rejection/redundancy handling; never means every lower-score download is disposable. |
-| `AUTOMATION_BATCH_WINDOW_MINUTES` | Ten-minute action windows at the configured four-hour Singapore boundaries; monitoring still runs every five minutes. |
+| `AUTOMATION_BATCH_INTERVAL_HOURS` | Two-hour corrective-action cycle; ordinary monitoring remains every five minutes. |
+| `AUTOMATION_BATCH_HOUR_OFFSET` | One: odd Singapore hours (01, 03, through 23). |
+| `AUTOMATION_BATCH_START_MINUTE` | Five: admit actions from :05, alongside SAB post-processing. |
+| `AUTOMATION_BATCH_WINDOW_MINUTES` | Ten minutes: :05 inclusive to :15 exclusive. Delegated integrity grabs close at :12 to reserve three minutes for in-flight work. Retry spacing, eligibility grace and action limits are unchanged. |
 | `POLICY_MAX_ACTIONS_PER_RUN` | Default two new policy workflows in one invocation, also subject to shared media budgets. |
 | `POLICY_MAX_ACTIONS_PER_DAY` | Default four new workflows per rolling day; limits are ceilings, not targets. |
 | `POLICY_CLEANUP_EXPECTED_HOURS` | Expected cleanup handoff age; current source 48 hours, not the obsolete 14-day source wait. |

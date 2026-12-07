@@ -38,8 +38,10 @@ bypasses Pi-hole/upstream policy or changes the qBittorrent configuration.
 
 ## Media health monitor
 
-API monitoring keeps the five-minute schedule and existing four-hour remediation
-windows. The hourly filesystem audit processes up to 20 history entries or about
+API monitoring keeps the five-minute schedule. New corrective actions use odd-hour
+Singapore windows from :05 inclusive to :15 exclusive, matching SAB processing.
+Delegated integrity grabs stop at :12, reserving three minutes for in-flight work.
+Existing retry spacing, eligibility grace, action caps and maintenance guards remain. The hourly filesystem audit processes up to 20 history entries or about
 15 seconds per slice, with five seconds per file enumeration. The budget is checked
 between records, so one in-progress record can extend the slice. A persisted
 lexical download-ID cursor resumes on the next scheduled run; after the end of the

@@ -211,9 +211,9 @@ Source: [media_health_monitor.sh](../user_script/media_health_monitor.sh).
 
 **Workflow.** Poll native APIs, classify queue/history/flow conditions, track issue lifecycle, and run bounded policy recovery: eligible import retries/searches, proven redundant handling, replacement and exact-accounted pack plans. Retire obsolete exact attempts when existing media meets minimum accepted policy, retaining independent upgrade goals; group related review entries without merging identities. Discover supported API contracts and retain exact native pack identities while visible. Discover SAB category paths and Arr namespace mappings; unavailable mappings hold path-dependent automation without suppressing API health collection.
 
-**Coordination.** Coordinates with media_cleanup and media_integrity_audit using application leases, action budgets and recovery holds. Appdata maintenance defers dependent checks; expected four-hour SAB batching is not a stalled-download error.
+**Coordination.** Coordinates with media_cleanup and media_integrity_audit using application leases, action budgets and recovery holds. Appdata maintenance defers dependent checks; expected SAB batching is not a stalled-download error.
 
-**Limits.** No title-only import proof or blanket dismissal. Mutations use configured four-hour action windows; uncertain ownership or required pack media prevents rejection. Historical warnings remain distinct from active faults.
+**Limits.** No title-only import proof or blanket dismissal. Mutations use odd-hour :05–:15 Singapore action windows; uncertain ownership or required pack media prevents rejection. Historical warnings remain distinct from active faults.
 
 **Reporting.** Group new/changed/reminder/restored and automated-action results. Weekly backlog review retains two reports; acknowledgement/dismissal commands are documented separately. Rejection reports distinguish download-client disposition from native Arr recycling; library media remains unchanged by rejection. Unchanged backlog is included by media_stack_report; no separate weekly report or recurring backlog email is produced. Attach only the current readable TXT report to eligible emails; preserve native browser/push routing and existing notification suppression. Frozen pending report delivery is retried by the existing media health schedule.
 

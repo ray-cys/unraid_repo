@@ -207,7 +207,10 @@ dispatches a detached, single-instance priority worker only when needed. It rele
 monitor locks before the worker runs; no persistent cron is added. Each worker has
 a 30-minute ceiling and resumable per-file slices. Confirm suspicious intervals in
 a separate invocation after 30 minutes rather than waiting for the next broad scan.
-New grabs remain within the existing four-hour Arr action windows.
+New grabs use odd Singapore hours from :05 inclusive to :12 exclusive, aligned
+with the monitor’s :05–:15 corrective-action window. The final three minutes are
+reserved for in-flight work; verification/reconciliation can continue outside
+new-grab windows. Existing retry cooldowns and import grace are unchanged.
 
 After a proven native import, prioritize all-stream full verification with a six-hour
 goal, shortened further for smaller native retention. Alert when that goal is missed;

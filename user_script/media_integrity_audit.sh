@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.3.2"
+readonly SCRIPT_VERSION="4.3.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1189,14 +1189,16 @@ RECOVERY_DEADLINE=0
 recovery_window_open() {
     local hour minute
     hour=$(TZ=Asia/Singapore date +%H);minute=$(TZ=Asia/Singapore date +%M)
-    ((10#$hour%4==0 && 10#$minute<10))
+    # Match the monitor/SAB admission cycle; verification can still progress
+    # outside this gate. This window only permits new replacement actions.
+    ((10#$hour%2==1 && 10#$minute>=5 && 10#$minute<15))
 }
 
 recovery_new_window_open() {
     local minute
     recovery_window_open || return 1
     minute=$(TZ=Asia/Singapore date +%M)
-    ((10#$minute<7)) # reserve the final three minutes for in-flight work
+    ((10#$minute<12)) # reserve :12-:15 for in-flight work
 }
 
 TMP_DIR="" WORKER_PID="" WORKER_TOKEN="" WORKER_FINISHED=false
@@ -2296,7 +2298,7 @@ recovery_resume_core() {
     jq -e --slurpfile j "$job" '{app,parentId,fileId,identity,targets,externalId,profile}==($j[0]|{app,parentId,fileId,identity,targets,externalId,profile})' "$fresh" >/dev/null || { recovery_set "$id" blocked 'Profile or exact original identity changed; no grab. Reconfirm evidence under current rules.';return 0; }
     query="movieId=$(jq -r .parentId "$job")";[[ $(jq -r .app "$job") != Sonarr ]] || query="episodeId=$(jq -r '.targets[0]' "$job")"
     recovery_update '.actions[$id].selectionAt=$now' --arg id "$id" --argjson now "$(date +%s)" || return 1
-    recovery_api GET "/release?$query" "$response" && [[ "$RECOVERY_HTTP" == 200 ]] && jq -e 'type=="array"' "$response" >/dev/null || { recovery_set "$id" blocked 'Native interactive release search unavailable; original retained; selection retries in later approved four-hour windows.';return 0; }
+    recovery_api GET "/release?$query" "$response" && [[ "$RECOVERY_HTTP" == 200 ]] && jq -e 'type=="array"' "$response" >/dev/null || { recovery_set "$id" blocked 'Native interactive release search unavailable; original retained; selection retries in later approved two-hour windows.';return 0; }
     jq -n --slurpfile job "$job" --slurpfile releases "$response" '{job:$job[0],releases:$releases[0]}' | recovery_select_release >"$selected" || return 1
     jq -e 'type=="object"' "$selected" >/dev/null || { recovery_set "$id" blocked 'No native-approved, automatically importable alternative satisfies profile/language/identity safeguards; equivalent-quality repair needs a separate approved import exception. Original retained; no fallback deletion or forced import.';return 0; }
     recovery_capacity_ready "$(jq -r .size "$selected")" true || { recovery_set "$id" blocked 'Selected replacement exceeds download/destination filesystem budget or a configured download mount is unavailable. Original retained; no grab.';return 0; }

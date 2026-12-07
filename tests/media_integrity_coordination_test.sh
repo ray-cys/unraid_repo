@@ -41,4 +41,4 @@ printf '{"schema":1,"workflow":"arr-native","actions":{"a":{"app":"Sonarr","pare
 printf '{"app":"Sonarr","mediaKind":"episode","kind":"import-retry","parentId":20,"targetId":201}' >"$fixture/retry.json"
 api_get() { echo 'unexpected API call during held mutation' >&2;exit 1; }
 if automation_last_moment_guard "$fixture/retry.json" http://fixture key;then exit 1;fi
-printf 'Exact-series/movie holds, review persistence, corrupt-journal protection and four-hour executor gating passed\n'
+printf 'Exact-series/movie holds, review persistence, corrupt-journal protection and approved executor-window gating passed\n'
