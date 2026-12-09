@@ -64,7 +64,8 @@ summary delivery remains available when an attachment cannot be safely prepared.
 | --- | --- |
 | `SRC_DIR` | Appdata source root. Installed Docker mounts and Plex settings establish archive ownership and additional sources. |
 | `BACKUP_STORAGE_MODE` | `auto`, `destination` or `staging`. Staging protects a verified replacement when the vault cannot hold a third generation temporarily. |
-| `STAGING_DIR` | Host staging location; it must be beneath the configured staging mount root and have enough space. |
+| `STAGING_DIR` | Defaults to `/mnt/cache/system/backup_staging/appdata`, inside the existing cache-only system share and outside appdata. Holds verified replacements during constrained Vault handovers; it is not independent protection against cache-device failure. |
+| `STAGING_MOUNT_ROOT` | Default `/mnt/cache`; require this actual pool mount before staging writes. Direct pool access avoids user-share placement or mover routing to Vault. |
 | `MAX_BACKUPS` | Default two, minimum two. After a successful transfer retain two vault generations; during a constrained staged transfer preserve the newest prior vault generation plus the verified staged replacement. |
 | `APPDATA_EXCLUDES` | Per-app exclusion array. Excluding data changes restore coverage; inspect the exact patterns before adding anything. |
 | `PLEX_BACKUP_SOURCE_OVERRIDES` | Explicit exceptional Plex database-backup mappings; normal discovery should remain automatic. |

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.17.0"
+readonly SCRIPT_VERSION="3.17.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
@@ -394,11 +394,11 @@ LOG_DIR="${LOG_DIR:-/mnt/vault/cloud/logs/script/backup_cache_appdata}"
 # When the vault cannot safely hold the old and new generations together, the
 # replacement is built and verified here first. The staged generation remains
 # a valid recovery copy until the final vault copy has also been verified.
-# The default uses the cache pool selected by the latest repository setting.
-# Choose another mounted device if independent staging failure protection is
-# required in addition to temporary capacity relief.
-STAGING_DIR="${STAGING_DIR:-/mnt/user/staging}"
-STAGING_MOUNT_ROOT="${STAGING_MOUNT_ROOT:-/mnt/user}"
+# Use the existing cache-only system share, outside the appdata source. Direct
+# pool access prevents mover placement on Vault during a capacity handover. This
+# provides capacity relief, not independent protection from cache-device failure.
+STAGING_DIR="${STAGING_DIR:-/mnt/cache/system/backup_staging/appdata}"
+STAGING_MOUNT_ROOT="${STAGING_MOUNT_ROOT:-/mnt/cache}"
 
 # Prevent an unavailable mount from being replaced by an ordinary directory on
 # the Unraid root filesystem. Fixture tests may explicitly disable this guard.
