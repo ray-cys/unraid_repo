@@ -18,8 +18,8 @@
       "sha256": "086acb2ce5528cf580656cf33b576f6c0005e2360c2e1c4d382dd0b23a03c7f4"
     },
     "backup_restore_drill": {
-      "version": "1.12.6",
-      "sha256": "20fbc913ad65c3563c57d6fd066bd3841db7b6fcd45af7962406c47232bfd5a7"
+      "version": "1.12.7",
+      "sha256": "77b43ba083f2931487b3c3c4a612f638d32137e626f48eace13d5a0077894788"
     },
     "backup_vault_remote": {
       "version": "1.33.9",

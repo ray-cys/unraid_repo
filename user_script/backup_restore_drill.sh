@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.12.6"
+readonly SCRIPT_VERSION="1.12.7"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
@@ -430,7 +430,8 @@ umask 077
 VAULT_MOUNT="${VAULT_MOUNT:-/mnt/vault}"
 APPDATA_BACKUP_ROOT="${APPDATA_BACKUP_ROOT:-}"
 FLASH_BACKUP_ROOT="${FLASH_BACKUP_ROOT:-}"
-DRILL_ROOT="${DRILL_ROOT:-/mnt/vault/restore_drill}"
+# Local restore workspace stays within the backup share; ISS callers set their own root.
+DRILL_ROOT="${DRILL_ROOT:-/mnt/vault/backup/restore_staging}"
 
 # Empty means extract every appdata archive in the newest successful backup.
 # Otherwise use archive base names without .tar.gz.

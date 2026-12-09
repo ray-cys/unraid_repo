@@ -126,7 +126,7 @@ After a successful live copy, the mirror calls `backup_restore_drill` while ISS
 is already awake and the same remote-use lease is held. It samples **movies and
 series only**, never Secure, downloads or recycling folders. Defaults are at most
 two whole files, 8 GiB combined and ten minutes total. Restores go into unique
-`/mnt/vault/restore_drill/media-sample.*` staging, outside all library paths.
+`/mnt/vault/backup/restore_staging/media-sample.*` staging, outside all library paths.
 SHA-256 is compared against the stable Hubble source; the test payload is removed
 on completion/interruption. A source change, timeout or empty eligible selection
 is unverified, not a corruption diagnosis. Passing covers only the named sample,

@@ -111,6 +111,7 @@ A successful remote copy is separate from the bounded restore sample. If only th
 
 | Setting | Meaning and implications |
 | --- | --- |
+| `DRILL_ROOT` | Local isolated staging defaults to `/mnt/vault/backup/restore_staging`, inside the existing backup share. Temporary media payload is removed after the check. The ISS vault caller overrides this to its own restore-drill directory; no separate Hubble share is needed. |
 | `MAX_APPDATA_ARCHIVES` | Bound the selected archive count; default three. Zero permits all eligible archives within extraction limits. |
 | `MAX_EXTRACT_BYTES` | Per-archive extraction ceiling; default 64 GiB. An oversized archive is excluded/unverified, never certified by another small restore sample. |
 | `CHECK_SQLITE_DATABASES` | Enable SQLite checks on isolated extracted copies, including the native Plex runtime when needed. |
