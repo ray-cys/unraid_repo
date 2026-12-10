@@ -35,3 +35,13 @@ The retirement hold is **7 days**, with an advance notice two days before eligib
 Existing hold start times are preserved. Candidates already seven days old may
 be removed on the next eligible cleanup pass after all safeguards are rechecked.
 Native recycle-bin expiry remains independent at two days.
+
+Continuing Sonarr series require `retire-series` to start the hold, on every
+cleanup reevaluation, and on a fresh exact-object check before removal. Removing
+permission cancels the hold and clears `retirement-pending`; re-adding permission
+can start a fresh seven-day hold after eligibility checks. It never resumes the
+old timer. `keep-in-arr` overrides permission for both continuing and ended
+series. Ended series do not require `retire-series`. Detection occurs on scheduled
+cleanup runs, not through a continuous tag-change listener. Unrelated tags remain
+preserved. `SONARR_RETIRE_CONTINUING_SERIES=false` enables this opt-in policy;
+setting it true explicitly permits continuing-series retirement without the tag.

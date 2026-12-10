@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.22.1"
+MC_VERSION="1.23.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -2579,7 +2579,7 @@ umask 077
 # Release version for logs, notifications, and the HTTP User-Agent. State-file
 # version fields below are independent schema versions and must not be changed
 # merely when this release version changes.
-readonly SCRIPT_VERSION="2.14.1"
+readonly SCRIPT_VERSION="2.15.0"
 
 ###############################################################################
 # CONFIGURATION
@@ -2641,9 +2641,10 @@ SONARR_UNMONITOR_SERIES=false
 # previously-downloaded series becomes eligible only after every file is gone,
 # sidecar/folder cleanup is complete, and every historical deletion has passed
 # the normal confirmation policy. Continuing series additionally require the
-# opt-in tag unless SONARR_RETIRE_CONTINUING_SERIES is explicitly enabled.
+# opt-in tag throughout the hold and before removal unless the explicit
+# SONARR_RETIRE_CONTINUING_SERIES override is enabled. keep-in-arr always wins.
 SONARR_RETIRE_FULLY_DELETED_SERIES=true
-SONARR_RETIRE_CONTINUING_SERIES=true
+SONARR_RETIRE_CONTINUING_SERIES=false
 SONARR_RETIREMENT_REQUIRED_TAG="retire-series"
 SONARR_RETIREMENT_EXEMPT_TAG="keep-in-arr"
 SONARR_RETIREMENT_PENDING_TAG="retirement-pending"
@@ -5619,11 +5620,11 @@ arr_clear_pending_tag() {
 sonarr_cancel_retirement() {
     local series_id="$1"
     local reason="$2"
-    local next
+    local next suppressed="${3:-true}"
 
     arr_clear_pending_tag series "$series_id" "$SONARR_RETIREMENT_PENDING_TAG" || return 1
     next="$(mktemp "${VERIFY_RUNTIME_DIR:-$STATE_DIR}/.state-retirement-cancel.XXXXXX")" || return 1
-    if ! jq -c --arg key "$series_id" --arg now "$RUN_AT" --arg reason "$reason" '
+    if ! jq -c --arg key "$series_id" --arg now "$RUN_AT" --arg reason "$reason" --argjson suppressed "$suppressed" '
         .seriesRetirements //= {}
         | .seriesActions[$key].retirementHistory=(((.seriesActions[$key].retirementHistory // [])+
             [{startedAt:.seriesRetirements[$key].startedAt,endedAt:$now,outcome:"cancelled",reason:$reason}])|.[-12:])
@@ -5632,7 +5633,7 @@ sonarr_cancel_retirement() {
             lastValidatedAt: $now,
             cancelledAt: $now,
             cancellationReason: $reason,
-            suppressed: true
+            suppressed: $suppressed
           })
     ' "$WORK_STATE" > "$next"; then
         rm -f -- "$next"
@@ -5675,6 +5676,31 @@ sonarr_mark_removed_from_arr() {
     mv -f -- "$next" "$WORK_STATE"
 }
 
+# Validate permission from an exact fresh native object. Unknown status is
+# treated as continuing; keep-in-arr overrides even an explicit retire-series.
+sonarr_retirement_permission() {
+    local item="$1" id="$2" exempt required
+    SONARR_RETIREMENT_DENIAL=''
+    jq -e --argjson id "$id" '.id==$id and (.tags|type)=="array" and all(.tags[];type=="number") and (.status|type)=="string"' <<<"$item" >/dev/null || return 2
+    exempt=$(tag_id_by_label "$SONARR_RETIREMENT_EXEMPT_TAG")
+    required=$(tag_id_by_label "$SONARR_RETIREMENT_REQUIRED_TAG")
+    if [[ "$exempt" =~ ^[0-9]+$ ]] && jq -e --argjson tag "$exempt" '.tags|index($tag)!=null' <<<"$item" >/dev/null;then
+        SONARR_RETIREMENT_DENIAL="Tag '$SONARR_RETIREMENT_EXEMPT_TAG' protects the series; retirement cancelled."
+    elif [[ $(jq -r .status <<<"$item") != ended && "$SONARR_RETIRE_CONTINUING_SERIES" != true ]] &&
+         { [[ ! "$required" =~ ^[0-9]+$ ]] || ! jq -e --argjson tag "$required" '.tags|index($tag)!=null' <<<"$item" >/dev/null; };then
+        SONARR_RETIREMENT_DENIAL="Continuing series requires tag '$SONARR_RETIREMENT_REQUIRED_TAG' throughout retirement; permission absent, hold cancelled."
+    fi
+    [[ -z "$SONARR_RETIREMENT_DENIAL" ]]
+}
+sonarr_cancel_permission_hold() {
+    local id="$1" title="$2" reason="$3"
+    if [[ "$DRY_RUN" == true ]];then log INFO "DRY RUN: would cancel retirement for $title: $reason";return 0;fi
+    # Permission remains the gate. Re-adding it may start a NEW seven-day hold,
+    # never resume the cancelled timer. Other cancellation reasons stay suppressed.
+    sonarr_cancel_retirement "$id" "$reason" false || return 1
+    queue_retirement_outcome Sonarr "$id" "$title" cancelled "$reason Existing media and unrelated tags retained; no Arr removal performed."
+}
+
 # Return 0 when no retirement action was taken, 10 when the caller should skip
 # ordinary season/series processing for this item, and non-zero on failure.
 sonarr_process_full_retirement() {
@@ -5684,31 +5710,29 @@ sonarr_process_full_retirement() {
     local series_item="$3"
     local episodes_file="$4"
     local key status existing started_at suppressed fully_deleted
-    local exempt_id required_id pending_id deleted_id
-    local has_exempt=false has_required=false is_continuing=false
+    local exempt_id pending_id
+    local has_exempt=false
     local monitored_episode_count monitored_season_count series_monitored
     local current_file_count
     local episode_ids payload detail tag_ids warning_threshold
 
     [[ "$SONARR_RETIRE_FULLY_DELETED_SERIES" == true ]] || return 0
     key="$series_id"
+    # Catalogue snapshots can age during cleanup; permission must be current.
+    series_item=$(api_get_json_uncached "/api/v3/series/$series_id") || return 1
+    local permission_rc=0
+    sonarr_retirement_permission "$series_item" "$series_id" || permission_rc=$?
+    ((permission_rc!=2)) || return 1
     status="$(jq -r '.status // "unknown"' <<< "$series_item")"
-    [[ "$status" == ended ]] || is_continuing=true
     existing="$(jq -c --arg key "$key" '.seriesRetirements[$key] // null' "$SONARR_READ_STATE")" || return 1
     started_at="$(jq -r '.startedAt // empty' <<< "$existing")"
     suppressed="$(jq -r '.suppressed // false' <<< "$existing")"
 
     exempt_id="$(tag_id_by_label "$SONARR_RETIREMENT_EXEMPT_TAG")"
-    required_id="$(tag_id_by_label "$SONARR_RETIREMENT_REQUIRED_TAG")"
     if [[ "$exempt_id" =~ ^[0-9]+$ ]] &&
        jq -e --argjson id "$exempt_id" '(.tags // []) | index($id) != null' \
            >/dev/null <<< "$series_item"; then
         has_exempt=true
-    fi
-    if [[ "$required_id" =~ ^[0-9]+$ ]] &&
-       jq -e --argjson id "$required_id" '(.tags // []) | index($id) != null' \
-           >/dev/null <<< "$series_item"; then
-        has_required=true
     fi
 
     fully_deleted="$(sonarr_series_cleanup_eligible "$series_id" "$episodes_file")" || return 1
@@ -5717,10 +5741,14 @@ sonarr_process_full_retirement() {
     monitored_season_count="$(jq '[.seasons[]? | select(.monitored == true)] | length' <<< "$series_item")" || return 1
     series_monitored="$(jq -r '.monitored == true' <<< "$series_item")"
 
-    if [[ -z "$started_at" && ( "$suppressed" == true || "$has_exempt" == true || "$series_monitored" == true || "$current_file_count" != 0 ) ]];then
+    if [[ -z "$started_at" && ( "$suppressed" == true || "$has_exempt" == true || "$series_monitored" == true || "$current_file_count" != 0 || "$permission_rc" == 1 ) ]];then
         arr_clear_pending_tag series "$series_id" "$SONARR_RETIREMENT_PENDING_TAG" || return 1
     fi
     if [[ -n "$started_at" ]]; then
+        if ((permission_rc==1));then
+            sonarr_cancel_permission_hold "$series_id" "$series_title" "$SONARR_RETIREMENT_DENIAL" || return 1
+            return 10
+        fi
         if (( current_file_count > 0 )); then
             sonarr_clear_retirement "$series_id" || return 1
             queue_retirement_outcome Sonarr "$series_id" "$series_title" cancelled \
@@ -5771,6 +5799,16 @@ sonarr_process_full_retirement() {
                 "Would remove from Sonarr with deleteFiles=false and addImportListExclusion=true."
             return 10
         fi
+        # Recheck native permission immediately before removal, not just when
+        # the hold started or the run's catalogue was collected.
+        detail=$(api_get_json_uncached "/api/v3/series/$series_id") || return 1
+        permission_rc=0
+        sonarr_retirement_permission "$detail" "$series_id" || permission_rc=$?
+        ((permission_rc!=2)) || return 1
+        if ((permission_rc==1));then
+            sonarr_cancel_permission_hold "$series_id" "$series_title" "$SONARR_RETIREMENT_DENIAL" || return 1
+            return 10
+        fi
         if api_delete "/api/v3/series/${series_id}?deleteFiles=false&addImportListExclusion=true"; then
             sonarr_mark_removed_from_arr "$series_id" || return 1
             queue_retirement_outcome Sonarr "$series_id" "$series_title" completed \
@@ -5790,9 +5828,8 @@ sonarr_process_full_retirement() {
 
     [[ "$suppressed" != true && "$fully_deleted" == true ]] || return 0
     [[ "$has_exempt" != true ]] || return 0
-    if [[ "$is_continuing" == true && "$SONARR_RETIRE_CONTINUING_SERIES" != true &&
-          "$has_required" != true ]]; then
-        log INFO "Fully fileless continuing series $series_title was not retired; add tag '$SONARR_RETIREMENT_REQUIRED_TAG' to confirm that future episodes should be abandoned."
+    if ((permission_rc==1));then
+        log INFO "Retirement not started for $series_title: $SONARR_RETIREMENT_DENIAL"
         return 0
     fi
     sonarr_cleanup_complete_for_retirement "$series_id" || {
@@ -5822,6 +5859,10 @@ sonarr_process_full_retirement() {
     fi
     detail="$(api_get_json_uncached "/api/v3/series/$series_id")" || return 1
     jq -e --argjson id "$series_id" '.id==$id and (.tags|type)=="array"' <<<"$detail" >/dev/null || return 1
+    permission_rc=0
+    sonarr_retirement_permission "$detail" "$series_id" || permission_rc=$?
+    ((permission_rc!=2)) || return 1
+    if ((permission_rc==1));then log INFO "Retirement not started for $series_title: $SONARR_RETIREMENT_DENIAL";return 10;fi
     ensure_tag_id "$SONARR_RETIREMENT_PENDING_TAG" pending_id || return 1
     tag_ids="$(jq -cn --argjson pending "$pending_id" '[$pending]')" || return 1
     local deletion_tags
