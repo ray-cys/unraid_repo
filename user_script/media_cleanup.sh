@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.24.0"
+MC_VERSION="1.25.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -1456,7 +1456,7 @@ mc_confirmation_merge() {
           duration_seconds:([$passes[].duration_seconds]|add),
           metrics:(($last.metrics // {})+{applications:([$passes[].metrics.applications[]?.application]|unique|map(
             . as $app | [$passes[].metrics.applications[]?|select(.application==$app)] as $rows |
-            $rows[-1] |
+            $rows[-1] | .initialScanned=$rows[0].scanned | .followupScanned=([$rows[1:][]?.scanned]|add // 0) | .scanned=$rows[0].scanned |
             .inventoryComplete=(if any($last.metrics.applications[]?;.application==$app) then .inventoryComplete else false end) |
             .actionsComplete=(if any($last.metrics.applications[]?;.application==$app) then .actionsComplete else false end) |
             .episodeActions=summed($rows;"episodeActions") |
@@ -1470,6 +1470,18 @@ mc_confirmation_merge() {
         [.[]|select(.module!="arr")]+[$combined] end' "$MC_TMP/outcomes.json" >"$next" && mv "$next" "$MC_TMP/outcomes.json" || return 1
     MC_OUTCOMES=$(jq -r 'map(.module+"="+.status+" ("+(.duration_seconds|tostring)+"s): "+.reason)|join("; ")' "$MC_TMP/outcomes.json") || return 1
     MC_RESULT=$(jq -r 'if any(.[];.status=="FAILED") then "ATTENTION" elif any(.[];.status=="WARNING") then "WARNING" elif any(.[];.status=="DEFERRED") then "DEFERRED" else "RUNNING" end' "$MC_TMP/outcomes.json") || return 1
+}
+# A follow-up revisits exact pending parents, retaining the full catalogue for
+# absence/pruning checks. It never treats the subset as a complete library.
+mc_confirmation_targets() {
+    local root="$MC_ROOT/state/arr" out="$MC_TMP/confirmation-targets.json" sonarr="$MC_ROOT/state/arr/sonarr-state.json" radarr="$MC_ROOT/state/arr/radarr-state.json"
+    [[ -f "$sonarr" && ! -L "$sonarr" && -f "$radarr" && ! -L "$radarr" ]] || return 1
+    jq -n --argjson needed "$(jq -r '.metrics.applications[0].confirmationRequired // 2' "$MC_TMP/arr.result.json")" --slurpfile s "$sonarr" --slurpfile r "$radarr" '
+      {schema:1,sonarr:(([$s[0].episodes[]?|select((.missingRuns // 0)>0 and (.missingRuns // 0)<$needed)|.seriesId]+
+        [$s[0].sidecarManifests // {}|to_entries[]?|select((.value.lateSidecarCandidates // []|length)>0)|(.key|tonumber)])|unique),
+        radarr:(([$r[0].movies|to_entries[]?|select((.value.missingRuns // 0)>0 and (.value.missingRuns // 0)<$needed)|(.key|tonumber)]+
+        [$r[0].sidecarManifests // {}|to_entries[]?|select((.value.lateSidecarCandidates // []|length)>0)|(.key|tonumber)])|unique)} |
+      select(all((.sonarr+.radarr)[];type=="number" and .>0 and floor==.))' >"$out.next" && mv "$out.next" "$out"
 }
 mc_confirmation_rechecks() {
     local pass=1 now remaining
@@ -1488,6 +1500,7 @@ mc_confirmation_rechecks() {
       mc_confirmation_wait || break
       MC_CONFIRM_WAITED_SECONDS=$((MC_CONFIRM_WAITED_SECONDS+MC_CONFIRM_RECHECK_SECONDS))
       mc_work_allowed arr || break
+      mc_confirmation_targets || { mc_log WARNING 'Pending parent scope unavailable; follow-up deferred without a full-library retry';break; }
       pass=$((pass+1))
       mc_run_module arr all "${MC_ARGS[@]}" || return 1
       # Each native pass persists fresh observations. Keep raw outcomes until
@@ -2073,6 +2086,7 @@ mc_capture_sidecars() {
 mc_rotation_plan() {
     local ids="$1" out="$2" cursor
     cursor=$(jq -r '.performance.cursor // 0' "$WORK_STATE")
+    if [[ -f "${MC_TMP:-}/confirmation-targets.json" ]];then MC_NEXT_CURSOR=$cursor;: >"$out";return 0;fi
     jq -r --argjson cursor "$cursor" '[.[]|.id]|sort|unique|. as $ids|length as $n|if $n==0 then empty else range(0;([$n,50]|min))|$ids[(($cursor+.)%$n)] end' "$ids" >"$out" || return 1
     MC_NEXT_CURSOR=$(jq -r --argjson cursor "$cursor" 'length as $n|if $n==0 then 0 else ($cursor+50)%$n end' "$ids")
 }
@@ -2167,9 +2181,9 @@ mc_arr_metrics() {
       --argjson sidecars "${SIDECARS_CAPTURED:-0}" --argjson moved "${SIDECARS_QUARANTINED:-0}" --argjson folders "${FOLDERS_REMOVED:-0}" \
       --argjson retired "${ARR_REMOVALS:-0}" --argjson episodeActions "${EPISODE_ACTIONS:-0}" --argjson seasonActions "${SEASON_ACTIONS:-0}" \
       --argjson seriesActions "${SERIES_ACTIONS:-0}" --argjson tagActions "${TAG_ACTIONS:-0}" \
-      --argjson confirmed "$((${EPISODES_CONFIRMED:-0}+${MOVIES_CONFIRMED:-0}))" --argjson pending "${FOLDER_CLEANUP_PENDING:-0}" --argjson mover "${MOVER_DEFERRALS:-0}" \
+      --argjson confirmationRequired "$CONFIRMATION_RUNS" --argjson confirmed "$((${EPISODES_CONFIRMED:-0}+${MOVIES_CONFIRMED:-0}))" --argjson pending "${FOLDER_CLEANUP_PENDING:-0}" --argjson mover "${MOVER_DEFERRALS:-0}" \
       --argjson errors "$((${API_FAILURES:-0}+${HISTORY_FAILURES:-0}+${SIDECAR_FAILURES:-0}))" \
-      '{application:$app,awaitingConfirmation:$awaiting,lateSidecarsAwaitingConfirmation:$lateAwaiting,inventoryComplete:$inventoryComplete,actionsComplete:$actionsComplete,confirmedCandidates:$confirmed,episodeActions:$episodeActions,seasonActions:$seasonActions,seriesActions:$seriesActions,tagActions:$tagActions,scanned:$scanned,filesPresent:$present,sidecarsCaptured:$sidecars,sidecarsQuarantined:$moved,foldersRemoved:$folders,
+      '{application:$app,confirmationRequired:$confirmationRequired,awaitingConfirmation:$awaiting,lateSidecarsAwaitingConfirmation:$lateAwaiting,inventoryComplete:$inventoryComplete,actionsComplete:$actionsComplete,confirmedCandidates:$confirmed,episodeActions:$episodeActions,seasonActions:$seasonActions,seriesActions:$seriesActions,tagActions:$tagActions,scanned:$scanned,filesPresent:$present,sidecarsCaptured:$sidecars,sidecarsQuarantined:$moved,foldersRemoved:$folders,
         retired:$retired,pendingFolderCleanup:$pending,moverDeferrals:$mover,errors:$errors,planningReads:$requests,sidecarInventoriesReused:$reused,sidecarInventoriesCaptured:$captured,cacheMissReasons:$cacheMissReasons,timingMs:{discovery:$discovery,history:$history,reconciliation:$reconciliation,state:$state,publication:$publication,filesystem:$filesystem,api:$api,sidecarCapture:$hashing,planningStateOther:$other}}' >"$MC_TMP/arr-$APP_CONTEXT.metrics.json" || return 1
     if (( ${MOVER_DEFERRALS:-0}>0 || ${FOLDER_CLEANUP_PENDING:-0}>0 )); then
       jq -n --arg reason "Mover deferrals=${MOVER_DEFERRALS:-0}; pending folders=${FOLDER_CLEANUP_PENDING:-0}; completed actions retained" \
@@ -2587,7 +2601,7 @@ umask 077
 # Release version for logs, notifications, and the HTTP User-Agent. State-file
 # version fields below are independent schema versions and must not be changed
 # merely when this release version changes.
-readonly SCRIPT_VERSION="2.16.0"
+readonly SCRIPT_VERSION="2.17.0"
 
 ###############################################################################
 # CONFIGURATION
@@ -6151,6 +6165,10 @@ jq -nr --slurpfile catalog "$MC_SERIES_SOURCE" --slurpfile state "$WORK_STATE" -
   ([ $catalog[0][]|select(.monitored==true or any(.tags[]?;tostring==$pending or tostring==$deleted or tostring==$season))|.id ]+
    [$state[0].episodes[]?|select((.missingRuns // 0)>0)|.seriesId]+
    [($state[0].seriesRetirements // {})|keys[]|tonumber])|unique|.[]|select($present[tostring]!=null)' >"$MC_SERIES_IDS" || die 'Cannot plan complete-catalogue series work.'
+if [[ -f "$MC_TMP/confirmation-targets.json" ]];then
+    jq -e '.schema==1 and (.sonarr|type)=="array"' "$MC_TMP/confirmation-targets.json" >/dev/null || die 'Invalid scoped confirmation plan'
+    jq -Rn --slurpfile plan "$MC_TMP/confirmation-targets.json" '[inputs|tonumber]|.[]|select(. as $id|$plan[0].sonarr|index($id)!=null)' <"$MC_SERIES_IDS" >"$MC_SERIES_IDS.next" && mv "$MC_SERIES_IDS.next" "$MC_SERIES_IDS" || die 'Cannot scope Sonarr confirmation pass'
+fi
 MC_ABSENT_SERIES=$(jq -nr --slurpfile catalog "$MC_SERIES_SOURCE" --slurpfile state "$WORK_STATE" '($catalog[0]|INDEX(.id|tostring)) as $present|[$state[0].episodes[]?.seriesId|select($present[tostring]==null)]|unique|length')
 ((MC_ABSENT_SERIES==0)) || log INFO "State retention: $MC_ABSENT_SERIES series IDs absent from the complete Sonarr catalogue; no episode requests or media actions; ${STATE_PRUNE_ABSENT_DAYS}-day state-pruning safeguards apply."
 
@@ -7648,7 +7666,11 @@ MC_ROTATING_IDS="$VERIFY_RUNTIME_DIR/radarr-rotation.ids";mc_rotation_plan "$CUR
 RADARR_ACTION_SNAPSHOT_FILE=$(mktemp "$VERIFY_RUNTIME_DIR/.radarr-action-snapshot.XXXXXX") || die 'Cannot prepare Radarr action snapshot.'
 RADARR_HOLD_IDS_FILE=$(mktemp "$VERIFY_RUNTIME_DIR/.radarr-recovery-holds.XXXXXX") || die 'Cannot prepare movie hold IDs.'
 radarr_action_snapshot "$CURRENT_SNAPSHOT_FILE" "$RADARR_ACTION_SNAPSHOT_FILE" "$RADARR_HOLD_IDS_FILE" || die 'Cannot validate/filter exact movie recovery holds.'
-RECOVERY_HELD_COUNT=$(jq -c --slurpfile active "$RADARR_ACTION_SNAPSHOT_FILE" 'length-($active[0]|length)' "$CURRENT_SNAPSHOT_FILE")
+if [[ -f "$MC_TMP/confirmation-targets.json" ]];then
+    jq -e '.schema==1 and (.radarr|type)=="array"' "$MC_TMP/confirmation-targets.json" >/dev/null || die 'Invalid scoped confirmation plan'
+    jq --slurpfile plan "$MC_TMP/confirmation-targets.json" '[.[]|select(.id as $id|$plan[0].radarr|index($id)!=null)]' "$RADARR_ACTION_SNAPSHOT_FILE" >"$RADARR_ACTION_SNAPSHOT_FILE.next" && mv "$RADARR_ACTION_SNAPSHOT_FILE.next" "$RADARR_ACTION_SNAPSHOT_FILE" || die 'Cannot scope Radarr confirmation pass'
+fi
+RECOVERY_HELD_COUNT=$(jq length "$RADARR_HOLD_IDS_FILE")
 MOVIES_SCANNED=$(jq length "$RADARR_ACTION_SNAPSHOT_FILE")
 ((RECOVERY_HELD_COUNT==0)) || log INFO "Radarr recovery holds: $RECOVERY_HELD_COUNT current movie(s) protected; $MOVIES_SCANNED unrelated movie(s) continue normally."
 
@@ -9534,6 +9556,7 @@ resolve_imported_path() {
   local roots
   local root
   local allowed=false
+  IMPORT_DESTINATION_REASON="No verified $owner library mapping matches native imported path: $reported"
 
   if [[ -e "$reported" ]]; then
     candidate="$reported"
@@ -9550,13 +9573,18 @@ resolve_imported_path() {
 
       if [[ "$reported" == "$from" || "$reported" == "$from"/* ]]; then
         candidate="${to%/}${reported#"$from"}"
+        IMPORT_DESTINATION_REASON="Mapped library destination is missing: $candidate"
         [[ -e "$candidate" ]] && break
         candidate=""
       fi
     done
   fi
 
-  [[ -n "$candidate" && -f "$candidate" ]] || return 1
+  [[ -n "$candidate" ]] || return 1
+  IMPORT_DESTINATION_REASON="Imported destination is not a regular file: $candidate"
+  [[ -f "$candidate" ]] || return 1
+  IMPORT_DESTINATION_REASON="Imported destination cannot be read: $candidate"
+  [[ -r "$candidate" ]] || return 1
 
   resolved="$(realpath -- "$candidate")" || return 1
   roots="$(library_roots_for_owner "$owner")"
@@ -9573,12 +9601,15 @@ resolve_imported_path() {
     fi
   done
 
+  IMPORT_DESTINATION_REASON="Imported destination is outside verified $owner library roots: $resolved"
   is_true "$allowed" || return 1
 
   local size
   size="$(stat_size "$resolved")"
   [[ "$size" =~ ^[0-9]+$ ]] || return 1
+  IMPORT_DESTINATION_REASON="Imported destination is empty: $resolved"
   (( size > 0 )) || return 1
+  IMPORT_DESTINATION_REASON="Current nonempty readable destination verified"
 
   printf '%s' "$resolved"
 }
@@ -9823,10 +9854,12 @@ verify_arr_import() {
 
     ((import_events++)) || true
     reported_path="$(jq -r '.data.importedPath // ""' <<<"$record")"
+    POLICY_PROOF_REASON="Native import event lacks importedPath for exact download $download_id; destination cannot be located"
     [[ -n "$reported_path" ]] || return 12
 
-    resolved_path="$(resolve_imported_path "$owner" "$reported_path" || true)"
-    [[ -n "$resolved_path" ]] || return 12
+    if resolve_imported_path "$owner" "$reported_path" >"$TMP_DIR/imported-resolved.path";then
+      resolved_path=$(cat "$TMP_DIR/imported-resolved.path")
+    else POLICY_PROOF_REASON="$IMPORT_DESTINATION_REASON";return 12;fi
     printf '%s\n' "$resolved_path" >> "$imported_paths_file"
   done < <(jq -c '.records[]?' "$history_file")
 
@@ -9840,6 +9873,7 @@ verify_arr_import() {
   source_count="$(source_media_count "$source_path")"
 
   [[ "$imported_count" =~ ^[0-9]+$ && "$source_count" =~ ^[0-9]+$ ]] || return 13
+  POLICY_PROOF_REASON="No current verified imported library destination for exact download $download_id"
   (( imported_count > 0 )) || return 12
   (( imported_count >= source_count )) || return 13
 
@@ -10271,6 +10305,18 @@ purge_quarantine() {
 # MAIN CANDIDATE PROCESSING
 ###############################################################################
 
+sab_cleanup_blocker() {
+    local id="$1" owner="$2" reason="$3" file="$MC_ROOT/state/sab/cleanup-blockers.json" temp
+    [[ "$DRY_RUN" != true && "$id" =~ ^[A-Za-z0-9-]+$ ]] || return 0
+    [[ ! -L "$file" ]] || return 1
+    temp=$(mktemp "$TMP_DIR/.cleanup-blockers.XXXXXX") || return 1
+    [[ -f "$file" ]] || printf '{"schema":1,"downloads":{}}' >"$file"
+    jq --arg id "${id,,}" --arg app "$owner" --arg reason "$reason" --argjson now "$(date +%s)" '
+      select(.schema==1 and (.downloads|type)=="object") |
+      .downloads[$id]={app:$app,status:"blocked",reason:$reason,observedAt:$now} |
+      .downloads|=with_entries(select(.value.observedAt>=$now-30*86400)) |
+      .downloads|=(to_entries|sort_by(.value.observedAt)|.[-2000:]|from_entries)' "$file" >"$temp" && ops_publish_checkpoint "$temp" "$file"
+}
 verify_download_cleanup_proof() {
   local owner="$1" id="$2" path="$3" proof="$4" item="$5" rc=0
   verify_arr_import "$owner" "$id" "$path" "$proof" || rc=$?
@@ -10784,6 +10830,7 @@ process_completed_jobs() {
       10|11)
         ((HISTORY_UNPROVEN++)) || true
         log "INFO" "Import history not proven; preserving: $job_name [$download_id]"
+        sab_cleanup_blocker "$download_id" "$owner" 'Exact download-to-target import or disposition proof unavailable; no deletion authorised' || return 1
         policy_cleanup_record blocked 'Current exact import/disposition proof unavailable' "$source_path" || return 1
         continue
         ;;
@@ -10791,12 +10838,14 @@ process_completed_jobs() {
         ((DESTINATION_UNVERIFIED++)) || true
         local destination_reason="${POLICY_PROOF_REASON:-Current target/library destination not verified}"
         log "WARNING" "Imported library destination not verified; preserving: $job_name [$download_id]; $destination_reason"
+        sab_cleanup_blocker "$download_id" "$owner" "$destination_reason" || return 1
         policy_cleanup_record blocked "$destination_reason" "$source_path" || return 1
         continue
         ;;
       13)
         ((SOURCE_UNACCOUNTED++)) || true
         log "WARNING" "Remaining source media not fully accounted for; preserving: $job_name [$download_id]"
+        sab_cleanup_blocker "$download_id" "$owner" 'Source contains additional/unaccounted video; exact per-file import proof required' || return 1
         policy_cleanup_record blocked 'Extra video or unaccounted source media; possible pack' "$source_path" || return 1
         continue
         ;;

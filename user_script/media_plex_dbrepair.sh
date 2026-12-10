@@ -1,13 +1,13 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly VERSION="3.7.11"
+readonly VERSION="3.8.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_plex_dbrepair.sh %s\n' "$VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Check and maintain databases for configured Plex containers.
+# PURPOSE: Check and maintain databases for discovered installed Plex containers.
 # WORKFLOW: Validate DBRepair; journal original container state; run checks/maintenance; restore
 #   availability; record verified outcomes.
 # SAFETY LIMITS: Preserve interrupted-operation recovery and original container state; ambiguous
@@ -661,6 +661,35 @@ usr_ops_storage_prepare() {
     fi
 }
 # END STORAGE LAYOUT
+# BEGIN MEDIA PLEX INVENTORY
+# Read-only complete Docker inventory. Private Docker environment is never saved.
+# Explicit exclusions are policy; removal/rename of a Plex instance needs no edit.
+media_plex_inventory() {
+    local root="${TMP_DIR:-${RUNTIME_DIR:-/tmp}}" before after inspect tmp id
+    local -a ids=()
+    MEDIA_PLEX_NAMES=()
+    tmp=$(mktemp -d "$root/.plex-inventory.XXXXXX") || return 1
+    before=$(timeout 10 docker ps -aq --no-trunc) || { rm -rf "$tmp";return 1; }
+    if [[ -n "$before" ]];then
+        mapfile -t ids <<<"$before"
+        ((${#ids[@]}<=256)) || { rm -rf "$tmp";return 1; }
+        timeout 15 docker inspect "${ids[@]}" | jq -ce '[.[]|{Id,Name,Image:.Config.Image,labels:(.Config.Labels // {}),mounts:[.Mounts[]?|{Destination,Type}]}]' >"$tmp/inventory" || { rm -rf "$tmp";return 1; }
+        printf '%s\n' "$before" >"$tmp/ids"
+        jq -e --rawfile ids "$tmp/ids" --argjson expected "${#ids[@]}" 'length==$expected and ([.[].Id]|unique|length)==$expected and all(.[];(.Id as $id|$ids|split("\n")|index($id)!=null) and (.Id|type)=="string" and (.Name|type)=="string" and (.Image|type)=="string")' "$tmp/inventory" >/dev/null || { rm -rf "$tmp";return 1; }
+    else printf '[]' >"$tmp/inventory";fi
+    after=$(timeout 10 docker ps -aq --no-trunc) || { rm -rf "$tmp";return 1; }
+    [[ $(printf '%s\n' "$before"|sort) == "$(printf '%s\n' "$after"|sort)" ]] || { rm -rf "$tmp";return 1; }
+    jq -r '.[]|select((.Image|test("(^|/)(plex|plexmediaserver|pms-docker)(:|@|$)";"i")) or .labels["unraid.media.plex"]=="true")|select(any(.mounts[];.Destination=="/config" and .Type=="bind"))|.Name|ltrimstr("/")' "$tmp/inventory" >"$tmp/names" || { rm -rf "$tmp";return 1; }
+    while IFS= read -r id;do
+        [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { rm -rf "$tmp";return 1; }
+        local skip=false excluded
+        for excluded in "${PLEX_EXCLUDED_CONTAINERS[@]}";do [[ "$id" != "$excluded" ]] || skip=true;done
+        [[ "$skip" == true ]] || MEDIA_PLEX_NAMES+=("$id")
+    done <"$tmp/names"
+    rm -rf "$tmp"
+}
+# END MEDIA PLEX INVENTORY
+
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -673,10 +702,8 @@ set -uo pipefail
 # CONFIGURATION
 ###############################################################################
 
-CONTAINERS=(
-    "plex-media-server"
-    "plex-media"
-)
+CONTAINERS=()
+PLEX_EXCLUDED_CONTAINERS=()
 
 DBREPAIR_INSTALL_DIR="/config/DBRepair"
 DBREPAIR_PATH="${DBREPAIR_INSTALL_DIR}/DBRepair"
@@ -917,10 +944,6 @@ require_commands() {
 }
 
 validate_configuration() {
-    [[ ${#CONTAINERS[@]} -gt 0 ]] || {
-        error "No Plex containers are configured"
-        return 1
-    }
     [[ "$DBREPAIR_INSTALL_DIR" == /config/* &&
        "$DBREPAIR_INSTALL_DIR" != *$'\n'* ]] || {
         error "DBREPAIR_INSTALL_DIR must be a safe path below /config"
@@ -1441,7 +1464,7 @@ process_container_impl() {
     log INFO "[$container] Starting DBRepair workflow"
     if ! container_exists "$container"; then
         RESULT_FINDING["$container"]="Configured Docker container not found."
-        RESULT_ACTION["$container"]="Maintenance skipped. Correct CONTAINERS configuration."
+        RESULT_ACTION["$container"]="Maintenance skipped. Review discovered Plex identity and /config mount."
         RESULT_FINAL_STATE["$container"]="Container not found."
         CONTAINERS_FAILED=$((CONTAINERS_FAILED + 1))
         RUN_HAS_ISSUE=1
@@ -1532,7 +1555,7 @@ build_summary_text() {
     local include_report_path="${1:-true}" container details text=""
 
     text+="Release verification: ${UPDATE_DETAIL}"$'\n'
-    text+="Containers: ${#CONTAINERS[@]} configured; ${CONTAINERS_SUCCESSFUL} successful; ${CONTAINERS_FAILED} failed; ${CONTAINERS_REPAIRED} repaired; ${CONTAINERS_HEALTHY} healthy."$'\n\n'
+    text+="Containers: ${#CONTAINERS[@]} selected; ${CONTAINERS_SUCCESSFUL} successful; ${CONTAINERS_FAILED} failed; ${CONTAINERS_REPAIRED} repaired; ${CONTAINERS_HEALTHY} healthy."$'\n\n'
     for container in "${RESULT_ORDER[@]}"; do
         text+="[${container}] ${RESULT_CLASS[$container]}"$'\n'
         text+="Database checks: ${RESULT_FINDING[$container]}"$'\n'
@@ -1753,6 +1776,14 @@ main() {
         write_status_receipt FAILED "Required command validation failed"
         return 1
     fi
+    if ! media_plex_inventory;then
+        write_status_receipt FAILED 'Complete Plex container inventory unavailable; no maintenance attempted';return 1
+    fi
+    CONTAINERS=("${MEDIA_PLEX_NAMES[@]}")
+    if ((${#CONTAINERS[@]}==0));then
+        log INFO 'No installed Plex instances selected; maintenance not required'
+        write_status_receipt OK 'No installed Plex instances selected; no maintenance performed';return 0
+    fi
     if ! validate_configuration; then
         notify_unraid alert "DBRepair STARTUP FAILED - configuration or Docker" \
             "Validation: Configuration or Docker service check failed. Maintenance: Not started. Action: Inspect $LOG_FILE and correct configuration or restore Docker service." || true
@@ -1781,7 +1812,7 @@ main() {
         return 1
     fi
     log INFO "===== Plex DBRepair Scheduler START v${VERSION} ====="
-    log INFO "Configured containers: ${CONTAINERS[*]}"
+    log INFO "Selected installed Plex instances: ${CONTAINERS[*]}"
     prepare_latest_release || release_fallback "Unexpected release preparation failure"
 
     for container in "${CONTAINERS[@]}"; do

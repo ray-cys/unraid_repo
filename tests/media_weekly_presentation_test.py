@@ -61,3 +61,14 @@ for field,value in [('liveProof',False),('name','different'),('startedAt',now-20
  assert '[Media backup] FAILED' in render()['body'],(field,value)
  execution[field]=old
 print('Exact-ID groups, current/historical separation, verified closures, healthy isolation, bounded email and live-backup proof passed')
+
+# Current native tags override stale approval/protection presentation.
+data={'retirementReview':{'available':True,'rows':[{'app':'Sonarr','id':42,'title':'Series','stage':'approval','reason':'permission absent'}]},'pipelineSnapshot':{'series':[{'id':42,'title':'Series','status':'continuing','tagLabels':['retire-series']}]}}
+assert show(data=data)['actionable']==0
+data['pipelineSnapshot']['series'][0]['tagLabels']=[]
+assert show(data=data)['actionable']==1
+data['pipelineSnapshot']['series'][0]['tagLabels']=['keep-in-arr','retire-series']
+r=show(data=data);assert r['actionable']==0 and r['progressGroups']==1 and 'Protected catalogue' in r['body']
+data={'mediaProducers':{'health':{'snapshot':{'issues':[{'active':True,'stage':'awaiting-archival','app':'Sonarr','title':'Old pack','message':'Earliest administrative archival: tomorrow'}]}}}}
+r=show(data=data);assert r['actionable']==0 and r['progressGroups']==1 and 'No acknowledgement required' in r['body']
+print('Fresh native retirement controls and administrative-archival progress presentation passed')

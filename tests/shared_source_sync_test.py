@@ -31,3 +31,13 @@ for name in attachments:
  assert 'USR_REPORT_FILE=' in code,name
  assert code.count('usr_report_retry_all()')==(1 if name=='media_health_monitor' else 0),name
 print('Seven standalone attachment transports match their shared source; one existing retry owner')
+
+# Read-only runtime policies remain identical in each standalone live script.
+for script in ('media_health_monitor','media_integrity_audit','media_stack_report'):
+    code=(root/'user_script'/f'{script}.sh').read_text()
+    block=code.split("<<'MEDIA_SCHEDULE_PHP'\n",1)[1].split('\nMEDIA_SCHEDULE_PHP',1)[0]
+    assert block.strip()==(root/'tools/media_schedule_policy.php').read_text().strip()
+for script in ('media_integrity_audit','media_plex_dbrepair'):
+    code=(root/'user_script'/f'{script}.sh').read_text()
+    block=code.split('# BEGIN MEDIA PLEX INVENTORY\n',1)[1].split('# END MEDIA PLEX INVENTORY',1)[0]
+    assert block.strip()==(root/'tools/media_plex_inventory.sh').read_text().strip()

@@ -84,3 +84,19 @@ records are retained; grouping never treats an uncertain action as successful.
 Retirement continues to remove only the native catalogue entry with file
 deletion disabled and an import-list exclusion. Sidecar native-bin expiry and
 separate SAB payload quarantine are unchanged.
+
+## Scoped confirmation follow-ups
+
+The first pass retains complete discovery. Follow-ups select exact parent IDs
+whose deletion observations or late sidecars still need confirmation; they do
+not repeat healthy per-series episode/sidecar work. Every pass still fetches a
+complete current catalogue for absence/pruning safety and refreshes target,
+queue, lease and filesystem evidence before any action. The five-minute
+separation, shared mutation/runtime budgets, original timers and one daily
+notification remain unchanged. Receipts retain initial scanned counts and
+separate follow-up counts. Unavailable scope evidence defers the follow-up.
+
+SAB cleanup publishes bounded exact-download blocker receipts for the health
+monitor, including missing import paths, unmappable/unreadable current destinations
+and unaccounted source video. A receipt explains preservation; it never authorises
+deletion or proves that a stale blocker remains current.

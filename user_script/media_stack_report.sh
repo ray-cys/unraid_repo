@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.20.1"
+readonly SCRIPT_VERSION="3.21.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -700,6 +700,69 @@ usr_ops_storage_prepare() {
     fi
 }
 # END STORAGE LAYOUT
+# BEGIN MEDIA SCHEDULE POLICY
+media_schedule_policy() {
+    MEDIA_SCHEDULE_EMBEDDED=1 php /dev/stdin "$@" <<'MEDIA_SCHEDULE_PHP'
+<?php
+// Read-only schedule evidence. No eval, cron installation or application writes.
+function msField(string $s,int $lo,int $hi,int $v,bool $dow=false):bool {
+ $matched=false;
+ if(!preg_match('/^[0-9*,\/\-]+$/D',$s))throw new RuntimeException('Unsupported cron field');
+ foreach(explode(',',$s) as $part){$pieces=explode('/',$part);if(count($pieces)>2)throw new RuntimeException('Invalid cron step');$step=isset($pieces[1])?(int)$pieces[1]:1;if($step<1)throw new RuntimeException('Invalid cron step');$base=$pieces[0];
+  if($base==='*'){$a=$lo;$b=$hi;}elseif(preg_match('/^(\d+)-(\d+)$/D',$base,$m)){$a=(int)$m[1];$b=(int)$m[2];}elseif(ctype_digit($base)){$a=(int)$base;$b=isset($pieces[1])?$hi:$a;}else throw new RuntimeException('Invalid cron range');
+  if($a<$lo||$b>$hi||$a>$b)throw new RuntimeException('Invalid cron bounds');
+  foreach($dow&&$v===0?[0,7]:[$v] as $n)if($n>=$a&&$n<=$b&&($n-$a)%$step===0)$matched=true;
+ }return $matched;
+}
+function msMatch(array $f,DateTimeImmutable $d):bool {
+ $dom=msField($f[2],1,31,(int)$d->format('j'));$dow=msField($f[4],0,7,(int)$d->format('w'),true);
+ $day=$f[2]!=='*'&&$f[4]!=='*'?($dom||$dow):($dom&&$dow);
+ return $day&&msField($f[0],0,59,(int)$d->format('i'))&&msField($f[1],0,23,(int)$d->format('G'))&&msField($f[3],1,12,(int)$d->format('n'));
+}
+function msPolicy(string $mode,array $input,int $now,string $name='media_stack_report',string $zone='Asia/Singapore',int $weekday=7,int $hour=11,int $minute=55):array {
+ $tz=new DateTimeZone($zone);$d=(new DateTimeImmutable('@'.$now))->setTimezone($tz);
+ if($mode==='sab'){
+  $grace=$input['graceMinutes']??60;if(!is_int($grace)||$grace<0||$grace>720)throw new RuntimeException('Invalid scheduler grace policy');
+  $rows=$input['config']['misc']['schedlines']??$input['schedlines']??null;
+  if(!is_array($rows)||count($rows)>512)throw new RuntimeException('SAB scheduler response unavailable');$resumes=[];$pauses=0;
+  foreach($rows as $line){if(!is_string($line)||strlen($line)>1024)throw new RuntimeException('Invalid SAB scheduler row');$v=preg_split('/\s+/',trim($line),5);if(($v[0]??'')==='0')continue;
+   if(!in_array(trim($v[4]??''),['resume_post','pause_post'],true)){if(preg_match('/^(resume_post|pause_post)(?:\s|$)/',trim($v[4]??'')))throw new RuntimeException('Unsupported SAB post-processing arguments');continue;}
+   if(count($v)!==5||$v[0]!=='1'||!ctype_digit($v[1])||!ctype_digit($v[2])||(int)$v[1]>59||(int)$v[2]>23||!preg_match('/^(?:[1-7]+|\*)$/D',$v[3]))throw new RuntimeException('Invalid SAB post-processing schedule');
+   if(trim($v[4])==='pause_post'){$pauses++;continue;}
+   foreach(str_split($v[3]==='*'?'1234567':$v[3]) as $day)$resumes[((int)$day-1)*1440+(int)$v[2]*60+(int)$v[1]]=true;
+  }
+  if(!$resumes){if($pauses)throw new RuntimeException('SAB pauses without verified resume slots');return ['schema'=>1,'valid'=>true,'mode'=>'continuous','observedAt'=>$now,'maxGapMinutes'=>0,'waitMinutes'=>$grace,'lastResumeAt'=>0,'nextResumeAt'=>0,'signature'=>hash('sha256',json_encode($rows))];}
+  $slots=array_keys($resumes);sort($slots);$gap=0;foreach($slots as $i=>$v)$gap=max($gap,($slots[($i+1)%count($slots)]+($i===count($slots)-1?10080:0))-$v);
+  $week=$d->modify('monday this week')->setTime(0,0)->getTimestamp();$last=0;$next=PHP_INT_MAX;
+  foreach([-1,0,1] as $w)foreach($slots as $slot){$at=$week+$w*604800+$slot*60;if($at<=$now)$last=max($last,$at);else $next=min($next,$at);}
+  return ['schema'=>1,'valid'=>true,'mode'=>'batched','observedAt'=>$now,'maxGapMinutes'=>$gap,'waitMinutes'=>$gap+$grace,'lastResumeAt'=>$last,'nextResumeAt'=>$next,'signature'=>hash('sha256',json_encode($slots))];
+ }
+ $selected=[];foreach($input as $row){if(is_array($row)&&($row['frequency']??'')==='custom'&&($row['script']??'')==='/boot/config/plugins/user.scripts/scripts/'.$name.'/script')$selected[]=$row;}
+ if(count($selected)!==1)throw new RuntimeException('Enabled native script schedule unavailable/ambiguous');$cron=trim($selected[0]['custom']??'');$f=preg_split('/\s+/',$cron);if(count($f)!==5)throw new RuntimeException('Unsupported native cron');
+ // Validate each field even if the current day would short-circuit matching.
+ foreach([[0,0,59],[1,0,23],[2,1,31],[3,1,12],[4,0,7]] as [$i,$lo,$hi])msField($f[$i],$lo,$hi,$lo,$i===4);
+ $slots=[];for($at=(int)(floor($now/60)*60+60);$at<=$now+604800;$at+=60)if(msMatch($f,(new DateTimeImmutable('@'.$at))->setTimezone($tz)))$slots[]=$at;
+ if(!$slots)throw new RuntimeException('No verified native run within seven days');
+ $anchor=$d->setTime($hour,$minute);$delta=($weekday-(int)$anchor->format('N')+7)%7;$anchor=$anchor->modify('+'.$delta.' days');
+ if($anchor->getTimestamp()<=$now)$anchor=$anchor->modify('+7 days');
+ $due=null;for($at=$anchor->getTimestamp();$at<=$anchor->getTimestamp()+604800;$at+=60)if(msMatch($f,(new DateTimeImmutable('@'.$at))->setTimezone($tz))){$due=$at;break;}
+ if($due===null)throw new RuntimeException('Weekly deadline has no eligible native invocation');
+ $latest=0;
+ for($weekBack=0;$weekBack<=2;$weekBack++){
+  $past=$d->setTime($hour,$minute)->modify('-'.(((int)$d->format('N')-$weekday+7)%7+7*$weekBack).' days');
+  if($past->getTimestamp()>$now)continue;
+  for($at=$past->getTimestamp();$at<=min($now,$past->getTimestamp()+604800);$at+=60)if(msMatch($f,(new DateTimeImmutable('@'.$at))->setTimezone($tz))){$latest=max($latest,$at);break;}
+ }
+ return ['schema'=>1,'valid'=>true,'observedAt'=>$now,'cron'=>$cron,'runsPerWeek'=>count($slots),'nextInvocationAt'=>$slots[0],'nextDue'=>$due,'latestDue'=>$latest,'signature'=>hash('sha256',"$cron|$zone|$weekday|$hour|$minute")];
+}
+if(realpath($_SERVER['SCRIPT_FILENAME']??'')===realpath(__FILE__)||getenv('MEDIA_SCHEDULE_EMBEDDED')==='1'){
+ try{$file=$argv[2];if(is_link($file)||!is_file($file)||filesize($file)>1048576)throw new RuntimeException('Schedule input unsafe/oversized');$v=json_decode(file_get_contents($file),true,512,JSON_THROW_ON_ERROR);echo json_encode(msPolicy($argv[1],$v,(int)$argv[3],$argv[4]??'media_stack_report',$argv[5]??'Asia/Singapore',(int)($argv[6]??7),(int)($argv[7]??11),(int)($argv[8]??55)),JSON_THROW_ON_ERROR),"\n";}
+ catch(Throwable $e){echo json_encode(['schema'=>1,'valid'=>false,'reason'=>$e->getMessage()]),"\n";exit(1);}
+}
+MEDIA_SCHEDULE_PHP
+}
+# END MEDIA SCHEDULE POLICY
+
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -831,8 +894,6 @@ stack_report_read_producer() {
 
 # BEGIN MEDIA PIPELINE COLLECTOR
 # Read-only native GETs; keys remain inside PHP and are never returned to Bash.
-# SECTION: Compact pipeline
-# Collect read-only native status and group related application findings.
 stack_pipeline_collect() {
     local output="$1" previous="$2" rc=0
     MEDIA_PIPELINE_EMBEDDED=1 timeout --kill-after=3 110 php -d memory_limit=192M -d display_errors=stderr /dev/stdin "$previous" >"$output" 2>"$output.err" <<'PIPELINE_PHP'
@@ -1280,6 +1341,10 @@ weekly_media_report() {
     rm -f "$mf" "$watchdog"
     local producer_dir
     producer_dir=$(mktemp -d "$STATE_DIR/.producers.XXXXXX") || { rm -f "$input" "$result" "$saved";return 1; }
+    local blockers_file="${MEDIA_CLEANUP_BLOCKERS_FILE:-/mnt/vault/cloud/logs/script/media_cleanup/state/sab/cleanup-blockers.json}"
+    if [[ -f "$blockers_file" && ! -L "$blockers_file" ]] && jq -e '.schema==1 and (.downloads|type)=="object"' "$blockers_file" >/dev/null;then
+        cp "$blockers_file" "$producer_dir/cleanup-blockers"
+    else printf '{"schema":1,"downloads":{}}' >"$producer_dir/cleanup-blockers";fi
     if ! stack_report_read_producer "$MEDIA_HEALTH_STATE_FILE" '
       select(type=="object" and .version==17 and (.issues|type)=="object" and (.monitor|type)=="object") |
       . as $state | {version,epoch:.monitor.lastCompletedAt,status:.monitor.lastStatus,collectionCoverage:.monitor.collectionCoverage,
@@ -1289,8 +1354,16 @@ weekly_media_report() {
        issues:[.issues|to_entries[]|.key as $key|.value|. as $issue|
         ($key|split(":")|last|ascii_downcase) as $download|
         ([$state.downloadLedger[$download].targets[]?|.seriesId // .movieId|select(type=="number" and .>0)]|unique) as $ids|
-        {entity:(if ($ids|length)==1 then {app:($state.downloadLedger[$download].app // $issue.app),id:$ids[0]} else null end),app,title,classification,severity,stage,message,firstSeen,lastSeen,active,resolvedAt,resolutionKind,resolutionReason,ackId,
-         acknowledged:((.acknowledgedSignature // "")!="" and .acknowledgedSignature==.signature)}]}' "$producer_dir/health" ||
+        {downloadId:$download,entity:(if ($ids|length)==1 then {app:($state.downloadLedger[$download].app // $issue.app),id:$ids[0]} else null end),app,title,classification,severity,stage,message,firstSeen,lastSeen,active,resolvedAt,resolutionKind,resolutionReason,ackId,
+         acknowledged:((.acknowledgedSignature // "")!="" and .acknowledgedSignature==.signature)} |
+        ($state.downloadLedger[$download] // {}) as $ledger |
+        if .active==true and .classification=="DOWNLOAD_FLOW_REVIEW_REQUIRED" and ($state.monitor.reviewArchiveDays // 0)>0 and
+          $ledger.flowEnrolled==true and ($ledger.targets|type)=="object" and ($ledger.targets|length)==0 and $ledger.reconciliationLastScanOk==true and
+          ([$ledger.arrImportedAt,$ledger.arrFailedAt,$ledger.arrIgnoredAt,$ledger.arrReconciledAt,$ledger.sabCompletedAt,$ledger.sabFailedAt,$ledger.manuallyDismissedAt,$ledger.historicalArchivedAt]|map(. // 0)|max)==0 then
+          ([$ledger.arrGrabbedAt,$ledger.sabQueuedAt,$ledger.arrQueueLastSeen,$ledger.sabQueueLastSeen,$ledger.firstSeen]|map(. // 0)|max) as $last |
+          if $last>0 then .nativeSeverity=.severity | .severity="INFO" | .stage="awaiting-archival" |
+            .message="Historical outcome unknown; no import/cancellation proven. Earliest administrative archival: "+(($last+$state.monitor.reviewArchiveDays*86400)|strflocaltime("%Y-%m-%d %H:%M %Z"))+"; complete healthy absence checks remain required." else . end
+        else . end]}' "$producer_dir/health" ||
        ! stack_report_read_producer "$MEDIA_INTEGRITY_RECEIPT_FILE" 'select(type=="object" and .schema==1 and .evidenceSchema==2) |
       {schema,evidenceSchema,epoch,status,mode,coverage,stats,progress,recoveryEnabled,actionableFindings,replacementCandidates,recoveries,recoveryAttention,lastRealScanAt,lastDecodeProgressAt,body}' "$producer_dir/integrity" ||
        ! stack_report_read_producer "$MEDIA_CLEANUP_RECEIPT_FILE" 'select(type=="object" and .schema==1)|{schema,epoch,status,mode,dryRun,runId,modules}' "$producer_dir/cleanup" ||
@@ -1364,7 +1437,33 @@ weekly_media_report() {
         rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1
     fi
     mv "$producer_dir/pipeline-input" "$input"
+    if ! jq --slurpfile blockers "$producer_dir/cleanup-blockers" '
+      .mediaProducers.health.snapshot.issues|=map(. as $issue |
+        if .active==true and (.classification|startswith("SAB_STRANDED")) then
+          (.downloadId // "") as $id |
+          if ($blockers[0].downloads[$id].observedAt // 0)>=now-172800 then .message+=" Cleanup preserved: "+$blockers[0].downloads[$id].reason else . end
+        else . end)' "$input" >"$input.next";then return 1;fi
+    mv "$input.next" "$input"
     rm -rf "$producer_dir"
+    # Compact read-only retirement view; never modifies Arr/state or grants permission.
+    local retirement_input="$STATE_DIR/.retirement-review.$$"
+    printf '{"rows":[],"available":false}' >"$retirement_input"
+    if [[ -f /mnt/vault/cloud/logs/script/media_cleanup/state/arr/sonarr-state.json && -f /mnt/vault/cloud/logs/script/media_cleanup/state/arr/radarr-state.json ]];then
+        jq -n --slurpfile s /mnt/vault/cloud/logs/script/media_cleanup/state/arr/sonarr-state.json --slurpfile r /mnt/vault/cloud/logs/script/media_cleanup/state/arr/radarr-state.json '
+          def rows($state;$app;$actions;$holds):
+            (($state[$actions] // {}|keys)+($state[$holds] // {}|keys)|unique)[] as $id |
+            ($state[$actions][$id] // {}) as $action | ($state[$holds][$id] // {}) as $hold |
+            {app:$app,id:($id|tonumber),title:($hold.title // $state.movies[$id].title // ([$state.episodes[]?|select((.seriesId|tostring)==$id)|.seriesTitle]|first) // ("ID "+$id)),
+             startedAt:$hold.startedAt,cancelledAt:$hold.cancelledAt,removedAt:$hold.removedFromArrAt,reason:($action.retirementWait.reason // $hold.cancellationReason // ""),
+             stage:(if ($hold.removedFromArrAt // "")!="" then "removed" elif ($action.retirementWait.reason // ""|contains("permission absent")) then "approval" elif ($action.retirementWait.reason // $hold.cancellationReason // ""|contains("keep-in-arr")) then "protected" elif ($action.retirementWait.reason // "")!="" then "blocked" elif ($hold.startedAt // "")!="" then "holding" else "retained" end)};
+          {available:true,rows:([rows($s[0];"Sonarr";"seriesActions";"seriesRetirements"),rows($r[0];"Radarr";"movies";"movieRetirements")]|.[0:2000])}' >"$retirement_input" || return 1
+    fi
+    jq --slurpfile retirement "$retirement_input" '.retirementReview=$retirement[0]' "$input" >"$input.next" && mv "$input.next" "$input" || return 1
+    rm -f "$retirement_input"
+    local native_schedule="$STATE_DIR/.native-weekly-schedule.$$"
+    media_schedule_policy native "${USER_SCRIPTS_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}" "$epoch" media_stack_report "$WEEKLY_REPORT_TIMEZONE" "$WEEKLY_REPORT_WEEKDAY" "$WEEKLY_REPORT_HOUR" "$WEEKLY_REPORT_MINUTE" >"$native_schedule" || true
+    jq --slurpfile schedule "$native_schedule" '.schedulePolicy=$schedule[0]' "$input" >"$input.next" && mv "$input.next" "$input" || return 1
+    rm -f "$native_schedule"
     local program
     program="$(cat <<'PYWEEKLY'
 import datetime, json, re, sys
@@ -1391,6 +1490,8 @@ if not isinstance(scan,(int,float)) or not 0<scan<=now+300 or scan<now-3600:
     kometa_problem="Kometa catalogue stale/unavailable; retained findings are historical. Watchdog immediate reporting remains enabled."
 current = datetime.datetime.fromtimestamp(now, zone)
 def next_review():
+    if data.get("schedulePolicy",{}).get("valid") is True:
+        return int(data["schedulePolicy"]["nextDue"])
     candidate = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
     candidate += datetime.timedelta(days=(weekday-current.isoweekday()) % 7)
     if candidate.timestamp() <= now:
@@ -2019,7 +2120,7 @@ def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
     available_count=sum(v.get('event')=='request-available' for v in events.values())
     sab_completed=sum(v.get('event')=='sab-completed' for v in events.values())
     sums=['Compact pipeline (observed seven days): SAB completions='+str(sab_completed)+'; imports='+str(len(imports))+'; native upgrade/import pairs='+str(replacements)+'; requests marked available='+str(available_count)+'; subtitle download/upgrade events='+str(subtitle_downloads)+'.',
-          'Pipeline current state: '+str(len(groups))+' title/service group(s); required subtitle items awaiting search='+str(wanted_count)+'. Normal four-hour SAB post-processing waits are not failures.']
+          'Pipeline current state: '+str(len(groups))+' title/service group(s); required subtitle items awaiting search='+str(wanted_count)+'. Intentional native SAB post-processing waits are not failures.']
     playback=native.get('playback')
     if isinstance(playback,dict):
         sums.append('Optional playback history (Tautulli): '+str(playback.get('observed','unknown'))+' recorded session(s); history coverage '+('complete' if playback.get('complete') is True else 'partial')+'. Session counts do not certify error-free playback or identify the primary server independently.')
@@ -2258,7 +2359,7 @@ no title-based cross-producer joins, absence-based recovery or corrective action
 def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe, stamp,
                         advice, maximum, completed_updates, summaries):
     from collections import defaultdict
-    import re
+    import re, datetime
     buckets={name:{} for name in ('attention','progress','completed','history')}
     def add(section,key,title,finding,action='',step='',detail=()):
         group=buckets[section].setdefault(key,dict(title=title,findings=[],actions=[],steps=[],details=[]))
@@ -2309,11 +2410,11 @@ def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe,
                 evidence=next((compact_reason(line.strip()) for line in block if line.startswith('  ') and not line.lstrip().startswith('Additional')), '')
                 add('attention',key,title,'; '.join(reasons) or str(current)+' current warning(s)',
                     'Producer retained the finding; no verified corrective outcome is recorded.',
-                    'Check the native import identity/mapping.' if any('manual' in r or 'pack' in r for r in reasons) else 'Confirm the historical import/cancellation before dismissing the attempt.' if any('download flow review required' in reason for reason in reasons) else 'Confirm the payload is still wanted; guarded cleanup requires verified Arr destination/import proof.' if any('sab stranded media' in reason for reason in reasons) else 'Review the native import/storage blocker shown above.',detail=details)
+                    'Check the native import identity/mapping.' if any('manual' in r or 'pack' in r for r in reasons) else 'Confirm the historical import/cancellation before dismissing the attempt.' if any('download flow review required' in reason for reason in reasons) else 'Review the exact library-file identity or path blocker; guarded cleanup retries automatically.' if any('sab stranded media' in reason for reason in reasons) else 'Review the native import/storage blocker shown above.',detail=details)
                 if any('manual' in reason for reason in reasons) and 'matching series via grab history' in evidence:
                     evidence='Sonarr matched grab history, but release identity did not meet its automatic-import rules.'
                 elif any('sab stranded media' in reason for reason in reasons):
-                    evidence='Completed payload remains on disk; Arr no longer tracks this download.'
+                    evidence=('Last cleanup blocker: '+evidence.split('Cleanup preserved:',1)[1].strip()) if 'Cleanup preserved:' in evidence else 'Completed payload remains on disk; current import/destination proof remains unverified.'
                 elif any('download flow review required' in reason for reason in reasons):
                     evidence='Download is absent from current queues/history; import or cancellation remains unverified.'
                 if evidence:add('attention',key,title,evidence)
@@ -2397,6 +2498,59 @@ def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe,
             if count and int(count[1]):add('completed',('health','reconciliations'),'[Media health]',count[1]+' exact-target reconciliation(s) recorded.',detail=[summary])
         if summary.startswith('Cleanup sampled seven-day') and re.search(r'(?:retired|quarantined|removed|purged|purged bytes)=[1-9]',summary):
             add('completed',('cleanup','counters'),'[Media cleanup]',summary.replace('Cleanup sampled seven-day known-counter totals','Observed seven-day actions'))
+    archive_waits=defaultdict(list)
+    for row in data.get('mediaProducers',{}).get('health',{}).get('snapshot',{}).get('issues',[]):
+        if row.get('active') is True and row.get('stage')=='awaiting-archival':
+            archive_waits[(row.get('app','Arr'),row.get('title','Historical attempts'))].append(row)
+    for key,rows in archive_waits.items():
+        add('progress',('archive-wait',)+key,'[Media health] Historical attempts awaiting archival',
+            str(len(rows))+' retained attempt(s). '+safe(rows[0].get('message',''),500),
+            'Original outcome remains unknown; no file deletion or import success is inferred.',
+            'No acknowledgement required while guarded automatic archival checks are pending.',detail=[str(r) for r in rows])
+    retirement=data.get('retirementReview',{})
+    if retirement.get('available') is True:
+        stages=defaultdict(list)
+        removed=[];cancelled=[];holding=0
+        def retirement_epoch(value):
+            try:
+                parsed=datetime.datetime.fromisoformat(str(value).replace('Z','+00:00'))
+                return int(parsed.timestamp()) if parsed.tzinfo is not None else 0
+            except (ValueError,TypeError,OverflowError):return 0
+        native=data.get('pipelineSnapshot',{})
+        current_series={r.get('id'):r for r in native.get('series',[])}
+        current_movies={r.get('id'):r for r in native.get('movies',[])}
+        for row in retirement.get('rows',[]):
+            if row.get('stage')=='removed':
+                if cutoff<=retirement_epoch(row.get('removedAt'))<=now:removed.append(row)
+                continue
+            if cutoff<=retirement_epoch(row.get('cancelledAt'))<=now:cancelled.append(row)
+            if row.get('stage')=='holding':holding+=1
+            current=(current_series if row.get('app')=='Sonarr' else current_movies).get(row.get('id'))
+            if current is not None:
+                labels=current.get('tagLabels',[])
+                row=dict(row,title=current.get('title',row.get('title')))
+                if 'keep-in-arr' in labels:
+                    row['stage']='protected';row['reason']='Current native keep-in-arr override; catalogue entry retained.'
+                elif row.get('stage')=='approval' and ('retire-series' in labels or current.get('status')=='ended'):continue
+                elif row.get('stage')=='protected':continue
+                elif row.get('app')=='Sonarr' and row.get('stage')=='holding' and current.get('status')!='ended' and 'retire-series' not in labels:
+                    row['stage']='approval';row['reason']='Current retire-series permission absent; pending hold cancellation on next cleanup.'
+            if row.get('stage') in ('approval','protected','blocked'):stages[row['stage']].append(row)
+        for stage,rows in stages.items():
+            title={'approval':'[Media retirement] Continuing-series approvals','protected':'[Media retirement] Protected catalogue entries','blocked':'[Media retirement] Retirement blockers'}[stage]
+            examples=['%s: %s (%s)'%(r.get('app'),r.get('title'),r.get('reason')) for r in rows[:4]]
+            add('attention' if stage=='approval' else 'progress',('retirement',stage),title,
+                str(len(rows))+' item(s); '+ '; '.join(examples),
+                'Arr entries retained; this report performs no tag or media changes.',
+                'Apply retire-series only to continuing series whose future episodes should be abandoned; keep-in-arr overrides.' if stage=='approval' else 'No action while protection is intentional; scheduled cleanup reevaluates other blockers.',
+                detail=[str(r) for r in rows])
+        if removed or cancelled:
+            add('completed',('retirement','outcomes'),'[Media retirement] Verified catalogue outcomes',
+                str(len(removed))+' entries removed; '+str(len(cancelled))+' hold cancellations recorded this week.',
+                'Native catalogue removal does not delete library media; import-list exclusions follow the cleanup receipt.',
+                detail=[str(r) for r in removed+cancelled])
+    if 'schedulePolicy' in data and data.get('schedulePolicy',{}).get('valid') is not True:
+        add('attention',('schedule','unverified'),'[Weekly schedule] Native timing unverified','Read-only native schedule could not be validated; existing report deadline retained.','No cron entries changed.','Review the enabled User Scripts schedule.')
     attention=list(buckets['attention'].values());progress=list(buckets['progress'].values());completed=list(buckets['completed'].values());history=list(buckets['history'].values())
     # Prioritize protection/collector failures, then current content blockers.
     attention.sort(key=lambda x:(not bool(re.search(r'backup|Evidence unavailable|Restore|verification',x['title'],re.I)),x['title']))
@@ -2464,8 +2618,11 @@ presentation=weekly_presentation(families,issues,latest_start,data,now,cutoff,sa
     mf_summary+job_summary+media_summary+protection_summary+pipeline_summary+movement_lines)
 body=presentation['body']+'\n'+'\n'.join(movement_lines)+'\n\nDetails: see attached report.'
 full_body=presentation['fullBody']
-schedule_key = f"{zone}/{weekday}/{hour}/{minute}"
-next_due = saved.get("nextDue", next_review()) if saved.get("scheduleKey")==schedule_key else next_review()
+schedule_key = f"{zone}/{weekday}/{hour}/{minute}" + "|" + data.get("schedulePolicy",{}).get("signature","unverified-native-schedule")
+next_due = saved.get("nextDue", next_review()) if saved.get("scheduleKey")==schedule_key or saved.get("nextDue",now+1)<=now else next_review()
+if saved.get("scheduleKey")!=schedule_key and saved.get("lastReportAt",0)>0:
+    eligible=data.get("schedulePolicy",{}).get("latestDue",0)
+    if saved["lastReportAt"]<eligible<=now:next_due=min(next_due,eligible)
 due = now >= next_due
 new_state = { "schema":1, "presentationVersion":2, "pipeline":pipeline_state, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
              "renderer":(sys.argv[8] if len(sys.argv)>8 else "not supplied"), "lastEvidenceAt":scan, "kometaEvidenceOk":not bool(kometa_problem),

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.9.2"
+readonly SCRIPT_VERSION="3.10.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_torrent_management.sh %s\n' "$SCRIPT_VERSION"
@@ -8,8 +8,8 @@ if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Prepare completed torrents and move them into their final library locations.
-# WORKFLOW: Discover sources; prove completion or eligible unregistered payloads; rename/filter
-#   before rsync; publish movement data; check VueTorrent.
+# WORKFLOW: Discover sources and destination storage; prove eligible completion; rename/filter
+#   before rsync; journal resumable movement; publish totals; check VueTorrent.
 # SAFETY LIMITS: Preserve active or unverified work; honour Mover and coordination guards; same
 #   destination filenames use rsync replacement rules.
 # COORDINATION: Use qBittorrent completion evidence and discovered mounts; publish console
@@ -215,6 +215,9 @@ clearLog=true
 # keep the existing literal cleanup rules.
 # applies the same immediate, per-payload policy to both category phases.
 # Run with --help for console-only usage; no notification emails are sent.
+# Interrupted moving phases resume only with a saved immutable-source manifest,
+# current completion proof and unchanged routing; other outcomes require review.
+# Space preflight uses the destination primary pool/allowed disks, not shfs totals.
 # A bounded 35-day movement receipt supplies weekly media_stack_report totals;
 # destination growth is logical bytes after replacement, not physical allocation.
 #
@@ -1202,6 +1205,7 @@ safe_move() {
     if ((TRANSFER_FILES==0));then remove_empty_dirs "$src";return 0;fi
     mkdir -p -- "$dest" && chown "$OWN_USER:$OWN_GROUP" "$dest" && chmod "$DIR_MODE" "$dest" || return 1
     mover_clear || return $?
+    torrent_space_ready "$src" "$dest" || return $?
     log info "MV: transferring '$src' -> '$dest'; files=$TRANSFER_FILES bytes=$TRANSFER_BYTES same-name replacements=$TRANSFER_REPLACEMENTS"
     # --ignore-times ensures incoming content wins even with equal size/mtime.
     # Default rsync temporary-file replacement retains the old file on failure.
@@ -1226,6 +1230,7 @@ process_payload_file() {
     [[ ! -f "$target" ]] || { replaced=1;old_bytes=$(filesize "$target"); }
     bytes=$(filesize "$source")
     mover_clear || return $?
+    torrent_space_ready "$source" "$destination" || return $?
     log info "MV: transferring '$source' -> '$target'; same-name replacement=$replaced"
     rsync -a --ignore-times --remove-source-files --chown="$OWN_USER:$OWN_GROUP" \
         --chmod="D${DIR_MODE},F${FILE_MODE}" -- "$source" "$target" || { RUN_METRICS_INCOMPLETE=true;return 1; }
@@ -1494,12 +1499,94 @@ qbit_request() {
     curl "${args[@]}" "$QBIT_API_URL/api/v2/$endpoint" -o "$output"
 }
 
+# Small immutable-source manifest, not a media hash or original-file copy.
+torrent_payload_manifest() {
+    local source="$1" out="$2" raw
+    raw=$(mktemp "$QBIT_RUNTIME/.payload-manifest.XXXXXX") || return 1
+    find "$source" -type f -printf '%P\0%D:%i:%s:%T@:%C@\0' >"$raw" || { rm -f "$raw";return 1; }
+    (( $(stat -c %s "$raw")<=2097152 )) || { rm -f "$raw";return 1; }
+    jq -Rs 'split("\u0000")|.[0:-1]|. as $v|[range(0;length;2)|{path:(if $v[.]=="" then "." else $v[.] end),identity:$v[.+1],size:($v[.+1]|split(":")[2]|tonumber)}]|select(length<=10000)' "$raw" >"$out"
+    local rc=$?;rm -f "$raw";return "$rc"
+}
+# Resolve a user share's actual primary pool/allowed array disks. Never rely on
+# shfs aggregate free space. Unknown storage policy defers rather than guesses.
+torrent_space_roots() {
+    local path="$1" share cfg pool use includes excludes disk
+    if [[ "$path" != /mnt/user/* ]];then
+        local target;target=$(findmnt -n -o TARGET -T "$path") || return 1
+        mountpoint -q "$target" && printf '%s\n' "$target";return
+    fi
+    share=${path#/mnt/user/};share=${share%%/*};[[ "$share" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+    cfg="${UNRAID_SHARE_CONFIG_ROOT:-/boot/config/shares}/$share.cfg";[[ -f "$cfg" && ! -L "$cfg" ]] || return 1
+    pool=$(sed -n 's/^shareCachePool="\([A-Za-z0-9_-]*\)".*/\1/p' "$cfg")
+    use=$(sed -n 's/^shareUseCache="\([a-z]*\)".*/\1/p' "$cfg")
+    if [[ "$use" =~ ^(yes|prefer|only)$ && "$pool" =~ ^[A-Za-z0-9_-]+$ ]];then
+        mountpoint -q "/mnt/$pool" || return 1;printf '/mnt/%s\n' "$pool";return 0
+    fi
+    [[ "$use" == no ]] || return 1
+    includes=$(sed -n 's/^shareInclude="\([a-z0-9,]*\)".*/\1/p' "$cfg")
+    excludes=$(sed -n 's/^shareExclude="\([a-z0-9,]*\)".*/\1/p' "$cfg")
+    for disk in /mnt/disk[0-9]*;do
+        [[ "${disk##*/}" =~ ^disk[0-9]+$ ]] || continue
+        [[ -z "$includes" || ",$includes," == *",${disk##*/},"* ]] || continue
+        [[ ",$excludes," != *",${disk##*/},"* ]] || continue
+        mountpoint -q "$disk" && printf '%s\n' "$disk"
+    done
+}
+torrent_space_ready() {
+    local source="$1" destination="$2" roots source_roots root available maximum=0 required total largest
+    roots=$(torrent_space_roots "$destination") || { log warn 'SPACE: destination storage policy unverified; payload retained';return 75; }
+    [[ -n "$roots" ]] || return 75
+    source_roots=$(torrent_space_roots "$source") || source_roots='unknown'
+    read -r total largest < <(find "$source" -type f -printf '%s\n'|awk '{s+=$1;if($1>m)m=$1}END{printf "%.0f %.0f\n",s,m}')
+    required=$total
+    # Same verified single pool releases each source file after rsync succeeds.
+    [[ "$roots" != *$'\n'* && "$roots" == "$source_roots" ]] && required=$largest
+    local reserve="${TRANSFER_RESERVE_BYTES:-268435456}"
+    [[ "$reserve" =~ ^[0-9]+$ && ${#reserve} -le 12 ]] || return 75
+    required=$((required+reserve))
+    while IFS= read -r root;do
+        available=$(df -B1 --output=avail "$root"|awk 'NR==2{print $1}')
+        [[ "$available" =~ ^[0-9]+$ ]] || return 75
+        ((available<=maximum)) || maximum=$available
+    done <<<"$roots"
+    ((maximum>=required)) || { log warn "SPACE: need=$required bytes including reserve; eligible destination maximum=$maximum; payload retained";return 75; }
+}
+# Resume only unchanged remaining files from a recorded moving phase. Missing
+# prior files are not reconstructed as verified transfer metrics.
+torrent_resume_pending() {
+    [[ "${TORRENT_PENDING_RESUME:-false}" == true ]] || return 0
+    local file="$TRANSFER_STATE_DIR/state.json" source target category rel route='' name current rc=0
+    source=$(jq -r .source "$file");target=$(jq -r .destination "$file")
+    [[ "$source" == "$COMPLETE_DIR"/* && -e "$source" && ! -L "$source" ]] || { log error 'RESUME: recorded source absent/unavailable; no automatic outcome inferred';return 1; }
+    rel=${source#"$COMPLETE_DIR"/};category=${rel%%/*};[[ "$rel" == */* && "${rel#*/}" != */* ]] || return 1
+    if [[ "$category" == "$PORN_CATEGORY" ]];then route=$PORN_DEST;else
+        local allowed;for allowed in "${PRIVATE_CATEGORIES[@]}";do [[ "$category" != "$allowed" ]] || route="$PRIVATE_DEST_ROOT/$category";done
+    fi
+    [[ -n "$route" ]] || return 1
+    name=$(clean_name "${source##*/}" "$(if [[ -d "$source" ]];then echo directory;else echo file;fi)") || return 1
+    [[ "$target" == "$route/$name" && $(realpath -m "$target") == "$target" ]] || return 1
+    payload_completion_proven "$source" || return 1
+    current="$QBIT_RUNTIME/resume-current.json";torrent_payload_manifest "$source" "$current" || return 1
+    jq -e --slurpfile current "$current" '(.files|INDEX(.path)) as $old | (.files|type)=="array" and (.files|length)>0 and ($current[0]|length)>0 and all($current[0][]; . as $f|$old[$f.path].identity==$f.identity)' "$file" >/dev/null || { log error 'RESUME: source contents changed; ambiguous work preserved';return 1; }
+    cp -p "$file" "$TRANSFER_STATE_DIR/previous-transfer.json" || return 1
+    RUN_METRICS_INCOMPLETE=true
+    log info 'RESUME: exact routing and unchanged remaining source files verified; prior partial bytes are not reconstructed'
+    if [[ -d "$source" ]];then safe_move "$source" "$target" || rc=$?;else process_payload_file "$source" "$route" || rc=$?;fi
+    ((rc==0)) || return "$rc"
+    transfer_checkpoint category_complete "$source" "$target" || return 1
+    TORRENT_PENDING_RESUME=false
+}
+
 transfer_checkpoint() {
-    local phase="$1" source="${2:-}" target="${3:-}" temp
+    local phase="$1" source="${2:-}" target="${3:-}" temp manifest
     temp=$(mktemp "$TRANSFER_STATE_DIR/.checkpoint.XXXXXX") || return 1
-    jq -n --arg phase "$phase" --arg source "$source" --arg destination "$target" --argjson epoch "$(date +%s)" \
-       '{schema:1,phase:$phase,source:$source,destination:$destination,epoch:$epoch,policy:"console-only; no automatic pending mutation replay"}' >"$temp" &&
-       mv "$temp" "$TRANSFER_STATE_DIR/state.json" || return 1
+    manifest="$QBIT_RUNTIME/checkpoint-files.json"
+    if [[ "$phase" == moving ]];then torrent_payload_manifest "$source" "$manifest" || return 1;else printf '[]' >"$manifest";fi
+    jq -n --slurpfile files "$manifest" --arg phase "$phase" --arg source "$source" --arg destination "$target" --argjson epoch "$(date +%s)" \
+       '{schema:1,phase:$phase,source:$source,destination:$destination,epoch:$epoch,policy:"Console-only; safe resumption requires an exact unchanged-source manifest"} +
+       (if $phase=="moving" then {files:$files[0]} else {} end)' >"$temp" &&
+       sync -f "$temp" && mv "$temp" "$TRANSFER_STATE_DIR/state.json" && sync -f "$TRANSFER_STATE_DIR" || return 1
     case "$phase" in category_complete|complete|webui_failed) torrent_movement_publish RUNNING || log warn 'Movement evidence write deferred; prior totals retained';;esac
 }
 
@@ -1569,8 +1656,8 @@ torrent_storage_ready() {
         local phase
         phase=$(jq -r .phase "$TRANSFER_STATE_DIR/state.json")
         if [[ "$phase" != complete && "$phase" != webui_failed && "$phase" != category_complete && "$phase" != category_deferred ]]; then
-            log error "Previous transfer checkpoint=$phase is unfinished. Files preserved; inspect exact recorded source/destination before retrying. No automatic ambiguous replay."
-            return 1
+            if [[ "$phase" == moving ]] && jq -e '(.files|type)=="array" and (.files|length)>0' "$TRANSFER_STATE_DIR/state.json" >/dev/null;then TORRENT_PENDING_RESUME=true
+            else log error "Previous transfer checkpoint=$phase lacks safe resume proof; preserved for review";return 1;fi
         fi
     fi
     QBIT_RUNTIME=$(mktemp -d /tmp/media_torrent_management.XXXXXX) || return 1
@@ -1627,7 +1714,7 @@ acquire_operation_coordination() {
 main() {
     case "${1:-}" in
         --version) printf 'media_torrent_management.sh %s\n' "$SCRIPT_VERSION"; return 0;;
-        --help|-h) printf '%s\n' 'Usage: bash script [--help|--version]' 'Normal run: console-only processing of configured categories, one top-level download/file at a time.' 'Unregistered completed-folder payloads move immediately at the schedule; no age or repeat-scan delay in either phase.' 'Active/incomplete/checking/seeding torrents, symlinks and partial markers are preserved. API failure defers transfers. Same-name destination files are replaced; no .dup copies are created. Unwanted files are removed before source renaming and rsync.' 'Unfinished checkpoints require review before retry. VueTorrent refresh is weekly and independent of transfers.' 'A single 35-day rolling receipt supplies weekly media_stack_report transfer totals and logical destination change; physical allocation may differ. Earlier transfers are not reconstructed.'; return 0;;
+        --help|-h) printf '%s\n' 'Usage: bash script [--help|--version]' 'Normal run: console-only processing of configured categories, one top-level download/file at a time.' 'Unregistered completed-folder payloads move immediately at the schedule; no age or repeat-scan delay in either phase.' 'Active/incomplete/checking/seeding torrents, symlinks and partial markers are preserved. API failure defers transfers. Same-name destination files are replaced; no .dup copies are created. Unwanted files are removed before source renaming and rsync.' 'Moving-phase checkpoints resume only after exact routing, source-manifest and current torrent proofs; ambiguous work requires review. VueTorrent refresh is weekly and independent of transfers.' 'A single 35-day rolling receipt supplies weekly media_stack_report transfer totals and logical destination change; physical allocation may differ. Earlier transfers are not reconstructed.'; return 0;;
         "") ;;
         *) printf 'Unknown option: %s; use --help.\n' "$1" >&2; return 2;;
     esac
@@ -1641,7 +1728,7 @@ main() {
     (( coordination_rc==0 )) || return 1
 
     require_commands \
-        curl jq mountpoint pgrep mktemp realpath \
+        curl jq mountpoint pgrep mktemp realpath findmnt df sync \
         flock \
         find \
         grep \
@@ -1716,6 +1803,7 @@ main() {
        ! has_files "$COMPLETE_DIR"
     then
 
+        [[ "${TORRENT_PENDING_RESUME:-false}" != true ]] || finish 1 "Pending transfer has no current source; review required"
         refresh_vuetorrent_if_due || { transfer_checkpoint webui_failed; finish 0 "No completed files; VueTorrent refresh failed independently; existing Web UI retained"; }
         transfer_checkpoint complete || return 1
         finish 0 "No completed downloads found; nothing to process"
@@ -1730,6 +1818,11 @@ main() {
         finish 1 \
             "Completed-download category validation failed"
 
+
+    local resume_rc=0
+    torrent_resume_pending || resume_rc=$?
+    ((resume_rc!=75)) || finish 0 'Transfer resume deferred for Mover or destination capacity; sources retained'
+    ((resume_rc==0)) || finish 1 'Transfer resume proof incomplete; recorded work retained for review'
 
     ###########################################################################
     # Phase 1 - ポルノ

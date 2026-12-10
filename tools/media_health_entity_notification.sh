@@ -7,7 +7,8 @@ def mh_final:
   group_by(.issueKey // .signature // ("record:"+ (._order|tostring))) |
   map(sort_by([(.queuedAt // 0),._order])|last);
 def mh_status:
-  if (.event // "new")|IN("resolved","completed","reconciled","dismissed","batch-dismissed") then "outcome"
+  if .reporting.status=="pending" then "pending"
+  elif (.event // "new")|IN("resolved","completed","reconciled","dismissed","batch-dismissed") then "outcome"
   elif .severity=="ERROR" then "review"
   elif (.severity=="WARNING" and ((.automation.reason // ""|test("Eligible|Verified candidate|window|budget|grace|stable observations";"i"))|not)) then "review"
   elif .classification=="CF_REJECT_RENAME_CONFLICT" then "review"
@@ -46,12 +47,13 @@ monitor_entity_text() {
     # Render the latest transition only; all originals still receive independent
     # ACKs after this page is accepted. Older blocked stages cannot inflate counts.
     while IFS= read -r row;do
+      row=$(monitor_reporting_context "$row") || return 1
       text=$(notification_record_text "$row") || return 1
       jq -nc --argjson r "$row" --arg text "$text" "$(monitor_notice_jq)"'
         def line($prefix): [$text|split("\n")[]|select(startswith($prefix))|ltrimstr($prefix)]|first // "";
         ($r.event // "new") as $event | ($r|mh_status) as $status |
         {status:$status,app:$r.media.app,label:$r.media.label,scope:$r.media.scope,reference:($r.ackId // ""),
-         outcome:(if $r.classification=="DOWNLOAD_FLOW_RECONCILED_FILE" and $event=="reconciled" then "Library file record verified in Arr"
+         outcome:(if $r.reporting.status=="pending" then "Awaiting automatic archival checks" elif $r.classification=="DOWNLOAD_FLOW_RECONCILED_FILE" and $event=="reconciled" then "Library file record verified in Arr"
            elif $r.classification=="DOWNLOAD_FLOW_RECONCILED_TARGET_SATISFIED" and $event=="reconciled" then "Library target satisfied"
            elif ($event|IN("dismissed","batch-dismissed")) then "Reporting dismissed; recovery unverified"
            elif $event=="resolved" and ($r.classification // ""|test("API_UNAVAILABLE|API_UNREACHABLE|SERVICE_")) then "Service condition cleared"

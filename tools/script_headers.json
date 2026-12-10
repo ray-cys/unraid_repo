@@ -84,7 +84,7 @@
     "Use Bazarr verifier/GPU capabilities; share media leases and recovery holds with health, cleanup and updates; publish weekly evidence."
   ],
   "media_plex_dbrepair": [
-    "Check and maintain databases for configured Plex containers.",
+    "Check and maintain databases for discovered installed Plex containers.",
     "Validate DBRepair; journal original container state; run checks/maintenance; restore availability; record verified outcomes.",
     "Preserve interrupted-operation recovery and original container state; ambiguous output does not prove repair or recovery.",
     "Publish maintenance leases for backups, Docker watchdog and updates; delegate weekly maintenance evidence to media_stack_report."
@@ -97,7 +97,7 @@
   ],
   "media_torrent_management": [
     "Prepare completed torrents and move them into their final library locations.",
-    "Discover sources; prove completion or eligible unregistered payloads; rename/filter before rsync; publish movement data; check VueTorrent.",
+    "Discover sources and destination storage; prove eligible completion; rename/filter before rsync; journal resumable movement; publish totals; check VueTorrent.",
     "Preserve active or unverified work; honour Mover and coordination guards; same destination filenames use rsync replacement rules.",
     "Use qBittorrent completion evidence and discovered mounts; publish console outcomes and movement receipts for media_stack_report."
   ],

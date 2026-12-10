@@ -9,11 +9,15 @@ owns metadata/artwork generation and maintenance.
 
 ## Schedule and renderer dependencies
 
-The native cron remains `55 3,7,11,15,19,23 * * *`: six brief checks daily,
-with one Sunday 11:55 Singapore-time reporting deadline. Frequent checks refresh
-the watchdog handoff and retry pending delivery; they are not six daily emails.
-A weekly-only invocation would exceed the eight-hour handoff freshness allowance
-and restore routine producer warnings.
+The enabled User Scripts cron is authoritative. The report reads it at each
+invocation and aligns its preferred Sunday 11:55 Singapore-time review to the
+first actual native invocation at or after that time. Hubble currently uses
+`25 0,4,8,12,16,20 * * *`, making its normal Sunday delivery opportunity **12:25**.
+A timing change is discovered without adding cron entries or moving application
+schedules. Existing overdue delivery remains pending across a schedule change.
+Invalid or unsupported native timing retains the deadline and appears as
+unverified coverage. Frequent checks refresh the watchdog handoff and retry
+pending delivery; they are not daily report emails.
 
 Kometa's existing Python runtime is the primary renderer; ImageMaid's existing
 Python runtime is the fallback. Each attempt is bounded to 25 seconds, and
@@ -225,3 +229,10 @@ week’s completions. Missing/incomplete collectors remain explicit coverage gap
 The existing bounded weekly state retains pipeline evidence; two full reports
 keep omitted title details. No request approval, search, import, Plex refresh,
 metadata reconciliation or deletion is performed by this report.
+
+Retirement approvals and blockers use compact cleanup state plus current native
+Arr catalogue/tag labels when available. Continuing-series approvals, intentional
+`keep-in-arr` protection, blocked holds, and recorded weekly cancellations/removals
+are grouped with counts and bounded examples. This report never grants permission,
+changes tags, re-enables monitoring or removes an Arr entry. Missing current native
+evidence is not treated as proof that a blocker cleared.

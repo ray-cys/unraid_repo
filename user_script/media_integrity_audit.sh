@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.3.3"
+readonly SCRIPT_VERSION="4.4.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1041,6 +1041,98 @@ usr_scripts_schedule_evidence() {
     rm -f -- "$tmp"
 }
 # END EMBEDDED USER SCRIPTS CATALOG
+# BEGIN MEDIA PLEX INVENTORY
+# Read-only complete Docker inventory. Private Docker environment is never saved.
+# Explicit exclusions are policy; removal/rename of a Plex instance needs no edit.
+media_plex_inventory() {
+    local root="${TMP_DIR:-${RUNTIME_DIR:-/tmp}}" before after inspect tmp id
+    local -a ids=()
+    MEDIA_PLEX_NAMES=()
+    tmp=$(mktemp -d "$root/.plex-inventory.XXXXXX") || return 1
+    before=$(timeout 10 docker ps -aq --no-trunc) || { rm -rf "$tmp";return 1; }
+    if [[ -n "$before" ]];then
+        mapfile -t ids <<<"$before"
+        ((${#ids[@]}<=256)) || { rm -rf "$tmp";return 1; }
+        timeout 15 docker inspect "${ids[@]}" | jq -ce '[.[]|{Id,Name,Image:.Config.Image,labels:(.Config.Labels // {}),mounts:[.Mounts[]?|{Destination,Type}]}]' >"$tmp/inventory" || { rm -rf "$tmp";return 1; }
+        printf '%s\n' "$before" >"$tmp/ids"
+        jq -e --rawfile ids "$tmp/ids" --argjson expected "${#ids[@]}" 'length==$expected and ([.[].Id]|unique|length)==$expected and all(.[];(.Id as $id|$ids|split("\n")|index($id)!=null) and (.Id|type)=="string" and (.Name|type)=="string" and (.Image|type)=="string")' "$tmp/inventory" >/dev/null || { rm -rf "$tmp";return 1; }
+    else printf '[]' >"$tmp/inventory";fi
+    after=$(timeout 10 docker ps -aq --no-trunc) || { rm -rf "$tmp";return 1; }
+    [[ $(printf '%s\n' "$before"|sort) == "$(printf '%s\n' "$after"|sort)" ]] || { rm -rf "$tmp";return 1; }
+    jq -r '.[]|select((.Image|test("(^|/)(plex|plexmediaserver|pms-docker)(:|@|$)";"i")) or .labels["unraid.media.plex"]=="true")|select(any(.mounts[];.Destination=="/config" and .Type=="bind"))|.Name|ltrimstr("/")' "$tmp/inventory" >"$tmp/names" || { rm -rf "$tmp";return 1; }
+    while IFS= read -r id;do
+        [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { rm -rf "$tmp";return 1; }
+        local skip=false excluded
+        for excluded in "${PLEX_EXCLUDED_CONTAINERS[@]}";do [[ "$id" != "$excluded" ]] || skip=true;done
+        [[ "$skip" == true ]] || MEDIA_PLEX_NAMES+=("$id")
+    done <"$tmp/names"
+    rm -rf "$tmp"
+}
+# END MEDIA PLEX INVENTORY
+
+# BEGIN MEDIA SCHEDULE POLICY
+media_schedule_policy() {
+    MEDIA_SCHEDULE_EMBEDDED=1 php /dev/stdin "$@" <<'MEDIA_SCHEDULE_PHP'
+<?php
+// Read-only schedule evidence. No eval, cron installation or application writes.
+function msField(string $s,int $lo,int $hi,int $v,bool $dow=false):bool {
+ $matched=false;
+ if(!preg_match('/^[0-9*,\/\-]+$/D',$s))throw new RuntimeException('Unsupported cron field');
+ foreach(explode(',',$s) as $part){$pieces=explode('/',$part);if(count($pieces)>2)throw new RuntimeException('Invalid cron step');$step=isset($pieces[1])?(int)$pieces[1]:1;if($step<1)throw new RuntimeException('Invalid cron step');$base=$pieces[0];
+  if($base==='*'){$a=$lo;$b=$hi;}elseif(preg_match('/^(\d+)-(\d+)$/D',$base,$m)){$a=(int)$m[1];$b=(int)$m[2];}elseif(ctype_digit($base)){$a=(int)$base;$b=isset($pieces[1])?$hi:$a;}else throw new RuntimeException('Invalid cron range');
+  if($a<$lo||$b>$hi||$a>$b)throw new RuntimeException('Invalid cron bounds');
+  foreach($dow&&$v===0?[0,7]:[$v] as $n)if($n>=$a&&$n<=$b&&($n-$a)%$step===0)$matched=true;
+ }return $matched;
+}
+function msMatch(array $f,DateTimeImmutable $d):bool {
+ $dom=msField($f[2],1,31,(int)$d->format('j'));$dow=msField($f[4],0,7,(int)$d->format('w'),true);
+ $day=$f[2]!=='*'&&$f[4]!=='*'?($dom||$dow):($dom&&$dow);
+ return $day&&msField($f[0],0,59,(int)$d->format('i'))&&msField($f[1],0,23,(int)$d->format('G'))&&msField($f[3],1,12,(int)$d->format('n'));
+}
+function msPolicy(string $mode,array $input,int $now,string $name='media_stack_report',string $zone='Asia/Singapore',int $weekday=7,int $hour=11,int $minute=55):array {
+ $tz=new DateTimeZone($zone);$d=(new DateTimeImmutable('@'.$now))->setTimezone($tz);
+ if($mode==='sab'){
+  $grace=$input['graceMinutes']??60;if(!is_int($grace)||$grace<0||$grace>720)throw new RuntimeException('Invalid scheduler grace policy');
+  $rows=$input['config']['misc']['schedlines']??$input['schedlines']??null;
+  if(!is_array($rows)||count($rows)>512)throw new RuntimeException('SAB scheduler response unavailable');$resumes=[];$pauses=0;
+  foreach($rows as $line){if(!is_string($line)||strlen($line)>1024)throw new RuntimeException('Invalid SAB scheduler row');$v=preg_split('/\s+/',trim($line),5);if(($v[0]??'')==='0')continue;
+   if(!in_array(trim($v[4]??''),['resume_post','pause_post'],true)){if(preg_match('/^(resume_post|pause_post)(?:\s|$)/',trim($v[4]??'')))throw new RuntimeException('Unsupported SAB post-processing arguments');continue;}
+   if(count($v)!==5||$v[0]!=='1'||!ctype_digit($v[1])||!ctype_digit($v[2])||(int)$v[1]>59||(int)$v[2]>23||!preg_match('/^(?:[1-7]+|\*)$/D',$v[3]))throw new RuntimeException('Invalid SAB post-processing schedule');
+   if(trim($v[4])==='pause_post'){$pauses++;continue;}
+   foreach(str_split($v[3]==='*'?'1234567':$v[3]) as $day)$resumes[((int)$day-1)*1440+(int)$v[2]*60+(int)$v[1]]=true;
+  }
+  if(!$resumes){if($pauses)throw new RuntimeException('SAB pauses without verified resume slots');return ['schema'=>1,'valid'=>true,'mode'=>'continuous','observedAt'=>$now,'maxGapMinutes'=>0,'waitMinutes'=>$grace,'lastResumeAt'=>0,'nextResumeAt'=>0,'signature'=>hash('sha256',json_encode($rows))];}
+  $slots=array_keys($resumes);sort($slots);$gap=0;foreach($slots as $i=>$v)$gap=max($gap,($slots[($i+1)%count($slots)]+($i===count($slots)-1?10080:0))-$v);
+  $week=$d->modify('monday this week')->setTime(0,0)->getTimestamp();$last=0;$next=PHP_INT_MAX;
+  foreach([-1,0,1] as $w)foreach($slots as $slot){$at=$week+$w*604800+$slot*60;if($at<=$now)$last=max($last,$at);else $next=min($next,$at);}
+  return ['schema'=>1,'valid'=>true,'mode'=>'batched','observedAt'=>$now,'maxGapMinutes'=>$gap,'waitMinutes'=>$gap+$grace,'lastResumeAt'=>$last,'nextResumeAt'=>$next,'signature'=>hash('sha256',json_encode($slots))];
+ }
+ $selected=[];foreach($input as $row){if(is_array($row)&&($row['frequency']??'')==='custom'&&($row['script']??'')==='/boot/config/plugins/user.scripts/scripts/'.$name.'/script')$selected[]=$row;}
+ if(count($selected)!==1)throw new RuntimeException('Enabled native script schedule unavailable/ambiguous');$cron=trim($selected[0]['custom']??'');$f=preg_split('/\s+/',$cron);if(count($f)!==5)throw new RuntimeException('Unsupported native cron');
+ // Validate each field even if the current day would short-circuit matching.
+ foreach([[0,0,59],[1,0,23],[2,1,31],[3,1,12],[4,0,7]] as [$i,$lo,$hi])msField($f[$i],$lo,$hi,$lo,$i===4);
+ $slots=[];for($at=(int)(floor($now/60)*60+60);$at<=$now+604800;$at+=60)if(msMatch($f,(new DateTimeImmutable('@'.$at))->setTimezone($tz)))$slots[]=$at;
+ if(!$slots)throw new RuntimeException('No verified native run within seven days');
+ $anchor=$d->setTime($hour,$minute);$delta=($weekday-(int)$anchor->format('N')+7)%7;$anchor=$anchor->modify('+'.$delta.' days');
+ if($anchor->getTimestamp()<=$now)$anchor=$anchor->modify('+7 days');
+ $due=null;for($at=$anchor->getTimestamp();$at<=$anchor->getTimestamp()+604800;$at+=60)if(msMatch($f,(new DateTimeImmutable('@'.$at))->setTimezone($tz))){$due=$at;break;}
+ if($due===null)throw new RuntimeException('Weekly deadline has no eligible native invocation');
+ $latest=0;
+ for($weekBack=0;$weekBack<=2;$weekBack++){
+  $past=$d->setTime($hour,$minute)->modify('-'.(((int)$d->format('N')-$weekday+7)%7+7*$weekBack).' days');
+  if($past->getTimestamp()>$now)continue;
+  for($at=$past->getTimestamp();$at<=min($now,$past->getTimestamp()+604800);$at+=60)if(msMatch($f,(new DateTimeImmutable('@'.$at))->setTimezone($tz))){$latest=max($latest,$at);break;}
+ }
+ return ['schema'=>1,'valid'=>true,'observedAt'=>$now,'cron'=>$cron,'runsPerWeek'=>count($slots),'nextInvocationAt'=>$slots[0],'nextDue'=>$due,'latestDue'=>$latest,'signature'=>hash('sha256',"$cron|$zone|$weekday|$hour|$minute")];
+}
+if(realpath($_SERVER['SCRIPT_FILENAME']??'')===realpath(__FILE__)||getenv('MEDIA_SCHEDULE_EMBEDDED')==='1'){
+ try{$file=$argv[2];if(is_link($file)||!is_file($file)||filesize($file)>1048576)throw new RuntimeException('Schedule input unsafe/oversized');$v=json_decode(file_get_contents($file),true,512,JSON_THROW_ON_ERROR);echo json_encode(msPolicy($argv[1],$v,(int)$argv[3],$argv[4]??'media_stack_report',$argv[5]??'Asia/Singapore',(int)($argv[6]??7),(int)($argv[7]??11),(int)($argv[8]??55)),JSON_THROW_ON_ERROR),"\n";}
+ catch(Throwable $e){echo json_encode(['schema'=>1,'valid'=>false,'reason'=>$e->getMessage()]),"\n";exit(1);}
+}
+MEDIA_SCHEDULE_PHP
+}
+# END MEDIA SCHEDULE POLICY
+
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -1155,7 +1247,9 @@ MAX_STATE_BYTES=$((64*1024*1024))
 LOG_MAX_BYTES=$((1024*1024))
 NOTIFY_MAX_ITEMS=8
 BACKUP_LOCK_FILES=(/tmp/backup_cache_appdata.lock /tmp/backup_media_remote.lock /run/backup_vault_remote.lock)
-PLEX_CONTAINERS=(plex-media-server plex-media)
+PLEX_CONTAINERS=()
+PLEX_EXCLUDED_CONTAINERS=()
+PLEX_INVENTORY_CHECKED_AT=0
 ARR_BACKUP_GATE="/run/arr-appdata-coordination.lock"
 STATE_EXPORT_LOCK="/run/user-script-state-export.lock"
 DOCKER_MAINTENANCE_DIR="/run/docker-service-maintenance"
@@ -1187,18 +1281,16 @@ CONFIRMATION_DELAY_SECONDS=1800
 RECOVERY_DEADLINE=0
 
 recovery_window_open() {
-    local hour minute
-    hour=$(TZ=Asia/Singapore date +%H);minute=$(TZ=Asia/Singapore date +%M)
-    # Match the monitor/SAB admission cycle; verification can still progress
-    # outside this gate. This window only permits new replacement actions.
-    ((10#$hour%2==1 && 10#$minute>=5 && 10#$minute<15))
+    local now=$(date +%s) file="${MEDIA_SCHEDULE_RECEIPT:-/mnt/vault/cloud/logs/script/media_health_monitor/receipts/schedule-policy.json}"
+    [[ -f "$file" && ! -L "$file" ]] || return 1
+    jq -e --argjson now "$now" '.valid==true and .observedAt<=$now and .observedAt>=$now-1200 and
+      (.mode=="continuous" or (.lastResumeAt>0 and $now>=.lastResumeAt and $now<.lastResumeAt+(.actionWindowMinutes // 10)*60))' "$file" >/dev/null
 }
 
 recovery_new_window_open() {
-    local minute
     recovery_window_open || return 1
-    minute=$(TZ=Asia/Singapore date +%M)
-    ((10#$minute<12)) # reserve :12-:15 for in-flight work
+    local file="${MEDIA_SCHEDULE_RECEIPT:-/mnt/vault/cloud/logs/script/media_health_monitor/receipts/schedule-policy.json}"
+    jq -e --argjson now "$(date +%s)" '.mode=="continuous" or $now<.lastResumeAt+([((.actionWindowMinutes // 10)-3),0]|max)*60' "$file" >/dev/null
 }
 
 TMP_DIR="" WORKER_PID="" WORKER_TOKEN="" WORKER_FINISHED=false
@@ -1336,6 +1428,10 @@ workload_guard() {
     if ! jq -e --arg source "$MEDIA_HOST_ROOT" --arg dest "$MEDIA_CONTAINER_ROOT" \
         'length==1 and .[0].State.Running==true and any(.[0].Mounts[]; .Type=="bind" and .Source==$source and .Destination==$dest)' <<<"$info" >/dev/null; then
         GUARD_REASON='Bazarr stopped or exact media bind mount unverified'; return 1
+    fi
+    if (( $(date +%s)-PLEX_INVENTORY_CHECKED_AT>=60 ));then
+        if media_plex_inventory;then PLEX_CONTAINERS=("${MEDIA_PLEX_NAMES[@]}");PLEX_INVENTORY_CHECKED_AT=$(date +%s)
+        else WORKLOAD_THROTTLED=true;GPU_WORK_ALLOWED=false;GPU_WORK_REASON='Plex inventory unavailable; CPU scan continues';fi
     fi
     for container in "${PLEX_CONTAINERS[@]}"; do
         if [[ $(timeout 6 docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null) == false ]]; then continue;fi
@@ -1567,7 +1663,7 @@ coverage_summary() {
         "; with passed decode ranges="+(.run.uniqueFilesDecoded|shown)+"; partially decoded="+(.run.uniqueFilesPartiallyDecoded|shown)+"; fully verified="+(.run.uniqueFilesCompleted|shown),
         "Overall files: "+(.overall|counts_line),
         "Deferred, blocked and periodic-due counts overlap coverage categories. Work remaining counts each file once.",
-        "Measured capacity: "+.capacity.status+"; representative runs="+(.capacity.samples|tostring)+"/3 minimum; schedule=Wednesday/Sunday 07:00 Singapore; two hours per run.",
+        "Measured capacity: "+.capacity.status+"; representative runs="+(.capacity.samples|tostring)+"/3 minimum; cadence follows the enabled User Scripts schedule; two-hour runtime budget.",
         (if (.capacity.status|startswith("sampling")) then "Measured sample capacity: "+(if .capacity.measuredSampleFilesPerWeek!=null then (.capacity.measuredSampleFilesPerWeek|floor|tostring)+" files/week from recent regular runs" else "collecting representative regular runs" end)+". Sampled positions and full decoding are separate evidence."
          else "Known-duration backlog estimate: "+(if .capacity.knownBacklogDaysLowerBound!=null then ((.capacity.knownBacklogDaysLowerBound|ceil)|tostring)+" days or more at measured net progress" else "not yet available" end)+"; pending files with unknown duration="+(.capacity.unknownDurations|shown)+". This is not a full-library completion promise." end),
         "Per-library saved coverage:"]+
@@ -2076,11 +2172,16 @@ recovery_followup() {
         local completed progress_at batch_deadline
         completed=$(jq -r --arg id "$id" '.actions[$id].downloadCompletedAt // 0' "$RECOVERY_FILE")
         progress_at=$(jq -r --arg id "$id" '.actions[$id].lastProgressAt // .actions[$id].grabSentAt // .actions[$id].startedAt' "$RECOVERY_FILE")
-        # Next four-hour import boundary plus two hours; queued post-processing
-        # is intentional and never authorizes a second download or forced import.
-        batch_deadline=$(( (completed/14400+1)*14400+7200 ))
-        if ((completed>0 && $(date +%s)>batch_deadline));then
-            recovery_set "$id" review 'Replacement completed but import is still unverified after the next four-hour batch plus two-hour grace. Payload/original retained; inspect exact native import reasons.'
+        # Native maximum admission gap plus two hours of import grace, anchored
+        # to completion (never to the moving poll time). Unknown timing does not
+        # authorise another download, forced import or a fabricated deadline.
+        local schedule="${MEDIA_SCHEDULE_RECEIPT:-/mnt/vault/cloud/logs/script/media_health_monitor/receipts/schedule-policy.json}" gap
+        batch_deadline=0
+        if [[ -f "$schedule" && ! -L "$schedule" ]] && jq -e --argjson now "$(date +%s)" '.valid==true and .observedAt>=$now-1200 and (.maxGapMinutes|type)=="number"' "$schedule" >/dev/null;then
+            gap=$(jq -r .maxGapMinutes "$schedule");batch_deadline=$((completed+gap*60+7200))
+        fi
+        if ((completed>0 && batch_deadline>0 && $(date +%s)>batch_deadline));then
+            recovery_set "$id" review 'Replacement completed but import is still unverified after the native admission allowance plus two-hour grace. Payload/original retained; inspect exact native import reasons.'
         elif ((completed==0 && $(date +%s)-progress_at>43200));then
             recovery_set "$id" review 'Replacement download has no observed native progress for twelve hours. No additional grab or destructive action was taken.'
         fi
@@ -2298,7 +2399,7 @@ recovery_resume_core() {
     jq -e --slurpfile j "$job" '{app,parentId,fileId,identity,targets,externalId,profile}==($j[0]|{app,parentId,fileId,identity,targets,externalId,profile})' "$fresh" >/dev/null || { recovery_set "$id" blocked 'Profile or exact original identity changed; no grab. Reconfirm evidence under current rules.';return 0; }
     query="movieId=$(jq -r .parentId "$job")";[[ $(jq -r .app "$job") != Sonarr ]] || query="episodeId=$(jq -r '.targets[0]' "$job")"
     recovery_update '.actions[$id].selectionAt=$now' --arg id "$id" --argjson now "$(date +%s)" || return 1
-    recovery_api GET "/release?$query" "$response" && [[ "$RECOVERY_HTTP" == 200 ]] && jq -e 'type=="array"' "$response" >/dev/null || { recovery_set "$id" blocked 'Native interactive release search unavailable; original retained; selection retries in later approved two-hour windows.';return 0; }
+    recovery_api GET "/release?$query" "$response" && [[ "$RECOVERY_HTTP" == 200 ]] && jq -e 'type=="array"' "$response" >/dev/null || { recovery_set "$id" blocked 'Native interactive release search unavailable; original retained; selection retries in later verified native admission windows.';return 0; }
     jq -n --slurpfile job "$job" --slurpfile releases "$response" '{job:$job[0],releases:$releases[0]}' | recovery_select_release >"$selected" || return 1
     jq -e 'type=="object"' "$selected" >/dev/null || { recovery_set "$id" blocked 'No native-approved, automatically importable alternative satisfies profile/language/identity safeguards; equivalent-quality repair needs a separate approved import exception. Original retained; no fallback deletion or forced import.';return 0; }
     recovery_capacity_ready "$(jq -r .size "$selected")" true || { recovery_set "$id" blocked 'Selected replacement exceeds download/destination filesystem budget or a configured download mount is unavailable. Original retained; no grab.';return 0; }
@@ -3511,11 +3612,11 @@ class Audit:
         eligible=[r for r in self.state.get('capacityRuns',[]) if r.get('budgetSeconds',0)>=3600 and not r.get('failed')]
         pending=[e for e in files.values() if not e.get('verifiedAt') or now-e['verifiedAt']>=self.cfg['recheckDays']*86400]
         known=sum(max(0,float(e.get('duration',0))-float(e.get('offset',0))) for e in pending)
-        weekly=(sum(r.get('netMediaSeconds',0) for r in eligible)/len(eligible)*2) if eligible else 0
+        weekly=(sum(r.get('netMediaSeconds',0) for r in eligible)/len(eligible)*self.cfg.get('runsPerWeek',2)) if eligible else 0
         days=known/weekly*7 if weekly>0 else None
         stalled=len(eligible)>=3 and all(r.get('netMediaSeconds',0)==0 for r in eligible[-3:]) and bool(pending)
         status='collecting' if len(eligible)<3 else 'stalled' if stalled else 'behind_target' if days is not None and days>self.cfg['recheckDays'] else 'within_measured_budget'
-        self.state['capacity']={'status':status,'samples':len(eligible),'runsPerWeek':2,'runBudgetSeconds':7200,'knownRemainingSeconds':known,'unknownDurations':sum(not e.get('duration') for e in pending),'observedNetMediaSecondsPerWeek':weekly,'knownBacklogDaysLowerBound':days,'attention':status in ('stalled','behind_target')}
+        self.state['capacity']={'status':status,'samples':len(eligible),'runsPerWeek':self.cfg.get('runsPerWeek',2),'runBudgetSeconds':7200,'knownRemainingSeconds':known,'unknownDurations':sum(not e.get('duration') for e in pending),'observedNetMediaSecondsPerWeek':weekly,'knownBacklogDaysLowerBound':days,'attention':status in ('stalled','behind_target')}
     def finish(self):
         self.progress_counts()
         now=int(time.time());files=self.state['files'];stats=self.stats
@@ -3527,6 +3628,12 @@ class Audit:
                      deferredFiles=sum(f.get('notBefore',0)>now for f in files.values()),
                      inProgress=sum(f.get('offset',0)>0 for f in files.values()))
         self.state['resolved']=[r for r in self.state['resolved'] if now-r['resolvedAt']<=30*86400]
+        # Populate sampling evidence before copying statistics into history.
+        if self.cfg.get('sampling'):
+            passed=sum(not f.get('issue') and not f.get('auditIssue') and not f.get('replacementPending') and
+                ((bool((f.get('sample') or {}).get('verifiedAt')) and now-(f.get('sample') or {})['verifiedAt']<self.cfg['recheckDays']*86400) or
+                 (bool(f.get('verifiedAt')) and now-f['verifiedAt']<self.cfg['recheckDays']*86400)) for f in files.values())
+            stats['sampling']=True;stats['sampledCurrent']=passed;stats['sampleRemaining']=len(files)-passed
         if self.cfg['mode']=='scan' and not self.cfg.get('targeted'):
             duration_known=sum(float(f.get('duration',0)) for f in files.values())
             outstanding=sum(max(0,float(f.get('duration',0))-float(f.get('offset',0))) for f in files.values() if not f.get('verifiedAt') or now-f.get('verifiedAt',0)>=self.cfg['recheckDays']*86400)
@@ -3536,13 +3643,9 @@ class Audit:
             history=[r for r in self.state.get('capacityRuns',[]) if r.get('finishedAt',0)!=now and (not self.cfg.get('invocationId') or r.get('invocationId')!=self.cfg['invocationId'])]
             self.state['capacityRuns']=(history+[dict(stats)])[-6:]
         if self.cfg.get('sampling'):
-            passed=sum(not f.get('issue') and not f.get('auditIssue') and not f.get('replacementPending') and
-                ((bool((f.get('sample') or {}).get('verifiedAt')) and now-(f.get('sample') or {})['verifiedAt']<self.cfg['recheckDays']*86400) or
-                 (bool(f.get('verifiedAt')) and now-f['verifiedAt']<self.cfg['recheckDays']*86400)) for f in files.values())
-            stats['sampling']=True;stats['sampledCurrent']=passed;stats['sampleRemaining']=len(files)-passed
             regular=[r for r in self.state.get('capacityRuns',[]) if r.get('sampling') and r.get('budgetSeconds',0)>=3600 and not r.get('failed')][-3:]
             stalled=len(regular)>=3 and stats['sampleRemaining']>0 and all(r.get('sampleFilesPassed',0)==0 and r.get('segmentsPassed',0)==0 for r in regular)
-            rate=sum(r.get('sampleFilesPassed',0) for r in regular)/len(regular)*2 if regular else 0
+            rate=sum(r.get('sampleFilesPassed',0) for r in regular)/len(regular)*self.cfg.get('runsPerWeek',2) if regular else 0
             self.state['capacity']={'status':'sampling_stalled' if stalled else 'sampling_first','attention':stalled,'sampledCurrent':passed,'sampleRemaining':stats['sampleRemaining'],'fullDecodeIsSeparate':True,'samples':len(regular),'measuredSampleFilesPerWeek':rate if len(regular)>=3 else None}
         else:self.capacity_metrics()
         self.state['runs']=(self.state['runs']+[dict(stats)])[-12:]
@@ -3671,7 +3774,7 @@ main() {
       --version) printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION";return 0;;
       --help|-h) printf '%s\n' 'Usage: bash script [--version|--status|--evidence-status|--inventory-only|--recovery-status|--recover-only|--help]' \
         'Default: Wednesday/Sunday scan through Bazarr. Recovery is disabled by configuration; no installation or Docker changes.' \
-        'Wednesday/Sunday 07:00 SGT, two-hour deadline including pauses, up to four decoder threads with adaptive reduction.' \
+        'Runs on the enabled native User Scripts schedule; two-hour deadline including pauses, up to four decoder threads with adaptive reduction.' \
         'GPU sampling: auto-discovered Intel VAAPI render device, actual hardware-frame proof, CPU fallback; yields GPU to Plex playback transcodes.' \
         'Healthy files: 30-second beginning/middle/end primary-stream samples; rotating middle position on later 180-day cycles. Sample coverage is not full verification.' \
         'Suspicious files and imported replacements: deeper resumable decoding and independent confirmation. Originals remain untouched; recovery follows AUTO_RECOVERY_ENABLED.' \
@@ -3771,6 +3874,10 @@ main() {
         write_report OK 'Bounded native recovery follow-up; no imported replacement awaiting decoder work';return $?
     fi
     while :;do
+    local regular_runs=2 schedule_evidence="$TMP_DIR/native-scan-schedule.json"
+    if media_schedule_policy native "${USER_SCRIPTS_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}" "$(date +%s)" media_integrity_audit >"$schedule_evidence";then
+        regular_runs=$(jq -r .runsPerWeek "$schedule_evidence")
+    fi
     WORKER_FINISHED=false;TRANSPORT_RC=0;failure=false;chunk_expected=0;chunk_bytes=0;GUARD_REASON=""
     toolset=$(timeout 12 docker exec --user 99:100 "$BAZARR_CONTAINER" sh -c \
       'set -e; command -v python3 >/dev/null; command -v ffprobe >/dev/null; command -v ffmpeg >/dev/null; command -v nice >/dev/null; command -v ionice >/dev/null; ffmpeg -version | sed -n "1p"; ffprobe -version | sed -n "1p"') || {
@@ -3785,12 +3892,12 @@ main() {
     if [[ -f "$RECOVERY_FILE" ]]; then cp "$RECOVERY_FILE" "$TMP_DIR/recovery-input.json";else printf '{"schema":1,"actions":{}}' >"$TMP_DIR/recovery-input.json";fi
     jq -n --slurpfile state "$TMP_DIR/state.json" --slurpfile recovery "$TMP_DIR/recovery-input.json" --slurpfile schedule "$TMP_DIR/recovery-schedule.json" --arg root "$MEDIA_CONTAINER_ROOT" --arg hostRoot "$MEDIA_HOST_ROOT" \
       --argjson libraries "$libraries" --arg toolset "$toolset" --arg mode "$MODE" \
-      --argjson gpuEnabled "$GPU_SAMPLING_ENABLED" --argjson invocationBudget "$MAX_RUNTIME_SECONDS" --arg invocation "${OPS_RUN_ID:-${invocation_started}_$$}" --argjson invocationEpoch "$invocation_started" --arg token "$WORKER_TOKEN" --argjson sample "$SAMPLE_MEDIA_SECONDS" --argjson sampleWall "$SAMPLE_FILE_WALL_SECONDS" \
+      --argjson runsPerWeek "$regular_runs" --argjson gpuEnabled "$GPU_SAMPLING_ENABLED" --argjson invocationBudget "$MAX_RUNTIME_SECONDS" --arg invocation "${OPS_RUN_ID:-${invocation_started}_$$}" --argjson invocationEpoch "$invocation_started" --arg token "$WORKER_TOKEN" --argjson sample "$SAMPLE_MEDIA_SECONDS" --argjson sampleWall "$SAMPLE_FILE_WALL_SECONDS" \
       --argjson targeted "$( [[ "$MODE" == recover || "$MODE" == priority ]] && printf true || printf false )" --argjson budget "$worker_budget" --argjson quick "$QUICK_PASS_MAX_SECONDS" --argjson threads "$VIDEO_THREADS" --argjson memory "$DECODER_MEMORY_MIB" \
       --argjson segment "$SEGMENT_MEDIA_SECONDS" --argjson wall "$SEGMENT_WALL_SECONDS" --argjson slice "$FILE_SLICE_SECONDS" \
       --argjson recheck "$RECHECK_DAYS" --argjson settle "$SETTLE_SECONDS" --argjson max "$MAX_STATE_BYTES" \
       '{state:$state[0],config:{root:$root,hostRoot:$hostRoot,libraries:$libraries,toolset:$toolset,mode:$mode,
-       gpuEnabled:$gpuEnabled,invocationBudgetSeconds:$invocationBudget,invocationId:$invocation,invocationEpoch:$invocationEpoch,sampling:true,sampleSeconds:$sample,sampleFileWallSeconds:$sampleWall,controlToken:$token,targeted:$targeted,budgetSeconds:$budget,quickBudgetSeconds:$quick,threads:$threads,memoryMiB:$memory,segmentSeconds:$segment,segmentWallSeconds:$wall,
+       runsPerWeek:$runsPerWeek,gpuEnabled:$gpuEnabled,invocationBudgetSeconds:$invocationBudget,invocationId:$invocation,invocationEpoch:$invocationEpoch,sampling:true,sampleSeconds:$sample,sampleFileWallSeconds:$sampleWall,controlToken:$token,targeted:$targeted,budgetSeconds:$budget,quickBudgetSeconds:$quick,threads:$threads,memoryMiB:$memory,segmentSeconds:$segment,segmentWallSeconds:$wall,
        fileSliceSeconds:$slice,recheckDays:$recheck,settleSeconds:$settle,maxStateBytes:$max,recoveryPriority:$schedule[0].paths,evidencePaths:$schedule[0].evidencePaths,confirmationRanges:($schedule[0].confirmationRanges // {}),witnessOffsets:($schedule[0].witnessOffsets // {}),priorityDeadlines:($schedule[0].priorityDeadlines // {}),recheckAfter:($schedule[0].recheckAfter // {})}}' >"$input" || return 1
     program=$(worker_program) || return 1
     mkfifo "$TMP_DIR/events" || return 1

@@ -235,15 +235,14 @@ The native `boot` schedule means first array start after reboot. A missing compl
 
 ## media_health_monitor
 
+Enabled SAB scheduler entries provide the current post-processing cadence and corrective-action admission windows. The monitor reads them every 15 minutes; unavailable or ambiguous evidence holds new corrective actions while health polling continues. Grace and action-window width remain explicit policy.
+
 [Source configuration](../user_script/media_health_monitor.sh) · [Workflow](user-scripts-guide.md#media-health-monitor)
 
 | Setting | Meaning and implications |
 | --- | --- |
 | `ARR_AUTOMATION_ENABLED` | Enable bounded transient-import retry/missing-search workflows; read-only monitoring and recovery evidence are separate. |
 | `POLICY_AUTOMATION_ENABLED` | Enable exact proven rejection/redundancy handling; never means every lower-score download is disposable. |
-| `AUTOMATION_BATCH_INTERVAL_HOURS` | Two-hour corrective-action cycle; ordinary monitoring remains every five minutes. |
-| `AUTOMATION_BATCH_HOUR_OFFSET` | One: odd Singapore hours (01, 03, through 23). |
-| `AUTOMATION_BATCH_START_MINUTE` | Five: admit actions from :05, alongside SAB post-processing. |
 | `AUTOMATION_BATCH_WINDOW_MINUTES` | Ten minutes: :05 inclusive to :15 exclusive. Delegated integrity grabs close at :12 to reserve three minutes for in-flight work. Retry spacing, eligibility grace and action limits are unchanged. |
 | `POLICY_MAX_ACTIONS_PER_RUN` | Default two new policy workflows in one invocation, also subject to shared media budgets. |
 | `POLICY_MAX_ACTIONS_PER_DAY` | Default four new workflows per rolling day; limits are ceilings, not targets. |
@@ -304,7 +303,7 @@ policy, recycling, action budgets and guarded verification remain in effect.
 
 | Setting | Meaning and implications |
 | --- | --- |
-| `CONTAINERS` | Exact Plex instances under maintenance; current configuration contains both servers. |
+| `PLEX_EXCLUDED_CONTAINERS` | Optional exact names excluded from automatic installed Plex-instance discovery. |
 | `DBREPAIR_ARGS` | Native DBRepair maintenance mode; this array is not a public pass-through CLI. |
 | `DBREPAIR_TIMEOUT_SECONDS` | Four-hour upper bound for native DBRepair; interruption evidence and original container state are retained. |
 | `DBREPAIR_INSTALL_DIR` | Existing per-container native maintenance-tool location; this wrapper does not rebuild the Docker image. |
@@ -372,3 +371,29 @@ The current policy uses two Singapore windows (13:15–15:30 and 21:15–23:00),
 The email separates **Needs your attention**, **Automation in progress** and **Completed this week**. The attention count is the number of action groups, not raw issue records. Same-title records join across pipeline and health only with an exact native series/movie ID. Historical warnings are retained without claiming recovery from absence. A closed reporting record does not prove import. Current backup retries are labeled running only with current-boot process identity proof; the prior successful copy retains its own date and freshness checks.
 
 `--report-preview` prints the exact email body followed by the grouped attachment preview. It does not send email or advance the weekly deadline. TXT attachments remain below 900 KiB; details beyond bounded producer examples remain in native state.
+
+## Native media scheduling and recovery policy
+
+- SAB enabled `resume_post` entries are read through its read-only scheduler API
+  and cached for at most 15 minutes. Weekday patterns and disabled entries are
+  validated. The largest weekly resume gap plus 60 minutes determines queued
+  post-processing allowance. New corrective actions use the first 10 minutes
+  after a verified resume slot. Continuous post-processing is recognised.
+- Integrity replacement admission consumes that fresh monitor schedule receipt;
+  evidence collection/verification can continue outside new-action windows.
+  Regular-scan throughput uses the enabled integrity User Scripts cadence.
+- Scheduling evidence can change timing eligibility, but cannot loosen identity,
+  corruption confirmation, active-queue, storage or action-budget requirements.
+- Grace duration, action-window width and preferred weekly review remain explicit
+  policy. Native schedules are observed, never automatically rewritten.
+- Integrity and DBRepair discover installed Plex instances from a complete Docker
+  inventory using supported Plex image identity and a `/config` bind. Custom
+  images can opt in with the `unraid.media.plex=true` label; `PLEX_EXCLUDED_CONTAINERS`
+  excludes an instance. No container settings are changed by discovery.
+- Torrent transfers reserve 256 MiB by default (`TRANSFER_RESERVE_BYTES`) and
+  check the destination share's primary pool or allowed array disks. Unknown
+  storage policy or insufficient space defers work. This does not guarantee
+  Unraid's final allocation choice. No additional originals are retained.
+- Only moving-phase torrent checkpoints with a bounded saved source manifest
+  can resume automatically. Routing and fresh qBittorrent state must still match.
+  Missing prior transfers are not reconstructed as verified movement totals.

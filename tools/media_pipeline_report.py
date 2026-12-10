@@ -158,7 +158,7 @@ def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
     available_count=sum(v.get('event')=='request-available' for v in events.values())
     sab_completed=sum(v.get('event')=='sab-completed' for v in events.values())
     sums=['Compact pipeline (observed seven days): SAB completions='+str(sab_completed)+'; imports='+str(len(imports))+'; native upgrade/import pairs='+str(replacements)+'; requests marked available='+str(available_count)+'; subtitle download/upgrade events='+str(subtitle_downloads)+'.',
-          'Pipeline current state: '+str(len(groups))+' title/service group(s); required subtitle items awaiting search='+str(wanted_count)+'. Normal four-hour SAB post-processing waits are not failures.']
+          'Pipeline current state: '+str(len(groups))+' title/service group(s); required subtitle items awaiting search='+str(wanted_count)+'. Intentional native SAB post-processing waits are not failures.']
     playback=native.get('playback')
     if isinstance(playback,dict):
         sums.append('Optional playback history (Tautulli): '+str(playback.get('observed','unknown'))+' recorded session(s); history coverage '+('complete' if playback.get('complete') is True else 'partial')+'. Session counts do not certify error-free playback or identify the primary server independently.')

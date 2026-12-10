@@ -6,7 +6,7 @@ no title-based cross-producer joins, absence-based recovery or corrective action
 def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe, stamp,
                         advice, maximum, completed_updates, summaries):
     from collections import defaultdict
-    import re
+    import re, datetime
     buckets={name:{} for name in ('attention','progress','completed','history')}
     def add(section,key,title,finding,action='',step='',detail=()):
         group=buckets[section].setdefault(key,dict(title=title,findings=[],actions=[],steps=[],details=[]))
@@ -57,11 +57,11 @@ def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe,
                 evidence=next((compact_reason(line.strip()) for line in block if line.startswith('  ') and not line.lstrip().startswith('Additional')), '')
                 add('attention',key,title,'; '.join(reasons) or str(current)+' current warning(s)',
                     'Producer retained the finding; no verified corrective outcome is recorded.',
-                    'Check the native import identity/mapping.' if any('manual' in r or 'pack' in r for r in reasons) else 'Confirm the historical import/cancellation before dismissing the attempt.' if any('download flow review required' in reason for reason in reasons) else 'Confirm the payload is still wanted; guarded cleanup requires verified Arr destination/import proof.' if any('sab stranded media' in reason for reason in reasons) else 'Review the native import/storage blocker shown above.',detail=details)
+                    'Check the native import identity/mapping.' if any('manual' in r or 'pack' in r for r in reasons) else 'Confirm the historical import/cancellation before dismissing the attempt.' if any('download flow review required' in reason for reason in reasons) else 'Review the exact library-file identity or path blocker; guarded cleanup retries automatically.' if any('sab stranded media' in reason for reason in reasons) else 'Review the native import/storage blocker shown above.',detail=details)
                 if any('manual' in reason for reason in reasons) and 'matching series via grab history' in evidence:
                     evidence='Sonarr matched grab history, but release identity did not meet its automatic-import rules.'
                 elif any('sab stranded media' in reason for reason in reasons):
-                    evidence='Completed payload remains on disk; Arr no longer tracks this download.'
+                    evidence=('Last cleanup blocker: '+evidence.split('Cleanup preserved:',1)[1].strip()) if 'Cleanup preserved:' in evidence else 'Completed payload remains on disk; current import/destination proof remains unverified.'
                 elif any('download flow review required' in reason for reason in reasons):
                     evidence='Download is absent from current queues/history; import or cancellation remains unverified.'
                 if evidence:add('attention',key,title,evidence)
@@ -145,6 +145,59 @@ def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe,
             if count and int(count[1]):add('completed',('health','reconciliations'),'[Media health]',count[1]+' exact-target reconciliation(s) recorded.',detail=[summary])
         if summary.startswith('Cleanup sampled seven-day') and re.search(r'(?:retired|quarantined|removed|purged|purged bytes)=[1-9]',summary):
             add('completed',('cleanup','counters'),'[Media cleanup]',summary.replace('Cleanup sampled seven-day known-counter totals','Observed seven-day actions'))
+    archive_waits=defaultdict(list)
+    for row in data.get('mediaProducers',{}).get('health',{}).get('snapshot',{}).get('issues',[]):
+        if row.get('active') is True and row.get('stage')=='awaiting-archival':
+            archive_waits[(row.get('app','Arr'),row.get('title','Historical attempts'))].append(row)
+    for key,rows in archive_waits.items():
+        add('progress',('archive-wait',)+key,'[Media health] Historical attempts awaiting archival',
+            str(len(rows))+' retained attempt(s). '+safe(rows[0].get('message',''),500),
+            'Original outcome remains unknown; no file deletion or import success is inferred.',
+            'No acknowledgement required while guarded automatic archival checks are pending.',detail=[str(r) for r in rows])
+    retirement=data.get('retirementReview',{})
+    if retirement.get('available') is True:
+        stages=defaultdict(list)
+        removed=[];cancelled=[];holding=0
+        def retirement_epoch(value):
+            try:
+                parsed=datetime.datetime.fromisoformat(str(value).replace('Z','+00:00'))
+                return int(parsed.timestamp()) if parsed.tzinfo is not None else 0
+            except (ValueError,TypeError,OverflowError):return 0
+        native=data.get('pipelineSnapshot',{})
+        current_series={r.get('id'):r for r in native.get('series',[])}
+        current_movies={r.get('id'):r for r in native.get('movies',[])}
+        for row in retirement.get('rows',[]):
+            if row.get('stage')=='removed':
+                if cutoff<=retirement_epoch(row.get('removedAt'))<=now:removed.append(row)
+                continue
+            if cutoff<=retirement_epoch(row.get('cancelledAt'))<=now:cancelled.append(row)
+            if row.get('stage')=='holding':holding+=1
+            current=(current_series if row.get('app')=='Sonarr' else current_movies).get(row.get('id'))
+            if current is not None:
+                labels=current.get('tagLabels',[])
+                row=dict(row,title=current.get('title',row.get('title')))
+                if 'keep-in-arr' in labels:
+                    row['stage']='protected';row['reason']='Current native keep-in-arr override; catalogue entry retained.'
+                elif row.get('stage')=='approval' and ('retire-series' in labels or current.get('status')=='ended'):continue
+                elif row.get('stage')=='protected':continue
+                elif row.get('app')=='Sonarr' and row.get('stage')=='holding' and current.get('status')!='ended' and 'retire-series' not in labels:
+                    row['stage']='approval';row['reason']='Current retire-series permission absent; pending hold cancellation on next cleanup.'
+            if row.get('stage') in ('approval','protected','blocked'):stages[row['stage']].append(row)
+        for stage,rows in stages.items():
+            title={'approval':'[Media retirement] Continuing-series approvals','protected':'[Media retirement] Protected catalogue entries','blocked':'[Media retirement] Retirement blockers'}[stage]
+            examples=['%s: %s (%s)'%(r.get('app'),r.get('title'),r.get('reason')) for r in rows[:4]]
+            add('attention' if stage=='approval' else 'progress',('retirement',stage),title,
+                str(len(rows))+' item(s); '+ '; '.join(examples),
+                'Arr entries retained; this report performs no tag or media changes.',
+                'Apply retire-series only to continuing series whose future episodes should be abandoned; keep-in-arr overrides.' if stage=='approval' else 'No action while protection is intentional; scheduled cleanup reevaluates other blockers.',
+                detail=[str(r) for r in rows])
+        if removed or cancelled:
+            add('completed',('retirement','outcomes'),'[Media retirement] Verified catalogue outcomes',
+                str(len(removed))+' entries removed; '+str(len(cancelled))+' hold cancellations recorded this week.',
+                'Native catalogue removal does not delete library media; import-list exclusions follow the cleanup receipt.',
+                detail=[str(r) for r in removed+cancelled])
+    if 'schedulePolicy' in data and data.get('schedulePolicy',{}).get('valid') is not True:
+        add('attention',('schedule','unverified'),'[Weekly schedule] Native timing unverified','Read-only native schedule could not be validated; existing report deadline retained.','No cron entries changed.','Review the enabled User Scripts schedule.')
     attention=list(buckets['attention'].values());progress=list(buckets['progress'].values());completed=list(buckets['completed'].values());history=list(buckets['history'].values())
     # Prioritize protection/collector failures, then current content blockers.
     attention.sort(key=lambda x:(not bool(re.search(r'backup|Evidence unavailable|Restore|verification',x['title'],re.I)),x['title']))

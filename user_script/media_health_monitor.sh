@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.39.11"
+readonly SCRIPT_VERSION="3.40.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -770,7 +770,8 @@ def mh_final:
   group_by(.issueKey // .signature // ("record:"+ (._order|tostring))) |
   map(sort_by([(.queuedAt // 0),._order])|last);
 def mh_status:
-  if (.event // "new")|IN("resolved","completed","reconciled","dismissed","batch-dismissed") then "outcome"
+  if .reporting.status=="pending" then "pending"
+  elif (.event // "new")|IN("resolved","completed","reconciled","dismissed","batch-dismissed") then "outcome"
   elif .severity=="ERROR" then "review"
   elif (.severity=="WARNING" and ((.automation.reason // ""|test("Eligible|Verified candidate|window|budget|grace|stable observations";"i"))|not)) then "review"
   elif .classification=="CF_REJECT_RENAME_CONFLICT" then "review"
@@ -809,12 +810,13 @@ monitor_entity_text() {
     # Render the latest transition only; all originals still receive independent
     # ACKs after this page is accepted. Older blocked stages cannot inflate counts.
     while IFS= read -r row;do
+      row=$(monitor_reporting_context "$row") || return 1
       text=$(notification_record_text "$row") || return 1
       jq -nc --argjson r "$row" --arg text "$text" "$(monitor_notice_jq)"'
         def line($prefix): [$text|split("\n")[]|select(startswith($prefix))|ltrimstr($prefix)]|first // "";
         ($r.event // "new") as $event | ($r|mh_status) as $status |
         {status:$status,app:$r.media.app,label:$r.media.label,scope:$r.media.scope,reference:($r.ackId // ""),
-         outcome:(if $r.classification=="DOWNLOAD_FLOW_RECONCILED_FILE" and $event=="reconciled" then "Library file record verified in Arr"
+         outcome:(if $r.reporting.status=="pending" then "Awaiting automatic archival checks" elif $r.classification=="DOWNLOAD_FLOW_RECONCILED_FILE" and $event=="reconciled" then "Library file record verified in Arr"
            elif $r.classification=="DOWNLOAD_FLOW_RECONCILED_TARGET_SATISFIED" and $event=="reconciled" then "Library target satisfied"
            elif ($event|IN("dismissed","batch-dismissed")) then "Reporting dismissed; recovery unverified"
            elif $event=="resolved" and ($r.classification // ""|test("API_UNAVAILABLE|API_UNREACHABLE|SERVICE_")) then "Service condition cleared"
@@ -991,6 +993,69 @@ usr_scripts_schedule_evidence() {
     rm -f -- "$tmp"
 }
 # END EMBEDDED USER SCRIPTS CATALOG
+# BEGIN MEDIA SCHEDULE POLICY
+media_schedule_policy() {
+    MEDIA_SCHEDULE_EMBEDDED=1 php /dev/stdin "$@" <<'MEDIA_SCHEDULE_PHP'
+<?php
+// Read-only schedule evidence. No eval, cron installation or application writes.
+function msField(string $s,int $lo,int $hi,int $v,bool $dow=false):bool {
+ $matched=false;
+ if(!preg_match('/^[0-9*,\/\-]+$/D',$s))throw new RuntimeException('Unsupported cron field');
+ foreach(explode(',',$s) as $part){$pieces=explode('/',$part);if(count($pieces)>2)throw new RuntimeException('Invalid cron step');$step=isset($pieces[1])?(int)$pieces[1]:1;if($step<1)throw new RuntimeException('Invalid cron step');$base=$pieces[0];
+  if($base==='*'){$a=$lo;$b=$hi;}elseif(preg_match('/^(\d+)-(\d+)$/D',$base,$m)){$a=(int)$m[1];$b=(int)$m[2];}elseif(ctype_digit($base)){$a=(int)$base;$b=isset($pieces[1])?$hi:$a;}else throw new RuntimeException('Invalid cron range');
+  if($a<$lo||$b>$hi||$a>$b)throw new RuntimeException('Invalid cron bounds');
+  foreach($dow&&$v===0?[0,7]:[$v] as $n)if($n>=$a&&$n<=$b&&($n-$a)%$step===0)$matched=true;
+ }return $matched;
+}
+function msMatch(array $f,DateTimeImmutable $d):bool {
+ $dom=msField($f[2],1,31,(int)$d->format('j'));$dow=msField($f[4],0,7,(int)$d->format('w'),true);
+ $day=$f[2]!=='*'&&$f[4]!=='*'?($dom||$dow):($dom&&$dow);
+ return $day&&msField($f[0],0,59,(int)$d->format('i'))&&msField($f[1],0,23,(int)$d->format('G'))&&msField($f[3],1,12,(int)$d->format('n'));
+}
+function msPolicy(string $mode,array $input,int $now,string $name='media_stack_report',string $zone='Asia/Singapore',int $weekday=7,int $hour=11,int $minute=55):array {
+ $tz=new DateTimeZone($zone);$d=(new DateTimeImmutable('@'.$now))->setTimezone($tz);
+ if($mode==='sab'){
+  $grace=$input['graceMinutes']??60;if(!is_int($grace)||$grace<0||$grace>720)throw new RuntimeException('Invalid scheduler grace policy');
+  $rows=$input['config']['misc']['schedlines']??$input['schedlines']??null;
+  if(!is_array($rows)||count($rows)>512)throw new RuntimeException('SAB scheduler response unavailable');$resumes=[];$pauses=0;
+  foreach($rows as $line){if(!is_string($line)||strlen($line)>1024)throw new RuntimeException('Invalid SAB scheduler row');$v=preg_split('/\s+/',trim($line),5);if(($v[0]??'')==='0')continue;
+   if(!in_array(trim($v[4]??''),['resume_post','pause_post'],true)){if(preg_match('/^(resume_post|pause_post)(?:\s|$)/',trim($v[4]??'')))throw new RuntimeException('Unsupported SAB post-processing arguments');continue;}
+   if(count($v)!==5||$v[0]!=='1'||!ctype_digit($v[1])||!ctype_digit($v[2])||(int)$v[1]>59||(int)$v[2]>23||!preg_match('/^(?:[1-7]+|\*)$/D',$v[3]))throw new RuntimeException('Invalid SAB post-processing schedule');
+   if(trim($v[4])==='pause_post'){$pauses++;continue;}
+   foreach(str_split($v[3]==='*'?'1234567':$v[3]) as $day)$resumes[((int)$day-1)*1440+(int)$v[2]*60+(int)$v[1]]=true;
+  }
+  if(!$resumes){if($pauses)throw new RuntimeException('SAB pauses without verified resume slots');return ['schema'=>1,'valid'=>true,'mode'=>'continuous','observedAt'=>$now,'maxGapMinutes'=>0,'waitMinutes'=>$grace,'lastResumeAt'=>0,'nextResumeAt'=>0,'signature'=>hash('sha256',json_encode($rows))];}
+  $slots=array_keys($resumes);sort($slots);$gap=0;foreach($slots as $i=>$v)$gap=max($gap,($slots[($i+1)%count($slots)]+($i===count($slots)-1?10080:0))-$v);
+  $week=$d->modify('monday this week')->setTime(0,0)->getTimestamp();$last=0;$next=PHP_INT_MAX;
+  foreach([-1,0,1] as $w)foreach($slots as $slot){$at=$week+$w*604800+$slot*60;if($at<=$now)$last=max($last,$at);else $next=min($next,$at);}
+  return ['schema'=>1,'valid'=>true,'mode'=>'batched','observedAt'=>$now,'maxGapMinutes'=>$gap,'waitMinutes'=>$gap+$grace,'lastResumeAt'=>$last,'nextResumeAt'=>$next,'signature'=>hash('sha256',json_encode($slots))];
+ }
+ $selected=[];foreach($input as $row){if(is_array($row)&&($row['frequency']??'')==='custom'&&($row['script']??'')==='/boot/config/plugins/user.scripts/scripts/'.$name.'/script')$selected[]=$row;}
+ if(count($selected)!==1)throw new RuntimeException('Enabled native script schedule unavailable/ambiguous');$cron=trim($selected[0]['custom']??'');$f=preg_split('/\s+/',$cron);if(count($f)!==5)throw new RuntimeException('Unsupported native cron');
+ // Validate each field even if the current day would short-circuit matching.
+ foreach([[0,0,59],[1,0,23],[2,1,31],[3,1,12],[4,0,7]] as [$i,$lo,$hi])msField($f[$i],$lo,$hi,$lo,$i===4);
+ $slots=[];for($at=(int)(floor($now/60)*60+60);$at<=$now+604800;$at+=60)if(msMatch($f,(new DateTimeImmutable('@'.$at))->setTimezone($tz)))$slots[]=$at;
+ if(!$slots)throw new RuntimeException('No verified native run within seven days');
+ $anchor=$d->setTime($hour,$minute);$delta=($weekday-(int)$anchor->format('N')+7)%7;$anchor=$anchor->modify('+'.$delta.' days');
+ if($anchor->getTimestamp()<=$now)$anchor=$anchor->modify('+7 days');
+ $due=null;for($at=$anchor->getTimestamp();$at<=$anchor->getTimestamp()+604800;$at+=60)if(msMatch($f,(new DateTimeImmutable('@'.$at))->setTimezone($tz))){$due=$at;break;}
+ if($due===null)throw new RuntimeException('Weekly deadline has no eligible native invocation');
+ $latest=0;
+ for($weekBack=0;$weekBack<=2;$weekBack++){
+  $past=$d->setTime($hour,$minute)->modify('-'.(((int)$d->format('N')-$weekday+7)%7+7*$weekBack).' days');
+  if($past->getTimestamp()>$now)continue;
+  for($at=$past->getTimestamp();$at<=min($now,$past->getTimestamp()+604800);$at+=60)if(msMatch($f,(new DateTimeImmutable('@'.$at))->setTimezone($tz))){$latest=max($latest,$at);break;}
+ }
+ return ['schema'=>1,'valid'=>true,'observedAt'=>$now,'cron'=>$cron,'runsPerWeek'=>count($slots),'nextInvocationAt'=>$slots[0],'nextDue'=>$due,'latestDue'=>$latest,'signature'=>hash('sha256',"$cron|$zone|$weekday|$hour|$minute")];
+}
+if(realpath($_SERVER['SCRIPT_FILENAME']??'')===realpath(__FILE__)||getenv('MEDIA_SCHEDULE_EMBEDDED')==='1'){
+ try{$file=$argv[2];if(is_link($file)||!is_file($file)||filesize($file)>1048576)throw new RuntimeException('Schedule input unsafe/oversized');$v=json_decode(file_get_contents($file),true,512,JSON_THROW_ON_ERROR);echo json_encode(msPolicy($argv[1],$v,(int)$argv[3],$argv[4]??'media_stack_report',$argv[5]??'Asia/Singapore',(int)($argv[6]??7),(int)($argv[7]??11),(int)($argv[8]??55)),JSON_THROW_ON_ERROR),"\n";}
+ catch(Throwable $e){echo json_encode(['schema'=>1,'valid'=>false,'reason'=>$e->getMessage()]),"\n";exit(1);}
+}
+MEDIA_SCHEDULE_PHP
+}
+# END MEDIA SCHEDULE POLICY
+
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
     usr_ops_supervise "$0";exit $?
@@ -1236,10 +1301,10 @@ SAB_MOVE_STALL_MINUTES=30
 SAB_SCRIPT_STALL_MINUTES=30
 
 # SAB history status "Queued" is the intentional wait before the next batched
-# Arr import run. Allow one complete four-hour batch interval plus one hour for
+# Arr import run. Native enabled resume slots determine the wait, plus one hour for
 # that run to start and make progress. This delay applies only to Queued;
 # active download and post-processing stages retain the thresholds above.
-SAB_BATCH_IMPORT_INTERVAL_MINUTES=240
+SAB_BATCH_IMPORT_INTERVAL_MINUTES=120
 SAB_BATCH_IMPORT_GRACE_MINUTES=60
 SAB_POSTPROCESS_WAIT_MINUTES=$((
     SAB_BATCH_IMPORT_INTERVAL_MINUTES + SAB_BATCH_IMPORT_GRACE_MINUTES
@@ -1408,7 +1473,7 @@ MOVER_PROCESS_PATTERN='(^|/)(mover|mover\.old)( |$)|mover\.php'
 
 # Automated policy handling: no forced imports, profile changes, payload deletion,
 # series searches. Pack handling has an independent exact-file journal. Disable to retain monitoring-only behavior.
-# Six hours includes the four-hour import batch plus a two-hour grace period.
+# Policy rejection minimum age remains explicit safety policy, independent of scheduler cadence.
 # Two stable observations at least four minutes apart are mandatory.
 # Any tag on the movie/series protects it from automation (deletion/hold intent).
 # Limits apply across both apps; replacement is at most once/target/7 days,
@@ -1427,13 +1492,9 @@ POLICY_CLEANUP_EXPECTED_HOURS=48
 IMPORT_RECEIPTS_ENABLED=true
 IMPORT_RECEIPT_RETENTION_DAYS=365
 
-# New Arr actions use odd-hour Singapore windows, :05 through :14:59,
-# matching SAB post-processing admission. Existing eligibility/cooldowns remain.
+# New Arr actions follow fresh native SAB admission evidence.
+# Existing eligibility, stability, cooldowns and action limits remain.
 ARR_AUTOMATION_ENABLED=true
-AUTOMATION_TIMEZONE="Asia/Singapore"
-AUTOMATION_BATCH_INTERVAL_HOURS=2
-AUTOMATION_BATCH_HOUR_OFFSET=1
-AUTOMATION_BATCH_START_MINUTE=5
 AUTOMATION_BATCH_WINDOW_MINUTES=10
 AUTOMATION_MISSING_SURVEY_HOURS=168
 AUTOMATION_MISSING_CANDIDATES_PER_APP=4
@@ -2986,6 +3047,9 @@ sab_get() {
             fi
             ;;
 
+        get_config)
+            request_args+=(--data-urlencode "section=misc" --data-urlencode "keyword=schedlines")
+            ;;
         status)
             request_args+=(
                 --data-urlencode "skip_dashboard=1"
@@ -7631,15 +7695,35 @@ queue_group_notification() {
     log "Queued issue for grouped notification"
 }
 
+monitor_reporting_context() {
+    local record="$1" blockers="${MEDIA_CLEANUP_BLOCKERS_FILE:-/mnt/vault/cloud/logs/script/media_cleanup/state/sab/cleanup-blockers.json}" input="$TMP_DIR/reporting-blockers.json"
+    [[ -f "${STATE_FILE:-}" ]] || { printf '%s\n' "$record";return 0; }
+    if [[ -f "$blockers" && ! -L "$blockers" ]] && jq -e '.schema==1 and (.downloads|type)=="object"' "$blockers" >/dev/null;then cp "$blockers" "$input";else printf '{"downloads":{}}' >"$input";fi
+    TZ=Asia/Singapore jq -c --slurpfile state "$STATE_FILE" --slurpfile blockers "$input" --argjson now "$START_TIME" --argjson days "$HISTORICAL_REVIEW_ARCHIVE_DAYS" '
+      (.issueKey // ""|split(":")|last // ""|ascii_downcase) as $id | ($state[0].downloadLedger[$id] // {}) as $ledger |
+      ([$ledger.arrGrabbedAt,$ledger.sabQueuedAt,$ledger.arrQueueLastSeen,$ledger.sabQueueLastSeen,$ledger.firstSeen]|map(. // 0)|max) as $last |
+      if (.event // "new"|IN("resolved","completed","reconciled","dismissed","batch-dismissed")) then del(.reporting)
+      elif .classification=="DOWNLOAD_FLOW_REVIEW_REQUIRED" and $ledger.flowEnrolled==true and
+        ([$ledger.arrImportedAt,$ledger.arrFailedAt,$ledger.arrIgnoredAt,$ledger.arrReconciledAt,$ledger.sabCompletedAt,$ledger.sabFailedAt,$ledger.manuallyDismissedAt,$ledger.historicalArchivedAt]|map(. // 0)|max)==0 and ($ledger.targets|type)=="object" and ($ledger.targets|length)==0 and $last>0 and $ledger.reconciliationLastScanOk==true then
+        .reporting={status:"pending",finding:"Historical download outcome remains unknown; awaiting guarded administrative archival.",
+          action:"No import, cancellation or file deletion is inferred.",eligibleAt:($last+$days*86400),
+          next:(if $now<$last+$days*86400 then "Earliest archival: "+(($last+$days*86400)|strflocaltime("%Y-%m-%d %H:%M %Z"))+"; repeated healthy absence checks are still required."
+                else "Archival age reached; awaiting complete healthy absence checks. This is not verified recovery." end)}
+      elif (.classification|startswith("SAB_STRANDED")) and ($blockers[0].downloads[$id] // null)!=null and $blockers[0].downloads[$id].observedAt>=$now-172800 then
+        .reporting={status:"review",finding:("Last cleanup blocker: "+$blockers[0].downloads[$id].reason+"; observed "+($blockers[0].downloads[$id].observedAt|strflocaltime("%Y-%m-%d %H:%M %Z"))),action:"Cleanup preserved the payload; current library/import proof is insufficient.",next:"Scheduled cleanup retries exact evidence. Review the stated identity/path/source blocker if it persists."}
+      else . end' <<<"$record"
+}
+
 notification_record_text() {
     local record="$1"
+    record=$(monitor_reporting_context "$record") || return 1
     # Presentation only: the durable outbox/state retain the complete evidence.
     jq -r '
       def short($n): gsub("[\\r\\n\\t]+";" ") | gsub(" +";" ") | if length>$n then .[0:$n]+"…" else . end;
       def firstline($pattern): [.detail // "" | split("\n")[] | select(test($pattern))][0] // "";
       (.event // "new") as $event | (.classification // "UNKNOWN") as $class |
       (.detail // "") as $detail |
-      (if $event=="resolved" then "RESOLVED" elif $event=="completed" then "COMPLETED"
+      (if .reporting.status=="pending" then "WAITING" elif $event=="resolved" then "RESOLVED" elif $event=="completed" then "COMPLETED"
        elif $event=="reconciled" then "AUTO-RECONCILED" elif $event=="progress" then "PROGRESS"
        elif $event=="reminder" then "REMINDER" elif $event=="flapping" then "REPEATED CHANGES"
        elif $event=="dismissed" or $event=="batch-dismissed" then "DISMISSED"
@@ -7648,7 +7732,7 @@ notification_record_text() {
       (if $native!="" then $native else $detail end) as $reason |
       ([try ($reason | capture("AfterRename:.*?\\((?<after>-?[0-9]+)\\).*?Existing:.*?\\((?<existing>-?[0-9]+)\\).*?BeforeRename:.*?\\((?<before>-?[0-9]+)\\)")) catch null][0] // null) as $renamed |
       ([try ($reason | capture("New:.*?\\((?<new>-?[0-9]+)\\).*?Existing:.*?\\((?<existing>-?[0-9]+)\\)")) catch null][0] // null) as $scores |
-      (if $class|startswith("CF_REJECT") then
+      (if .reporting.finding!=null then .reporting.finding elif $class|startswith("CF_REJECT") then
         if $renamed!=null then "Import held: score changes from "+$renamed.before+" before renaming to "+$renamed.after+" afterward; existing media scores "+$renamed.existing+"."
         elif $class=="CF_REJECT_RENAME_CONFLICT" then "Import held: Custom Format scoring differs after renaming; score comparison requires review."
         elif $scores!=null then "Import held: downloaded release scores "+$scores.new+"; existing media scores "+$scores.existing+"."
@@ -7663,8 +7747,8 @@ notification_record_text() {
           elif .=="Workflow: manual_hold" then "Cleanup is held by a restore request."
           elif .=="" then ($detail|split("\n")[0]|short(380)) else . end)
        else ([$detail|split("\n")[]|select(length>0)|select(test("^(Release:|Queue:|Download ID:|Queue scope:|Pack evidence:|Import retries:|SAB status:) ")|not)]|.[0:2]|join(" ")|short(560)) end) as $finding |
-      ([ $detail|split("\n")[]|select(test("^(Action:|Action taken:|Recovery evidence:|Queue removal and (download-client disposition|native disposition) verified[.;]|Payload quarantined:|Redundant release ignored|Exact release blocklisted|A fresh policy-compliant file|Checkpoint:|Cleanup:)")) ]|map(short(330))|.[0:3]|join(" ")) as $actions |
-      (if ($event|IN("resolved","completed","reconciled")) then "No further action for this reported outcome."
+      ([ $detail|split("\n")[]|select(test("^(Action:|Action taken:|Recovery evidence:|Queue removal and (download-client disposition|native disposition) verified[.;]|Payload quarantined:|Redundant release ignored|Exact release blocklisted|A fresh policy-compliant file|Checkpoint:|Cleanup:)")) ]|map(short(330))|.[0:3]|join(" ")) as $raw_actions | (.reporting.action // $raw_actions) as $actions |
+      (if .reporting.next!=null then .reporting.next elif ($event|IN("resolved","completed","reconciled")) then "No further action for this reported outcome."
        elif ($event|IN("dismissed","batch-dismissed")) then "Dismissal changes reporting only; it does not prove recovery."
        elif $renamed!=null or $class=="CF_REJECT_RENAME_CONFLICT" then "Review naming and Custom Format matching in Radarr/Sonarr; no forced import or automatic disposal while scores conflict."
        elif (.automation.reason // "")!="" then
@@ -9515,6 +9599,35 @@ process_sab_failed_jobs() {
     )
 }
 
+# Read only the scheduler field; never save SAB credentials/full configuration.
+monitor_sab_schedule() {
+    local cache="$STATE_DIR/cache/sab-schedule.json" result="$TMP_DIR/sab-schedule-policy.json" source="$TMP_DIR/sab-scheduler.json" fresh=false
+    if [[ -f "$cache" && ! -L "$cache" ]] && jq -e --argjson now "$START_TIME" '.observedAt<=$now and .observedAt>=$now-900 and (.config.misc.schedlines|type)=="array"' "$cache" >/dev/null;then
+        cp "$cache" "$source";fresh=true
+    elif sab_get get_config "$source";then
+        jq --argjson now "$START_TIME" '{observedAt:$now,config:{misc:{schedlines:.config.misc.schedlines}}}' "$source" >"$source.filtered" && mv "$source.filtered" "$source" || return 1
+        if jq -e '(.config.misc.schedlines|type)=="array"' "$source" >/dev/null;then cp "$source" "$cache.next" && mv "$cache.next" "$cache";fresh=true;fi
+    fi
+    if [[ "$fresh" == true ]];then
+        jq --argjson grace "$SAB_BATCH_IMPORT_GRACE_MINUTES" '.graceMinutes=$grace' "$source" >"$source.next" && mv "$source.next" "$source" || return 1
+    fi
+    if [[ "$fresh" == true ]] && media_schedule_policy sab "$source" "$START_TIME" >"$result";then
+        SAB_POSTPROCESS_WAIT_MINUTES=$(jq -r .waitMinutes "$result")
+        jq --argjson width "$AUTOMATION_BATCH_WINDOW_MINUTES" '.actionWindowMinutes=$width' "$result" >"$result.next" && mv "$result.next" "$result" || return 1
+        if [[ $(jq -r '.monitor.sabSchedule.signature // ""' "$STATE_FILE") != "$(jq -r .signature "$result")" ]];then
+            log "Schedule: native SAB timing verified; queued allowance=${SAB_POSTPROCESS_WAIT_MINUTES}m; new actions require a verified admission window"
+        fi
+        if [[ $(jq -r .mode "$result") == continuous ]];then
+            jq '.continuous=true' "$result" >"$result.next";mv "$result.next" "$result"
+        fi
+    else
+        record_normalized_issue "Monitor:sab-schedule" Monitor "SAB scheduler evidence unavailable" SAB_SCHEDULE_UNVERIFIED WARNING active "Enabled post-processing schedule could not be verified" "" "New corrective actions held; queued-job wait classification remains conservative. Native API monitoring continues." 1 0 0 sab-schedule unknown
+        jq -n --argjson now "$START_TIME" '{schema:1,valid:false,observedAt:$now,reason:"SAB native scheduler unavailable; new actions held; conservative wait retained"}' >"$result"
+    fi
+    jq --argjson days "$HISTORICAL_REVIEW_ARCHIVE_DAYS" --slurpfile policy "$result" '.monitor.sabSchedule=$policy[0] | .monitor.reviewArchiveDays=$days' "$STATE_FILE" >"$TMP_DIR/schedule-state.next" && save_state "$TMP_DIR/schedule-state.next" || return 1
+    cp "$result" "$STATE_DIR/receipts/schedule-policy.json.next" && mv "$STATE_DIR/receipts/schedule-policy.json.next" "$STATE_DIR/receipts/schedule-policy.json"
+}
+
 sab_stage_threshold() {
 
     local source_kind="$1"
@@ -9555,6 +9668,7 @@ sab_stage_threshold() {
             ;;
 
         history:queued)
+            if ! jq -e '.monitor.sabSchedule.valid==true' "$STATE_FILE" >/dev/null;then echo 10080;return;fi
             echo "$SAB_POSTPROCESS_WAIT_MINUTES"
             ;;
 
@@ -16337,12 +16451,9 @@ automation_event() {
 }
 
 automation_window_open() {
-    local hour minute
-    hour=$(TZ="$AUTOMATION_TIMEZONE" date -d "@$START_TIME" +%H)
-    minute=$(TZ="$AUTOMATION_TIMEZONE" date -d "@$START_TIME" +%M)
-    (( (10#$hour-AUTOMATION_BATCH_HOUR_OFFSET+24)%AUTOMATION_BATCH_INTERVAL_HOURS==0 &&
-       10#$minute>=AUTOMATION_BATCH_START_MINUTE &&
-       10#$minute<AUTOMATION_BATCH_START_MINUTE+AUTOMATION_BATCH_WINDOW_MINUTES ))
+    jq -e --argjson now "$START_TIME" --argjson width "$AUTOMATION_BATCH_WINDOW_MINUTES" '
+      .monitor.sabSchedule | .valid==true and .observedAt<=$now and .observedAt>=$now-1200 and
+      (.mode=="continuous" or (.lastResumeAt>0 and $now>=.lastResumeAt and $now<.lastResumeAt+$width*60))' "$STATE_FILE" >/dev/null
 }
 
 automation_api_ready() {
@@ -16618,7 +16729,7 @@ automation_missing_searches() {
     automation_window_open || return 0
     local app root key wanted="$TMP_DIR/automation-wanted.json" baseline window surveyed cursor count selected="$TMP_DIR/automation-selected.json"
     local item target parent kind candidate="$TMP_DIR/automation-missing-candidate.json" hash previous survey_error
-    window=$(TZ="$AUTOMATION_TIMEZONE" date -d "@$START_TIME" +%Y%m%d%H)
+    window=$(jq -r --argjson now "$START_TIME" --argjson width "$AUTOMATION_BATCH_WINDOW_MINUTES" '.monitor.sabSchedule | if .mode=="continuous" then ($now/($width*60)|floor|tostring) else (.lastResumeAt|tostring) end' "$STATE_FILE")
     for app in Sonarr Radarr; do
         surveyed=$(jq -r --arg app "$app" '.missing[$app].surveyedAt // 0' "$AUTOMATION_STATE_FILE")
         previous=$(jq -r --arg app "$app" '.missing[$app].window // ""' "$AUTOMATION_STATE_FILE")
@@ -17766,7 +17877,7 @@ process_policy_remediation() {
             fingerprint=$(jq -Sc 'del(.parent.statistics,.parent.nextAiring,.parent.previousAiring,.target.statistics,.queue.estimatedCompletionTime,.queue.timeleft)' "$TMP_DIR/policy-candidate.json" | sha256sum | awk '{print $1}')
             policy_observe "$id" "$fingerprint" || continue
             if [[ -f "${AUTOMATION_STATE_FILE:-}" ]] && ! automation_window_open;then
-                policy_record_hold "$app" "$id" 'Verified candidate; next configured four-hour action window required. No Arr/SAB changes outside that window' || return 1
+                policy_record_hold "$app" "$id" 'Verified candidate; next verified native SAB admission window required. No Arr/SAB changes outside that window' || return 1
                 continue
             fi
             if [ -f "${AUTOMATION_STATE_FILE:-}" ]; then
@@ -18501,6 +18612,9 @@ fi
 
 prepare_arr_download_indexes || log "WARNING: Exact download index unavailable; direct queue lookups retained"
 end_monitor_phase "service-collection"
+if [[ "$SAB_ENABLED" == true ]];then
+    monitor_sab_schedule || log "WARNING: Dynamic SAB schedule evidence unavailable; new corrective actions remain held"
+fi
 
 ###############################################################################
 # UNIFIED HEALTH / QUEUE PROCESSING

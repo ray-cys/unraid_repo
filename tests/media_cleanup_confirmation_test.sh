@@ -4,6 +4,9 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 f=$(mktemp -d);trap 'rm -rf "$f"' EXIT
 source "$repo/user_script/media_cleanup.sh"
+MC_ROOT="$f/root";mkdir -p "$MC_ROOT/state/arr"
+printf '{"episodes":{"1":{"seriesId":42,"missingRuns":1}},"sidecarManifests":{}}' >"$MC_ROOT/state/arr/sonarr-state.json"
+printf '{"movies":{},"sidecarManifests":{}}' >"$MC_ROOT/state/arr/radarr-state.json"
 MC_TMP="$f";MC_ARGS=();MC_DRY_RUN=false;MC_CONFIRM_RECHECK_ENABLED=true
 MC_CONFIRM_MAX_PASSES=3;MC_CONFIRM_RECHECK_SECONDS=300;MC_CONFIRM_MIN_REMAINING_SECONDS=600
 MC_DEADLINE=$(( $(date +%s)+2700 ));MC_RESULT=RUNNING;MC_OUTCOMES=''
@@ -15,6 +18,7 @@ seed(){ row 1 0 >"$f/arr.result.json";jq -s . "$f/arr.result.json" >"$f/outcomes
 mc_run_module(){
  [[ "$1 $2" == 'arr all' ]]
  calls=$((calls+1))
+ jq -e '.sonarr==[42] and .radarr==[]' "$f/confirmation-targets.json" >/dev/null
  # Second pass confirms media absence but discovers an unrecorded sidecar.
  # Third pass confirms that sidecar independently, then no further retry.
  if ((calls==1));then row 0 1 >"$f/arr.result.json";else row 0 0 >"$f/arr.result.json";fi

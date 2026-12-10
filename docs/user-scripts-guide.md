@@ -213,7 +213,7 @@ Source: [media_health_monitor.sh](../user_script/media_health_monitor.sh).
 
 **Coordination.** Coordinates with media_cleanup and media_integrity_audit using application leases, action budgets and recovery holds. Appdata maintenance defers dependent checks; expected SAB batching is not a stalled-download error.
 
-**Limits.** No title-only import proof or blanket dismissal. Mutations use odd-hour :05–:15 Singapore action windows; uncertain ownership or required pack media prevents rejection. Historical warnings remain distinct from active faults.
+**Limits.** No title-only import proof or blanket dismissal. Mutations use fresh native SAB post-processing admission windows; uncertain ownership or required pack media prevents rejection. Historical warnings remain distinct from active faults.
 
 **Reporting.** Group new/changed/reminder/restored and automated-action results. Weekly backlog review retains two reports; acknowledgement/dismissal commands are documented separately. Rejection reports distinguish download-client disposition from native Arr recycling; library media remains unchanged by rejection. Unchanged backlog is included by media_stack_report; no separate weekly report or recurring backlog email is produced. Attach only the current readable TXT report to eligible emails; preserve native browser/push routing and existing notification suppression. Frozen pending report delivery is retried by the existing media health schedule.
 
@@ -239,7 +239,7 @@ Source: [media_stack_report.sh](../user_script/media_stack_report.sh).
 
 **Purpose.** Review media application findings, health, integrity, cleanup, torrent movement, Plex maintenance, backup/restore protection and media-container updates in one weekly report.
 
-**Workflow.** Read bounded native findings, watchdog catalogues, health state and maintenance, backup, restore and update receipts. Group similar reasons with counts, examples and next steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid. Discover the MetaFusion export through its installed bind mount; unknown paths remain unverified. Read the torrent manager rolling receipt for seven-day completed files/bytes and logical destination change after replacements; mark incomplete coverage and never equate these totals with physical allocated space. Use MetaFusion native actionable counts and title examples; passive provider waits are diagnostic-only. Collect bounded read-only Seerr, Arr, Bazarr and primary Plex API evidence using discovered native configuration. Group exact-parent request, import, subtitle and visibility stages; retain small rolling event/observation counters in the existing report state. Separate current action groups, native automation in progress, completed actions and historical/unverified findings. A newer current-boot PID/start-verified backup execution supersedes an older failed-attempt label without establishing copy success.
+**Workflow.** Read bounded native findings, watchdog catalogues, health state and maintenance, backup, restore and update receipts. Group similar reasons with counts, examples and next steps. Keep observed cleanup totals and two reports; render through Kometa or ImageMaid. Discover the MetaFusion export through its installed bind mount; unknown paths remain unverified. Read the torrent manager rolling receipt for seven-day completed files/bytes and logical destination change after replacements; mark incomplete coverage and never equate these totals with physical allocated space. Use MetaFusion native actionable counts and title examples; passive provider waits are diagnostic-only. Collect bounded read-only Seerr, Arr, Bazarr and primary Plex API evidence using discovered native configuration. Group exact-parent request, import, subtitle and visibility stages; retain small rolling event/observation counters in the existing report state. Separate current action groups, native automation in progress, completed actions and historical/unverified findings. A newer current-boot PID/start-verified backup execution supersedes an older failed-attempt label without establishing copy success. Align the weekly delivery deadline with the enabled native User Scripts cron and include retirement approvals, blockers and outcomes.
 
 **Coordination.** Producers retain urgent alerts and corrective actions. The report consumes local completion/verification evidence and bounded native API reads without waking ISS, scanning media or running updates; backup/update coordination protects only active reporting and its renderer. Owns the sole weekly notification for media health, integrity and Plex database maintenance; producers retain immediate new/changed incident and verified-action delivery.
 
@@ -252,7 +252,7 @@ Source: [media_stack_report.sh](../user_script/media_stack_report.sh).
 
 Source: [media_plex_dbrepair.sh](../user_script/media_plex_dbrepair.sh).
 
-**Purpose.** Run verified DBRepair checks and configured maintenance for both Plex instances while preserving their original container state.
+**Purpose.** Run verified DBRepair checks and configured maintenance for discovered installed Plex instances while preserving their original container state.
 
 **Workflow.** Validate the DBRepair tool, acquire per-instance maintenance protection, journal the operation, perform checks/eligible repair, then verify database results and restore the original service state.
 
@@ -269,7 +269,7 @@ Source: [media_torrent_management.sh](../user_script/media_torrent_management.sh
 
 **Purpose.** Prepare completed configured qBittorrent payloads and move them into their final Plex locations, with a separate bounded VueTorrent refresh.
 
-**Workflow.** Check active torrent ownership, remove configured unwanted source files, normalize confidently identified JAV codes before rsync, then move completed payloads. Incoming same-name files replace destination names; uncertain codes retain their names. Discover download/category and active alternate-WebUI locations from native settings and Docker mounts.
+**Workflow.** Check active torrent ownership, remove configured unwanted source files, normalize confidently identified JAV codes before rsync, then move completed payloads. Incoming same-name files replace destination names; uncertain codes retain their names. Discover download/category and active alternate-WebUI locations from native settings and Docker mounts. Journal exact remaining-file identities for safe interrupted-transfer resumption and check discovered destination storage before movement.
 
 **Coordination.** Works with the qBittorrent completion/category workflow and Plex agent naming. Mover guards protect movement; source preparation happens before files reach the array. Publish one bounded rolling movement receipt for media_stack_report; no extra destination scan is needed.
 
