@@ -66,8 +66,8 @@
     "Consume existing producer/watchdog evidence; publish one boot-specific completion receipt for backup_health_audit."
   ],
   "media_cleanup": [
-    "Coordinate Arr deletion sync, SAB payload cleanup and quarantine retention.",
-    "Run Arr, SAB and quarantine modules; verify exact identities; checkpoint actions; deliver one grouped outcome report.",
+    "Coordinate Arr deletion sync, native sidecar recycling and separate SAB payload quarantine.",
+    "Run Arr and SAB modules; verify exact identities; hand approved sidecars to the native Arr bin; checkpoint actions; deliver one grouped outcome report.",
     "Retain proof and unapplied work across budgets or interruptions; preserve unrelated tags; never recursively delete library media.",
     "Consume media_health_monitor handoffs; honour integrity recovery, backup/update leases and Mover; publish cleanup receipts."
   ],

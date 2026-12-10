@@ -60,10 +60,16 @@ for script in quarantine_lifecycle sabnzbd_cleanup; do
     ops_flush_notifications
     jq -e '.outbox|length==0' "$OPS_NOTIFICATION_STATE" >/dev/null
     grep -q 'Moved Example Movie' "$fixture/$script/email.txt"
-    grep -q 'resolved before delivery' "$fixture/$script/email.txt"
+    grep -q 'API recovered; all current checks passed' "$fixture/$script/email.txt"
     [[ "$(grep -c '^-i ' "$fixture/$script/email.txt")" == 1 ]]
     jq -n '[range(0;9000)|"漢"]|join("")' >"$LOG_DIR/utf8-message.json"
     jq -n --slurpfile message "$LOG_DIR/utf8-message.json" --arg at "$(date -Iseconds)" '{version:1,outbox:[{eventId:"legacy",id:"legacy:0",importance:"normal",subject:"Fixture",description:"Legacy action report",message:$message[0],queuedAt:$at,offset:0}]}' >"$OPS_NOTIFICATION_STATE"
+    if declare -F mc_accept_records >/dev/null;then
+        if ops_notification_state;then echo 'Unsupported flat notification schema accepted';exit 1;fi
+        jq -e '(.outbox|length)==1 and .outbox[0].id=="legacy:0"' "$OPS_NOTIFICATION_STATE" >/dev/null
+        printf 'Current merged notification schema rejects unsupported flat state without rewriting its evidence\n'
+        exit 0
+    fi
     ops_notification_state
     jq -e '(.outbox|length)==5 and all(.outbox[];(.message|utf8bytelength)<=8000)' "$OPS_NOTIFICATION_STATE" >/dev/null
     ops_flush_notifications

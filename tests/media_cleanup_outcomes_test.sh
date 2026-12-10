@@ -47,11 +47,11 @@ jq -se 'length==3 and ([.[].presentation.entity|[.app,.id]]|unique|length)==3' "
 # Completed folder cleanup closes its blocker in the same action record.
 : >"$NOTIFICATION_BATCH"
 CLEANUP_QUARANTINED=4;CLEANUP_FOLDERS_REMOVED=1;CLEANUP_COMPLETE=true;CLEANUP_LATE_CONFIRMED_COUNT=0
-CLEANUP_OPERATION_DETAILS='Quarantined poster.jpg -> fixture metadata quarantine';QUARANTINE_ROOT="$f/metadata-bin"
+CLEANUP_OPERATION_DETAILS='Quarantined poster.jpg -> fixture metadata quarantine';SIDECAR_BIN_ROOT="$f/metadata-bin";NATIVE_BIN_DAYS=2
 queue_cleanup_action_notification Sonarr 'Series' "$f/Series" 7
 queue_folder_resolution_notification Sonarr 7 'Series folder cleanup' "$f/Series"
 [[ $(wc -l <"$NOTIFICATION_BATCH") == 1 ]]
-jq -e '.event=="resolved" and .key=="folder:sonarr:7" and .presentation.disposition.movedFiles==4 and .presentation.disposition.manager=="media_cleanup" and .presentation.disposition.nativeArrBin=="not_used"' "$NOTIFICATION_BATCH" >/dev/null
+jq -e '.event=="resolved" and .key=="folder:sonarr:7" and .presentation.disposition.movedFiles==4 and .presentation.disposition.manager=="Sonarr/Radarr" and .presentation.disposition.nativeArrBin=="handoff_verified"' "$NOTIFICATION_BATCH" >/dev/null
 # Partial work does not resolve the outstanding blocker.
 : >"$NOTIFICATION_BATCH";CLEANUP_COMPLETE=false;CLEANUP_FOLDERS_REMOVED=0
 queue_cleanup_action_notification Sonarr 'Series' "$f/Series" 7

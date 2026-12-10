@@ -1,15 +1,16 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.20.12"
+MC_VERSION="1.21.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
     exit 0
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Coordinate Arr deletion sync, SAB payload cleanup and quarantine retention.
-# WORKFLOW: Run Arr, SAB and quarantine modules; verify exact identities; checkpoint actions;
-#   deliver one grouped outcome report.
+# PURPOSE: Coordinate Arr deletion sync, native sidecar recycling and separate SAB payload
+#   quarantine.
+# WORKFLOW: Run Arr and SAB modules; verify exact identities; hand approved sidecars to the
+#   native Arr bin; checkpoint actions; deliver one grouped outcome report.
 # SAFETY LIMITS: Retain proof and unapplied work across budgets or interruptions; preserve
 #   unrelated tags; never recursively delete library media.
 # COORDINATION: Consume media_health_monitor handoffs; honour integrity recovery, backup/update
@@ -612,12 +613,6 @@ pd_translate() {
 # Resolve native container mappings and validate cleanup boundaries.
 mc_discover_paths() {
     local module="$1" paths app container base key
-    if [[ "$module" == quarantine ]];then
-        [[ -f "$MC_ROOT/state/path-discovery.json" && ! -L "$MC_ROOT/state/path-discovery.json" ]] || return 1
-        MC_SONARR_PATHS=$(jq -ec '.sources.sonarr|select(.schema==1 and (.roots|length)>0)' "$MC_ROOT/state/path-discovery.json") || return 1
-        MC_RADARR_PATHS=$(jq -ec '.sources.radarr|select(.schema==1 and (.roots|length)>0)' "$MC_ROOT/state/path-discovery.json") || return 1
-        return 0
-    fi
     case "${MC_ARGS[0]:-}" in --list-pending|--resolve-pending|--inspect|--pending-operations) return 0;;esac
     for app in Sonarr Radarr;do
         case "$app" in Sonarr) container=${SONARR_CONTAINER:-sonarr};base=$MC_SONARR_URL;key=$MC_SONARR_API_KEY;;Radarr) container=${RADARR_CONTAINER:-radarr};base=$MC_RADARR_URL;key=$MC_RADARR_API_KEY;;esac
@@ -978,7 +973,7 @@ def report_group:
         (if .workflow=="retirement" then .finding+" "+.action else .action end), (if (.outcome=="pending" or .outcome=="partial") and .nextStep!="None." then .nextStep else empty end),
         (if .workflow==null then .disposition.text else empty end)]
     else ($raw|compact_lines) end | map(select(type=="string" and length>0)) | stable_unique) as $actions |
-  (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "Completed downloads and backup cleanup" elif $e.module=="quarantine" then "Permanent quarantine purge" else $e.subject end) as $label |
+  (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "Completed downloads and backup cleanup" else $e.subject end) as $label |
   "- ["+($e.entityRow.app // $e.module)+"] "+$label+
   (if $attention then " — NEEDS ATTENTION" elif (any(.[];.presentation.outcome=="pending" or .presentation.outcome=="partial") and (any(.[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not)) then " — pending" else "" end)+
   "\n  "+($actions|if length==0 then ($e.description // "Outcome recorded; detailed evidence retained.") else join("\n  ") end);
@@ -1020,7 +1015,7 @@ mc_entity_email_body() {
       "\n\nNext step: "+(if any(.[];.importance=="warning" or .importance=="alert") then "Review the attention entries above; eligible work retries automatically."
         elif any(.[];.presentation.outcome=="pending" or .presentation.outcome=="partial" or (.message|contains(" — pending"))) then "No immediate intervention indicated; guarded pending work retries on schedule."
         else "No further action indicated for these completed outcomes." end)+
-      "\n\nFile handling: sidecars and completed downloads use script-managed quarantine. SABnzbd has no native recycle bin. No library media moved by retirement; native Arr bin not used. Permanent purge is listed separately."' "$1"
+      "\n\nFile handling: sidecars enter the native Arr recycle bin for application-owned expiry. SAB downloads use separate script-managed quarantine; SABnzbd has no native recycle bin. Retirement does not move library media."' "$1"
 }
 # END MEDIA ENTITY NOTIFICATION
 
@@ -1057,7 +1052,7 @@ usr_ops_storage_prepare() {
         mkdir -p -- "$root/$part" || return 1
     done
     if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
-        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+        for part in state/arr state/sab receipts/arr receipts/sab reports/arr reports/sab cache/arr cache/sab;do
             [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
             mkdir -p -- "$root/$part" || return 1
         done
@@ -1072,7 +1067,7 @@ fi
 set -uo pipefail
 umask 077
 # One execution switch across every module. Conflicting/unused flags fail before work.
-# In preview, quarantine purge becomes audit; restore requires an explicit execute flag.
+# SAB restore requires explicit execution; sidecars use native Arr expiry.
 MC_DRY_RUN=false
 # COMMON CONFIGURATION: credentials below are private on Hubble only.
 MC_ROOT="/mnt/vault/cloud/logs/script/media_cleanup"
@@ -1162,7 +1157,7 @@ mc_state_ready() {
     mountpoint -q /mnt/vault && mountpoint -q /mnt/user || return 1
     usr_ops_storage_prepare "$MC_ROOT" || return 1
     local p
-    for p in "$MC_ROOT/state/arr" "$MC_ROOT/state/sab" "$MC_ROOT/state/quarantine"; do
+    for p in "$MC_ROOT/state/arr" "$MC_ROOT/state/sab"; do
         [[ ! -L "$p" ]] || return 1
         mkdir -p -- "$p" || return 1
     done
@@ -1220,7 +1215,7 @@ mc_outbox_ready() {
 mc_collect() (
     local module="$1";shift
     local importance=normal subject="Media Cleanup" description="" message="" work
-    case "$module" in arr|sab|quarantine|main) ;; *) return 2;;esac
+    case "$module" in arr|sab|main) ;; *) return 2;;esac
     while (( $# )); do
       (( $#>=2 )) || return 2
       case "$1" in -i) importance=$2;;-s) subject=$2;;-d) description=$2;;-m) message=$2;;*) return 2;;esac;shift 2
@@ -1274,7 +1269,7 @@ mc_flush() (
         "\nCurrent outcome: "+(.[0].emailSection//"Recorded outcome")+
         "\nObserved: "+([.[].epoch]|min|strflocaltime("%Y-%m-%d %H:%M %Z"))+" to "+([.[].epoch]|max|strflocaltime("%Y-%m-%d %H:%M %Z"))+
         "\n"+(map(.originalMessage//.message//"")|unique|join("\n"))' "$selected";
-      printf '\nFile handling: script-managed quarantine and permanent purge are distinct from native Arr recycling. SABnzbd has no native recycle bin. Retirement removes an Arr entry without deleting library media. Exact actions above are not inferred from a tag or notification alone.\n';
+      printf '\nFile handling: sidecars use native Arr recycling; SAB downloads retain separate script-managed quarantine and purge. SABnzbd has no native recycle bin. Retirement removes an Arr entry without deleting library media. Exact actions above are not inferred from a tag or notification alone.\n';
     } >"$MC_ROOT/reports/latest-notification-report.txt.next" &&
       mv "$MC_ROOT/reports/latest-notification-report.txt.next" "$MC_ROOT/reports/latest-notification-report.txt" || return 1
     usr_report_format_file "$MC_ROOT/reports/latest-notification-report.txt" || printf 'Report formatting unavailable; original report retained.\n' >&2
@@ -1306,11 +1301,10 @@ mc_help() {
       'Usage: /bin/bash SCRIPT [all [--dry-run|--execute]|--dry-run|--execute|--flush-notifications|--status|--version|--help]' \
       '       /bin/bash SCRIPT arr [all|sonarr|radarr|--list-pending|--resolve-pending ID NOTE] [--dry-run|--execute]' \
       '       /bin/bash SCRIPT sab [--dry-run|--execute|--no-purge|--inspect|--restore WRAPPER|--pending-operations|--resolve-operation ID NOTE|--recover-orphan NAME --execute]' \
-      '       /bin/bash SCRIPT quarantine [--dry-run|--execute] [audit|purge|restore RUN_ID movies|series RELATIVE_PATH|--pending-operations|--resolve-operation ID NOTE]' \
       '--status: saved full-run, latest invocation and per-module outcomes; no API, media scan or cleanup.' \
-      'No arguments: Arr with up to three fresh confirmation passes separated by five minutes, then SAB and retention once; one daily grouped notification. Shared 45-minute runtime and all action guards apply.' \
+      'No arguments: Arr with up to three fresh confirmation passes separated by five minutes, then SAB cleanup/retention once; one daily grouped notification. Shared 45-minute runtime and all action guards apply.' \
       'Preview: records observations/logs without payload or Arr mutations. Module --help provides further details.' \
-      "State/logs: $MC_ROOT; original quarantine payload roots and retention are preserved."
+      "State/logs: $MC_ROOT; sidecars use the verified native Arr bin; SAB quarantine remains separately managed."
 }
 
 # Fixed-size receipt set: latest full run and latest terminal result per module.
@@ -1320,7 +1314,7 @@ mc_publish_scoped_receipts() {
     if [[ -f "$prior" ]];then jq -e '.schema==1 and (.modules|type)=="object"' "$prior" >/dev/null || return 1;fi
     tmp=$(mktemp "$MC_ROOT/.module-results.XXXXXX") || return 1
     jq -n --slurpfile run "$receipt" --slurpfile saved <(if [[ -f "$prior" ]];then cat "$prior";else printf '{"schema":1,"modules":{}}';fi) '
-      $run[0] as $r|$saved[0]|if $r.dryRun!=true and ($r.mode|IN("all","--execute","arr","sab","quarantine")) then
+      $run[0] as $r|$saved[0]|if $r.dryRun!=true and ($r.mode|IN("all","--execute","arr","sab")) then
       reduce ($r.modules[]|select(.status|IN("COMPLETED","WARNING","FAILED"))) as $m (. ;
        .modules[$m.module]=($m+{epoch:$r.epoch,runId:$r.runId,bootId:$r.bootId,mode:$r.mode,dryRun:$r.dryRun,startedAt:$r.startedAt})) else . end' >"$tmp" && mc_publish "$tmp" "$prior" || return 1
     case "${MC_MODE:-manual}" in all|--execute)
@@ -1392,7 +1386,6 @@ mc_run_module() {
       case "$module" in
         arr) mc_arr "$@" 2>&1 | tee "$preview";codes=("${PIPESTATUS[@]}");;
         sab) mc_sab "$@" 2>&1 | tee "$preview";codes=("${PIPESTATUS[@]}");;
-        quarantine) mc_quarantine "$@" 2>&1 | tee "$preview";codes=("${PIPESTATUS[@]}");;
       esac
       (( codes[1]==0 )) || exit 74
       exit "${codes[0]}"
@@ -1528,7 +1521,7 @@ mc_main() {
       --help|-h) mc_help;return 0;;
     esac
     if [[ "${MC_ARGS[0]:-}" == --help || "${MC_ARGS[0]:-}" == --version ]]; then
-      case "$MC_ROUTE" in arr) mc_arr "${MC_ARGS[@]}";;sab) mc_sab "${MC_ARGS[@]}";;quarantine) mc_quarantine "${MC_ARGS[@]}";;esac;return $?;
+      case "$MC_ROUTE" in arr) mc_arr "${MC_ARGS[@]}";;sab) mc_sab "${MC_ARGS[@]}";;esac;return $?;
     fi
     [[ "$MC_EFFECTIVE_DRY" == true || "$MC_EFFECTIVE_DRY" == false ]] || return 2
     MC_DRY_RUN="$MC_EFFECTIVE_DRY"
@@ -1572,13 +1565,12 @@ mc_main() {
     mc_log INFO "Started mode=$MC_MODE preview=$MC_DRY_RUN"
     case "$MC_ROUTE" in
       all)
-        for module in arr sab quarantine; do
+        for module in arr sab; do
           MC_MODULE=$module
           case "$module" in
             arr) mc_run_module arr all "${MC_ARGS[@]}" || { mc_self_failure 'Arr orchestration failed';rc=1; }
                  if ((rc==0));then mc_confirmation_rechecks || { mc_self_failure 'Arr confirmation follow-up failed; existing actions retained';rc=1; };fi;;
             sab) mc_run_module sab "${MC_ARGS[@]}" || { mc_self_failure 'SAB orchestration failed';rc=1; };;
-            quarantine) if [[ "$MC_DRY_RUN" == true ]]; then mc_run_module quarantine audit;else mc_run_module quarantine purge;fi || { mc_self_failure 'Quarantine orchestration failed';rc=1; };;
           esac
         done;;
       --flush-notifications) MC_OUTCOMES='Notification retry only; no cleanup performed';;
@@ -1630,16 +1622,6 @@ mc_finish_module() {
             elif [[ "${BACKUP_CLEANUP_STATUS:-}" == SKIPPED_* || "${STRANDED_CLEANUP_STATUS:-}" == SKIPPED_* || "${QUARANTINE_PURGE_STATUS:-}" == SKIPPED_* ]]; then
                 status=WARNING;reason="Configured phase skipped: backups=$BACKUP_CLEANUP_STATUS; stranded=$STRANDED_CLEANUP_STATUS; purge=$QUARANTINE_PURGE_STATUS"
             elif (( ${ERRORS:-0}>0 )); then status=FAILED;reason="SAB cleanup reported $ERRORS error(s)";fi;;
-          quarantine)
-            if [[ "${1:-}" == --pending-operations ]]; then
-                status=COMPLETED;reason="Pending operations listed without payload changes"
-            else
-            case "${RESULT_STATUS:-}" in
-              WARNING) status=WARNING;reason="${RESULT_SUMMARY:-Protected or expired entries remain}";;
-              DEFERRED) status=DEFERRED;reason="${RESULT_SUMMARY:-Producer or export coordination active}";;
-              FAILED) status=FAILED;reason="$RESULT_SUMMARY";;
-            esac
-            fi;;
         esac
     fi
     if [[ "$module" == arr && "$status" == COMPLETED && -f "$MC_TMP/arr.result.json" ]]; then
@@ -1700,26 +1682,6 @@ mc_parse_cli() {
             *) return 2;;
           esac
         done;;
-      quarantine)
-        while [[ "${1:-}" == --dry-run || "${1:-}" == --execute ]]; do
-          [[ "$1" != --dry-run ]] || mc_execution_flag true || return 2
-          [[ "$1" != --execute ]] || mc_execution_flag false || return 2
-          shift
-        done
-        command="${1:-purge}"; (( $#==0 )) || shift
-        case "$command" in
-          audit|purge)
-            for flag in "$@"; do case "$flag" in --dry-run) mc_execution_flag true || return 2;; --execute) mc_execution_flag false || return 2;; *) return 2;; esac; done
-            [[ "$command" != purge || "$MC_EFFECTIVE_DRY" != true ]] || command=audit
-            MC_ARGS=("$command");;
-          restore)
-            (( $#==3 )) || return 2
-            [[ "$MC_EFFECTIVE_DRY" != true ]] || { printf 'Restore moves payloads; use quarantine --execute restore after review.\n' >&2;return 2; }
-            MC_ARGS=(restore "$@");;
-          --resolve-operation) (( $#>=2 )) || return 2;MC_ARGS=("$command" "$@");;
-          --help|--version|--pending-operations) (( $#==0 )) || return 2; MC_ARGS=("$command");;
-          *) return 2;;
-        esac;;
       *) return 2;;
     esac
     # Native orphan reconstruction is a special manual operation: a default
@@ -1793,12 +1755,12 @@ mc_handoff_ops() (
     local module="$1" work
     work=$(mktemp /tmp/media-cleanup-ops-events.XXXXXX) || return 1
     trap 'rm -f -- "$work"' EXIT
-    jq --arg module "$module" --argjson now "$(date +%s)" --arg storage "${QUARANTINE_DIR:-${QUARANTINE_ROOT:-}}" '
+    jq --arg module "$module" --argjson now "$(date +%s)" --arg storage "${QUARANTINE_DIR:-${SIDECAR_BIN_ROOT:-}}" '
       {events:[.outbox[]|{nativeId:(.id+"|"+.queuedAt),module:$module,kind:.kind,
         topic:(if .topic!="" then $module+":"+.topic else "" end),eventGroup:(.eventId+"|"+.queuedAt),sourceOffset:(.offset // 0),
         importance:.importance,subject:.subject,description:(.description+"; observed "+.queuedAt),message:.message,observedAt:.queuedAt,epoch:$now}
-          + (if $module=="sab" or $module=="quarantine" then {fileDisposition:{nativeArrBin:"not_used",manager:"media_cleanup",root:$storage,
-              text:(if $module=="sab" then "Script-managed download quarantine: "+$storage+". SABnzbd has no native recycle bin." else "Script-managed metadata quarantine: "+$storage+". Native Arr recycle bin not used by this action." end)}} else {} end)],
+          + (if $module=="sab" then {fileDisposition:{nativeArrBin:"not_used",manager:"media_cleanup",root:$storage,
+              text:("Script-managed download quarantine: "+$storage+". SABnzbd has no native recycle bin.")}} else {} end)],
        topics:(.topics|with_entries(.key=($module+":"+.key)))}' "$OPS_NOTIFICATION_STATE" >"$work" && mc_accept_records "$work"
 )
 
@@ -1953,11 +1915,6 @@ mc_module_metrics() {
        --argjson oldest "${SAB_OLDEST_EXPIRED_EPOCH:-0}" '{oldestEligibleQuarantineEpoch:$oldest,remainingExpiredWrappers:$remainingWrappers,scanned:$scanned,quarantined:$quarantined,purgedWrappers:$purged,purgedBytes:$bytes,
          incrementallyPurgedFiles:$files,partialWrappers:$partial,remainingPurgeDeferrals:$remaining,
          protectedByQueue:$protected,importProofUnproven:$unproven,destinationUnverified:$unverified,routineBackupsExpired:$backups,errors:$errors}' ;;
-    quarantine)
-      jq -n --argjson runs "${RUNS_SCANNED:-0}" --argjson expired "${EXPIRED_RUNS:-0}" --argjson purged "${PURGED_RUNS:-0}" \
-       --argjson files "${PURGED_FILES:-0}" --argjson bytes "${PURGED_BYTES:-0}" --argjson remaining "${REMAINING_EXPIRED_RUNS:-0}" \
-       --argjson unmanaged "${UNMANAGED_ENTRIES:-0}" --argjson errors "${SCAN_ERRORS:-0}" \
-       '{runsScanned:$runs,expiredRuns:$expired,purgedRuns:$purged,purgedFiles:$files,purgedBytes:$bytes,remainingExpiredRuns:$remaining,unmanagedEntries:$unmanaged,scanErrors:$errors}' ;;
   esac
 }
 
@@ -2622,7 +2579,7 @@ umask 077
 # Release version for logs, notifications, and the HTTP User-Agent. State-file
 # version fields below are independent schema versions and must not be changed
 # merely when this release version changes.
-readonly SCRIPT_VERSION="2.12.1"
+readonly SCRIPT_VERSION="2.13.0"
 
 ###############################################################################
 # CONFIGURATION
@@ -2732,8 +2689,8 @@ STATE_PRUNE_ABSENT_DAYS=90
 # Recycling Bin setting.
 QUARANTINE_KODI_SIDECARS=true
 CAPTURE_LATE_KODI_SIDECARS=true
-QUARANTINE_ROOT="/mnt/user/media/bin"
-# Normalize only QUARANTINE_ROOT and its contents. Supplying an owner without a
+SIDECAR_BIN_ROOT="/mnt/user/media/bin"
+# Normalize only SIDECAR_BIN_ROOT and its contents. Supplying an owner without a
 # group deliberately preserves each entry's existing group ownership.
 QUARANTINE_OWNER="nobody"
 QUARANTINE_DIRECTORY_MODE="0755"
@@ -3188,20 +3145,20 @@ queue_cleanup_action_notification() {
 
     (( CLEANUP_QUARANTINED > 0 || CLEANUP_FOLDERS_REMOVED > 0 )) || return 0
 
-    detail="Sidecars quarantined: ${CLEANUP_QUARANTINED}; empty directories removed: ${CLEANUP_FOLDERS_REMOVED}."
+    detail="Sidecars moved to native Arr recycle bin: ${CLEANUP_QUARANTINED}; empty directories removed: ${CLEANUP_FOLDERS_REMOVED}. Native expiry is owned by Arr."
     if (( CLEANUP_LATE_CONFIRMED_COUNT > 0 )); then
-        detail+=$'\n'"Late sidecars confirmed unchanged and quarantined: ${CLEANUP_LATE_CONFIRMED_COUNT}."
+        detail+=$'\n'"Late sidecars confirmed unchanged and moved to native Arr bin: ${CLEANUP_LATE_CONFIRMED_COUNT}."
     fi
     detail+=$'\n'"Media path: ${media_path}"
     detail+=$'\n'"${CLEANUP_OPERATION_DETAILS}"
     presentation=$(jq -cn --arg app "$app_name" --argjson id "$item_id" --arg state "$state" \
-        --arg title "$title" --arg root "$QUARANTINE_ROOT" --argjson preview "$preview" --argjson moved "$CLEANUP_QUARANTINED" --argjson folders "$CLEANUP_FOLDERS_REMOVED" \
+        --arg title "$title" --arg root "$SIDECAR_BIN_ROOT" --argjson preview "$preview" --argjson moved "$CLEANUP_QUARANTINED" --argjson folders "$CLEANUP_FOLDERS_REMOVED" \
         '{schema:1,workflow:"folder-cleanup",entity:{app:$app,id:$id,label:$title},outcome:$state,
           finding:(if $preview then "Preview only; no files changed." elif $state=="completed" then "Folder cleanup completed." else "Folder cleanup progressed; work remains." end),
-          action:((if $preview then "Would quarantine " else "Quarantined " end)+($moved|tostring)+" sidecar file(s); "+(if $preview then "would remove " else "removed " end)+($folders|tostring)+" empty folder(s) with rmdir."),
+          action:((if $preview then "Would move to native Arr bin " else "Moved to native Arr bin " end)+($moved|tostring)+" sidecar file(s); "+(if $preview then "would remove " else "removed " end)+($folders|tostring)+" empty folder(s) with rmdir."),
           nextStep:(if $state=="completed" then "None." else "Remaining work retries on schedule; review any reported blockers." end),
-          disposition:{nativeArrBin:"not_used",manager:"media_cleanup",root:$root,movedFiles:$moved,removedEmptyFolders:$folders,
-            text:(if $preview then "Preview only; no files moved or deleted. Native Arr recycle bin not used." else ($moved|tostring)+" sidecar file(s) moved to script-managed quarantine: "+$root+". Native Arr recycle bin not used." end)}}') || return 1
+          disposition:{nativeArrBin:(if $preview then "preview" elif $moved>0 then "handoff_verified" else "not_used" end),manager:"Sonarr/Radarr",root:$root,movedFiles:$moved,removedEmptyFolders:$folders,
+            text:(if $preview then "Preview only; no files moved or deleted. Native Arr recycle bin not used." elif $moved==0 then "No sidecar files moved; empty-folder cleanup only." else ($moved|tostring)+" sidecar file(s) handed to native Arr recycle bin: "+$root+". Native expiry pending; script does not purge sidecars." end)}}') || return 1
     append_notification_record action INFO "$app_name" "$key" "" "$title — cleanup $state" "$detail" "$presentation"
 }
 
@@ -3583,11 +3540,11 @@ normalize_quarantine_permissions() {
     local quarantine_real target_real
     local failed=false
 
-    [[ -e "$QUARANTINE_ROOT" && ! -L "$QUARANTINE_ROOT" ]] || {
-        log ERROR "Quarantine root is unavailable or unsafe for permission normalization: $QUARANTINE_ROOT"
+    [[ -e "$SIDECAR_BIN_ROOT" && ! -L "$SIDECAR_BIN_ROOT" ]] || {
+        log ERROR "Quarantine root is unavailable or unsafe for permission normalization: $SIDECAR_BIN_ROOT"
         return 1
     }
-    quarantine_real="$(realpath -- "$QUARANTINE_ROOT" 2>/dev/null)" || return 1
+    quarantine_real="$(realpath -- "$SIDECAR_BIN_ROOT" 2>/dev/null)" || return 1
     target_real="$(realpath -- "$target" 2>/dev/null)" || return 1
 
     if [[ "$target_real" != "$quarantine_real" &&
@@ -4142,6 +4099,58 @@ mark_sidecar_folder_cleanup_pending() {
 # sidecars confirmed by two cleanup runs. Missing files are treated as already
 # handled by Arr's native Recycling Bin path. A changed, symlinked, or unsafe
 # file is never moved and keeps the manifest pending.
+# BEGIN NATIVE SIDECAR HANDOFF
+# Arr owns permanent expiry. Keep durable intents and private pre-handoff files
+# outside the native bin so native cleanup cannot remove an incomplete move.
+native_bin_ready() {
+    local now=$(date +%s) config native mapped app container root
+    if [[ "${NATIVE_BIN_APP:-}" == "$APP_CONTEXT" ]] && ((now-${NATIVE_BIN_CHECKED_AT:-0}<60));then return 0;fi
+    config=$(mktemp "$RUNTIME_DIR/.native-bin.XXXXXX") || return 1
+    if ! curl --silent --show-error --fail --connect-timeout "$HTTP_CONNECT_TIMEOUT" --max-time "$HTTP_MAX_TIME" \
+      -H "X-Api-Key: $ARR_API_KEY" "${ARR_URL%/}/api/v3/config/mediamanagement" -o "$config" ||
+      ! jq -e '(.recycleBin|type=="string" and startswith("/")) and (.recycleBinCleanupDays|type=="number" and .>0)' "$config" >/dev/null;then
+      rm -f "$config";log ERROR 'Native Arr recycle-bin configuration/retention unverified; sidecar handoff deferred';return 1
+    fi
+    native=$(jq -r .recycleBin "$config");NATIVE_BIN_DAYS=$(jq -r .recycleBinCleanupDays "$config");rm -f "$config"
+    app=Radarr;container=${RADARR_CONTAINER:-radarr};[[ "$APP_CONTEXT" != SONARR ]] || { app=Sonarr;container=${SONARR_CONTAINER:-sonarr}; }
+    mapped=$(pd_query arr "$container" "$(jq -nc --arg path "$native" '[{id:0,path:$path}]')") || return 1
+    root=$(jq -er '.roots|select(length==1)|.[0].host' <<<"$mapped") || return 1
+    [[ $(realpath -m "$root") == "$(realpath -m "$SIDECAR_BIN_ROOT")" ]] || { log ERROR 'Native Arr recycle bin differs from the configured sidecar destination; no sidecar moved';return 1; }
+    NATIVE_BIN_APP=$APP_CONTEXT;NATIVE_BIN_CHECKED_AT=$now
+}
+sidecar_stage_path() {
+    [[ "$1" =~ ^[a-f0-9]{64}$ ]] || return 1
+    printf '%s/.sidecar_handoff/%s.payload\n' "${SIDECAR_BIN_ROOT%/*}" "$1"
+}
+sidecar_publish_staged() {
+    local id=$1 destination=$2 digest=$3 stage now
+    stage=$(sidecar_stage_path "$id") || return 1
+    [[ -f "$stage" && ! -L "$stage" && ! -e "$destination" && ! -L "$destination" ]] || return 1
+    [[ $(sha256sum -- "$stage" | cut -d ' ' -f1) == "$digest" ]] || return 1
+    native_bin_ready || return 1
+    now=$(date +%s)
+    touch -m -d "@$now" -- "$stage" && [[ $(stat -c %Y -- "$stage") == "$now" ]] || return 1
+    ops_flush_file "$stage" || return 1
+    mkdir -p -- "${destination%/*}" || return 1
+    mv -T --no-clobber -- "$stage" "$destination" || return 1
+    [[ ! -e "$stage" && -f "$destination" && ! -L "$destination" ]] || return 1
+    normalize_quarantine_permissions "$destination" || return 1
+    [[ $(stat -c %Y -- "$destination") == "$now" && $(sha256sum -- "$destination"|cut -d ' ' -f1) == "$digest" ]] || return 1
+    ops_flush_file "$destination" && sync -- "${stage%/*}" "${destination%/*}"
+}
+sidecar_native_handoff() {
+    local id=$1 source=$2 destination=$3 digest=$4 stage root
+    native_bin_ready || return 1
+    stage=$(sidecar_stage_path "$id") || return 1;root=${stage%/*}
+    [[ ! -L "$root" && ! -e "$stage" && ! -L "$stage" ]] || return 1
+    mkdir -m 700 -p -- "$root" || return 1
+    [[ $(realpath -m "$root") == "$root" && $(stat -c %u "$root") == "$(id -u)" && $(stat -c %a "$root") == 700 ]] || return 1
+    mv -T --no-clobber -- "$source" "$stage" || return 1
+    [[ ! -e "$source" && ! -L "$source" ]] || return 1
+    sidecar_publish_staged "$id" "$destination" "$digest"
+}
+# END NATIVE SIDECAR HANDOFF
+
 quarantine_recorded_sidecars() { mc_timed_call filesystem quarantine_recorded_sidecars_core "$@"; }
 quarantine_recorded_sidecars_core() {
     local app_name="$1"
@@ -4181,7 +4190,7 @@ quarantine_recorded_sidecars_core() {
     CLEANUP_PRESERVE_MANIFEST=false
 
     [[ "$QUARANTINE_RUN_ID" =~ ^[0-9]{8}_[0-9]{6}_[0-9]+$ ]] || return 1
-    [[ ! -L "$QUARANTINE_ROOT" ]] || return 1
+    [[ ! -L "$SIDECAR_BIN_ROOT" ]] || return 1
 
     if [[ "$manifest" == null || -z "$manifest" ]]; then
         log WARNING "No pre-deletion Kodi sidecar manifest exists for $app_name path $current_media_path; cleanup was skipped."
@@ -4237,18 +4246,18 @@ quarantine_recorded_sidecars_core() {
     fi
     if [[ "$DEFER_SIDECAR_CLEANUP_WHILE_MOVER" == true ]] && unraid_mover_running; then
         if [[ "$MOVER_GUARD_NOTICE_LOGGED" == false ]]; then
-            log WARNING "Unraid Mover is running; sidecar quarantine and empty-folder cleanup are deferred. Pending manifests will be retried next run."
+            log WARNING "Unraid Mover is running; native sidecar handoff and empty-folder cleanup are deferred. Pending manifests will be retried next run."
             MOVER_GUARD_NOTICE_LOGGED=true
         fi
         return 4
     fi
 
-    if [[ -e "$QUARANTINE_ROOT" ]]; then
-        quarantine_real="$(realpath -- "$QUARANTINE_ROOT" 2>/dev/null)" || return 1
+    if [[ -e "$SIDECAR_BIN_ROOT" ]]; then
+        quarantine_real="$(realpath -- "$SIDECAR_BIN_ROOT" 2>/dev/null)" || return 1
     else
-        quarantine_real="${QUARANTINE_ROOT%/}"
+        quarantine_real="${SIDECAR_BIN_ROOT%/}"
     fi
-    run_root="${quarantine_real}/${QUARANTINE_RUN_ID}"
+    run_root="${quarantine_real}/script_sidecars/${QUARANTINE_RUN_ID}"
     root_relative="${media_real#"$root_real"/}"
     valid_relative_path "$root_relative" || return 1
 
@@ -4273,7 +4282,7 @@ quarantine_recorded_sidecars_core() {
 
     while IFS= read -r late_candidate; do
         [[ -n "$late_candidate" ]] || continue
-        log INFO "$app_name late sidecar candidate confirmed for quarantine: $late_candidate"
+        log INFO "$app_name late sidecar candidate confirmed for native recycling: $late_candidate"
     done < <(jq -r '.lateConfirmed[]?.relativePath' <<< "$cleanup_plan")
 
     while IFS= read -r entry; do
@@ -4323,7 +4332,7 @@ quarantine_recorded_sidecars_core() {
         [[ "$destination_real" == "$run_root"/* ]] || return 1
 
         if [[ "$DRY_RUN" == true ]]; then
-            log INFO "DRY RUN: would quarantine $app_name Kodi sidecar: $source -> $destination"
+            log INFO "DRY RUN: would move $app_name sidecar to native Arr bin: $source -> $destination"
             ((CLEANUP_QUARANTINED += 1))
             continue
         fi
@@ -4332,32 +4341,33 @@ quarantine_recorded_sidecars_core() {
             mkdir -p -- "$run_root" || return 1
         fi
         if [[ -L "$run_root" || ! -d "$run_root" ]]; then
-            log ERROR "Quarantine run path is not a safe directory: $run_root"
+            log ERROR "Native sidecar run path is not a safe directory: $run_root"
             return 1
         fi
         destination_parent="$(dirname -- "$destination")"
         mkdir -p -- "$destination_parent" || return 1
         normalize_quarantine_permissions "$run_root" || {
-            log ERROR "Quarantine directories were created but their ownership or permissions could not be normalized: $run_root"
+            log ERROR "Native bin directories were created but their ownership or permissions could not be normalized: $run_root"
             return 1
         }
         [[ ! -e "$destination" && ! -L "$destination" ]] || {
-            log ERROR "Quarantine destination already exists; refusing to overwrite it: $destination"
+            log ERROR "Native bin destination already exists; refusing to overwrite it: $destination"
             return 1
         }
         if [[ "$DEFER_SIDECAR_CLEANUP_WHILE_MOVER" == true ]] && unraid_mover_running; then return 4; fi
+        native_bin_ready || return 1
         local move_id
         move_id=$(journal_intent sidecar "$source" "$source" "$destination" "$expected_hash") || return 1
-        if mv -- "$source" "$destination"; then
+        if sidecar_native_handoff "$move_id" "$source" "$destination" "$expected_hash"; then
             normalize_quarantine_permissions "$destination" || {
-                log ERROR "Sidecar was quarantined but its ownership or permissions could not be normalized: $destination"
+                log ERROR "Sidecar reached the native bin but its ownership or permissions could not be normalized: $destination"
                 return 1
             }
             ops_flush_file "$destination" || return 1
             sync -- "$(dirname -- "$source")" "$(dirname -- "$destination")" || return 1
-            journal_finish "$move_id" "Sidecar quarantined; ownership normalized; file/directory changes flushed" || return 1
-            CLEANUP_OPERATION_DETAILS+="Quarantined $relative: $source -> $destination"$'\n'
-            log INFO "Quarantined $app_name Kodi sidecar: $source -> $destination"
+            journal_finish "$move_id" "Sidecar handed to verified native Arr bin with fresh expiry timestamp; file/directory changes flushed" || return 1
+            CLEANUP_OPERATION_DETAILS+="Moved to native Arr bin $relative: $source -> $destination"$'\n'
+            log INFO "Native Arr bin handoff completed for $app_name sidecar: $source -> $destination"
             [[ -n "$CLEANUP_QUARANTINE_RUN_ID" ]] || \
                 CLEANUP_QUARANTINE_RUN_ID="$QUARANTINE_RUN_ID"
             ((CLEANUP_QUARANTINED += 1))
@@ -4448,18 +4458,23 @@ recover_pending_actions() {
             local source_real destination_real quarantine_real movies_real series_real
             source_real=$(realpath -m -- "$source") || return 1
             destination_real=$(realpath -m -- "$destination") || return 1
-            quarantine_real=$(realpath -m -- "$QUARANTINE_ROOT") || return 1
+            quarantine_real=$(realpath -m -- "$SIDECAR_BIN_ROOT") || return 1
             movies_real=$(realpath -m -- "$MOVIES_ROOT") || return 1
             series_real=$(realpath -m -- "$SERIES_ROOT") || return 1
             if [[ "$destination_real" != "$quarantine_real"/* || ( "$source_real" != "$movies_real"/* && "$source_real" != "$series_real"/* ) ]]; then
                 queue_attention_notification ERROR "$APP_CONTEXT" "Unsafe interrupted sidecar path preserved" "Action $id resolves outside configured media/quarantine roots. No filesystem change was made."
                 failed=$((failed+1)); continue
             fi
+            local stage
+            stage=$(sidecar_stage_path "$id") || return 1
+            if [[ ! -e "$source" && ! -L "$source" && -f "$stage" && ! -e "$destination" && ! -L "$destination" ]];then
+                sidecar_publish_staged "$id" "$destination" "$verification" || { failed=$((failed+1));continue; }
+            fi
             if [[ ! -e "$source" && ! -L "$source" && -f "$destination" && ! -L "$destination" ]] &&
                [[ "$(sha256sum -- "$destination" | cut -d ' ' -f1)" == "$verification" ]]; then
                 normalize_quarantine_permissions "$destination" || return 1
                 journal_finish "$id" "Recovered interrupted sidecar move; destination hash verified" || return 1
-                queue_action_notification "$APP_CONTEXT" "Recovered interrupted sidecar quarantine" "$source -> $destination; SHA-256 matched. Folder cleanup will be reevaluated."
+                queue_action_notification "$APP_CONTEXT" "Recovered interrupted native sidecar handoff" "$source -> $destination; SHA-256 matched. Folder cleanup will be reevaluated."
             elif [[ -f "$source" && ! -e "$destination" && ! -L "$destination" ]]; then
                 journal_finish "$id" "Move did not occur; fresh manifest checks will reevaluate the source" || return 1
             else
@@ -6645,14 +6660,14 @@ validate_common_configuration() {
             die "QUARANTINE_DIRECTORY_MODE must be a three- or four-digit octal mode."
         [[ "$QUARANTINE_FILE_MODE" =~ ^0?[0-7]{3}$ ]] ||
             die "QUARANTINE_FILE_MODE must be a three- or four-digit octal mode."
-        [[ "$QUARANTINE_ROOT" == /mnt/user/* && "$QUARANTINE_ROOT" != "/mnt/user/" &&
+        [[ "$SIDECAR_BIN_ROOT" == /mnt/user/* && "$SIDECAR_BIN_ROOT" != "/mnt/user/" &&
            "$MOVIES_ROOT" == /mnt/*/* && "$MOVIES_ROOT" != "/mnt/" &&
            "$SERIES_ROOT" == /mnt/*/* && "$SERIES_ROOT" != "/mnt/" &&
-           "$QUARANTINE_ROOT" != *$'\n'* && "$MOVIES_ROOT" != *$'\n'* &&
+           "$SIDECAR_BIN_ROOT" != *$'\n'* && "$MOVIES_ROOT" != *$'\n'* &&
            "$SERIES_ROOT" != *$'\n'* ]] ||
             die "Kodi sidecar roots must be safe children of /mnt/user."
-        mc_native_roots_safe "$QUARANTINE_ROOT" || die "Quarantine and native Sonarr/Radarr library roots must not overlap."
-        [[ ! -L "$QUARANTINE_ROOT" && ! -L "$MOVIES_ROOT" && ! -L "$SERIES_ROOT" ]] ||
+        mc_native_roots_safe "$SIDECAR_BIN_ROOT" || die "Quarantine and native Sonarr/Radarr library roots must not overlap."
+        [[ ! -L "$SIDECAR_BIN_ROOT" && ! -L "$MOVIES_ROOT" && ! -L "$SERIES_ROOT" ]] ||
             die "Quarantine, movies, and series roots must not be symlinks."
         [[ "$SONARR_API_SERIES_ROOT" == /* && "$SONARR_API_SERIES_ROOT" != "/" &&
            "$RADARR_API_MOVIES_ROOT" == /* && "$RADARR_API_MOVIES_ROOT" != "/" &&
@@ -6770,9 +6785,9 @@ main() {
     fi
 
     if [[ "$QUARANTINE_KODI_SIDECARS" == true && "$DRY_RUN" == false &&
-          -e "$QUARANTINE_ROOT" ]]; then
-        normalize_quarantine_permissions "$QUARANTINE_ROOT" ||
-            die "Could not normalize quarantine ownership and permissions."
+          -e "$SIDECAR_BIN_ROOT/script_sidecars" ]]; then
+        normalize_quarantine_permissions "$SIDECAR_BIN_ROOT/script_sidecars" ||
+            die "Could not normalize native-bin sidecar ownership and permissions."
     fi
 
     QUARANTINE_RUN_ID="$(date '+%Y%m%d_%H%M%S')_$$"
@@ -11204,1266 +11219,6 @@ main() {
 
 main "$@"
 mc_finish_module sab "$?" "$@"
-)
-
-# MODULE: QUARANTINE -- isolated policy, state and traps.
-# SECTION: Quarantine module
-# Audit or purge only managed, eligible quarantine entries.
-mc_quarantine() (
-
-set -uo pipefail
-umask 077
-
-readonly SCRIPT_VERSION="1.6.0"
-readonly REQUIRED_PURGE_CONFIRMATION="DELETE_EXPIRED_QUARANTINE"
-
-###############################################################################
-# CONFIGURATION
-###############################################################################
-
-QUARANTINE_ROOT="/mnt/user/media/bin"
-MOVIES_ROOT=""
-SERIES_ROOT=""
-
-# Seven full days from the quarantine run timestamp; file mtimes are not used.
-# Recent-change protection and Mover checks still apply before permanent purge.
-RETENTION_DAYS=7
-WARNING_TOTAL_BYTES=$((500 * 1024 * 1024 * 1024))
-
-# Unraid User Scripts normally invokes scheduled scripts without arguments.
-# Keep purge as the default so expired runs are handled automatically; use an
-# explicit "audit" argument for report-only runs.
-DEFAULT_MODE="purge"
-
-# Both positive gates must match before purge can delete anything.
-PURGE_ENABLED=true
-PURGE_CONFIRMATION="DELETE_EXPIRED_QUARANTINE"
-
-# Bound each scheduled deletion pass. Oldest runs are processed first and any
-# remainder is retried by the next scheduled run.
-MAX_PURGE_RUNS_PER_EXECUTION=25
-# Oversized runs are drained by regular-file entries within the same byte cap.
-# Per-file intents/receipts make interrupted partial runs resumable.
-MAX_PURGE_FILES_PER_EXECUTION=250
-MAX_PURGE_BYTES_PER_EXECUTION=$((10 * 1024 * 1024 * 1024))
-
-# Purging through /mnt/user is safe during parity checks, but defer while Mover
-# is actively changing user-share placement.
-DEFER_PURGE_WHILE_MOVER=true
-QUARANTINE_COORDINATION_LOCK="/tmp/arr_metadata_quarantine.lock"
-# Newly changed runs are protected even when their run ID is old.
-MIN_RUN_IDLE_HOURS=24
-
-LOG_DIR="$MC_ROOT/state/quarantine"
-LOG_FILE="$MC_ROOT/logs/current.log"
-INDEX_FILE="$MC_ROOT/receipts/quarantine/quarantine-index.tsv"
-NOTIFICATION_STATE_FILE="$MC_ROOT/state/quarantine/notification-state.json"
-OPS_NOTIFICATION_STATE="$NOTIFICATION_STATE_FILE"
-# Compact operational logs; full inventories remain in deletion receipts.
-LOG_LEVEL="${LOG_LEVEL:-INFO}"
-LOG_LINE_MAX_BYTES=4096
-
-LOG_MAX_BYTES=$((1 * 1024 * 1024))
-
-# A purge receipt is committed to the vault before its corresponding run is
-# deleted. The notification stays bounded while the receipt preserves every
-# purged path for later review.
-PURGE_RECEIPT_DIR="$MC_ROOT/receipts/quarantine/purge-receipts"
-PURGE_RECEIPT_RETENTION_DAYS=365
-PURGE_NOTIFICATION_FILE_LIMIT=10
-
-STATUS_DIR="$MC_ROOT/receipts/quarantine"
-NOTIFY_BIN="${MC_PROXY:-$MC_NOTIFY_BIN}"
-LOCK_FILE="/run/media_cleanup-quarantine.lock"
-
-###############################################################################
-# RUNTIME
-###############################################################################
-
-START_EPOCH="$(date +%s)"
-NOTIFICATION_ATTEMPTED=false
-OPS_NOTIFICATION_DELIVERED=false
-AUDIT_ATTENTION_DETAILS=""
-RESULT_STATUS="FAILED"
-RESULT_SUMMARY="Quarantine lifecycle exited before completion"
-RECEIPT_WRITTEN=0
-
-RUNS_SCANNED=0
-EXPIRED_RUNS=0
-FILES_SCANNED=0
-TOTAL_BYTES=0
-PURGED_RUNS=0
-PURGED_BYTES=0
-PURGED_FILES=0
-UNMANAGED_ENTRIES=0
-SCAN_ERRORS=0
-PURGE_LIMIT_REACHED=0
-PARTIALLY_PURGED_RUNS=0
-PURGE_DEFERRED_REASON=""
-REMAINING_EXPIRED_RUNS=0
-PURGE_RECEIPT_FILE=""
-PURGE_RUN_DETAILS=""
-PURGE_FILE_CANDIDATES=""
-RUNTIME_DIR=""
-
-INVENTORY_FILE_COUNT=0
-INVENTORY_BYTE_COUNT=0
-INVENTORY_MOVIE_FILES=0
-INVENTORY_SERIES_FILES=0
-
-QUARANTINE_REAL=""
-MOVIES_REAL=""
-SERIES_REAL=""
-
-###############################################################################
-# HELPERS
-###############################################################################
-
-OPS_SCRIPT_NAME="quarantine_lifecycle"
-OPS_SCRIPT_VERSION="1.6.0"
-OPS_RUN_ID="$(date '+%Y%m%d_%H%M%S')_$$"
-OPS_ATTENTION_DETAILS=""
-OPS_ATTENTION_FILE=""
-OPS_LOG_BYTES=""
-
-# Shared operational logging convention, embedded to keep User Scripts standalone.
-# INFO records actions, warnings and one completion summary. DEBUG adds routine
-# progress. Numbered backups expire by size, count and age; receipts are separate.
-
-
-
-# Durable daily outbox. Unsent chunks survive failures, daily limits and caps.
-# Flush only destructive-operation checkpoints and their receipts, never every
-# log line. Flush the containing directory after atomic replacement too.
-
-
-
-
-
-
-
-
-# Unfinished purge/restore operations outlive processes and daily log rotation.
-
-
-
-ops_operation_begin() {
-    mc_work_allowed quarantine || return 75
-    local kind="$1" source="$2" destination="$3" proof="$4" identity="" id tmp
-    ops_operation_state || return 1
-    ops_operation_paths_valid "$source" "$destination" || { ops_log ERROR "Unsafe operation paths; checkpoint and mutation refused: $source -> $destination"; return 1; }
-    id=$(printf '%s' "$kind|$source|$destination" | sha256sum | cut -d ' ' -f1)
-    if jq -e --arg id "$id" '.operations[$id]!=null' "$OPS_PENDING_OPERATIONS_FILE" >/dev/null; then
-        # A partial purge resumes only after the caller's normal retention,
-        # inventory, Mover and byte-limit checks. Its original evidence stays.
-        [[ "$kind" == purge || "$kind" == purge-file ]] || { ops_log ERROR "Restore already pending; reconciliation required ($id)."; return 1; }
-        printf '%s' "$id"; return 0
-    fi
-    [[ -f "$proof" ]] || return 1
-    ops_flush_file "$proof" || return 1
-    ops_flush_directory "$(dirname -- "$proof")" || return 1
-    if [[ "$kind" == restore ]]; then identity=$(stat -c '%d:%i:%F:%s' -- "$source") || return 1; fi
-    if [[ "$kind" == purge-file ]]; then identity=$(stat -c '%d:%i:%f:%s:%Y:%Z' -- "$source") || return 1; fi
-    tmp=$(mktemp "$LOG_DIR/.operation-intent.XXXXXX") || return 1
-    jq --arg id "$id" --arg kind "$kind" --arg source "$source" --arg destination "$destination" \
-      --arg proof "$proof" --arg identity "$identity" --argjson now "$(date +%s)" \
-      '.operations[$id]={kind:$kind,source:$source,destination:$destination,proof:$proof,identity:$identity,startedAt:$now}' \
-      "$OPS_PENDING_OPERATIONS_FILE" >"$tmp" && ops_publish_checkpoint "$tmp" "$OPS_PENDING_OPERATIONS_FILE" || return 1
-    printf '%s' "$id"
-}
-
-
-
-ops_recover_operations() {
-    local list entry id kind source destination identity actual failed=0
-    OPS_RECOVERY_DETAILS=""; OPS_RECOVERED_COUNT=0
-    ops_operation_state || return 1
-    list=$(mktemp "$LOG_DIR/.operation-recovery.XXXXXX") || return 1
-    jq -c '.operations|to_entries[]' "$OPS_PENDING_OPERATIONS_FILE" >"$list" || return 1
-    while IFS= read -r entry; do
-        id=$(jq -r '.key' <<<"$entry"); kind=$(jq -r '.value.kind' <<<"$entry")
-        source=$(jq -r '.value.source' <<<"$entry"); destination=$(jq -r '.value.destination' <<<"$entry")
-        ops_operation_paths_valid "$source" "$destination" || { ops_log ERROR "Unsafe pending operation preserved: $id"; failed=$((failed+1)); continue; }
-        if [[ "$kind" == purge-file && -z "$destination" ]]; then
-            if [[ ! -e "$source" && ! -L "$source" ]]; then
-                ops_operation_finish "$id" 'Recovered incremental purge: file absence confirmed; no repeated deletion' || return 1
-                OPS_RECOVERY_DETAILS+="- Reconciled an interrupted incremental purge: $source is absent; no new unlink was needed."$'\n'
-                OPS_RECOVERED_COUNT=$((OPS_RECOVERED_COUNT+1))
-            elif [[ -f "$source" && ! -L "$source" && "$(stat -c '%d:%i:%f:%s:%Y:%Z' -- "$source")" == "$(jq -r '.value.identity' <<<"$entry")" ]]; then
-                ops_log WARNING "Interrupted file purge retained for normal retention/idle/Mover/limit reevaluation: $source"
-            else
-                ops_log ERROR "Interrupted file purge identity changed; preserved: $source"; failed=$((failed+1))
-            fi
-        elif [[ "$kind" == purge && -z "$destination" ]]; then
-            if [[ ! -e "$source" && ! -L "$source" ]]; then
-                ops_operation_finish "$id" "Reconciled interrupted purge: directory absence confirmed; no new deletion performed" || return 1
-                OPS_RECOVERY_DETAILS+="- Reconciled interrupted purge: $source is absent. No new deletion was needed. Operation $id."$'\n'
-                OPS_RECOVERED_COUNT=$((OPS_RECOVERED_COUNT+1))
-            elif [[ -d "$source" && ! -L "$source" ]]; then
-                ops_log WARNING "Incomplete purge preserved: $source; remaining files will be retried only after normal retention, idle, Mover and execution-limit checks. Operation $id."
-            else
-                ops_log ERROR "Interrupted purge source changed type; preserved for review: $source (operation $id)"; failed=$((failed+1))
-            fi
-        elif [[ "$kind" == restore && -n "$destination" ]]; then
-            if [[ ! -e "$source" && ! -L "$source" && -e "$destination" && ! -L "$destination" ]]; then
-                identity=$(jq -r '.value.identity' <<<"$entry")
-                actual=$(stat -c '%d:%i:%F:%s' -- "$destination") || actual=""
-                if [[ -n "$identity" && "$actual" == "$identity" ]]; then
-                    ops_operation_finish "$id" "Reconciled interrupted restore: original object identity verified at destination" || return 1
-                    OPS_RECOVERY_DETAILS+="- Recovered interrupted restore: $source -> $destination. Original object identity matched; no overwrite or repeat move performed."$'\n'
-                    OPS_RECOVERED_COUNT=$((OPS_RECOVERED_COUNT+1))
-                else
-                    ops_log ERROR "Restore destination exists but identity cannot be proven (possible cross-filesystem copy); destination preserved: $destination. Review operation $id with --pending-operations; use --resolve-operation only after verification."
-                    failed=$((failed+1))
-                fi
-            elif [[ -e "$source" && ! -e "$destination" && ! -L "$destination" ]]; then
-                ops_operation_finish "$id" "Interrupted restore was not applied; original source preserved for explicit retry" || return 1
-                OPS_RECOVERY_DETAILS+="- Restore did not occur: $source remains quarantined; $destination was not created. An explicit restore may be retried."$'\n'
-                OPS_RECOVERED_COUNT=$((OPS_RECOVERED_COUNT+1))
-            else
-                ops_log ERROR "Ambiguous interrupted restore: source=$source; destination=$destination. Both locations preserved; operation=$id."
-                failed=$((failed+1))
-            fi
-        else ops_log ERROR "Unknown checkpoint type preserved for review: $id"; failed=$((failed+1)); fi
-    done <"$list"
-    rm -f -- "$list"
-    # Keep the small recovery audit for one year, independently of main logs.
-    if [[ -s "$OPS_OPERATION_AUDIT_FILE" ]]; then
-        local retained
-        retained=$(mktemp "$LOG_DIR/.operation-audit.XXXXXX") || return 1
-        jq -c --argjson cutoff "$(( $(date +%s)-365*86400 ))" 'select(.at >= $cutoff)' "$OPS_OPERATION_AUDIT_FILE" >"$retained" &&
-          ops_publish_checkpoint "$retained" "$OPS_OPERATION_AUDIT_FILE" || return 1
-    fi
-    ((failed==0))
-}
-
-
-
-prepare_quarantine_logging() {
-    ops_initialize_log
-}
-
-notify_unraid() {
-    local importance="$1" description="$2" message="$3"
-    NOTIFICATION_ATTEMPTED=true
-    local kind=action
-    case "$description" in *review*|*failed*) kind=attention;; *recovered*) kind=resolved;; esac
-    ops_notify "$importance" "Quarantine Lifecycle v$SCRIPT_VERSION" "$description" "$message" lifecycle "$kind"
-}
-
-initialize_notification_state() {
-    local tmp
-    if [[ -f "$NOTIFICATION_STATE_FILE" ]] &&
-       jq -e '
-           type == "object"
-           and ((.attention // {}) | type == "object")
-       ' "$NOTIFICATION_STATE_FILE" >/dev/null 2>&1; then
-        return 0
-    fi
-
-    if [[ -e "$NOTIFICATION_STATE_FILE" ]]; then
-        log ERROR "Invalid notification state preserved for review; refusing to discard the durable outbox."
-        return 1
-    fi
-    tmp="$(mktemp "${LOG_DIR}/.notification-state.XXXXXX")" || return 1
-    printf '%s\n' '{"version":1,"attention":{},"outbox":[]}' >"$tmp" || {
-        rm -f -- "$tmp"
-        return 1
-    }
-    mv -f -- "$tmp" "$NOTIFICATION_STATE_FILE"
-}
-
-set_attention_state() {
-    local signature="$1" now tmp
-    now="$(date -Iseconds)"
-    tmp="$(mktemp "${LOG_DIR}/.notification-state.XXXXXX")" || return 1
-    if ! jq \
-        --arg signature "$signature" \
-        --arg now "$now" '
-        .version = 1
-        | .attention = {
-            signature: $signature,
-            raisedAt: (.attention.raisedAt // $now),
-            updatedAt: $now
-          }
-        ' "$NOTIFICATION_STATE_FILE" >"$tmp"; then
-        rm -f -- "$tmp"
-        return 1
-    fi
-    mv -f -- "$tmp" "$NOTIFICATION_STATE_FILE"
-}
-
-clear_attention_state() {
-    local send_resolution="${1:-true}" previous tmp
-    previous="$(jq -r '.attention.signature // ""' \
-        "$NOTIFICATION_STATE_FILE" 2>/dev/null || true)"
-    if [[ -z "$previous" ]] && ! jq -e 'any(.outbox[]?;.topic=="lifecycle" and (.kind=="attention" or .kind=="resolved"))' "$NOTIFICATION_STATE_FILE" >/dev/null; then return 0; fi
-
-    if [[ "$send_resolution" == true ]]; then
-        notify_unraid normal "Quarantine lifecycle recovered" \
-            "Previously reported lifecycle exceptions cleared. Current audit: $RUNS_SCANNED managed runs, $FILES_SCANNED files, $(human_bytes "$TOTAL_BYTES"); expired=$EXPIRED_RUNS, unmanaged=$UNMANAGED_ENTRIES, scan errors=$SCAN_ERRORS. No unreported purge is implied." || return 1
-        [[ "$OPS_NOTIFICATION_DELIVERED" == true ]] || return 0
-    fi
-
-    tmp="$(mktemp "${LOG_DIR}/.notification-state.XXXXXX")" || return 1
-    if ! jq '.attention = {}' "$NOTIFICATION_STATE_FILE" >"$tmp"; then
-        rm -f -- "$tmp"
-        return 1
-    fi
-    mv -f -- "$tmp" "$NOTIFICATION_STATE_FILE"
-}
-
-notify_attention_once() {
-    local signature="$1" description="$2" message="$3" previous
-    previous="$(jq -r '.attention.signature // ""' \
-        "$NOTIFICATION_STATE_FILE" 2>/dev/null || true)"
-    [[ "$signature" != "$previous" ]] || return 0
-    notify_unraid warning "$description" "$message" || return 1
-    [[ "$OPS_NOTIFICATION_DELIVERED" != true ]] || set_attention_state "$signature"
-}
-
-human_bytes() {
-    awk -v b="${1:-0}" 'BEGIN {
-        split("B KiB MiB GiB TiB", u, " ")
-        i=1
-        while (b >= 1024 && i < 5) { b/=1024; i++ }
-        printf "%.2f %s", b, u[i]
-    }'
-}
-
-
-
-escape_tsv_field() {
-    local value="$1"
-
-    value="${value//\\/\\\\}"
-    value="${value//$'\t'/\\t}"
-    value="${value//$'\r'/\\r}"
-    value="${value//$'\n'/\\n}"
-    printf '%s' "$value"
-}
-
-initialize_purge_receipt() {
-    local tmp stamp
-
-    [[ -n "$PURGE_RECEIPT_FILE" ]] && return 0
-    mkdir -p -- "$PURGE_RECEIPT_DIR" 2>/dev/null || return 1
-    stamp="$(date '+%Y%m%d_%H%M%S')"
-    PURGE_RECEIPT_FILE="${PURGE_RECEIPT_DIR}/purge-${stamp}_$$.tsv"
-    [[ ! -e "$PURGE_RECEIPT_FILE" ]] || return 1
-
-    tmp="$(mktemp "${PURGE_RECEIPT_DIR}/.purge-receipt.XXXXXX")" || return 1
-    if ! printf '%s\n' \
-        $'record_type\tevent_time\trun_id\tage_days\tbucket\trelative_path\titem_type\tsize_bytes\tdeletion_status\tdetails' \
-        >"$tmp"; then
-        rm -f -- "$tmp"
-        return 1
-    fi
-    ops_publish_checkpoint "$tmp" "$PURGE_RECEIPT_FILE"
-}
-
-append_purge_receipt_block() {
-    local block="$1" tmp
-
-    [[ -f "$PURGE_RECEIPT_FILE" && -f "$block" ]] || return 1
-    tmp="$(mktemp "${PURGE_RECEIPT_DIR}/.purge-receipt.XXXXXX")" || return 1
-    if ! cat -- "$PURGE_RECEIPT_FILE" "$block" >"$tmp"; then
-        rm -f -- "$tmp"
-        return 1
-    fi
-    ops_publish_checkpoint "$tmp" "$PURGE_RECEIPT_FILE"
-}
-
-prune_purge_receipts() {
-    local receipt removed=0
-
-    mkdir -p -- "$PURGE_RECEIPT_DIR" 2>/dev/null || return 1
-    while IFS= read -r -d '' receipt; do
-        [[ "$receipt" == "$PURGE_RECEIPT_DIR"/purge-*.tsv || "$receipt" == "$PURGE_RECEIPT_DIR"/restore-*.json ]] || continue
-        ops_receipt_in_use "$receipt" && continue
-        rm -f -- "$receipt" || return 1
-        removed=$((removed + 1))
-    done < <(
-        find "$PURGE_RECEIPT_DIR" \
-            -mindepth 1 \
-            -maxdepth 1 \
-            -type f \
-            \( -name 'purge-*.tsv' -o -name 'restore-*.json' \) \
-            -mtime "+${PURGE_RECEIPT_RETENTION_DAYS}" \
-            -print0 2>/dev/null
-    )
-
-    (( removed == 0 )) || \
-        log INFO "Removed $removed purge receipt(s) older than $PURGE_RECEIPT_RETENTION_DAYS days"
-}
-
-write_run_inventory() {
-    local run="$1" run_id="$2" age_days="$3"
-    local item_file="$4" candidate_file="$5"
-    local event_time record relative_entry item_type item_bytes
-    local bucket relative_path escaped_path
-
-    INVENTORY_FILE_COUNT=0
-    INVENTORY_BYTE_COUNT=0
-    INVENTORY_MOVIE_FILES=0
-    INVENTORY_SERIES_FILES=0
-    event_time="$(date -Iseconds)"
-    : >"$item_file" || return 1
-    : >"$candidate_file" || return 1
-
-    local inventory_list="${item_file}.scan"
-    if ! find "$run" -xdev -mindepth 1 ! -type d -printf '%P\t%y\t%s\0' >"$inventory_list"; then
-        log ERROR "Incomplete inventory for $run_id; purge prohibited."; return 1
-    fi
-    sort -z "$inventory_list" -o "$inventory_list" || return 1
-    while IFS= read -r -d '' record; do
-        item_bytes="${record##*$'\t'}"
-        record="${record%$'\t'*}"
-        item_type="${record##*$'\t'}"
-        relative_entry="${record%$'\t'*}"
-        [[ "$item_bytes" =~ ^[0-9]+$ ]] || return 1
-
-        bucket="${relative_entry%%/*}"
-        relative_path="${relative_entry#*/}"
-        [[ "$bucket" == movies || "$bucket" == series ]] || return 1
-        [[ "$relative_path" != "$relative_entry" ]] || return 1
-        escaped_path="$(escape_tsv_field "$relative_path")"
-
-        printf 'FILE\t%s\t%s\t%s\t%s\t%s\t%s\t%s\trecorded_before_delete\tawait RUN_RESULT\n' \
-            "$event_time" "$run_id" "$age_days" "$bucket" \
-            "$escaped_path" "$item_type" "$item_bytes" \
-            >>"$item_file" || return 1
-
-        if [[ "$item_type" == f ]]; then
-            INVENTORY_FILE_COUNT=$((INVENTORY_FILE_COUNT + 1))
-            INVENTORY_BYTE_COUNT=$((INVENTORY_BYTE_COUNT + item_bytes))
-            if [[ "$bucket" == movies ]]; then
-                INVENTORY_MOVIE_FILES=$((INVENTORY_MOVIE_FILES + 1))
-            else
-                INVENTORY_SERIES_FILES=$((INVENTORY_SERIES_FILES + 1))
-            fi
-            printf '%s\t%s\t%s/%s\n' \
-                "$item_bytes" "$run_id" "$bucket" "$escaped_path" \
-                >>"$candidate_file" || return 1
-        fi
-    done <"$inventory_list"
-    rm -f -- "$inventory_list"
-}
-
-persist_run_inventory_before_delete() {
-    local run="$1" run_id="$2" age_days="$3"
-    local expected_files="$4" expected_bytes="$5"
-    local items candidates block checksum event_time
-
-    items="${RUNTIME_DIR}/${run_id}.items.tsv"
-    candidates="${RUNTIME_DIR}/${run_id}.candidates.tsv"
-    block="${RUNTIME_DIR}/${run_id}.inventory-block.tsv"
-
-    write_run_inventory \
-        "$run" "$run_id" "$age_days" "$items" "$candidates" || return 1
-    if (( INVENTORY_FILE_COUNT != expected_files ||
-          INVENTORY_BYTE_COUNT != expected_bytes )); then
-        log ERROR "Receipt inventory changed while scanning $run_id; refusing purge"
-        return 1
-    fi
-
-    initialize_purge_receipt || return 1
-    checksum="$(sha256sum -- "$items" | awk '{print $1}')" || return 1
-    [[ "$checksum" =~ ^[[:xdigit:]]{64}$ ]] || return 1
-    event_time="$(date -Iseconds)"
-    {
-        printf 'RUN_INVENTORY\t%s\t%s\t%s\t-\t-\t-\t%s\trecorded_before_delete\tfiles=%s movies=%s series=%s inventory_sha256=%s\n' \
-            "$event_time" "$run_id" "$age_days" "$expected_bytes" \
-            "$expected_files" "$INVENTORY_MOVIE_FILES" \
-            "$INVENTORY_SERIES_FILES" "$checksum"
-        cat -- "$items"
-    } >"$block" || return 1
-
-    append_purge_receipt_block "$block" || return 1
-    grep -Fq -- "inventory_sha256=${checksum}" "$PURGE_RECEIPT_FILE" || return 1
-}
-
-record_run_purge_result() {
-    local run_id="$1" age_days="$2" files="$3" bytes="$4"
-    local block event_time
-
-    block="${RUNTIME_DIR}/${run_id}.result-block.tsv"
-    event_time="$(date -Iseconds)"
-    printf 'RUN_RESULT\t%s\t%s\t%s\t-\t-\t-\t%s\tpurged_and_absence_verified\tfiles=%s\n' \
-        "$event_time" "$run_id" "$age_days" "$bytes" "$files" \
-        >"$block" || return 1
-    append_purge_receipt_block "$block"
-}
-
-build_purge_detail() {
-    local detail="" item_bytes run_id path shown=0 total_files=0
-
-    detail+="Purged runs:"$'\n'
-    detail+="$PURGE_RUN_DETAILS"
-    if [[ -s "$PURGE_FILE_CANDIDATES" ]]; then
-        total_files="$(wc -l <"$PURGE_FILE_CANDIDATES" | tr -d '[:space:]')"
-        detail+=$'\n'"Largest purged files:"$'\n'
-        while IFS=$'\t' read -r item_bytes run_id path; do
-            [[ "$item_bytes" =~ ^[0-9]+$ && -n "$path" ]] || continue
-            (( shown < PURGE_NOTIFICATION_FILE_LIMIT )) || break
-            shown=$((shown + 1))
-            detail+="- ${path} - $(human_bytes "$item_bytes") (run ${run_id})"$'\n'
-        done < <(
-            LC_ALL=C sort -t $'\t' -k1,1nr "$PURGE_FILE_CANDIDATES"
-        )
-        if (( total_files > shown )); then
-            detail+="- ...and $((total_files - shown)) more file(s)"$'\n'
-        fi
-    fi
-    detail+=$'\n'"Full receipt: $PURGE_RECEIPT_FILE"
-    printf '%s' "$detail"
-}
-
-write_receipt() {
-    local status="$1" summary="$2" now tmp
-    now="$(date +%s)"
-    mkdir -p -- "$STATUS_DIR" 2>/dev/null || return 0
-    command -v jq >/dev/null 2>&1 || return 0
-    tmp="$(mktemp "${STATUS_DIR}/.quarantine_lifecycle.XXXXXX")" || return 0
-    if jq -n \
-        --arg name "quarantine_lifecycle" \
-        --arg status "$status" \
-        --arg summary "$summary" \
-        --arg log "$LOG_FILE" \
-        --argjson epoch "$now" \
-        --argjson duration "$((now - START_EPOCH))" \
-        '{name:$name,status:$status,summary:$summary,log:$log,epoch:$epoch,duration_seconds:$duration}' \
-        >"$tmp"
-    then
-        mv -f -- "$tmp" "${STATUS_DIR}/latest-run.json"
-        RECEIPT_WRITTEN=1
-    else
-        rm -f -- "$tmp"
-    fi
-}
-
-cleanup() {
-    local rc=$?
-    if (( rc!=0 )) && [[ "$NOTIFICATION_ATTEMPTED" != true && -d "$LOG_DIR" ]]; then
-        notify_unraid alert "Quarantine lifecycle failed" \
-          "Status: $RESULT_STATUS; exit=$rc"$'\n'"$RESULT_SUMMARY"$'\n'"Completed actions: purged $PURGED_RUNS run(s), $PURGED_FILES file(s), $(human_bytes "$PURGED_BYTES")."$'\n'"${OPS_ATTENTION_DETAILS:0:6000}"$'\n'"Checkpoint recovery results:"$'\n'"${OPS_RECOVERY_DETAILS:-No checkpoint recovery completed.}" || true
-    elif [[ -d "$LOG_DIR" ]]; then
-        ops_flush_notifications || rc=1
-    fi
-    if (( RECEIPT_WRITTEN == 0 )); then
-        write_receipt "$RESULT_STATUS" "$RESULT_SUMMARY"
-    fi
-    if [[ -n "$RUNTIME_DIR" &&
-          "$RUNTIME_DIR" == /tmp/quarantine_lifecycle.* ]]; then
-        rm -rf -- "$RUNTIME_DIR"
-    fi
-    trap - EXIT
-    exit "$rc"
-}
-
-validate_configuration() {
-    local command boolean_name boolean_value
-
-    for command in awk basename cat date dirname find flock grep jq mkdir \
-        mktemp mountpoint mv pgrep readlink realpath rm sha256sum sort stat \
-        touch tr wc sync; do
-        command -v "$command" >/dev/null 2>&1 || {
-            log ERROR "Required command not found: $command"
-            return 1
-        }
-    done
-
-    [[ "$DEFAULT_MODE" == audit || "$DEFAULT_MODE" == purge ]] || {
-        log ERROR "DEFAULT_MODE must be audit or purge"
-        return 1
-    }
-    if ! [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]] || (( RETENTION_DAYS < 7 )); then
-        log ERROR "RETENTION_DAYS must be an integer of at least 7"
-        return 1
-    fi
-    [[ "$WARNING_TOTAL_BYTES" =~ ^[1-9][0-9]*$ ]] || {
-        log ERROR "WARNING_TOTAL_BYTES must be a positive integer"
-        return 1
-    }
-    [[ "$MAX_PURGE_RUNS_PER_EXECUTION" =~ ^[1-9][0-9]*$ ]] || {
-        log ERROR "MAX_PURGE_RUNS_PER_EXECUTION must be a positive integer"
-        return 1
-    }
-    [[ "$MAX_PURGE_BYTES_PER_EXECUTION" =~ ^[1-9][0-9]*$ ]] || {
-        log ERROR "MAX_PURGE_BYTES_PER_EXECUTION must be a positive integer"
-        return 1
-    }
-    [[ "$LOG_MAX_BYTES" =~ ^[1-9][0-9]*$ ]] || {
-        log ERROR "LOG_MAX_BYTES must be a positive integer"
-        return 1
-    }
-    [[ "$PURGE_RECEIPT_RETENTION_DAYS" =~ ^[1-9][0-9]*$ ]] || {
-        log ERROR "PURGE_RECEIPT_RETENTION_DAYS must be a positive integer"
-        return 1
-    }
-    [[ "$PURGE_NOTIFICATION_FILE_LIMIT" =~ ^[1-9][0-9]*$ ]] || {
-        log ERROR "PURGE_NOTIFICATION_FILE_LIMIT must be a positive integer"
-        return 1
-    }
-
-    for boolean_name in PURGE_ENABLED DEFER_PURGE_WHILE_MOVER; do
-        boolean_value="${!boolean_name}"
-        [[ "$boolean_value" == true || "$boolean_value" == false ]] || {
-            log ERROR "${boolean_name} must be true or false"
-            return 1
-        }
-    done
-}
-
-paths_overlap() {
-    local left="${1%/}" right="${2%/}"
-    [[ "$left" == "$right" || "$left" == "$right"/* || "$right" == "$left"/* ]]
-}
-
-validate_roots() {
-    [[ "$QUARANTINE_ROOT" == /mnt/user/* &&
-       "$MOVIES_ROOT" == /mnt/*/* &&
-       "$SERIES_ROOT" == /mnt/*/* &&
-       "$QUARANTINE_ROOT" != "/mnt/user/" &&
-       "$MOVIES_ROOT" != "/mnt/user/" &&
-       "$SERIES_ROOT" != "/mnt/user/" &&
-       "$QUARANTINE_ROOT" != *$'\n'* &&
-       "$MOVIES_ROOT" != *$'\n'* &&
-       "$SERIES_ROOT" != *$'\n'* ]] || {
-        log ERROR "Unsafe quarantine or media root configuration"
-        return 1
-    }
-    [[ ! -L "$QUARANTINE_ROOT" &&
-       ! -L "$MOVIES_ROOT" &&
-       ! -L "$SERIES_ROOT" ]] || {
-        log ERROR "Quarantine and media roots must not be symbolic links"
-        return 1
-    }
-    [[ -d "$MOVIES_ROOT" && -d "$SERIES_ROOT" ]] || {
-        log ERROR "Configured media roots must exist"
-        return 1
-    }
-    mkdir -p -- "$QUARANTINE_ROOT" || {
-        log ERROR "Unable to create quarantine root: $QUARANTINE_ROOT"
-        return 1
-    }
-
-    QUARANTINE_REAL="$(realpath -e -- "$QUARANTINE_ROOT")" || return 1
-    MOVIES_REAL="$(realpath -e -- "$MOVIES_ROOT")" || return 1
-    SERIES_REAL="$(realpath -e -- "$SERIES_ROOT")" || return 1
-    [[ "$QUARANTINE_REAL" == /mnt/user/* &&
-       "$MOVIES_REAL" == /mnt/*/* &&
-       "$SERIES_REAL" == /mnt/*/* ]] || {
-        log ERROR "Canonical quarantine or media root escaped /mnt/user"
-        return 1
-    }
-    if ! mc_native_roots_safe "$QUARANTINE_REAL";then
-        log ERROR "Quarantine and verified native media roots must not overlap"
-        return 1
-    fi
-}
-
-valid_run_id() {
-    [[ "$1" =~ ^[0-9]{8}_[0-9]{6}_[0-9]+$ ]]
-}
-
-run_id_epoch() {
-    local run_id="$1" date_part time_and_pid time_part formatted normalized
-    valid_run_id "$run_id" || return 1
-    date_part="${run_id%%_*}"
-    time_and_pid="${run_id#*_}"
-    time_part="${time_and_pid%%_*}"
-    formatted="${date_part:0:4}-${date_part:4:2}-${date_part:6:2} ${time_part:0:2}:${time_part:2:2}:${time_part:4:2}"
-    normalized="$(date -d "$formatted" '+%Y%m%d_%H%M%S' 2>/dev/null)" || return 1
-    [[ "$normalized" == "${date_part}_${time_part}" ]] || return 1
-    date -d "$formatted" '+%s'
-}
-
-validate_managed_run_path() {
-    local run="$1" run_id="$2" run_real parent_real child child_name
-    valid_run_id "$run_id" || return 1
-    [[ -d "$run" && ! -L "$run" ]] || return 1
-    run_real="$(realpath -e -- "$run" 2>/dev/null)" || return 1
-    parent_real="$(realpath -e -- "$(dirname -- "$run")" 2>/dev/null)" || return 1
-    [[ "$parent_real" == "$QUARANTINE_REAL" &&
-       "$run_real" == "${QUARANTINE_REAL}/${run_id}" ]] || return 1
-    ! mountpoint -q -- "$run" || return 1
-
-    while IFS= read -r -d '' child; do
-        child_name="$(basename -- "$child")"
-        case "$child_name" in
-            movies|series)
-                [[ -d "$child" && ! -L "$child" ]] || return 1
-                ! mountpoint -q -- "$child" || return 1
-                ;;
-            *)
-                return 1
-                ;;
-        esac
-    done < <(find "$run" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
-}
-
-
-valid_relative_path() {
-    local relative="$1"
-    [[ -n "$relative" &&
-       "$relative" != /* &&
-       "$relative" != ".." &&
-       "$relative" != ../* &&
-       "$relative" != */../* &&
-       "$relative" != */.. &&
-       "$relative" != *$'\n'* ]]
-}
-
-###############################################################################
-# AUDIT
-###############################################################################
-
-reset_audit_counters() {
-    RUNS_SCANNED=0
-    EXPIRED_RUNS=0
-    FILES_SCANNED=0
-    TOTAL_BYTES=0
-    UNMANAGED_ENTRIES=0
-    SCAN_ERRORS=0
-    REMAINING_EXPIRED_RUNS=0
-}
-
-audit_quarantine() {
-    local tmp run run_id created age_days files bytes expired
-    reset_audit_counters
-    AUDIT_ATTENTION_DETAILS=""
-    log DEBUG "Starting quarantine lifecycle audit v$SCRIPT_VERSION"
-    tmp="$(mktemp "${LOG_DIR}/.quarantine-index.XXXXXX")" || return 1
-    printf 'run_id\tcreated_epoch\tage_days\tfiles\tbytes\texpired\n' >"$tmp"
-
-    local run_list="${RUNTIME_DIR}/audit-runs.list"
-    if ! find "$QUARANTINE_REAL" -mindepth 1 -maxdepth 1 -print0 >"$run_list"; then
-        rm -f -- "$tmp"; log ERROR "Cannot enumerate quarantine root; previous index preserved."; return 1
-    fi
-    sort -z "$run_list" -o "$run_list" || return 1
-    while IFS= read -r -d '' run; do
-        run_id="$(basename "$run")"
-        valid_run_id "$run_id" || {
-            log WARN "Ignoring non-managed quarantine entry: $run_id"
-            AUDIT_ATTENTION_DETAILS+="Unmanaged entry preserved: $run_id"$'\n'
-            UNMANAGED_ENTRIES=$((UNMANAGED_ENTRIES + 1))
-            continue
-        }
-        if ! validate_managed_run_path "$run" "$run_id"; then
-            log ERROR "Unsafe managed quarantine run was not scanned: $run"
-            SCAN_ERRORS=$((SCAN_ERRORS + 1))
-            continue
-        fi
-        if ! created="$(run_id_epoch "$run_id")"; then
-            log ERROR "Managed quarantine run has an invalid calendar timestamp: $run_id"
-            SCAN_ERRORS=$((SCAN_ERRORS + 1))
-            continue
-        fi
-        if (( created > START_EPOCH + 300 )); then
-            log ERROR "Managed quarantine run is dated in the future: $run_id"
-            SCAN_ERRORS=$((SCAN_ERRORS + 1))
-            continue
-        fi
-        age_days=$(((START_EPOCH - created) / 86400))
-        (( age_days < 0 )) && age_days=0
-        local inventory_sizes="${RUNTIME_DIR}/audit-sizes.txt" inventory_summary
-        if ! find "$run" -xdev -type f -printf '%s\n' >"$inventory_sizes"; then
-            log ERROR "Incomplete file inventory for $run_id; preserving run and prior index."
-            rm -f -- "$tmp"; return 1
-        fi
-        inventory_summary=$(awk '{files++;bytes+=$1} END{printf "%d\t%.0f",files+0,bytes+0}' "$inventory_sizes")
-        IFS=$'\t' read -r files bytes <<<"$inventory_summary"
-        if ! [[ "$files" =~ ^[[:space:]]*[0-9]+$ && "$bytes" =~ ^[0-9]+$ ]]; then
-            log ERROR "Unable to inventory managed quarantine run: $run_id"
-            SCAN_ERRORS=$((SCAN_ERRORS + 1))
-            continue
-        fi
-        files="${files//[[:space:]]/}"
-        expired=false
-        if (( age_days >= RETENTION_DAYS )); then
-            expired=true
-            EXPIRED_RUNS=$((EXPIRED_RUNS + 1))
-        fi
-        RUNS_SCANNED=$((RUNS_SCANNED + 1))
-        FILES_SCANNED=$((FILES_SCANNED + files))
-        TOTAL_BYTES=$((TOTAL_BYTES + bytes))
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-            "$run_id" "$created" "$age_days" "$files" "$bytes" "$expired" >>"$tmp"
-    done <"$run_list"
-
-    mv -f -- "$tmp" "$INDEX_FILE"
-    REMAINING_EXPIRED_RUNS="$EXPIRED_RUNS"
-    log DEBUG "Audit: $RUNS_SCANNED managed runs, $FILES_SCANNED files, $(human_bytes "$TOTAL_BYTES"), $EXPIRED_RUNS expired, $UNMANAGED_ENTRIES unmanaged, $SCAN_ERRORS scan errors"
-}
-
-###############################################################################
-# RESTORE
-###############################################################################
-
-restore_item() {
-    local run_id="$1" bucket="$2" relative="$3"
-    local run source destination root source_resolved destination_resolved
-
-    valid_run_id "$run_id" || {
-        log ERROR "Invalid run ID: $run_id"
-        return 1
-    }
-    valid_relative_path "$relative" || {
-        log ERROR "Unsafe relative restore path: $relative"
-        return 1
-    }
-    case "$bucket" in
-        movies) root="$MOVIES_REAL" ;;
-        series) root="$SERIES_REAL" ;;
-        *)
-            log ERROR "Restore bucket must be movies or series"
-            return 1
-            ;;
-    esac
-
-    run="${QUARANTINE_REAL}/${run_id}"
-    validate_managed_run_path "$run" "$run_id" || {
-        log ERROR "Unsafe or unavailable managed quarantine run: $run_id"
-        return 1
-    }
-    source="${run}/${bucket}/${relative}"
-    destination="${root}/${relative}"
-    source_resolved="$(readlink -m -- "$source")" || return 1
-    destination_resolved="$(readlink -m -- "$destination")" || return 1
-
-    [[ "$source_resolved" == "$run"/* &&
-       "$destination_resolved" == "$root"/* ]] || {
-        log ERROR "Resolved restore path escaped its configured root"
-        return 1
-    }
-    [[ -e "$source" || -L "$source" ]] || {
-        log ERROR "Quarantined item does not exist: $source"
-        return 1
-    }
-    [[ ! -e "$destination" && ! -L "$destination" ]] || {
-        log ERROR "Restore destination already exists: $destination"
-        return 1
-    }
-
-    if [[ "$DEFER_PURGE_WHILE_MOVER" == true ]] && unraid_mover_running; then
-        log ERROR "Restore deferred while Mover is active: $source -> $destination"; return 1
-    fi
-    OPS_QUARANTINE_ROOT="$QUARANTINE_REAL"
-    OPS_RESTORE_ROOTS=("$MOVIES_REAL" "$SERIES_REAL")
-    mkdir -p -- "$PURGE_RECEIPT_DIR" || return 1
-    local proof="$PURGE_RECEIPT_DIR/restore-${OPS_RUN_ID}.json" operation_id
-    jq -n --arg source "$source" --arg destination "$destination" --arg at "$(date -Iseconds)" \
-      '{event:"restore_intent",source:$source,destination:$destination,at:$at}' >"$proof" || return 1
-    operation_id=$(ops_operation_begin restore "$source" "$destination" "$proof") || { log ERROR "Cannot flush restore intent; source preserved."; return 1; }
-    mkdir -p -- "$(dirname "$destination")" || return 1
-    ops_operation_paths_valid "$source" "$destination" || return 1
-    mv -T -n -- "$source" "$destination" || return 1
-    [[ ! -e "$source" && ! -L "$source" && ( -e "$destination" || -L "$destination" ) ]] || { log ERROR "Restore did not complete; existing objects preserved and checkpoint retained."; return 1; }
-    ops_flush_move "$source" "$destination" || return 1
-    ops_operation_finish "$operation_id" "Restore verified by successful move, source absence and destination presence" || return 1
-    find "$run" -xdev -depth -type d -empty -delete \
-        2>/dev/null || true
-
-    RESULT_STATUS="OK"
-    RESULT_SUMMARY="Restored $bucket/$relative from $run_id"
-    log INFO "$RESULT_SUMMARY -> $destination"
-    notify_unraid normal "Quarantined item restored" "$RESULT_SUMMARY"$'\n'"Source: $source"$'\n'"Restored destination: $destination"$'\n'"Existing destination files were not overwritten."
-}
-
-###############################################################################
-# PURGE
-###############################################################################
-
-# Oversized runs drain by verified regular-file entries. Every unlink has a
-# durable intent. No recursive delete is used for a partial run; special files,
-# changed objects and single files above the budget remain protected.
-purge_run_incrementally() {
-    local run="$1" run_id="$2" age_days="$3" list="$RUNTIME_DIR/chunk-files.list"
-    local selected="$RUNTIME_DIR/chunk-selected.list" manifest="$RUNTIME_DIR/chunk-receipt.tsv"
-    local relative source canonical identity dev inode mode bytes mtime ctime current op_id
-    local chosen_files=0 chosen_bytes=0 completed_files=0 completed_bytes=0 before_files="$PURGED_FILES" entry
-    local file_budget=$((MAX_PURGE_FILES_PER_EXECUTION-PURGED_FILES))
-    (( file_budget>0 )) || { PURGE_LIMIT_REACHED=1; return 0; }
-    find "$run" -xdev -type f -printf '%P\0' >"$list" || return 1
-    sort -z "$list" -o "$list" || return 1
-    : >"$selected"; : >"$manifest"
-    while IFS= read -r -d '' relative; do
-        valid_relative_path "$relative" || return 1
-        case "$relative" in movies/*|series/*) ;; *) return 1;; esac
-        source="$run/$relative"
-        canonical=$(realpath -e -- "$source") || return 1
-        [[ "$canonical" == "$source" && -f "$source" && ! -L "$source" ]] || return 1
-        identity=$(stat -c '%d:%i:%f:%s:%Y:%Z' -- "$source") || return 1
-        IFS=: read -r dev inode mode bytes mtime ctime <<<"$identity"
-        [[ "$bytes" =~ ^[0-9]+$ ]] || return 1
-        if (( PURGED_BYTES+chosen_bytes+bytes>MAX_PURGE_BYTES_PER_EXECUTION )); then
-            PURGE_LIMIT_REACHED=1
-            continue
-        fi
-        (( chosen_files<file_budget )) || { PURGE_LIMIT_REACHED=1; break; }
-        printf '%s\0%s\0' "$relative" "$identity" >>"$selected" || return 1
-        printf 'FILE_INTENT\t%s\t%s\t%s\t%s\t%s\tf\t%s\trecorded_before_delete\tidentity=%s\n' \
-          "$(date -Iseconds)" "$run_id" "$age_days" "${relative%%/*}" "$(escape_tsv_field "${relative#*/}")" "$bytes" "$identity" >>"$manifest" || return 1
-        chosen_files=$((chosen_files+1)); chosen_bytes=$((chosen_bytes+bytes))
-    done <"$list"
-    if ((chosen_files==0)); then
-        AUDIT_ATTENTION_DETAILS+="Run $run_id remains: no regular file fits the remaining byte/file budget, or only special entries remain."$'\n'
-        return 0
-    fi
-    initialize_purge_receipt && append_purge_receipt_block "$manifest" || return 1
-    while IFS= read -r -d '' relative && IFS= read -r -d '' identity; do
-        mc_work_allowed quarantine || { PURGE_DEFERRED_REASON='Overall cleanup runtime budget reached';break; }
-        if [[ "$DEFER_PURGE_WHILE_MOVER" == true ]] && unraid_mover_running; then
-            PURGE_DEFERRED_REASON="Unraid Mover became active during incremental purge"; break
-        fi
-        validate_managed_run_path "$run" "$run_id" || return 1
-        source="$run/$relative"; current=$(stat -c '%d:%i:%f:%s:%Y:%Z' -- "$source") || return 1
-        [[ "$current" == "$identity" && -f "$source" && ! -L "$source" ]] || { log ERROR "Incremental purge object changed; preserved: $source"; return 1; }
-        [[ "$(realpath -e -- "$source")" == "$source" ]] || return 1
-        # A pre-existing interrupted intent must describe this same object.
-        op_id=$(ops_operation_begin purge-file "$source" '' "$PURGE_RECEIPT_FILE") || return 1
-        entry=$(jq -r --arg id "$op_id" '.operations[$id].identity // ""' "$OPS_PENDING_OPERATIONS_FILE")
-        [[ "$entry" == "$identity" ]] || { log ERROR "Pending file identity changed; unlink refused: $source"; return 1; }
-        [[ "$(stat -c '%d:%i:%f:%s:%Y:%Z' -- "$source")" == "$identity" ]] || return 1
-        IFS=: read -r dev inode mode bytes mtime ctime <<<"$identity"
-        rm -f -- "$source" || return 1
-        [[ ! -e "$source" && ! -L "$source" ]] || return 1
-        ops_flush_directory "$(dirname -- "$source")" || return 1
-        PURGED_FILES=$((PURGED_FILES+1)); PURGED_BYTES=$((PURGED_BYTES+bytes))
-        completed_files=$((completed_files+1)); completed_bytes=$((completed_bytes+bytes))
-        ops_operation_finish "$op_id" "Incremental purge verified; file absent; bytes=$bytes; run=$run_id" || return 1
-        printf '%s\t%s\t%s\n' "$bytes" "$run_id" "$(escape_tsv_field "$relative")" >>"$PURGE_FILE_CANDIDATES" || return 1
-        printf 'FILE_RESULT\t%s\t%s\t%s\t%s\t%s\tf\t%s\tpurged_and_absence_verified\t-\n' \
-          "$(date -Iseconds)" "$run_id" "$age_days" "${relative%%/*}" "$(escape_tsv_field "${relative#*/}")" "$bytes" >"$manifest" || return 1
-        append_purge_receipt_block "$manifest" || return 1
-    done <"$selected"
-    # Removing empty directories does not discard unlisted content. Defer
-    # even rmdir when Mover starts after the last unlink.
-    if [[ "$DEFER_PURGE_WHILE_MOVER" != true ]] || ! unraid_mover_running; then
-        find "$run" -xdev -depth -type d -print0 >"$list" || return 1
-        while IFS= read -r -d '' source; do rmdir -- "$source" 2>/dev/null || true; done <"$list"
-    else PURGE_DEFERRED_REASON="Unraid Mover became active before empty-directory cleanup"; fi
-    if [[ ! -e "$run" ]]; then
-        PURGED_RUNS=$((PURGED_RUNS+1))
-        ops_flush_directory "$QUARANTINE_REAL" || return 1
-    elif (( PURGED_FILES>before_files )); then
-        PARTIALLY_PURGED_RUNS=$((PARTIALLY_PURGED_RUNS+1)); PURGE_LIMIT_REACHED=1
-    fi
-    PURGE_RUN_DETAILS+="- $run_id (${age_days} days): incremental purge removed $completed_files file(s), $(human_bytes "$completed_bytes"); remaining entries are retained for a later eligible run."$'\n'
-}
-
-purge_expired() {
-    local run run_id created age_days files bytes operation_id
-    OPS_QUARANTINE_ROOT="$QUARANTINE_REAL"
-    OPS_RESTORE_ROOTS=("$MOVIES_REAL" "$SERIES_REAL")
-
-    [[ "$PURGE_ENABLED" == true ]] || {
-        log ERROR "Purge is disabled; set PURGE_ENABLED=true after reviewing $INDEX_FILE"
-        return 1
-    }
-    [[ "$PURGE_CONFIRMATION" == "$REQUIRED_PURGE_CONFIRMATION" ]] || {
-        log ERROR "PURGE_CONFIRMATION does not match the required confirmation phrase"
-        return 1
-    }
-    if (( EXPIRED_RUNS == 0 )); then
-        RESULT_STATUS="OK"
-        RESULT_SUMMARY="No quarantine runs have reached ${RETENTION_DAYS}-day retention"
-        log INFO "$RESULT_SUMMARY"
-        return 0
-    fi
-    if [[ "$DEFER_PURGE_WHILE_MOVER" == true ]] && unraid_mover_running; then
-        PURGE_DEFERRED_REASON="Unraid Mover is active"
-        RESULT_STATUS="WARNING"
-        RESULT_SUMMARY="Purge deferred: $PURGE_DEFERRED_REASON; $EXPIRED_RUNS expired run(s) remain"
-        log WARN "$RESULT_SUMMARY"
-        return 0
-    fi
-
-    while IFS= read -r -d '' run; do
-        mc_work_allowed quarantine || { PURGE_DEFERRED_REASON='Overall cleanup runtime budget reached';break; }
-        run_id="$(basename "$run")"
-        valid_run_id "$run_id" || continue
-        validate_managed_run_path "$run" "$run_id" || {
-            log ERROR "Refusing purge of unsafe managed run path: $run"
-            return 1
-        }
-        created="$(run_id_epoch "$run_id")" || {
-            log ERROR "Refusing purge of run with invalid timestamp: $run_id"
-            return 1
-        }
-        (( created <= START_EPOCH + 300 )) || continue
-        age_days=$(((START_EPOCH - created) / 86400))
-        (( age_days >= RETENTION_DAYS )) || continue
-        IFS=$'\t' read -r files bytes < <(awk -F '\t' -v id="$run_id" '$1==id {print $4 "\t" $5}' "$INDEX_FILE")
-        [[ "$files" =~ ^[0-9]+$ && "$bytes" =~ ^[0-9]+$ ]] || { log ERROR "Invalid audited inventory for $run_id"; return 1; }
-
-        if ((PURGED_RUNS+PARTIALLY_PURGED_RUNS>=MAX_PURGE_RUNS_PER_EXECUTION || PURGED_FILES>=MAX_PURGE_FILES_PER_EXECUTION)); then
-            PURGE_LIMIT_REACHED=1; break
-        fi
-
-        if (( MIN_RUN_IDLE_HOURS>0 )); then
-            local idle_check="${RUNTIME_DIR}/idle-check.list"
-            find "$run" -xdev -cmin "-$((MIN_RUN_IDLE_HOURS*60))" -print -quit >"$idle_check" || return 1
-            if [[ -s "$idle_check" ]]; then
-                log WARN "Recently changed run $run_id was preserved; retention alone does not authorize purge."
-                continue
-            fi
-        fi
-        if ((PURGED_BYTES+bytes>MAX_PURGE_BYTES_PER_EXECUTION || PURGED_FILES+files>MAX_PURGE_FILES_PER_EXECUTION)); then
-            purge_run_incrementally "$run" "$run_id" "$age_days" || return 1
-            continue
-        fi
-        if ! persist_run_inventory_before_delete \
-            "$run" "$run_id" "$age_days" "$files" "$bytes"; then
-            log ERROR "Could not commit a complete purge receipt for $run_id; run was preserved"
-            return 1
-        fi
-
-        if [[ "$DEFER_PURGE_WHILE_MOVER" == true ]] && unraid_mover_running; then
-            PURGE_DEFERRED_REASON="Unraid Mover became active during purge"; break
-        fi
-        validate_managed_run_path "$run" "$run_id" || return 1
-        local changed_file="${RUNTIME_DIR}/recent-changes.list"
-        if (( MIN_RUN_IDLE_HOURS>0 )); then
-            find "$run" -xdev -cmin "-$((MIN_RUN_IDLE_HOURS*60))" -print -quit >"$changed_file" || return 1
-            if [[ -s "$changed_file" ]]; then
-                log WARN "Preserved recently changed run $run_id; idle requirement=${MIN_RUN_IDLE_HOURS}h"
-                AUDIT_ATTENTION_DETAILS+="Recently changed run preserved: $run_id; requires ${MIN_RUN_IDLE_HOURS}h idle."$'\n'
-                continue
-            fi
-        fi
-        operation_id=$(ops_operation_begin purge "$run" "" "$PURGE_RECEIPT_FILE") || { log ERROR "Cannot flush purge checkpoint; preserved $run_id"; return 1; }
-        log INFO "Purging expired quarantine run: $run_id; files=$files; bytes=$bytes"
-        rm -rf --one-file-system -- "$run" || {
-            log ERROR "Failed to purge: $run"
-            return 1
-        }
-        [[ ! -e "$run" && ! -L "$run" ]] || {
-            log ERROR "Expired quarantine run still exists after purge: $run_id"
-            return 1
-        }
-        ops_flush_directory "$QUARANTINE_REAL" || return 1
-        if ! record_run_purge_result \
-            "$run_id" "$age_days" "$files" "$bytes"; then
-            log ERROR "Run $run_id was purged, but its verified result could not be appended to $PURGE_RECEIPT_FILE"
-            return 1
-        fi
-        ops_operation_finish "$operation_id" "Purge verified: source directory absent; files=$files bytes=$bytes; receipt=$PURGE_RECEIPT_FILE" || return 1
-        if ! cat -- "${RUNTIME_DIR}/${run_id}.candidates.tsv" \
-            >>"$PURGE_FILE_CANDIDATES"; then
-            log WARN "Run $run_id was purged, but its largest-file notification summary could not be prepared; the full receipt remains available"
-        fi
-        PURGED_RUNS=$((PURGED_RUNS + 1))
-        PURGED_FILES=$((PURGED_FILES + files))
-        PURGED_BYTES=$((PURGED_BYTES + bytes))
-        PURGE_RUN_DETAILS+="- ${run_id} (${age_days} days): ${files} file(s), $(human_bytes "$bytes"); movies=${INVENTORY_MOVIE_FILES}, series=${INVENTORY_SERIES_FILES}"$'\n'
-    done < <(awk -F '\t' 'NR>1 && $6=="true" {printf "%s%c", $1, 0}' "$INDEX_FILE" | sort -z | while IFS= read -r -d '' id; do printf '%s\0' "$QUARANTINE_REAL/$id"; done)
-
-    if (( PURGED_FILES > 0 || PURGED_RUNS > 0 )); then
-        log DEBUG "Refreshing quarantine index after purge"
-        audit_quarantine || {
-            log ERROR "Purge completed, but the remaining quarantine index could not be refreshed"
-            return 1
-        }
-    else
-        REMAINING_EXPIRED_RUNS="$EXPIRED_RUNS"
-    fi
-    if (( PURGE_LIMIT_REACHED == 1 || REMAINING_EXPIRED_RUNS > 0 || UNMANAGED_ENTRIES > 0 || SCAN_ERRORS > 0 )); then
-        RESULT_STATUS="WARNING"
-        RESULT_SUMMARY="Purged $PURGED_RUNS complete run(s), partially drained $PARTIALLY_PURGED_RUNS run(s), $PURGED_FILES file(s), and $(human_bytes "$PURGED_BYTES"); retained expired=$REMAINING_EXPIRED_RUNS, unmanaged=$UNMANAGED_ENTRIES, scan errors=$SCAN_ERRORS. Safety deferrals and limits are included in this report."
-    else
-        RESULT_STATUS="OK"
-        RESULT_SUMMARY="Purged $PURGED_RUNS complete run(s), partially drained $PARTIALLY_PURGED_RUNS run(s), $PURGED_FILES file(s), and $(human_bytes "$PURGED_BYTES")"
-    fi
-    log INFO "$RESULT_SUMMARY"
-}
-
-update_lifecycle_notifications() {
-    local signature="" detail="" importance="warning"
-
-    if (( REMAINING_EXPIRED_RUNS > 0 )); then
-        signature+="expired;"
-        detail+="Expired runs remaining: $REMAINING_EXPIRED_RUNS"$'\n'
-    fi
-    if (( UNMANAGED_ENTRIES > 0 )); then
-        signature+="unmanaged;"
-        detail+="Unmanaged entries preserved: $UNMANAGED_ENTRIES"$'\n'
-    fi
-    if (( SCAN_ERRORS > 0 )); then
-        signature+="scan-errors;"
-        detail+="Managed runs preserved after scan errors: $SCAN_ERRORS"$'\n'
-    fi
-    if (( TOTAL_BYTES >= WARNING_TOTAL_BYTES )); then
-        signature+="capacity;"
-        detail+="Quarantine usage warning: $(human_bytes "$TOTAL_BYTES")"$'\n'
-    fi
-    if [[ -n "$PURGE_DEFERRED_REASON" ]]; then
-        signature+="mover-deferred;"
-        detail+="Purge deferred: $PURGE_DEFERRED_REASON"$'\n'
-    fi
-    if (( PURGE_LIMIT_REACHED == 1 )); then
-        signature+="purge-limit;"
-        detail+="Per-execution purge limit reached; remaining runs will be retried."$'\n'
-    fi
-    detail+="${AUDIT_ATTENTION_DETAILS:0:6000}"$'\n'
-    detail+="${OPS_ATTENTION_DETAILS:0:6000}"$'\n'
-    detail+="Current index: $INDEX_FILE"
-    detail+=$'\n'"${OPS_RECOVERY_DETAILS:-}"
-    local pending_count=0
-    if [[ -f "${OPS_PENDING_OPERATIONS_FILE:-$MC_ROOT/state/quarantine/pending-operations.json}" ]]; then
-        pending_count=$(jq '.operations|length' "${OPS_PENDING_OPERATIONS_FILE:-$MC_ROOT/state/quarantine/pending-operations.json}") || return 1
-    fi
-    if ((pending_count>0)); then signature+="pending-operations;"; detail+=$'\n'"Pending purge/restore checkpoints: $pending_count. Remaining data is preserved until normal safeguards permit completion or an operator verifies the outcome."; fi
-    local current_topic=healthy
-    [[ -z "$signature" ]] || current_topic=attention
-    ops_set_topic lifecycle "$current_topic" "status=$current_topic; purged=$PURGED_RUNS runs/$PURGED_FILES files; expired retained=$REMAINING_EXPIRED_RUNS; unmanaged=$UNMANAGED_ENTRIES; scan errors=$SCAN_ERRORS" || return 1
-
-    if (( PURGED_FILES > 0 || PURGED_RUNS > 0 || ${OPS_RECOVERED_COUNT:-0}>0 )); then
-        if ((PURGED_FILES>0 || PURGED_RUNS>0)); then detail="$(build_purge_detail)"$'\n\n'"$detail"; fi
-        [[ -z "$signature" ]] && importance="normal"
-        local action_description="Quarantine recovery completed"
-        ((PURGED_FILES==0 && PURGED_RUNS==0)) || action_description="Quarantine purge completed"
-        notify_unraid "$importance" "$action_description" \
-            "$RESULT_SUMMARY"$'\n'"$detail" || return 1
-        [[ "$OPS_NOTIFICATION_DELIVERED" == true ]] || return 0
-        if [[ -n "$signature" ]]; then
-            set_attention_state "$signature"
-        else
-            clear_attention_state false
-        fi
-    elif [[ -n "$signature" ]]; then
-        notify_attention_once "$signature" "Quarantine review required" "$detail"
-    else
-        clear_attention_state true
-    fi
-}
-
-###############################################################################
-# MAIN
-###############################################################################
-
-main() {
-    local mode="${1:-$DEFAULT_MODE}" failure_detail=""
-    if [[ "$MC_DRY_RUN" == true ]]; then
-      [[ "$mode" != purge ]] || mode=audit
-      [[ "$mode" != restore ]] || { printf 'Restore refused in preview mode.\n' >&2;return 2; }
-    fi
-    trap cleanup EXIT
-    case "$mode" in
-      --help|-h) printf '%s\n' 'Usage: /bin/bash SCRIPT quarantine [audit|purge|restore RUN_ID movies|series RELATIVE_PATH|--version]' 'audit changes no quarantine payload. purge defaults to scheduled retention with per-run limits.' 'restore never overwrites an existing path. All modes coordinate with the Arr producer.' '--pending-operations lists unfinished checkpoints; --resolve-operation ID "verified outcome" records an operator decision without moving/deleting payloads.'; RESULT_STATUS=OK; RESULT_SUMMARY="Help displayed"; trap - EXIT; return 0 ;;
-      --version) printf 'quarantine_lifecycle.sh %s\n' "$SCRIPT_VERSION"; trap - EXIT; return 0 ;;
-      --pending-operations) local list_status=0; ops_list_pending_operations || list_status=$?; trap - EXIT; return "$list_status" ;;
-      audit|purge|restore|--resolve-operation) ;;
-      *) printf 'Unknown mode: %s; use --help.\n' "$mode" >&2; trap - EXIT; return 2 ;;
-    esac
-    if [[ "$mode" == restore && $# != 4 ]]; then printf 'restore requires RUN_ID movies|series RELATIVE_PATH.\n' >&2; trap - EXIT; return 2; fi
-    if [[ "$mode" == --resolve-operation && $# -lt 3 ]]; then printf 'resolution requires an exact operation ID and verified outcome.\n' >&2; trap - EXIT; return 2; fi
-    local platform_version
-    if [[ "$mode" != audit && -r "${UNRAID_VERSION_FILE:-/etc/unraid-version}" ]]; then
-        platform_version=$(sed -n 's/^version="\([^"]*\)"/\1/p' "${UNRAID_VERSION_FILE:-/etc/unraid-version}")
-        if [[ "$platform_version" != 7.* ]]; then RESULT_STATUS=DEFERRED; RESULT_SUMMARY='Unvalidated Unraid major; mutations deferred'; printf 'Unvalidated Unraid major; purge/restore deferred.\n'; trap - EXIT; return 0; fi
-    fi
-    exec {STATE_EXPORT_FD}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 1
-    if ! flock -s -n "$STATE_EXPORT_FD"; then RESULT_STATUS=DEFERRED; RESULT_SUMMARY='Operational-state export active'; printf 'Operational-state export active; lifecycle deferred without changes.\n'; trap - EXIT; return 0; fi
-    exec 9>"$LOCK_FILE"
-    if ! flock -n 9; then RESULT_STATUS=DEFERRED; RESULT_SUMMARY="Another lifecycle run holds the lock"; trap - EXIT; return 0; fi
-    exec 8>"$QUARANTINE_COORDINATION_LOCK"
-    if ! flock -n 8; then RESULT_STATUS=DEFERRED; RESULT_SUMMARY="Quarantine producer is active; payloads preserved"; trap - EXIT; printf '%s\n' "$RESULT_SUMMARY"; return 0; fi
-    if ! mountpoint -q /mnt/vault || ! mountpoint -q /mnt/user; then
-        RESULT_SUMMARY="Required mounts are unavailable: /mnt/vault and/or /mnt/user; no purge or restore was attempted"
-        printf '%s\n' "$RESULT_SUMMARY" >&2
-        if [[ -x "$NOTIFY_BIN" ]]; then media_ops_notify "$NOTIFY_BIN" -i alert -s "Quarantine Lifecycle" -d "Required storage unavailable" -m "$RESULT_SUMMARY" >/dev/null 2>&1 || true; NOTIFICATION_ATTEMPTED=true; fi
-        return 1
-    fi
-    mkdir -p -- "$LOG_DIR" || return 1
-    prepare_quarantine_logging || return 1
-    touch "$LOG_FILE" || return 1
-    MOVIES_ROOT=$(jq -er .commonHostRoot <<<"$MC_RADARR_PATHS") || return 75
-    SERIES_ROOT=$(jq -er .commonHostRoot <<<"$MC_SONARR_PATHS") || return 75
-    validate_configuration || return 1
-    [[ "$MAX_PURGE_FILES_PER_EXECUTION" =~ ^[1-9][0-9]*$ ]] || { log ERROR 'Invalid per-execution purge file limit'; return 1; }
-    [[ "$MIN_RUN_IDLE_HOURS" =~ ^[0-9]+$ ]] || { log ERROR "MIN_RUN_IDLE_HOURS must be nonnegative"; return 1; }
-    prune_purge_receipts || {
-        log ERROR "Unable to apply purge receipt retention"
-        return 1
-    }
-    RUNTIME_DIR="$(mktemp -d /tmp/quarantine_lifecycle.XXXXXX)" || return 1
-    PURGE_FILE_CANDIDATES="${RUNTIME_DIR}/purge-candidates.tsv"
-    : >"$PURGE_FILE_CANDIDATES" || return 1
-
-
-    initialize_notification_state || {
-        log ERROR "Unable to initialize notification state"
-        return 1
-    }
-    validate_roots || return 1
-    OPS_QUARANTINE_ROOT="$QUARANTINE_REAL"
-    OPS_RESTORE_ROOTS=("$MOVIES_REAL" "$SERIES_REAL")
-    if [[ "$mode" == --resolve-operation ]]; then
-        ops_resolve_operation "${2:-}" "${*:3}" || return $?
-        RESULT_STATUS=OK; RESULT_SUMMARY="Operator resolution recorded; no payload changes performed"
-        notify_unraid normal "Operation resolution recorded" "$OPS_RECOVERY_DETAILS"
-        return $?
-    fi
-    # An audit reports pending work but never clears or resumes an operation.
-    if [[ "$mode" != audit ]]; then ops_recover_operations || { log ERROR "Pending purge/restore operations require review; new mutations stopped."; return 1; }; fi
-
-    case "$mode" in
-        audit)
-            audit_quarantine || return 1
-            if (( TOTAL_BYTES >= WARNING_TOTAL_BYTES ||
-                  EXPIRED_RUNS > 0 ||
-                  UNMANAGED_ENTRIES > 0 ||
-                  SCAN_ERRORS > 0 )); then
-                RESULT_STATUS="WARNING"
-                RESULT_SUMMARY="$EXPIRED_RUNS expired, $UNMANAGED_ENTRIES unmanaged, $SCAN_ERRORS scan errors; quarantine uses $(human_bytes "$TOTAL_BYTES")"
-            else
-                RESULT_STATUS="OK"
-                RESULT_SUMMARY="$RUNS_SCANNED runs, $FILES_SCANNED files, $(human_bytes "$TOTAL_BYTES")"
-            fi
-            update_lifecycle_notifications || return 1
-            ;;
-        purge)
-            audit_quarantine || return 1
-            if ! purge_expired; then
-                RESULT_STATUS="FAILED"
-                RESULT_SUMMARY="Quarantine purge stopped after a safety or deletion failure"
-                failure_detail="$RESULT_SUMMARY"
-                if (( PURGED_FILES > 0 || PURGED_RUNS > 0 )); then
-                    failure_detail+=$'\n'"Completed before failure: $PURGED_RUNS run(s), $PURGED_FILES file(s), $(human_bytes "$PURGED_BYTES")"
-                fi
-                if [[ -n "$PURGE_RECEIPT_FILE" ]]; then
-                    failure_detail+=$'\n'"Receipt: $PURGE_RECEIPT_FILE"
-                fi
-                failure_detail+=$'\n'"Log: $LOG_FILE"
-                notify_attention_once "purge-failed;" \
-                    "Quarantine purge failed" \
-                    "$failure_detail" || true
-                return 1
-            fi
-            update_lifecycle_notifications || return 1
-            ;;
-        restore)
-            (( $# == 4 )) || {
-                log ERROR "Usage: $0 quarantine restore RUN_ID movies|series RELATIVE_PATH"
-                return 2
-            }
-            restore_item "$2" "$3" "$4" || return 1
-            ;;
-        *)
-            log ERROR "Unknown mode: $mode"
-            return 2
-            ;;
-    esac
-
-    log INFO "SUMMARY | status=$RESULT_STATUS | $RESULT_SUMMARY | remaining-expired=$REMAINING_EXPIRED_RUNS | unmanaged=$UNMANAGED_ENTRIES scan-errors=$SCAN_ERRORS | runtime=$(( $(date +%s)-START_EPOCH ))s"
-    write_receipt "$RESULT_STATUS" "$RESULT_SUMMARY"
-}
-
-
-main "$@"
-mc_finish_module quarantine "$?" "$@"
 )
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then mc_main "$@"; fi

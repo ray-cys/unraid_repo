@@ -18,9 +18,7 @@ mc_parse_cli all --dry-run;[[ "$MC_ROUTE" == all && "$MC_EFFECTIVE_DRY" == true 
 if mc_parse_cli --execute --dry-run;then exit 1;fi
 if mc_parse_cli all --execute --dry-run;then exit 1;fi
 if mc_parse_cli all unexpected;then exit 1;fi
-MC_DRY_RUN=true;mc_parse_cli quarantine purge;[[ "${MC_ARGS[0]}" == audit ]]
-if mc_parse_cli quarantine restore RUN movies file;then exit 1;fi
-mc_parse_cli quarantine --execute restore RUN movies file;[[ "$MC_EFFECTIVE_DRY" == false && "${MC_ARGS[0]}" == restore ]]
+if mc_parse_cli quarantine purge;then echo 'Retired sidecar purge route accepted';exit 1;fi
 MC_DRY_RUN=false
 mc_parse_cli sab --recover-orphan ExactFolder;[[ "$MC_EFFECTIVE_DRY" == true ]]
 mc_parse_cli sab --recover-orphan ExactFolder --execute;[[ "$MC_EFFECTIVE_DRY" == false ]]
@@ -57,8 +55,6 @@ jq -e '.status=="WARNING"' "$MC_TMP/sab.result.json" >/dev/null
 # Read-only listing is successful even though no purge result is initialized.
 (
  RESULT_STATUS=FAILED;RESULT_SUMMARY='Not a purge run'
- mc_finish_module quarantine 0 --pending-operations
- jq -e '.status=="COMPLETED"' "$MC_TMP/quarantine.result.json" >/dev/null
  LOG_READY=true;MC_MODULE_STATUS=DEFERRED;MC_MODULE_REASON='Producer lock active'
  mc_finish_module arr 0
  jq -e '.status=="DEFERRED"' "$MC_TMP/arr.result.json" >/dev/null
@@ -95,7 +91,6 @@ jq -e '[.events[]|select(.topic=="arr:folder:1")]|length==2' "$MC_ROOT/state/not
  mc_record_status() { [[ "${MC_RESULT:-}" != OK && "${MC_RESULT:-}" != ATTENTION ]] || return 1;original_mc_record_status; }
  mc_arr() { LOG_READY=true;mc_finish_module arr 0; }
  mc_sab() { RUN_INITIALIZED=true;MOVER_GUARD_TRIGGERED=false;ERRORS=0;BACKUP_CLEANUP_STATUS=COMPLETED;STRANDED_CLEANUP_STATUS=COMPLETED;QUARANTINE_PURGE_STATUS=COMPLETED;mc_finish_module sab 0; }
- mc_quarantine() { RESULT_STATUS=OK;mc_finish_module quarantine 0; }
  result=0;mc_main all || result=$?
  [[ "$result" != 0 && "$MC_RESULT" == ATTENTION ]]
  trap - EXIT INT TERM

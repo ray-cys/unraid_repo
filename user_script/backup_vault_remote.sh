@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.33.10"
+readonly SCRIPT_VERSION="1.33.11"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -412,7 +412,7 @@ usr_ops_storage_prepare() {
         mkdir -p -- "$root/$part" || return 1
     done
     if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
-        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+        for part in state/arr state/sab receipts/arr receipts/sab reports/arr reports/sab cache/arr cache/sab;do
             [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
             mkdir -p -- "$root/$part" || return 1
         done
@@ -575,7 +575,6 @@ OPERATIONS_REQUIRED_STATE_FILES=(
     media_cleanup/state/arr/radarr-state.json
     media_cleanup/state/arr/pending-actions.json
     media_cleanup/state/sab/pending-operations.json
-    media_cleanup/state/quarantine/pending-operations.json
     media_cleanup/state/notification-outbox.json
     docker_service_watchdog/state/state.json
     system_update_coordinator/state/state.json

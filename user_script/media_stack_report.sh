@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.20.0"
+readonly SCRIPT_VERSION="3.20.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -693,7 +693,7 @@ usr_ops_storage_prepare() {
         mkdir -p -- "$root/$part" || return 1
     done
     if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
-        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+        for part in state/arr state/sab receipts/arr receipts/sab reports/arr reports/sab cache/arr cache/sab;do
             [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
             mkdir -p -- "$root/$part" || return 1
         done
@@ -1816,9 +1816,10 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
                 retained=[]
                 for module in obj['modules'][:8]:
                     if not isinstance(module,dict):continue
+                    if module.get('module')=='quarantine': continue
                     metrics=module.get('metrics',{})
                     if not isinstance(metrics,dict):continue
-                    counts=('retired','sidecarsQuarantined','foldersRemoved','quarantined','purgedFiles','purgedBytes','routineBackupsExpired')
+                    counts=('retired','sidecarsQuarantined','foldersRemoved','quarantined','purgedBytes','routineBackupsExpired')
                     compact={k:metrics[k] for k in counts if number(metrics.get(k))}
                     if isinstance(metrics.get('applications'),list):
                         compact['applications']=[{k:app[k] for k in counts if number(app.get(k))} for app in metrics['applications'][:8] if isinstance(app,dict)]
@@ -1827,32 +1828,32 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
                 for module in obj['modules']:
                     if not isinstance(module,dict): coverage(label,'Invalid module result');continue
                     name=module.get('module','unknown');status=module.get('status','unknown');m=module.get('metrics',{})
+                    if name=='quarantine': continue  # Native Arr now owns sidecar expiry.
                     lines=['',f'[{label}] {safe(name,40).upper()} | {safe(status,30)}',
                         'Latest production run: '+safe(run_id,100)+'; observed '+stamp(at)+'.',
                         'Reason: '+safe(module.get('reason','No reason published'),500)]
                     if status in ('FAILED','WARNING'):active+=1
                     if name=='arr':
                         for app in m.get('applications',[]):
-                            lines.append('- '+safe(app.get('application','unknown'),30)+': episodes unmonitored='+count(app,'episodeActions')+'; seasons='+count(app,'seasonActions')+'; series='+count(app,'seriesActions')+'; entries retired='+count(app,'retired')+'; sidecars quarantined='+count(app,'sidecarsQuarantined')+'; empty folders removed='+count(app,'foldersRemoved')+'; pending folders='+count(app,'pendingFolderCleanup')+'; recorded errors='+count(app,'errors')+'.')
+                            lines.append('- '+safe(app.get('application','unknown'),30)+': episodes unmonitored='+count(app,'episodeActions')+'; seasons='+count(app,'seasonActions')+'; series='+count(app,'seriesActions')+'; entries retired='+count(app,'retired')+'; sidecars moved='+count(app,'sidecarsQuarantined')+'; empty folders removed='+count(app,'foldersRemoved')+'; pending folders='+count(app,'pendingFolderCleanup')+'; recorded errors='+count(app,'errors')+'.')
                     elif name=='sab':
                         lines.append('Payloads quarantined='+count(m,'quarantined')+'; expired application/NZB backups removed='+count(m,'routineBackupsExpired')+'; destination unverified/preserved='+count(m,'destinationUnverified')+'; active queue protected='+count(m,'protectedByQueue')+'; recorded errors='+count(m,'errors')+'.')
-                    elif name=='quarantine':
-                        lines.append('Purged runs='+count(m,'purgedRuns')+'; purged files='+count(m,'purgedFiles')+'; purged bytes='+count(m,'purgedBytes')+'; expired runs remaining='+count(m,'remainingExpiredRuns')+'; scan errors='+count(m,'scanErrors')+'.')
                     lines.append('Next action: '+('No intervention indicated by this module receipt.' if status=='COMPLETED' else 'The owning cleanup workflow retains pending checkpoints and rechecks next run; review the recorded reason for failed/manual cases. Budget or maintenance deferral is not a failed deletion.'))
                     blocks.append(lines)
         except (TypeError,ValueError,KeyError,AttributeError,OverflowError):
             coverage(label,"Malformed producer fields; remaining producers continue independently; no clean result inferred.")
     history=dict(sorted(history.items(),key=lambda item:item[1]['epoch'])[-64:])
     observed=[r for r in history.values() if cutoff<=r['epoch']<=now]
-    totals={'retired':0,'sidecarsQuarantined':0,'foldersRemoved':0,'quarantined':0,'purgedFiles':0,'purgedBytes':0,'routineBackupsExpired':0}
+    totals={'retired':0,'sidecarsQuarantined':0,'foldersRemoved':0,'quarantined':0,'purgedBytes':0,'routineBackupsExpired':0}
     for run in observed:
         for module in run.get('modules',[]):
+            if module.get('module')=='quarantine': continue
             metrics=module.get('metrics',{})
             for m in (metrics.get('applications',[]) if module.get('module')=='arr' else [metrics]):
                 for key in totals:
                     if number(m.get(key)):totals[key]+=m[key]
     if 'cleanup' in producers:
-        summary.append('Cleanup sampled seven-day known-counter totals ('+str(len(observed))+' distinct observed production run(s); missed runs are not reconstructed): retired='+integer(totals['retired'])+'; sidecars quarantined='+integer(totals['sidecarsQuarantined'])+'; empty folders removed='+integer(totals['foldersRemoved'])+'; SAB payloads quarantined='+integer(totals['quarantined'])+'; metadata-bin files purged='+integer(totals['purgedFiles'])+'; purged bytes='+integer(totals['purgedBytes'])+'.')
+        summary.append('Cleanup sampled seven-day known-counter totals ('+str(len(observed))+' distinct observed production run(s); missed runs are not reconstructed): retired='+integer(totals['retired'])+'; sidecars moved='+integer(totals['sidecarsQuarantined'])+'; empty folders removed='+integer(totals['foldersRemoved'])+'; SAB payloads quarantined='+integer(totals['quarantined'])+'; SAB quarantine bytes purged='+integer(totals['purgedBytes'])+'.')
     notify=bool(active or resolved or warnings or any(totals.values()))
     return blocks,summary,active,resolved,warnings,states,history,notify
 # END MEDIA OPERATIONAL WEEKLY REPORT

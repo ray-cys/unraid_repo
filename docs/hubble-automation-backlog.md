@@ -145,7 +145,7 @@ absent catalogue IDs and stale pending state do not trigger repeated inventory.
 Actions across all passes are totaled once in a single Arr outcome, retaining each
 pass's evidence. Missing final metrics remain incomplete; successful earlier actions
 stay recorded. Remaining confirmation records are reported as deferred. SAB cleanup
-and quarantine retention execute once afterward; email delivery occurs at the end.
+and SAB quarantine retention execute once afterward; email delivery occurs at the end.
 Scoped Arr CLI commands and previews remain single-pass.
 
 This improves same-evening confirmation for eligible files; it cannot promise all

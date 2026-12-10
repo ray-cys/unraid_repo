@@ -48,14 +48,13 @@ MC_STATUS_DIR="$fixture/status";MC_LOCK="$fixture/supervisor.lock";MC_LOG_LOCK="
 STATE_EXPORT_LOCK="$fixture/supervisor-export.lock";MC_NOTIFY_BIN="$fixture/accept-mail"
 printf '#!/bin/bash\nexit 0\n' >"$MC_NOTIFY_BIN";chmod +x "$MC_NOTIFY_BIN"
 MC_MAX_RUNTIME_SECONDS=2
-mc_state_ready(){ return 0; }
+mc_state_ready(){ usr_ops_storage_prepare "$MC_ROOT"; }
 mc_discover_paths(){ return 0; }
 mc_arr(){ LOG_READY=true;sleep 3;mc_finish_module arr 0 all; }
 mc_sab(){ touch "$fixture/unexpected-sab"; }
-mc_quarantine(){ touch "$fixture/unexpected-quarantine"; }
 mc_main all
-jq -e '.status=="DEFERRED" and .modules[0].status=="COMPLETED" and .modules[1].status=="DEFERRED" and .modules[1].metrics.notStarted==true and .modules[2].status=="DEFERRED" and (.notificationBacklog.pendingSections|type)=="number"' "$MC_ROOT/latest-run.json" >/dev/null
-[[ ! -e "$fixture/unexpected-sab" && ! -e "$fixture/unexpected-quarantine" ]]
+jq -e '.status=="DEFERRED" and .modules[0].status=="COMPLETED" and .modules[1].status=="DEFERRED" and .modules[1].metrics.notStarted==true and (.notificationBacklog.pendingSections|type)=="number"' "$MC_ROOT/receipts/latest-run.json" >/dev/null
+[[ ! -e "$fixture/unexpected-sab" ]]
 # A real failure must outrank a deliberate deferral in the same module.
 printf 'Real Radarr failure\n' >"$MC_TMP/failed-arr"
 printf 'Budget exhausted\n' >"$MC_TMP/deferred-SONARR"
@@ -72,7 +71,7 @@ OPS_ATTENTION_FILE='';MC_MODULE=sab;MC_GUARDS_ACTIVE=false
 QUARANTINE_DIR_REAL="$fixture/quarantine";SAB_MOVIE_DIR_REAL="$fixture/movies";SAB_TV_DIR_REAL="$fixture/series"
 PURGE_RECEIPT_DIR="$LOG_DIR/receipts";OPS_PENDING_OPERATIONS_FILE="$LOG_DIR/pending.json";OPS_OPERATION_AUDIT_FILE="$LOG_DIR/audit.jsonl"
 mkdir -p "$QUARANTINE_DIR_REAL/items/Sonarr" "$SAB_MOVIE_DIR_REAL" "$SAB_TV_DIR_REAL"
-MC_LOG_LOCK="$fixture/log.lock";MC_ROOT="$LOG_DIR";LOG_LEVEL=INFO
+MC_LOG_LOCK="$fixture/log.lock";MC_ROOT="$LOG_DIR";LOG_LEVEL=INFO;usr_ops_storage_prepare "$MC_ROOT"
 MOVER_GUARD_ENABLED=false;DRY_RUN=false;PURGE_QUARANTINE=true;MAX_PURGE_BYTES_PER_RUN=1024;MAX_PURGE_FILES_PER_RUN=250
 QUARANTINE_RETENTION_DAYS=14;RUN_ID=fixture
 sync(){ :; }

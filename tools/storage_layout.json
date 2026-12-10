@@ -68,7 +68,6 @@
       "path-discovery.json": "state/path-discovery.json",
       "arr": "state/arr",
       "sab": "state/sab",
-      "quarantine": "state/quarantine",
       "notification-outbox.json": "state/notification-outbox.json",
       "notification-latest.json": "reports/notification-latest.json",
       "notification-previous.json": "reports/notification-previous.json",
@@ -99,13 +98,8 @@
       "arr/idle-check.list": "state/arr/idle-check.list",
       "arr/recent-changes.list": "state/arr/recent-changes.list",
       "arr/purge-candidates.tsv": "state/arr/purge-candidates.tsv",
-      "quarantine/quarantine-index.tsv": "receipts/quarantine/quarantine-index.tsv",
-      "quarantine/notification-state.json": "state/quarantine/notification-state.json",
-      "quarantine/purge-receipts": "receipts/quarantine/purge-receipts",
-      "quarantine/pending-operations.json": "state/quarantine/pending-operations.json",
       "migration.json": "archive/migration.json",
       "sab/purge-receipts": "receipts/sab/purge-receipts",
-      "quarantine/latest-run.json": "receipts/quarantine/latest-run.json",
       "current.log": "logs/current.log"
     },
     "media_health_monitor": {

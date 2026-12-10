@@ -306,7 +306,7 @@ healthy-run mail or bypass warning/recovery confirmation rules.
 
 ## 11. media_cleanup
 
-Normal `us media_cleanup` runs Arr, SAB and metadata quarantine retention
+Normal `us media_cleanup` runs Arr and SAB cleanup; native Arr owns sidecar retention
 sequentially with one daily grouped notification. Preview records observations,
 logs and checkpoints; it is not a zero-write mode.
 
@@ -326,12 +326,7 @@ logs and checkpoints; it is not a zero-write mode.
 | `sab --resolve-operation ID "NOTE"` | Record reviewed outcome; no payload change. |
 | `sab --execute --restore WRAPPER` | Restore one manifest-backed payload to its original path; no overwrite. |
 | `sab --execute --recover-orphan NAME` | Submit one exact native SAB orphan retry, retaining its data; never delete an incomplete folder. |
-| `quarantine [--dry-run\|--execute] audit` | Inventory/retention audit; no payload purge. |
-| `quarantine [--dry-run\|--execute] purge` | Bounded scheduled retention; dry-run routes to audit. |
-| `quarantine --execute restore RUN_ID movies\|series RELATIVE_PATH` | Restore one original path without overwriting. |
-| `quarantine --pending-operations` | List unfinished quarantine actions. |
-| `quarantine --resolve-operation ID "NOTE"` | Record reviewed outcome; no payload movement/deletion. |
-| `arr --help`, `sab --help`, `quarantine --help` | Module details. Each module also accepts `--version` for its component release. |
+| `arr --help`, `sab --help` | Module details. Each module also accepts `--version` for its component release. |
 
 Example preview: `us media_cleanup arr sonarr --dry-run`.
 Module releases are distinct from the wrapper's public release.

@@ -28,5 +28,5 @@ mc_entity_email_body() {
       "Arr entries removed: "+([.[]|select(.presentation.workflow=="retirement" and .presentation.outcome=="completed")|.entityRow.key]|unique|length|tostring)+
       " | Retirement holds started: "+([.[]|select(.presentation.workflow=="retirement-start" and .presentation.outcome=="pending")|.entityRow.key]|unique|length|tostring)+"\n\n"+
       ([.[]|select(.message!="")|.message]|join("\n\n"))+
-      "\n\nFile handling: sidecars and completed downloads use script-managed quarantine. SABnzbd has no native recycle bin. No library media moved by retirement; native Arr bin not used. Permanent purge is listed separately."' "$1"
+      "\n\nFile handling: sidecars enter the native Arr recycle bin for application-owned expiry. SAB downloads use separate script-managed quarantine; SABnzbd has no native recycle bin. Retirement does not move library media."' "$1"
 }

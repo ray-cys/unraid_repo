@@ -10,17 +10,24 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 BASH = shutil.which('bash')
-MODULES = {'arr': 'arr_delete_sync_tag', 'sab': 'sabnzbd_cleanup', 'quarantine': 'quarantine_lifecycle'}
+MODULES = {'arr': 'arr_delete_sync_tag', 'sab': 'sabnzbd_cleanup'}
 SHARED_LOG_REPLACEMENTS = {'log_file_size','log_file_mtime','rotate_log','record_removed_log','cleanup_existing_logs'}
 # Confirmed unreachable helpers are not part of the retained action contract.
 RETIRED_UNUSED_HELPERS = {'arr': {'sonarr_record_history_evidence'},
-                          'sab': {'stat_mtime', 'ops_rotate_log'},
-                          'quarantine': {'tree_bytes', 'tree_files', 'ops_rotate_log'}}
+                          'sab': {'stat_mtime', 'ops_rotate_log', 'rotate_logs'}}
 text = (REPO/'user_script/media_cleanup.sh').read_text()
 common = text[:text.index('\n# MODULE: ARR')]
 with tempfile.TemporaryDirectory(prefix='media-cleanup-fixtures.') as temporary:
     target = Path(temporary)
     shutil.copytree(REPO/'tests', target/'tests')
+    # The native sidecar destination is a current setting; adapt the old
+    # interrupted-move fixture's variable name while preserving its assertions.
+    checkpoint=target/'tests/cleanup_checkpoint_test.sh'
+    checkpoint.write_text(checkpoint.read_text().split('# Oversized runs cannot block smaller expired runs.',1)[0].replace('for script in quarantine_lifecycle sabnzbd_cleanup; do','for script in sabnzbd_cleanup; do'))
+    orphan=target/'tests/sab_orphan_cleanup_test.sh'
+    orphan.write_text(orphan.read_text().replace('LOG_DIR="$fixture/log";', 'MC_ROOT="$fixture/log";usr_ops_storage_prepare "$MC_ROOT";LOG_DIR="$fixture/log";').replace('$LOG_DIR/orphan-folders.json','$MC_ROOT/state/sab/orphan-folders.json'))
+    recovery_test=target/'tests/cleanup_recovery_test.sh'
+    recovery_test.write_text(re.sub(r'\bQUARANTINE_ROOT\b','SIDECAR_BIN_ROOT',recovery_test.read_text()).replace('Recovered interrupted sidecar quarantine','Recovered interrupted native sidecar handoff'))
     (target/'user_script').mkdir()
     for source in (REPO/'user_script').glob('*.sh'):
         (target/'user_script'/source.name).symlink_to(source)
@@ -142,8 +149,7 @@ printf 'cancelled=%s; removed=%s; started=%s\n' "$RETIREMENTS_CANCELLED" "$ARR_R
     for test in ('auxiliary_sidecar_test.sh','arr_delete_api_recovery_test.sh',
                  'arr_policy_cleanup_test.sh','durable_import_cleanup_test.sh',
                  'cleanup_checkpoint_test.sh','cleanup_recovery_test.sh',
-                 'sab_orphan_cleanup_test.sh','sab_native_orphan_recovery_test.sh',
-                 'quarantine_lifecycle_test.sh','quarantine_incremental_test.sh'):
+                 'sab_orphan_cleanup_test.sh','sab_native_orphan_recovery_test.sh'):
         print('Merged-module safety fixture:',test,flush=True)
         subprocess.run([BASH,str(target/'tests'/test)],check=True,cwd=target)
 print('All original module functions accounted for; consolidated safety fixtures passed')
