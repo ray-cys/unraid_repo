@@ -1,11 +1,58 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.18.0"
+readonly SCRIPT_VERSION="1.19.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SHARED PATH DISCOVERY
+pd_backup_artifact_valid() {
+    local root="$1" artifact="$2" kind="$3" expected
+    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
+    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
+    if [[ "$root" == /mnt/* ]];then
+        local actual_mount
+        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
+        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
+    fi
+    if [[ "$kind" == appdata ]];then
+        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
+        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
+        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
+    elif [[ "$kind" == boot ]];then
+        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
+        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
+        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
+    else return 1;fi
+}
+
+pd_backup_root() {
+    local role="$1" override="${2:-}" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" record root artifact kind
+    if [[ -n "$override" ]];then printf '%s\n' "$override";return 0;fi
+    [[ -f "$file" && ! -L "$file" ]] || { printf 'Verified backup path registry unavailable: %s\n' "$file" >&2;return 1; }
+    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || { printf '%s: producer discovery record missing or invalid\n' "$role" >&2;return 1; }
+    root=$(jq -r .root <<<"$record");artifact=$(jq -r .artifact <<<"$record");kind=$(jq -r .kind <<<"$record")
+    case "$role:$kind" in backup_cache_appdata:appdata|backup_boot_disk:boot) ;;*) return 1;;esac
+    # Retention can remove the previously recorded generation while a newly
+    # completed generation is already published in the producer request. Use
+    # that exact manifest identity within the enrolled root; never scan guesses.
+    if [[ "$kind" == appdata ]];then
+        local request="${ISS_REQUEST_FILE:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/iss-backup-request.json}" candidate digest
+        if [[ -f "$request" && ! -L "$request" ]];then
+            candidate=$(jq -er 'select(.schema==1 and (.completedAt|type)=="number" and .completedAt>0 and (.manifestSha256|type)=="string" and (.manifestSha256|test("^[a-f0-9]{64}$")))|.generation|select(type=="string")' "$request" 2>/dev/null) || candidate=''
+            if [[ "$candidate" == "$root"/backup_* && "${candidate##*/}" =~ ^backup_[0-9]{8}_[0-9]{6}$ && $(realpath -e "$candidate" 2>/dev/null) == "$candidate" ]] &&
+               pd_backup_artifact_valid "$root" "$candidate" appdata;then
+                digest=$(jq -r .manifestSha256 "$request")
+                [[ $(sha256sum "$candidate/backup_manifest.tsv"|awk '{print $1}') != "$digest" ]] || artifact="$candidate"
+            fi
+        fi
+    fi
+    # Only compact producer evidence is verified, never the archive payload.
+    pd_backup_artifact_valid "$root" "$artifact" "$kind" || { printf '%s: recorded backup artifact unavailable or its manifest/checksum is invalid: %s\n' "$role" "$artifact" >&2;return 1; }
+    printf '%s\n' "$root"
+}
+# END SHARED PATH DISCOVERY
 # BEGIN SYSTEM DYNAMIC POLICIES
 # Bounded measured timing and native role discovery; safety ceilings remain explicit.
 sd_timing_path() {
@@ -72,53 +119,46 @@ sd_supervise() {
     return "$rc"
 }
 # END SYSTEM DYNAMIC POLICIES
-# BEGIN SHARED PATH DISCOVERY
-pd_backup_artifact_valid() {
-    local root="$1" artifact="$2" kind="$3" expected
-    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
-    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
-    if [[ "$root" == /mnt/* ]];then
-        local actual_mount
-        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
-        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
-    fi
-    if [[ "$kind" == appdata ]];then
-        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
-        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
-        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
-    elif [[ "$kind" == boot ]];then
-        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
-        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
-        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
-    else return 1;fi
+# BEGIN AUTOMATION EVIDENCE
+# shellcheck shell=bash
+ae_document_valid() {
+    local file="$1" kind="${2:-document}" size
+    [[ -f "$file" && ! -L "$file" ]] || return 1
+    size=$(stat -c %s "$file") || return 1
+    ((size>0 && size<=67108864)) || return 1
+    jq -e --arg kind "$kind" '
+      type=="object" and
+      all(to_entries[]|select(.key|IN("schema","version","epoch","startedAt","finishedAt","completedAt","observedAt"));
+        .value==null or ((.value|type)=="number" and (.value|isfinite) and .value>=0)) and
+      (if $kind=="arr-state" then all(to_entries[]|select(.key|IN("episodes","movies","seriesRetirements","movieRetirements","sidecarManifests","seriesActions","seasonActions"));(.value|type)=="object") else true end) and
+      (if .deferral==null then true else .deferral.schema==1 and (.deferral.code|type)=="string" and (.deferral.eligible|type)=="boolean" end)
+    ' "$file" >/dev/null 2>&1
 }
 
-pd_backup_root() {
-    local role="$1" override="${2:-}" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" record root artifact kind
-    if [[ -n "$override" ]];then printf '%s\n' "$override";return 0;fi
-    [[ -f "$file" && ! -L "$file" ]] || { printf 'Verified backup path registry unavailable: %s\n' "$file" >&2;return 1; }
-    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || { printf '%s: producer discovery record missing or invalid\n' "$role" >&2;return 1; }
-    root=$(jq -r .root <<<"$record");artifact=$(jq -r .artifact <<<"$record");kind=$(jq -r .kind <<<"$record")
-    case "$role:$kind" in backup_cache_appdata:appdata|backup_boot_disk:boot) ;;*) return 1;;esac
-    # Retention can remove the previously recorded generation while a newly
-    # completed generation is already published in the producer request. Use
-    # that exact manifest identity within the enrolled root; never scan guesses.
-    if [[ "$kind" == appdata ]];then
-        local request="${ISS_REQUEST_FILE:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/iss-backup-request.json}" candidate digest
-        if [[ -f "$request" && ! -L "$request" ]];then
-            candidate=$(jq -er 'select(.schema==1 and (.completedAt|type)=="number" and .completedAt>0 and (.manifestSha256|type)=="string" and (.manifestSha256|test("^[a-f0-9]{64}$")))|.generation|select(type=="string")' "$request" 2>/dev/null) || candidate=''
-            if [[ "$candidate" == "$root"/backup_* && "${candidate##*/}" =~ ^backup_[0-9]{8}_[0-9]{6}$ && $(realpath -e "$candidate" 2>/dev/null) == "$candidate" ]] &&
-               pd_backup_artifact_valid "$root" "$candidate" appdata;then
-                digest=$(jq -r .manifestSha256 "$request")
-                [[ $(sha256sum "$candidate/backup_manifest.tsv"|awk '{print $1}') != "$digest" ]] || artifact="$candidate"
-            fi
-        fi
-    fi
-    # Only compact producer evidence is verified, never the archive payload.
-    pd_backup_artifact_valid "$root" "$artifact" "$kind" || { printf '%s: recorded backup artifact unavailable or its manifest/checksum is invalid: %s\n' "$role" "$artifact" >&2;return 1; }
-    printf '%s\n' "$root"
+ae_checkpoint_guard() {
+    local temporary="$1" destination="$2" kind=document
+    [[ "$destination" == *.json ]] || return 0
+    [[ ! -L "$destination" && ! -L "${destination%/*}" ]] || return 1
+    case "${destination##*/}" in sonarr-state.json|radarr-state.json) kind=arr-state;;esac
+    ae_document_valid "$temporary" "$kind" || { printf 'State publication held: invalid staged %s; committed state retained.\n' "${destination##*/}" >&2;return 1; }
 }
-# END SHARED PATH DISCOVERY
+
+ae_space_receipt() {
+    # A bounded explanation, never an instruction to discard protected files.
+    local root="$1" need="$2" reserve="$3" destination="$4" owner="$5" available tmp
+    [[ "$need" =~ ^[0-9]+$ && "$reserve" =~ ^[0-9]+$ && -d "$root" && ! -L "$destination" ]] || return 1
+    available=$(df -PB1 -- "$root" | awk 'NR==2{print $4}') || return 1
+    [[ "$available" =~ ^[0-9]+$ ]] || return 1
+    mkdir -p "${destination%/*}" || return 1
+    tmp=$(mktemp "${destination%/*}/.space.XXXXXX") || return 1
+    jq -nc --arg owner "$owner" --arg path "$root" --argjson at "$(date +%s)" --argjson available "$available" --argjson need "$need" --argjson reserve "$reserve" '
+      {schema:1,owner:$owner,epoch:$at,path:$path,availableBytes:$available,requiredBytes:($need+$reserve),reserveBytes:$reserve,
+       shortfallBytes:([0,$need+$reserve-$available]|max),status:(if $available>=$need+$reserve then "SUFFICIENT" else "SHORTFALL" end),
+       protected:"Minimum successful backup generations, pending journals and unresolved recovery evidence remain protected",
+       cleanup:"Only existing producer retention, expired partials and bounded log/report policies may reclaim space; no extra deletion authorized"}' >"$tmp" &&
+      chmod 600 "$tmp" && mv -f "$tmp" "$destination" || { rm -f "$tmp";return 1; }
+}
+# END AUTOMATION EVIDENCE
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Discover and coordinate approved Docker and plugin updates.
 # WORKFLOW: Inventory installed apps/plugins; discover producer backup roots and native
@@ -960,10 +1000,17 @@ export_unlock(){ [[ -z "${EXPORT_FD:-}" ]] || exec {EXPORT_FD}>&-; }
 publish() {
     local from="$1" to="$2" staged='' rc=0
     [[ "$from" != "$to" && -f "$from" && ! -L "$to" && -d "${to%/*}" ]] || return 1
+    if [[ "$to" == "$STATE_FILE" ]];then
+      ae_checkpoint_guard "$from" "$to" || return 1
+    fi
     export_lock || { export_unlock;return 1; }
     # /tmp is RAM; the destination is normally the vault. Cross-filesystem mv
     # copies over the live file and can expose partial JSON to other scripts.
     # Complete and sync a sibling first, then rename on the same filesystem.
+    if [[ "$to" == "$STATE_FILE" && -f "$to" ]] && state_valid "$to";then
+      local prior="${to%/*}/previous-state.json" link="${to%/*}/.previous-state.$$"
+      if [[ -L "$prior" || -e "$link" ]] || ! ln -- "$to" "$link" || ! mv -f -- "$link" "$prior";then rm -f -- "$link";export_unlock;return 1;fi
+    fi
     staged=$(mktemp "${to%/*}/.update-publish.XXXXXX") || rc=1
     if ((rc==0));then
         cat -- "$from" >"$staged" && chmod 600 "$staged" && sync -f "$staged" &&
@@ -973,7 +1020,7 @@ publish() {
     export_unlock
     return "$rc"
 }
-state_valid(){ jq -e '.schema==1 and (.items|type)=="object" and (.jobs|type)=="object" and (.outbox|type)=="array" and (.normalDeliveryIds==null or ((.normalDeliveryIds|type)=="array" and all(.normalDeliveryIds[];type=="string")))' "$1" >/dev/null 2>&1; }
+state_valid(){ ae_document_valid "$1" && jq -e '.schema==1 and (.items|type)=="object" and (.jobs|type)=="object" and (.outbox|type)=="array" and (.normalDeliveryIds==null or ((.normalDeliveryIds|type)=="array" and all(.normalDeliveryIds[];type=="string")))' "$1" >/dev/null 2>&1; }
 mutate(){ jq "$@" "$STATE_FILE" >"$TMP_DIR/state.next" && state_valid "$TMP_DIR/state.next" && publish "$TMP_DIR/state.next" "$STATE_FILE"; }
 policy_valid(){ jq -e '
  .schema==1 and (.enabled|type)=="boolean" and (.docker|type)=="object" and (.plugins|type)=="object" and
@@ -1590,6 +1637,7 @@ prepare_recovery_set() {
       old_size=$(docker_cmd image inspect "$old_image" --format '{{.Size}}') || return 1
       [[ "$old_size" =~ ^[0-9]+$ ]] || return 1
       ((old_size<=max_bytes)) || { RECOVERY_REASON="Image size $old_size bytes exceeds recovery archive limit $max_bytes bytes";return 1; }
+      ae_space_receipt "$ROLLBACK_ROOT" "$old_size" 10737418240 "$STATE_DIR/receipts/space-headroom.json" system_update_coordinator || log WARNING 'Space evidence unavailable; existing recovery-space check remains authoritative'
       free=$(df -PB1 "$ROLLBACK_ROOT"|awk 'NR==2{print $4}');((free>=old_size+10*1024*1024*1024)) || { RECOVERY_REASON="Vault free $free bytes does not cover previous image $old_size bytes plus 10 GiB reserve";return 1; }
       cp "$TMP_DIR/definition-before.json" "$target/definition-before.json"
       cp "$(jq -r .template "$TMP_DIR/definition-before.json")" "$target/template.xml" || return 1

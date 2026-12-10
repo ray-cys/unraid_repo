@@ -104,6 +104,8 @@ sufficient capacity. It is not an inspection command.
   no backup, remote wake, media scan or repair. Eligible queued notifications may send.
 - `us backup_health_audit --help` / `--version`: usage / release.
 - `us backup_health_audit --overdue`: read the saved common work/freshness view.
+- `us backup_health_audit --explain media_cleanup`: explain a saved producer result, proof scope, blocker, missed eligible opportunities and next native run; no probes or changes. Omit the name to list all producers.
+- `us backup_health_audit --explain-download DOWNLOAD_ID`: inspect an exact saved policy/cleanup handoff. Reports request, acknowledgement, verified disposition and pending replacement; no API or media access.
 - `us backup_health_audit --production-validation`: read saved appdata-retention and current-release full-budget integrity validation; no job started.
 - Storage documentation: [state-file-layout.md](state-file-layout.md), maintained in GitHub only.
 
@@ -314,6 +316,7 @@ logs and checkpoints; it is not a zero-write mode.
 | Command after `us media_cleanup` | Purpose |
 | --- | --- |
 | `--help` (`-h`) / `--version` | Wrapper usage / release. |
+| `--state-retention [all\|sonarr\|radarr]` | Explain saved record ages and sidecar-manifest protection, show counts and up to 200 records per app. Read-only; actual pruning requires a fresh complete catalogue. Default retention is 14 days. |
 | `--status` | Saved latest full run, latest invocation and per-module results; no API calls, media scan, cleanup or notification. |
 | `all [--dry-run\|--execute]` | All modules with explicit execution mode. |
 | `--dry-run` / `--execute` | Equivalent global mode for all modules. |

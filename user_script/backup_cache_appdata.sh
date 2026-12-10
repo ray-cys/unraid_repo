@@ -1,11 +1,45 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.19.0"
+readonly SCRIPT_VERSION="3.20.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SHARED PATH DISCOVERY
+pd_backup_artifact_valid() {
+    local root="$1" artifact="$2" kind="$3" expected
+    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
+    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
+    if [[ "$root" == /mnt/* ]];then
+        local actual_mount
+        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
+        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
+    fi
+    if [[ "$kind" == appdata ]];then
+        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
+        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
+        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
+    elif [[ "$kind" == boot ]];then
+        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
+        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
+        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
+    else return 1;fi
+}
+
+pd_publish_backup() {
+    local role="$1" root="$2" artifact="$3" kind="$4" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" fd next
+    # Fixture/repository runs must never publish production discovery evidence.
+    if [[ -z "${PATH_DISCOVERY_REGISTRY:-}" ]];then case "$0" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;;*) return 0;;esac;fi
+    [[ ! -L "$file" ]] && pd_backup_artifact_valid "$root" "$artifact" "$kind" || return 1
+    mkdir -p "${file%/*}" || return 1
+    exec {fd}>"${file}.lock";flock -w 5 "$fd" || { exec {fd}>&-;return 1; }
+    next=$(mktemp "${file%/*}/.producer-paths.XXXXXX") || { exec {fd}>&-;return 1; }
+    if [[ -f "$file" ]];then jq -e '.schema==1 and (.producers|type)=="object"' "$file" >/dev/null && cp "$file" "$next" || { rm -f "$next";exec {fd}>&-;return 1; };else printf '{"schema":1,"producers":{}}' >"$next";fi
+    jq --arg role "$role" --arg root "$root" --arg artifact "$artifact" --arg kind "$kind" --argjson now "$(date +%s)" '.producers[$role]={root:$root,artifact:$artifact,kind:$kind,verified:true,observedAt:$now}' "$next" >"$next.new" && chmod 600 "$next.new" && mv "$next.new" "$file"
+    local rc=$?;rm -f "$next" "$next.new";exec {fd}>&-;return "$rc"
+}
+# END SHARED PATH DISCOVERY
 # BEGIN SYSTEM DYNAMIC POLICIES
 # Bounded measured timing and native role discovery; safety ceilings remain explicit.
 sd_timing_path() {
@@ -107,40 +141,24 @@ sd_supervise() {
     return "$rc"
 }
 # END SYSTEM DYNAMIC POLICIES
-# BEGIN SHARED PATH DISCOVERY
-pd_backup_artifact_valid() {
-    local root="$1" artifact="$2" kind="$3" expected
-    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
-    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
-    if [[ "$root" == /mnt/* ]];then
-        local actual_mount
-        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
-        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
-    fi
-    if [[ "$kind" == appdata ]];then
-        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
-        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
-        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
-    elif [[ "$kind" == boot ]];then
-        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
-        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
-        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
-    else return 1;fi
+# BEGIN AUTOMATION EVIDENCE
+# shellcheck shell=bash
+ae_space_receipt() {
+    # A bounded explanation, never an instruction to discard protected files.
+    local root="$1" need="$2" reserve="$3" destination="$4" owner="$5" available tmp
+    [[ "$need" =~ ^[0-9]+$ && "$reserve" =~ ^[0-9]+$ && -d "$root" && ! -L "$destination" ]] || return 1
+    available=$(df -PB1 -- "$root" | awk 'NR==2{print $4}') || return 1
+    [[ "$available" =~ ^[0-9]+$ ]] || return 1
+    mkdir -p "${destination%/*}" || return 1
+    tmp=$(mktemp "${destination%/*}/.space.XXXXXX") || return 1
+    jq -nc --arg owner "$owner" --arg path "$root" --argjson at "$(date +%s)" --argjson available "$available" --argjson need "$need" --argjson reserve "$reserve" '
+      {schema:1,owner:$owner,epoch:$at,path:$path,availableBytes:$available,requiredBytes:($need+$reserve),reserveBytes:$reserve,
+       shortfallBytes:([0,$need+$reserve-$available]|max),status:(if $available>=$need+$reserve then "SUFFICIENT" else "SHORTFALL" end),
+       protected:"Minimum successful backup generations, pending journals and unresolved recovery evidence remain protected",
+       cleanup:"Only existing producer retention, expired partials and bounded log/report policies may reclaim space; no extra deletion authorized"}' >"$tmp" &&
+      chmod 600 "$tmp" && mv -f "$tmp" "$destination" || { rm -f "$tmp";return 1; }
 }
-
-pd_publish_backup() {
-    local role="$1" root="$2" artifact="$3" kind="$4" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" fd next
-    # Fixture/repository runs must never publish production discovery evidence.
-    if [[ -z "${PATH_DISCOVERY_REGISTRY:-}" ]];then case "$0" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;;*) return 0;;esac;fi
-    [[ ! -L "$file" ]] && pd_backup_artifact_valid "$root" "$artifact" "$kind" || return 1
-    mkdir -p "${file%/*}" || return 1
-    exec {fd}>"${file}.lock";flock -w 5 "$fd" || { exec {fd}>&-;return 1; }
-    next=$(mktemp "${file%/*}/.producer-paths.XXXXXX") || { exec {fd}>&-;return 1; }
-    if [[ -f "$file" ]];then jq -e '.schema==1 and (.producers|type)=="object"' "$file" >/dev/null && cp "$file" "$next" || { rm -f "$next";exec {fd}>&-;return 1; };else printf '{"schema":1,"producers":{}}' >"$next";fi
-    jq --arg role "$role" --arg root "$root" --arg artifact "$artifact" --arg kind "$kind" --argjson now "$(date +%s)" '.producers[$role]={root:$root,artifact:$artifact,kind:$kind,verified:true,observedAt:$now}' "$next" >"$next.new" && chmod 600 "$next.new" && mv "$next.new" "$file"
-    local rc=$?;rm -f "$next" "$next.new";exec {fd}>&-;return "$rc"
-}
-# END SHARED PATH DISCOVERY
+# END AUTOMATION EVIDENCE
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Create verified Docker appdata backups and optional share mirrors.
 # WORKFLOW: Resolve approved native pool paths; journal owned stops; archive and verify; recover
@@ -2189,6 +2207,7 @@ select_backup_workspace() {
 
     destination_free="$(available_bytes_for_path "$DEST_DIR")" || return 1
     DEST_FREE_BYTES="$destination_free"
+    ae_space_receipt "$DEST_DIR" "$ESTIMATED_REQUIRED_BYTES" 0 "$LOG_DIR/receipts/space-headroom.json" backup_cache_appdata || log SPACE WARN 'Space evidence could not be recorded; native capacity checks remain authoritative'
 
     if [ "$BACKUP_STORAGE_MODE" != "staging" ] &&
        [ "$destination_free" -ge "$ESTIMATED_REQUIRED_BYTES" ]

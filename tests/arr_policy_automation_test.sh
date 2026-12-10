@@ -2,6 +2,7 @@
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 fixture=$(mktemp -d /tmp/arr-policy-test.XXXXXX)
+mkdir -p "$fixture/state"
 source <(awk '/^# LOCK$/{exit} {print}' "$repo/user_script/media_health_monitor.sh")
 trap - INT TERM HUP
 export MEDIA_INTEGRITY_RECOVERY_FILE="$fixture/recovery.json"
@@ -287,7 +288,7 @@ repo="$repo" fixture="$fixture" bash <<'CHECK_WINDOW'
 set -euo pipefail
 source <(awk '/^# LOCK$/{exit} {print}' "$repo/user_script/media_health_monitor.sh")
 trap - EXIT INT TERM HUP
-TMP_DIR="$fixture/window";mkdir "$TMP_DIR";STATE_DIR="$TMP_DIR"
+TMP_DIR="$fixture/window";mkdir "$TMP_DIR";STATE_DIR="$TMP_DIR";mkdir -p "$STATE_DIR/state"
 AUTOMATION_STATE_FILE="$TMP_DIR/automation";printf '{}' >"$AUTOMATION_STATE_FILE"
 monitor_mutation_gate(){ return 0; };runtime_budget_allows_optional_phase(){ return 0; }
 automation_window_open(){ [[ $START_TIME == 42 ]]; }
@@ -300,13 +301,13 @@ SONARR_QUEUE_OK=true;RADARR_QUEUE_OK=true;SAB_HISTORY_OK=true;SAB_QUEUE_OK=true
 SONARR_QUEUE="$TMP_DIR/sonarr";RADARR_QUEUE="$TMP_DIR/radarr"
 printf '{"records":[{"downloadId":"abc-123","id":1,"statusMessages":[{"messages":["Not a Custom Format upgrade"]}]}]}' >"$SONARR_QUEUE"
 printf '{"records":[]}' >"$RADARR_QUEUE"
-STATE_FILE="$TMP_DIR/state";printf '{"monitor":{}}' >"$STATE_FILE"
+STATE_FILE="$TMP_DIR/monitor.json";printf '{"monitor":{}}' >"$STATE_FILE"
 save_state(){ mv "$1" "$STATE_FILE"; };policy_report_actions(){ :; }
 policy_build_candidate(){ printf '{"mode":"redundant","targetId":1,"queue":{},"parent":{},"target":{}}' >"$3"; }
 policy_observe(){ return 0; };log(){ :; }
 process_policy_remediation
-jq -e '.actions|length==0' "$STATE_DIR/policy-actions.json" >/dev/null
-jq -e '.monitor.policyHolds["abc-123"].reason|contains("four-hour action window")' "$STATE_FILE" >/dev/null
+jq -e '.actions|length==0' "$STATE_DIR/state/policy-actions.json" >/dev/null
+jq -e '.monitor.policyHolds["abc-123"].reason|contains("No Arr/SAB changes outside that window")' "$STATE_FILE" >/dev/null
 [[ ! -e "$TMP_DIR/forbidden-http" ]]
 printf 'Between-window qualification records explicit holds without HTTP; dispatch uses the real clock\n'
 CHECK_WINDOW

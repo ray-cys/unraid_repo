@@ -75,3 +75,11 @@ for name in ('tools/path_discovery.sh','tools/media_dynamic_policy.php'):
 s=(root/'tools/operations_contract.sh').read_text();a=s.index('# Correlate only exact,');b=s.index('# Accept the original command',a)
 assert s[a:b].strip()==(root/'tools/infrastructure_incidents.sh').read_text().strip()
 print('Shared receipt, optional retry, discovery cache and incident adapters match their canonical sources')
+
+for name in ('media_cleanup','media_health_monitor','media_integrity_audit','system_update_coordinator','backup_health_audit','backup_cache_appdata','backup_boot_disk','media_stack_report'):
+ s=(root/'user_script'/f'{name}.sh').read_text()
+ embedded=s.split('# BEGIN AUTOMATION EVIDENCE\n',1)[1].split('# END AUTOMATION EVIDENCE\n',1)[0]
+ assert 'ae_' in embedded,name
+s=(root/'user_script/media_cleanup.sh').read_text()
+assert s.split('# BEGIN MEDIA STATE INSPECTION\n',1)[1].split('# END MEDIA STATE INSPECTION\n',1)[0]==(root/'tools/media_state_inspection.sh').read_text()
+print('Read-only state inspection and reachable automation evidence helpers are present')

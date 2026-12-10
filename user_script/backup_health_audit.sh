@@ -1,11 +1,58 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.27.0"
+readonly SCRIPT_VERSION="1.28.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SHARED PATH DISCOVERY
+pd_backup_artifact_valid() {
+    local root="$1" artifact="$2" kind="$3" expected
+    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
+    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
+    if [[ "$root" == /mnt/* ]];then
+        local actual_mount
+        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
+        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
+    fi
+    if [[ "$kind" == appdata ]];then
+        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
+        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
+        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
+    elif [[ "$kind" == boot ]];then
+        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
+        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
+        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
+    else return 1;fi
+}
+
+pd_backup_root() {
+    local role="$1" override="${2:-}" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" record root artifact kind
+    if [[ -n "$override" ]];then printf '%s\n' "$override";return 0;fi
+    [[ -f "$file" && ! -L "$file" ]] || { printf 'Verified backup path registry unavailable: %s\n' "$file" >&2;return 1; }
+    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || { printf '%s: producer discovery record missing or invalid\n' "$role" >&2;return 1; }
+    root=$(jq -r .root <<<"$record");artifact=$(jq -r .artifact <<<"$record");kind=$(jq -r .kind <<<"$record")
+    case "$role:$kind" in backup_cache_appdata:appdata|backup_boot_disk:boot) ;;*) return 1;;esac
+    # Retention can remove the previously recorded generation while a newly
+    # completed generation is already published in the producer request. Use
+    # that exact manifest identity within the enrolled root; never scan guesses.
+    if [[ "$kind" == appdata ]];then
+        local request="${ISS_REQUEST_FILE:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/iss-backup-request.json}" candidate digest
+        if [[ -f "$request" && ! -L "$request" ]];then
+            candidate=$(jq -er 'select(.schema==1 and (.completedAt|type)=="number" and .completedAt>0 and (.manifestSha256|type)=="string" and (.manifestSha256|test("^[a-f0-9]{64}$")))|.generation|select(type=="string")' "$request" 2>/dev/null) || candidate=''
+            if [[ "$candidate" == "$root"/backup_* && "${candidate##*/}" =~ ^backup_[0-9]{8}_[0-9]{6}$ && $(realpath -e "$candidate" 2>/dev/null) == "$candidate" ]] &&
+               pd_backup_artifact_valid "$root" "$candidate" appdata;then
+                digest=$(jq -r .manifestSha256 "$request")
+                [[ $(sha256sum "$candidate/backup_manifest.tsv"|awk '{print $1}') != "$digest" ]] || artifact="$candidate"
+            fi
+        fi
+    fi
+    # Only compact producer evidence is verified, never the archive payload.
+    pd_backup_artifact_valid "$root" "$artifact" "$kind" || { printf '%s: recorded backup artifact unavailable or its manifest/checksum is invalid: %s\n' "$role" "$artifact" >&2;return 1; }
+    printf '%s\n' "$root"
+}
+# END SHARED PATH DISCOVERY
 # BEGIN SYSTEM DYNAMIC POLICIES
 # Bounded measured timing and native role discovery; safety ceilings remain explicit.
 sd_timing_path() {
@@ -65,53 +112,31 @@ sd_supervise() {
     return "$rc"
 }
 # END SYSTEM DYNAMIC POLICIES
-# BEGIN SHARED PATH DISCOVERY
-pd_backup_artifact_valid() {
-    local root="$1" artifact="$2" kind="$3" expected
-    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
-    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
-    if [[ "$root" == /mnt/* ]];then
-        local actual_mount
-        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
-        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
-    fi
-    if [[ "$kind" == appdata ]];then
-        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
-        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
-        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
-    elif [[ "$kind" == boot ]];then
-        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
-        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
-        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
-    else return 1;fi
+# BEGIN AUTOMATION EVIDENCE
+# shellcheck shell=bash
+ae_explain_work() {
+    local file="$1" name="${2:-}" now
+    [[ -f "$file" && ! -L "$file" ]] || { printf 'No saved work evidence; await the owning scheduled run.\n' >&2;return 1; }
+    now=$(date +%s)
+    jq --arg name "$name" --argjson now "$now" '
+      select(.schema==1)|{observedAt,readOnly:true,work:[.work[]?|select($name=="" or .name==$name)|
+        {name,executionStatus,producerStatus,proofScope,lastUsefulProgressAt,proofFacets,pending,blocker,
+         missedEligibleOpportunities,nextEligibleAttempt,nextStep,sourceUnverified,
+         evidenceAgeSeconds:($now-(.lastExecutionCompletedAt // 0))}]}' "$file"
 }
 
-pd_backup_root() {
-    local role="$1" override="${2:-}" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" record root artifact kind
-    if [[ -n "$override" ]];then printf '%s\n' "$override";return 0;fi
-    [[ -f "$file" && ! -L "$file" ]] || { printf 'Verified backup path registry unavailable: %s\n' "$file" >&2;return 1; }
-    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || { printf '%s: producer discovery record missing or invalid\n' "$role" >&2;return 1; }
-    root=$(jq -r .root <<<"$record");artifact=$(jq -r .artifact <<<"$record");kind=$(jq -r .kind <<<"$record")
-    case "$role:$kind" in backup_cache_appdata:appdata|backup_boot_disk:boot) ;;*) return 1;;esac
-    # Retention can remove the previously recorded generation while a newly
-    # completed generation is already published in the producer request. Use
-    # that exact manifest identity within the enrolled root; never scan guesses.
-    if [[ "$kind" == appdata ]];then
-        local request="${ISS_REQUEST_FILE:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/iss-backup-request.json}" candidate digest
-        if [[ -f "$request" && ! -L "$request" ]];then
-            candidate=$(jq -er 'select(.schema==1 and (.completedAt|type)=="number" and .completedAt>0 and (.manifestSha256|type)=="string" and (.manifestSha256|test("^[a-f0-9]{64}$")))|.generation|select(type=="string")' "$request" 2>/dev/null) || candidate=''
-            if [[ "$candidate" == "$root"/backup_* && "${candidate##*/}" =~ ^backup_[0-9]{8}_[0-9]{6}$ && $(realpath -e "$candidate" 2>/dev/null) == "$candidate" ]] &&
-               pd_backup_artifact_valid "$root" "$candidate" appdata;then
-                digest=$(jq -r .manifestSha256 "$request")
-                [[ $(sha256sum "$candidate/backup_manifest.tsv"|awk '{print $1}') != "$digest" ]] || artifact="$candidate"
-            fi
-        fi
-    fi
-    # Only compact producer evidence is verified, never the archive payload.
-    pd_backup_artifact_valid "$root" "$artifact" "$kind" || { printf '%s: recorded backup artifact unavailable or its manifest/checksum is invalid: %s\n' "$role" "$artifact" >&2;return 1; }
-    printf '%s\n' "$root"
+ae_explain_download() {
+    local file="$1" id="$2"
+    [[ "$id" =~ ^[A-Za-z0-9_-]{1,100}$ && -f "$file" && ! -L "$file" ]] || return 1
+    jq --arg id "$id" 'select(.version==1 or .schema==1)|{schema:1,readOnly:true,
+      actions:[.actions[]?|select((.downloadId|ascii_downcase)==($id|ascii_downcase))|
+        {app,downloadId,targetId,parentId,mode,status,workflow,startedAt,handoff,
+         cleanup:(.cleanup|{status,reason,at}),replacementState,
+         nextStep:(if .workflow=="resolved" then "Verified handoff completed; no action needed"
+           elif .workflow=="cleanup_blocked" then "Cleanup retains payload until exact proof and native guards pass; review the stated blocker"
+           else "Owning scripts retry on existing eligible runs; an accepted request is not completion" end)}]}' "$file"
 }
-# END SHARED PATH DISCOVERY
+# END AUTOMATION EVIDENCE
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Check that scheduled protection and its recorded evidence remain current.
 # WORKFLOW: Read producer evidence and native schedules; allow bounded measured completion time;
@@ -1692,13 +1717,13 @@ if(isset($v['name'])&&$v['name']!==$role)$v=[];
 $status=strtoupper((string)($v['status']??'UNKNOWN'));if($status==='COMPLETE')$status='COMPLETED';
 $scope='producer_check';$progress=0;$pending=in_array($status,['DEFERRED','BLOCKED','PENDING'],true);$copy=0;$sample=0;
 if($role==='host_health_monitor'){$scope='host_collection';$progress=owTime($v['lastCompleteEpoch']??0,$now);}
-elseif($role==='media_integrity_audit'){$scope='decode_progress';$progress=max(owTime($v['lastDecodeProgressAt']??0,$now),owTime($v['lastRealScanAt']??0,$now));}
+elseif($role==='media_integrity_audit'){$scope='decode_progress';$progress=owTime($v['lastDecodeProgressAt']??0,$now);}
 elseif(in_array($role,['backup_media_remote','backup_vault_remote'])){
  $scope='verified_copy';$expected=$role==='backup_media_remote'?'rsync_transfer_verified':'sha256_verified';
  if(($v['copy']??'')==='OK'&&($v['verification']??'')===$expected)$copy=$progress=owTime($v['epoch']??0,$now);
  $r=$role==='backup_media_remote'?($v['mediaRestore']['status']??'UNKNOWN'):($v['restoreDrill']??'UNKNOWN');
  $pending=$pending||($copy&&in_array(strtoupper($r),['UNVERIFIED','FAILED','PENDING','NOT_STARTED']));
- if(strtoupper($r)==='OK')$sample=owTime($v['mediaRestore']['epoch']??$v['restoreDrillEpoch']??$v['epoch']??0,$now);
+ if(strtoupper($r)==='OK')$sample=owTime($v['mediaRestore']['epoch']??$v['restoreDrillEpoch']??0,$now);
 }elseif($role==='host_startup_audit'){$scope='boot_readiness';if(in_array($status,['READY','ATTENTION','INCOMPLETE']))$progress=owTime($v['finishedAt']??$v['epoch']??0,$now);}
 elseif(!in_array($status,['FAILED','DEFERRED','RUNNING','STARTING','BLOCKED','UNKNOWN'])){
  foreach(['lastCompleteEpoch','finishedEpoch','completedAt','observedAt','epoch'] as $key){$progress=owTime($v[$key]??0,$now);if($progress)break;}
@@ -1708,8 +1733,10 @@ if($role==='media_cleanup'&&($v['dryRun']??true)===false&&in_array($v['mode']??'
 }
 $reason=(string)($v['blocker']??$v['summary']??$v['reason']??'No detailed producer outcome');
 $reason=preg_replace('/(api[_-]?key|token|password)=([^\s&;]+)/i','$1=redacted',$reason);$reason=substr(str_replace(["\r","\n"],' ',$reason),0,1200);
-$eligible=$role!=='system_update_coordinator'&&(($v['admissionEligible']??false)===true||($pending&&preg_match('/budget|work limit|write limit|time limit/i',$reason)));
-echo json_encode(['eligibleOpportunityVerified'=>(bool)$eligible,'schema'=>1,'role'=>$role,'status'=>$status,'progress'=>$progress,'scope'=>$scope,'pending'=>(bool)$pending,'blocker'=>$reason,'copyAt'=>$copy,'sampleAt'=>$sample],JSON_UNESCAPED_SLASHES|JSON_INVALID_UTF8_SUBSTITUTE);
+$def=$v['deferral']??null;
+$eligible=$role!=='system_update_coordinator'&&is_array($def)&&($def['schema']??0)===1&&($def['eligible']??false)===true&&in_array($def['code']??'', ['RUNTIME_BUDGET','READ_BUDGET','WRITE_BUDGET','ACTION_LIMIT'],true);
+$attempt=owTime($v['lastRealScanAt']??$v['epoch']??0,$now);
+echo json_encode(['attemptAt'=>$attempt,'deferralCode'=>is_array($def)?($def['code']??'UNKNOWN'):'UNKNOWN','eligibleOpportunityVerified'=>(bool)$eligible,'schema'=>1,'role'=>$role,'status'=>$status,'progress'=>$progress,'scope'=>$scope,'pending'=>(bool)$pending,'blocker'=>$reason,'copyAt'=>$copy,'sampleAt'=>$sample],JSON_UNESCAPED_SLASHES|JSON_INVALID_UTF8_SUBSTITUTE);
 OW_NORMALIZE
 }
 ow_pending_fields() {
@@ -1832,7 +1859,7 @@ audit_overdue_work_view() {
       for tmp in finished started progress count lastdue;do
         [[ "${!tmp}" =~ ^[0-9]+$ ]] || printf -v "$tmp" '%s' 0
       done
-      jq -nc --arg name "$name" --arg role "$role" --arg cron "$cron" --argjson facets "$(jq -c '{copyVerifiedAt:(.copyAt//0),sampleVerifiedAt:(.sampleAt//0)}' <<<"$normalized")" --arg scope "$scope" --argjson pendingFields "$pending_fields" --argjson enabled "${enabled:-false}" --arg execution "$execution" --arg status "$status" --arg blocker "$blocker" --argjson finish "$finished" --argjson start "$started" --argjson progress "$progress" --argjson count "$count" --argjson due "$lastdue" --argjson now "$NOW" \
+      jq -nc --arg name "$name" --arg role "$role" --arg cron "$cron" --argjson facets "$(jq -c '{attemptAt:(.attemptAt//0),copyVerifiedAt:(.copyAt//0),sampleVerifiedAt:(.sampleAt//0),deferralCode:(.deferralCode//"UNKNOWN")}' <<<"$normalized")" --arg scope "$scope" --argjson pendingFields "$pending_fields" --argjson enabled "${enabled:-false}" --arg execution "$execution" --arg status "$status" --arg blocker "$blocker" --argjson finish "$finished" --argjson start "$started" --argjson progress "$progress" --argjson count "$count" --argjson due "$lastdue" --argjson now "$NOW" \
        '$pendingFields+{proofFacets:$facets,proofScope:$scope,name:$name,role:$role,scheduled:$enabled,executionStatus:$execution,producerStatus:$status,lastStartedAt:$start,lastExecutionCompletedAt:$finish,lastUsefulProgressAt:$progress,progressAgeSeconds:(if $progress>0 and $progress<=$now then $now-$progress else null end),blocker:$blocker,consecutiveDeferrals:$count,lastScheduledDueAt:$due,nextEligibleAttempt:(if $role=="backup_restore_drill" and ($enabled|not) then "Delegated to verified vault/media backup sessions; no independent timer" elif ($enabled|not) then "Disabled; no scheduled attempt expected" elif $cron=="boot" then "Next first array start of a boot" else "Next enabled User Scripts run ("+$cron+"); native guards still apply" end),scope:"Execution, producer completion and useful progress are separate; a DEFERRED exit is not proof of completed work"}' >>"$rows" || { rm -f "$rows";return 1; }
     done < <(jq -r '.jobs[]|select(.present)|[.name,.role,(if (.cron // "")=="" then (.frequency // "event") else .cron end),(.enabled|tostring)]|@tsv' "$AUDIT_CATALOG_FILE")
     tmp=$(mktemp "$STATE_DIR/.overdue-view.XXXXXX") || { rm -f "$rows";return 1; }
@@ -1843,7 +1870,9 @@ audit_overdue_work_view() {
 main() {
     case "${1:-}" in
       --production-validation) [[ -f "$STATE_DIR/receipts/production-validation.json" && ! -L "$STATE_DIR/receipts/production-validation.json" ]] || { printf 'No production validation receipt yet; await the hourly audit.\n' >&2;return 1; };cat "$STATE_DIR/receipts/production-validation.json";return;;
-      --overdue) [[ -f "$STATE_DIR/reports/overdue-work.json" && ! -L "$STATE_DIR/reports/overdue-work.json" ]] || { printf 'No overdue-work view yet; await the next hourly audit.\n' >&2;return 1; };cat "$STATE_DIR/reports/overdue-work.json";return;; --version) printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"; return;; --help) printf 'Usage: bash script [--overdue|--production-validation|--help|--version]\n--overdue: print the last common work/freshness view, without probes or mutations.\n--production-validation: print saved appdata-retention and current-release full-budget integrity validation; no jobs started.\nHourly backup freshness/runtime audit; never wakes ISS or starts backups.\nStorage-layout documentation is maintained in GitHub: docs/state-file-layout.md.\n'; return;; '') ;; *) return 2;; esac
+      --explain-download) [[ -n "${2:-}" ]] || return 2;ae_explain_download "${MEDIA_HEALTH_STATE_DIR:-/mnt/vault/cloud/logs/script/media_health_monitor}/state/policy-actions.json" "$2";return $?;;
+      --explain) ae_explain_work "$STATE_DIR/reports/overdue-work.json" "${2:-}";return $?;;
+      --overdue) [[ -f "$STATE_DIR/reports/overdue-work.json" && ! -L "$STATE_DIR/reports/overdue-work.json" ]] || { printf 'No overdue-work view yet; await the next hourly audit.\n' >&2;return 1; };cat "$STATE_DIR/reports/overdue-work.json";return;; --version) printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"; return;; --help) printf 'Usage: bash script [--overdue|--explain [SCRIPT]|--production-validation|--help|--version]\n--explain-download ID: explain exact policy/cleanup handoff from saved state; read-only.\n--explain [SCRIPT]: explain saved work, proof scope, blocker and next retry; read-only.\n--overdue: print the last common work/freshness view, without probes or mutations.\n--production-validation: print saved appdata-retention and current-release full-budget integrity validation; no jobs started.\nHourly backup freshness/runtime audit; never wakes ISS or starts backups.\nStorage-layout documentation is maintained in GitHub: docs/state-file-layout.md.\n'; return;; '') ;; *) return 2;; esac
     for command in jq php flock timeout date find stat sha256sum; do command -v "$command" >/dev/null || return 1; done
     if ! mountpoint -q /mnt/vault; then printf 'Vault unavailable; no shadow audit state created.\n' >&2; return 1; fi
     usr_ops_storage_prepare "$STATE_DIR" || return 1

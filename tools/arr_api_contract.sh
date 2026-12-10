@@ -11,8 +11,16 @@ arr_contract_get() {
     [[ "$http" == 200 ]] && jq -e . "$output" >/dev/null
 }
 
+# Optional native identity: absence keeps per-run API discovery, never a guessed capability.
+arr_contract_identity() {
+    local app="$1" container
+    case "$app" in Sonarr) container=${SONARR_CONTAINER:-sonarr};;Radarr) container=${RADARR_CONTAINER:-radarr};;*) return 1;;esac
+    timeout 4 docker inspect --format '{{json .}}' "$container" 2>/dev/null | jq -ce '
+      select((.Id|type)=="string" and (.Image|type)=="string")|{id:.Id,image:.Image}'
+}
+
 arr_contract_discover() {
-    local app="$1" base="${2%/}" key="$3" work="$4" output="$5" current='' candidate selected='' version='' info status known
+    local app="$1" base="${2%/}" key="$3" work="$4" output="$5" current='' candidate selected='' version='' info status known identity='null'
     case "$app" in Sonarr) known='v5 v3';;Radarr) known=v3;;*) return 1;;esac
     [[ "$base" =~ ^https?://[^[:space:]]+$ && -n "$key" && -d "$work" ]] || return 1
     info="$work/arr-$app-api-info.json";status="$work/arr-$app-api-status.json"
@@ -29,9 +37,10 @@ arr_contract_discover() {
             selected="$candidate";version=$(jq -r .version "$status");break
         fi
     done
-    jq -n --slurpfile info "$info" --arg app "$app" --arg base "$base" --arg selected "$selected" \
+    identity=$(arr_contract_identity "$app") || identity=null
+    jq -n --argjson identity "$identity" --slurpfile info "$info" --arg app "$app" --arg base "$base" --arg selected "$selected" \
       --arg version "$version" --argjson now "$(date +%s)" \
-      '{schema:1,adapterRevision:1,application:$app,applicationVersion:$version,advertised:($info[0].current // "unknown"),
+      '{schema:1,adapterRevision:2,containerIdentity:$identity,application:$app,applicationVersion:$version,advertised:($info[0].current // "unknown"),
         deprecated:($info[0].deprecated // []),selected:$selected,root:(if $selected=="" then null else $base+"/api/"+$selected end),
         ready:($selected!=""),checkedAt:$now}' >"$output" || return 1
     [[ -n "$selected" ]]
@@ -41,12 +50,22 @@ arr_contract_cached() {
     local app="$1" base="${2%/}" key="$3" work="$4" output="$5" cache scope
     scope=$(printf '%s' "$app|$base|$key" | sha256sum | cut -d ' ' -f1) || return 1
     cache="$work/arr-contract-$scope.json"
-    # Work is a new private RAM directory for every execution. Revalidate on the
-    # next run; never cache authentication failures or fall back after a write.
+    # Read-only routing may reuse a 15-second private-run observation. Every
+    # mutation still takes immediate build/version proof in assert_current.
+    if [[ -s "$cache" ]] && jq -e --argjson now "$(date +%s)" '.adapterRevision==2 and .ready==true and .checkedAt<=$now and .checkedAt>=$now-15' "$cache" >/dev/null;then cp "$cache" "$output";return;fi
+    # Cache only the implemented adapter, bound to fresh native build/version proof.
+    # Unknown identity is rediscovered; authentication failures are never cached.
+    local identity='null' status="$work/arr-$app-cache-status.json"
+    identity=$(arr_contract_identity "$app") || identity=null
+    if [[ -s "$cache" ]] && ! { jq -e --argjson identity "$identity" 'select(.adapterRevision==2 and .ready==true and $identity!=null and .containerIdentity==$identity)' "$cache" >/dev/null &&
+      arr_contract_get "$(jq -r .root "$cache")/system/status" "$key" "$status" &&
+      jq -e --slurpfile cached "$cache" '.version==$cached[0].applicationVersion' "$status" >/dev/null; };then rm -f -- "$cache";fi
     if [[ ! -s "$cache" ]];then
         arr_contract_discover "$app" "$base" "$key" "$work" "$cache.next" || { rm -f -- "$cache.next";return 1; }
         mv "$cache.next" "$cache" || return 1
     fi
+    local refreshed="$cache.refreshed"
+    jq --argjson now "$(date +%s)" '.checkedAt=$now' "$cache" >"$refreshed" && mv "$refreshed" "$cache" || return 1
     cp "$cache" "$output"
 }
 
@@ -74,6 +93,9 @@ arr_contract_assert_current() {
     record="$work/$app-contract.json"
     [[ -s "$record" ]] || return 1
     version=$(jq -er --arg root "$root" 'select(.root==$root and .ready==true)|.applicationVersion' "$record") || return 1
+    local expected actual
+    expected=$(jq -c '.containerIdentity // null' "$record") || return 1
+    if [[ "$expected" != null ]];then actual=$(arr_contract_identity "$app") && [[ "$actual" == "$expected" ]] || return 1;fi
     arr_contract_get "$root/system/status" "$key" "$status" &&
       jq -e --arg version "$version" '.version==$version' "$status" >/dev/null
 }

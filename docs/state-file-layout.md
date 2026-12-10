@@ -219,3 +219,10 @@ results cannot satisfy a newly deployed release. It is derived evidence and can
 be rebuilt; it is not a recovery journal or another backup generation. Read it
 with `backup_health_audit --production-validation`; waiting for a first normal
 run does not send a warning.
+
+
+Additional bounded evidence: participating producers use one
+`receipts/space-headroom.json`; the update coordinator keeps one
+`state/previous-state.json` recovery checkpoint. These are not queues or schedules.
+Read-only `media_cleanup --state-retention` and `backup_health_audit --explain`
+explain existing records instead of creating another index or report archive.

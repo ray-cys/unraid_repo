@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.28.0"
+readonly SCRIPT_VERSION="3.29.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -106,8 +106,15 @@ arr_contract_get() {
     [[ "$http" == 200 ]] && jq -e . "$output" >/dev/null
 }
 
+arr_contract_identity() {
+    local app="$1" container
+    case "$app" in Sonarr) container=${SONARR_CONTAINER:-sonarr};;Radarr) container=${RADARR_CONTAINER:-radarr};;*) return 1;;esac
+    timeout 4 docker inspect --format '{{json .}}' "$container" 2>/dev/null | jq -ce '
+      select((.Id|type)=="string" and (.Image|type)=="string")|{id:.Id,image:.Image}'
+}
+
 arr_contract_discover() {
-    local app="$1" base="${2%/}" key="$3" work="$4" output="$5" current='' candidate selected='' version='' info status known
+    local app="$1" base="${2%/}" key="$3" work="$4" output="$5" current='' candidate selected='' version='' info status known identity='null'
     case "$app" in Sonarr) known='v5 v3';;Radarr) known=v3;;*) return 1;;esac
     [[ "$base" =~ ^https?://[^[:space:]]+$ && -n "$key" && -d "$work" ]] || return 1
     info="$work/arr-$app-api-info.json";status="$work/arr-$app-api-status.json"
@@ -124,9 +131,10 @@ arr_contract_discover() {
             selected="$candidate";version=$(jq -r .version "$status");break
         fi
     done
-    jq -n --slurpfile info "$info" --arg app "$app" --arg base "$base" --arg selected "$selected" \
+    identity=$(arr_contract_identity "$app") || identity=null
+    jq -n --argjson identity "$identity" --slurpfile info "$info" --arg app "$app" --arg base "$base" --arg selected "$selected" \
       --arg version "$version" --argjson now "$(date +%s)" \
-      '{schema:1,adapterRevision:1,application:$app,applicationVersion:$version,advertised:($info[0].current // "unknown"),
+      '{schema:1,adapterRevision:2,containerIdentity:$identity,application:$app,applicationVersion:$version,advertised:($info[0].current // "unknown"),
         deprecated:($info[0].deprecated // []),selected:$selected,root:(if $selected=="" then null else $base+"/api/"+$selected end),
         ready:($selected!=""),checkedAt:$now}' >"$output" || return 1
     [[ -n "$selected" ]]

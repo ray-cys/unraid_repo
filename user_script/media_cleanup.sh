@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.27.1"
+MC_VERSION="1.28.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -37,7 +37,7 @@ function udInventory($run){
  $boot=trim(@file_get_contents('/proc/sys/kernel/random/boot_id')?:'unknown');$dir=getenv('USER_SCRIPT_DISCOVERY_CACHE_ROOT')?:'/run/user-script-discovery';$file=$dir.'/inventory.json';$uid=function_exists('posix_geteuid')?posix_geteuid():getmyuid();$cache=null;
  if($dir[0]!=='/'||is_link($dir)||is_link($file))throw new RuntimeException('Unsafe discovery cache');
  if(is_file($file)&&filesize($file)<=8388608&&fileowner($file)===$uid)$cache=json_decode(file_get_contents($file),true);
- if(is_array($cache)&&count($cache['objects']??[])===count($ids)&&array_reduce($cache['objects']??[],fn($ok,$c)=>$ok&&is_array($c)&&in_array($c['Id']??'', $ids,true)&&is_array($c['Mounts']??null)&&!isset($c['Config']['Env']),true)&&($cache['schema']??0)===1&&($cache['boot']??'')===$boot&&($cache['ids']??null)===$ids&&($cache['at']??0)<=time()&&($cache['at']??0)>=time()-15&&is_array($cache['objects']??null)&&($cache['meta']??null)!==null&&udMeta($ids,$cache['dockerRoot']??'')===$cache['meta'])return $cache['objects'];
+ if(is_array($cache)&&is_array($cache['objects']??null)&&is_string($cache['dockerRoot']??null)&&count($cache['objects'])===count($ids)&&array_reduce($cache['objects']??[],fn($ok,$c)=>$ok&&is_array($c)&&is_string($c['Name']??null)&&is_array($c['Config']??null)&&in_array($c['Id']??'', $ids,true)&&is_array($c['Mounts']??null)&&!isset($c['Config']['Env']),true)&&($cache['schema']??0)===1&&($cache['boot']??'')===$boot&&($cache['ids']??null)===$ids&&($cache['at']??0)<=time()&&($cache['at']??0)>=time()-15&&is_array($cache['objects']??null)&&($cache['meta']??null)!==null&&udMeta($ids,$cache['dockerRoot']??'')===$cache['meta'])return $cache['objects'];
  $all=$ids?json_decode($run(array_merge(['docker','inspect'],$ids)),true,512,JSON_THROW_ON_ERROR):[];
  $after=preg_split('/\s+/',trim($run(['docker','ps','-aq','--no-trunc'])),-1,PREG_SPLIT_NO_EMPTY);sort($after);
  if($ids!==$after||!is_array($all)||count($all)!==count($ids))throw new RuntimeException('Discovery inventory changed');
@@ -205,6 +205,30 @@ pd_translate() {
       [.roots[]|select(.native as $r|$path==$r or ($path|startswith($r+"/")))]|sort_by(.native|length)|last as $m|select($m!=null)|$m.host+($path|ltrimstr($m.native))' <<<"$json"
 }
 # END SHARED PATH DISCOVERY
+# BEGIN AUTOMATION EVIDENCE
+# shellcheck shell=bash
+ae_document_valid() {
+    local file="$1" kind="${2:-document}" size
+    [[ -f "$file" && ! -L "$file" ]] || return 1
+    size=$(stat -c %s "$file") || return 1
+    ((size>0 && size<=67108864)) || return 1
+    jq -e --arg kind "$kind" '
+      type=="object" and
+      all(to_entries[]|select(.key|IN("schema","version","epoch","startedAt","finishedAt","completedAt","observedAt"));
+        .value==null or ((.value|type)=="number" and (.value|isfinite) and .value>=0)) and
+      (if $kind=="arr-state" then all(to_entries[]|select(.key|IN("episodes","movies","seriesRetirements","movieRetirements","sidecarManifests","seriesActions","seasonActions"));(.value|type)=="object") else true end) and
+      (if .deferral==null then true else .deferral.schema==1 and (.deferral.code|type)=="string" and (.deferral.eligible|type)=="boolean" end)
+    ' "$file" >/dev/null 2>&1
+}
+
+ae_checkpoint_guard() {
+    local temporary="$1" destination="$2" kind=document
+    [[ "$destination" == *.json ]] || return 0
+    [[ ! -L "$destination" && ! -L "${destination%/*}" ]] || return 1
+    case "${destination##*/}" in sonarr-state.json|radarr-state.json) kind=arr-state;;esac
+    ae_document_valid "$temporary" "$kind" || { printf 'State publication held: invalid staged %s; committed state retained.\n' "${destination##*/}" >&2;return 1; }
+}
+# END AUTOMATION EVIDENCE
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Coordinate Arr deletion sync, native sidecar recycling and separate SAB payload
 #   quarantine.
@@ -238,7 +262,7 @@ function udInventory($run){
  $boot=trim(@file_get_contents('/proc/sys/kernel/random/boot_id')?:'unknown');$dir=getenv('USER_SCRIPT_DISCOVERY_CACHE_ROOT')?:'/run/user-script-discovery';$file=$dir.'/inventory.json';$uid=function_exists('posix_geteuid')?posix_geteuid():getmyuid();$cache=null;
  if($dir[0]!=='/'||is_link($dir)||is_link($file))throw new RuntimeException('Unsafe discovery cache');
  if(is_file($file)&&filesize($file)<=8388608&&fileowner($file)===$uid)$cache=json_decode(file_get_contents($file),true);
- if(is_array($cache)&&count($cache['objects']??[])===count($ids)&&array_reduce($cache['objects']??[],fn($ok,$c)=>$ok&&is_array($c)&&in_array($c['Id']??'', $ids,true)&&is_array($c['Mounts']??null)&&!isset($c['Config']['Env']),true)&&($cache['schema']??0)===1&&($cache['boot']??'')===$boot&&($cache['ids']??null)===$ids&&($cache['at']??0)<=time()&&($cache['at']??0)>=time()-15&&is_array($cache['objects']??null)&&($cache['meta']??null)!==null&&udMeta($ids,$cache['dockerRoot']??'')===$cache['meta'])return $cache['objects'];
+ if(is_array($cache)&&is_array($cache['objects']??null)&&is_string($cache['dockerRoot']??null)&&count($cache['objects'])===count($ids)&&array_reduce($cache['objects']??[],fn($ok,$c)=>$ok&&is_array($c)&&is_string($c['Name']??null)&&is_array($c['Config']??null)&&in_array($c['Id']??'', $ids,true)&&is_array($c['Mounts']??null)&&!isset($c['Config']['Env']),true)&&($cache['schema']??0)===1&&($cache['boot']??'')===$boot&&($cache['ids']??null)===$ids&&($cache['at']??0)<=time()&&($cache['at']??0)>=time()-15&&is_array($cache['objects']??null)&&($cache['meta']??null)!==null&&udMeta($ids,$cache['dockerRoot']??'')===$cache['meta'])return $cache['objects'];
  $all=$ids?json_decode($run(array_merge(['docker','inspect'],$ids)),true,512,JSON_THROW_ON_ERROR):[];
  $after=preg_split('/\s+/',trim($run(['docker','ps','-aq','--no-trunc'])),-1,PREG_SPLIT_NO_EMPTY);sort($after);
  if($ids!==$after||!is_array($all)||count($all)!==count($ids))throw new RuntimeException('Discovery inventory changed');
@@ -772,8 +796,15 @@ arr_contract_get() {
     [[ "$http" == 200 ]] && jq -e . "$output" >/dev/null
 }
 
+arr_contract_identity() {
+    local app="$1" container
+    case "$app" in Sonarr) container=${SONARR_CONTAINER:-sonarr};;Radarr) container=${RADARR_CONTAINER:-radarr};;*) return 1;;esac
+    timeout 4 docker inspect --format '{{json .}}' "$container" 2>/dev/null | jq -ce '
+      select((.Id|type)=="string" and (.Image|type)=="string")|{id:.Id,image:.Image}'
+}
+
 arr_contract_discover() {
-    local app="$1" base="${2%/}" key="$3" work="$4" output="$5" current='' candidate selected='' version='' info status known
+    local app="$1" base="${2%/}" key="$3" work="$4" output="$5" current='' candidate selected='' version='' info status known identity='null'
     case "$app" in Sonarr) known='v5 v3';;Radarr) known=v3;;*) return 1;;esac
     [[ "$base" =~ ^https?://[^[:space:]]+$ && -n "$key" && -d "$work" ]] || return 1
     info="$work/arr-$app-api-info.json";status="$work/arr-$app-api-status.json"
@@ -790,9 +821,10 @@ arr_contract_discover() {
             selected="$candidate";version=$(jq -r .version "$status");break
         fi
     done
-    jq -n --slurpfile info "$info" --arg app "$app" --arg base "$base" --arg selected "$selected" \
+    identity=$(arr_contract_identity "$app") || identity=null
+    jq -n --argjson identity "$identity" --slurpfile info "$info" --arg app "$app" --arg base "$base" --arg selected "$selected" \
       --arg version "$version" --argjson now "$(date +%s)" \
-      '{schema:1,adapterRevision:1,application:$app,applicationVersion:$version,advertised:($info[0].current // "unknown"),
+      '{schema:1,adapterRevision:2,containerIdentity:$identity,application:$app,applicationVersion:$version,advertised:($info[0].current // "unknown"),
         deprecated:($info[0].deprecated // []),selected:$selected,root:(if $selected=="" then null else $base+"/api/"+$selected end),
         ready:($selected!=""),checkedAt:$now}' >"$output" || return 1
     [[ -n "$selected" ]]
@@ -802,12 +834,22 @@ arr_contract_cached() {
     local app="$1" base="${2%/}" key="$3" work="$4" output="$5" cache scope
     scope=$(printf '%s' "$app|$base|$key" | sha256sum | cut -d ' ' -f1) || return 1
     cache="$work/arr-contract-$scope.json"
-    # Work is a new private RAM directory for every execution. Revalidate on the
-    # next run; never cache authentication failures or fall back after a write.
+    # Read-only routing may reuse a 15-second private-run observation. Every
+    # mutation still takes immediate build/version proof in assert_current.
+    if [[ -s "$cache" ]] && jq -e --argjson now "$(date +%s)" '.adapterRevision==2 and .ready==true and .checkedAt<=$now and .checkedAt>=$now-15' "$cache" >/dev/null;then cp "$cache" "$output";return;fi
+    # Cache only the implemented adapter, bound to fresh native build/version proof.
+    # Unknown identity is rediscovered; authentication failures are never cached.
+    local identity='null' status="$work/arr-$app-cache-status.json"
+    identity=$(arr_contract_identity "$app") || identity=null
+    if [[ -s "$cache" ]] && ! { jq -e --argjson identity "$identity" 'select(.adapterRevision==2 and .ready==true and $identity!=null and .containerIdentity==$identity)' "$cache" >/dev/null &&
+      arr_contract_get "$(jq -r .root "$cache")/system/status" "$key" "$status" &&
+      jq -e --slurpfile cached "$cache" '.version==$cached[0].applicationVersion' "$status" >/dev/null; };then rm -f -- "$cache";fi
     if [[ ! -s "$cache" ]];then
         arr_contract_discover "$app" "$base" "$key" "$work" "$cache.next" || { rm -f -- "$cache.next";return 1; }
         mv "$cache.next" "$cache" || return 1
     fi
+    local refreshed="$cache.refreshed"
+    jq --argjson now "$(date +%s)" '.checkedAt=$now' "$cache" >"$refreshed" && mv "$refreshed" "$cache" || return 1
     cp "$cache" "$output"
 }
 
@@ -835,6 +877,9 @@ arr_contract_assert_current() {
     record="$work/$app-contract.json"
     [[ -s "$record" ]] || return 1
     version=$(jq -er --arg root "$root" 'select(.root==$root and .ready==true)|.applicationVersion' "$record") || return 1
+    local expected actual
+    expected=$(jq -c '.containerIdentity // null' "$record") || return 1
+    if [[ "$expected" != null ]];then actual=$(arr_contract_identity "$app") && [[ "$actual" == "$expected" ]] || return 1;fi
     arr_contract_get "$root/system/status" "$key" "$status" &&
       jq -e --arg version "$version" '.version==$version' "$status" >/dev/null
 }
@@ -1327,7 +1372,7 @@ mc_state_ready() {
 }
 
 mc_publish() {
-    sync -- "$1" && mv -f -- "$1" "$2" && sync -- "${2%/*}"
+    ae_checkpoint_guard "$1" "$2" && sync -- "$1" && mv -f -- "$1" "$2" && sync -- "${2%/*}"
 }
 
 mc_rotate_locked() {
@@ -1459,11 +1504,37 @@ mc_flush() (
     return "$rc"
 )
 
+# BEGIN MEDIA STATE INSPECTION
+# Read-only inspection of saved state; never treats API absence as media absence.
+mc_state_retention_inspect() {
+    local app="${1:-all}" root="${MC_ROOT:-/mnt/vault/cloud/logs/script/media_cleanup}" file now days="${MC_STATE_PRUNE_ABSENT_DAYS:-14}"
+    [[ "$app" == all || "$app" == sonarr || "$app" == radarr ]] || return 2
+    now=$(date +%s)
+    for file in "$root/state/arr/sonarr-state.json" "$root/state/arr/radarr-state.json";do
+      [[ "$app" == all || "${file##*/}" == "$app-state.json" ]] || continue
+      [[ -f "$file" && ! -L "$file" ]] || { printf 'Saved state unavailable: %s\n' "${file##*/}" >&2;return 1; }
+      jq --argjson now "$now" --argjson days "$days" --arg app "${file##*/}" '
+        . as $s|[(.episodes // .movies // {})|to_entries[]|
+          (.value.seriesId // .key|tostring) as $parent|
+          {id:.key,parentId:$parent,absentSince:(.value.absentFromArrEpoch // 0),
+           ageDays:(if (.value.absentFromArrEpoch // 0)>0 then (($now-.value.absentFromArrEpoch)/86400|floor) else 0 end),
+           disposition:(if $s.sidecarManifests[$parent]!=null then "protected_sidecar_manifest"
+             elif (.value.absentFromArrEpoch // 0)<=0 then "present_or_absence_unproven"
+             elif .value.absentFromArrEpoch>$now-$days*86400 then "retention_hold" else "age_and_manifest_checks_passed" end)}] as $rows|
+        {schema:1,application:$app,readOnly:true,retentionDays:$days,records:($rows|length),
+         counts:($rows|group_by(.disposition)|map({key:.[0].disposition,value:length})|from_entries),
+         shown:([$rows[]]|length|if .>200 then 200 else . end),items:($rows|sort_by(.absentSince,.id)|.[:200]),
+         nextStep:"Scheduled pruning requires a fresh complete Arr catalogue; pending action journals remain separate and are never removed by this command"}' "$file" || return 1
+    done
+}
+# END MEDIA STATE INSPECTION
+
 mc_help() {
     printf '%s\n' "media_cleanup.sh $MC_VERSION" \
       'Usage: /bin/bash SCRIPT [all [--dry-run|--execute]|--dry-run|--execute|--flush-notifications|--status|--version|--help]' \
       '       /bin/bash SCRIPT arr [all|sonarr|radarr|--list-pending|--resolve-pending ID NOTE] [--dry-run|--execute]' \
       '       /bin/bash SCRIPT sab [--dry-run|--execute|--no-purge|--inspect|--restore WRAPPER|--pending-operations|--resolve-operation ID NOTE|--recover-orphan NAME --execute]' \
+      '--state-retention [all|sonarr|radarr]: read saved pruning ages/protection reasons; no API or media access.' \
       '--status: saved full-run, latest invocation and per-module outcomes; no API, media scan or cleanup.' \
       'No arguments: Arr with up to three fresh confirmation passes separated by five minutes, then SAB cleanup/retention once; one daily grouped notification. Shared 45-minute runtime and all action guards apply.' \
       'Preview: records observations/logs without payload or Arr mutations. Module --help provides further details.' \
@@ -1491,13 +1562,15 @@ mc_record_status() (
     local tmp now=$(date +%s)
     mc_export_guard || return 1
     mc_backlog_metrics >"$MC_TMP/backlog.json" || return 1
+    local -a deferrals=("$MC_TMP"/deferred-*.json)
+    if [[ -f "${deferrals[0]}" ]];then jq -s '[.[]|select(.schema==1 and (.eligible|type)=="boolean")]' "${deferrals[@]}" >"$MC_TMP/deferrals.json" || return 1;else printf '[]' >"$MC_TMP/deferrals.json";fi
     tmp=$(mktemp "$MC_ROOT/.status.XXXXXX") || return 1
     jq -n --arg name media_cleanup --arg version "$MC_VERSION" --arg status "$MC_RESULT" --arg summary "$MC_OUTCOMES" \
       --arg phase "${MC_ACTIVE_MODULE:-none}" --arg run "$MC_RUN_ID" --arg boot "${MC_BOOT_ID:-unknown}" \
       --arg mode "${MC_MODE:-manual}" --argjson dryRun "${MC_DRY_RUN:-false}" --argjson epoch "$now" --argjson started "$MC_STARTED" --argjson pid "$$" \
-      --slurpfile modules "$MC_TMP/outcomes.json" --slurpfile backlog "$MC_TMP/backlog.json" \
+      --slurpfile deferrals "$MC_TMP/deferrals.json" --slurpfile modules "$MC_TMP/outcomes.json" --slurpfile backlog "$MC_TMP/backlog.json" \
       '{schema:1,name:$name,scriptVersion:$version,status:$status,mode:$mode,dryRun:$dryRun,summary:$summary,phase:$phase,runId:$run,bootId:$boot,pid:$pid,
-        startedAt:$started,epoch:$epoch,duration_seconds:($epoch-$started),modules:$modules[0],notificationBacklog:$backlog[0]}' >"$tmp" && mc_publish "$tmp" "$MC_ROOT/receipts/latest-run.json" || return 1
+        startedAt:$started,epoch:$epoch,duration_seconds:($epoch-$started),modules:$modules[0],notificationBacklog:$backlog[0],deferrals:$deferrals[0],deferral:([$deferrals[0][]|select(.eligible==true)][0] // $deferrals[0][0] // null)}' >"$tmp" && mc_publish "$tmp" "$MC_ROOT/receipts/latest-run.json" || return 1
     mc_publish_scoped_receipts "$MC_ROOT/receipts/latest-run.json" || return 1
     case "${MC_MODE:-manual}" in all|--execute) ;; *) return 0;; esac
     [[ ! -L "$MC_STATUS_DIR" ]] || return 1
@@ -1687,6 +1760,7 @@ mc_main() {
     mc_parse_cli "$@" || { mc_help >&2;return 2; }
     case "$MC_ROUTE" in
       --version) printf 'media_cleanup.sh %s\n' "$MC_VERSION";return 0;;
+      --state-retention) mc_state_retention_inspect "${2:-all}";return $?;;
       --status)
         local full="$MC_STATUS_DIR/media_cleanup.json" latest="$MC_ROOT/receipts/latest-run.json" scoped="$MC_ROOT/receipts/latest-module-results.json"
         jq -n --arg version "$MC_VERSION" --slurpfile full <(if [[ -f "$full" && ! -L "$full" ]];then cat "$full";else printf null;fi) \
@@ -1829,6 +1903,8 @@ mc_parse_cli() {
         choice="$value"; MC_EFFECTIVE_DRY=$value
     }
     case "$MC_ROUTE" in
+      --state-retention)
+        (( $#<=1 )) && [[ "${1:-all}" == all || "${1:-}" == sonarr || "${1:-}" == radarr ]] || return 2;return 0;;
       --help|-h|--version|--status|--flush-notifications)
         (( $#==0 )) || return 2; return 0;;
       --dry-run|--execute)
@@ -2001,9 +2077,12 @@ mc_emergency_notice() (
 # Cooperative limits apply only to this supervised invocation. Finish any
 # already-issued mutation/read-back and its durable checkpoint before stopping.
 mc_defer_work() {
-    local scope="$1" reason="$2"
+    local scope="$1" reason="$2" code="${3:-OWNER_GUARD}" eligible="${4:-false}"
     [[ "${MC_GUARDS_ACTIVE:-false}" == true && -d "${MC_TMP:-}" ]] || return 0
-    [[ -f "$MC_TMP/deferred-$scope" ]] || printf '%s\n' "$reason" >"$MC_TMP/deferred-$scope"
+    if [[ ! -f "$MC_TMP/deferred-$scope" ]];then
+      printf '%s\n' "$reason" >"$MC_TMP/deferred-$scope"
+      jq -nc --arg code "$code" --arg owner "$scope" --argjson eligible "$eligible" '{schema:1,code:$code,owner:$owner,eligible:$eligible}' >"$MC_TMP/deferred-$scope.json"
+    fi
 }
 
 mc_work_allowed() {
@@ -2012,7 +2091,7 @@ mc_work_allowed() {
     [[ ! -f "$MC_TMP/deferred-$scope" ]] || return 1
     now=$(date +%s)
     if ((now>=MC_DEADLINE)); then
-        mc_defer_work "$scope" "Effective ${MC_EFFECTIVE_RUNTIME:-$MC_MAX_RUNTIME_SECONDS}s work budget reached; completed work retained; remaining candidates retry next scheduled run"
+        mc_defer_work "$scope" "Effective ${MC_EFFECTIVE_RUNTIME:-$MC_MAX_RUNTIME_SECONDS}s work budget reached; completed work retained; remaining candidates retry next scheduled run" RUNTIME_BUDGET true
         return 1
     fi
 }
@@ -2033,7 +2112,7 @@ mc_arr_write_reserve() {
     file="$MC_TMP/arr-${APP_CONTEXT}.writes"
     [[ ! -f "$file" ]] || IFS=' ' read -r count retired <"$file"
     if ((count>=MC_ARR_MAX_MUTATIONS)) || { [[ "$method" == DELETE ]] && ((retired>=limit)); };then
-        mc_defer_work "$APP_CONTEXT" "Arr write budget reached ($count requests, $retired retirements); unapplied candidates remain eligible next run"
+        mc_defer_work "$APP_CONTEXT" "Arr write budget reached ($count requests, $retired retirements); unapplied candidates remain eligible next run" WRITE_BUDGET true
         return 1
     fi
     [[ "$method" != DELETE ]] || retired=$((retired+1))
@@ -2105,7 +2184,7 @@ mc_read_reserve() {
     flock -w 2 "$fd" || { exec {fd}>&-;return 1; }
     [[ ! -f "$file" ]] || read -r count <"$file"
     if ((count>=${MC_ARR_MAX_READ_REQUESTS:-4096}));then
-        mc_defer_work "$APP_CONTEXT" 'Planning read budget reached; issued actions retain independent completion read-back';exec {fd}>&-;return 75
+        mc_defer_work "$APP_CONTEXT" 'Planning read budget reached; issued actions retain independent completion read-back' READ_BUDGET true;exec {fd}>&-;return 75
     fi
     printf '%s\n' "$((count+1))" >"$file";exec {fd}>&-
 }
@@ -2365,6 +2444,7 @@ ops_flush_file() {
 ops_publish_checkpoint() { mc_timed_call publication ops_publish_checkpoint_core "$@"; }
 ops_publish_checkpoint_core() {
     local temporary="$1" destination="$2"
+    ae_checkpoint_guard "$temporary" "$destination" || return 1
     ops_flush_file "$temporary" || return 1
     mv -f -- "$temporary" "$destination" || return 1
     ops_flush_file "$destination" || return 1
@@ -2861,7 +2941,7 @@ ARR_RETIREMENT_DAYS=7
 ARR_RETIREMENT_WARNING_DAYS=2
 # Prune dormant tracking only after 14 days absent from a complete Arr catalogue.
 # Current Arr entries and records with retained sidecar manifests stay protected.
-STATE_PRUNE_ABSENT_DAYS=14
+STATE_PRUNE_ABSENT_DAYS="${MC_STATE_PRUNE_ABSENT_DAYS:-14}"
 
 # Kodi sidecar quarantine. While media exists, the script records recognized
 # NFO, artwork, and external subtitle files. After the whole movie or series is
@@ -7931,8 +8011,8 @@ if (( MOVIES_CONFIRMED > 0 )); then
             die "Could not calculate unrecorded confirmed movie deletions."
         ACTION_CANDIDATE_COUNT="$(jq length <<< "$ACTION_CANDIDATES")"
         if [[ "${MC_GUARDS_ACTIVE:-false}" == true ]] && ((ACTION_CANDIDATE_COUNT>MC_RADARR_MAX_TAG_MOVIES));then
-            mc_defer_work RADARR_TAG_REMAINDER "$((ACTION_CANDIDATE_COUNT-MC_RADARR_MAX_TAG_MOVIES)) movie confirmation candidates remain beyond the per-run limit; retry next run"
-            ACTION_CANDIDATES=$(jq -c --argjson limit "$MC_RADARR_MAX_TAG_MOVIES" 'sort_by(.id)|.[:$limit]' <<<"$ACTION_CANDIDATES") || return 1
+            mc_defer_work RADARR_TAG_REMAINDER "$((ACTION_CANDIDATE_COUNT-MC_RADARR_MAX_TAG_MOVIES)) movie confirmation candidates remain beyond the per-run limit; retry next run" ACTION_LIMIT true
+            ACTION_CANDIDATES=$(jq -c --slurpfile state "$WORK_STATE" --argjson limit "$MC_RADARR_MAX_TAG_MOVIES" 'sort_by($state[0].movies[(.id|tostring)].missingSince // "9999",.id)|.[:$limit]' <<<"$ACTION_CANDIDATES") || return 1
             ACTION_CANDIDATE_COUNT=$(jq length <<<"$ACTION_CANDIDATES")
         fi
 
@@ -10713,13 +10793,13 @@ policy_cleanup_current_profile() {
 policy_cleanup_record() {
     [[ "${POLICY_CLEANUP_MATCHED:-false}" == true ]] || return 0
     is_true "$DRY_RUN" && return 0
-    local status="$1" reason="$2" source="${3:-}" destination="${4:-}" file="$MC_ROOT/receipts/sab/policy-cleanup.json" temp
+    local status="$1" reason="$2" source="${3:-}" destination="${4:-}" code="${5:-OWNER_GUARD}" eligible="${6:-false}" file="$MC_ROOT/receipts/sab/policy-cleanup.json" temp
     [[ ! -L "$file" ]] || return 1
     [[ -e "$file" ]] || printf '{"schema":1,"actions":{}}' >"$file"
     jq -e '.schema==1 and (.actions|type)=="object"' "$file" >/dev/null || return 1
     temp=$(mktemp "$LOG_DIR/.policy-cleanup.XXXXXX") || return 1
-    jq --slurpfile policy "$TMP_DIR/policy-cleanup-match.json" --arg status "$status" --arg reason "$reason" --arg source "$source" --arg destination "$destination" --argjson now "$(date +%s)" '
-      $policy[0] as $p | .actions[$p.downloadId]={app:$p.app,downloadId:$p.downloadId,policyStartedAt:$p.startedAt,targetId:$p.targetId,sab:$p.sab,status:$status,reason:$reason,sourcePath:$source,quarantinePath:$destination,at:$now} |
+    jq --arg code "$code" --argjson eligible "$eligible" --arg run "${MC_RUN_ID:-${RUN_ID:-unknown}}" --slurpfile policy "$TMP_DIR/policy-cleanup-match.json" --arg status "$status" --arg reason "$reason" --arg source "$source" --arg destination "$destination" --argjson now "$(date +%s)" '
+      $policy[0] as $p | .actions[$p.downloadId]={app:$p.app,downloadId:$p.downloadId,policyStartedAt:$p.startedAt,targetId:$p.targetId,sab:$p.sab,status:$status,reason:$reason,sourcePath:$source,quarantinePath:$destination,at:$now,opportunity:{schema:1,id:$run,at:$now,code:$code,eligible:$eligible}} |
       .actions|=with_entries(select(.value.at>=$now-90*86400))|.actions|=(to_entries|sort_by(.value.at)|reverse|.[:2000]|from_entries)' "$file" >"$temp" && ops_publish_checkpoint "$temp" "$file"
 }
 
@@ -11072,7 +11152,7 @@ process_completed_jobs() {
 
     if (( MAX_QUARANTINES_PER_RUN > 0 && QUARANTINED >= MAX_QUARANTINES_PER_RUN )) && ! is_true "$DRY_RUN"; then
       log "WARNING" "Per-run quarantine limit reached; preserving remaining candidates."
-      policy_cleanup_record deferred 'Daily quarantine action limit reached' "$source_path" || return 1
+      policy_cleanup_record deferred 'Daily quarantine action limit reached' "$source_path" '' ACTION_LIMIT true || return 1
       continue
     fi
 

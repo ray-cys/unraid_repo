@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.26.0"
+readonly SCRIPT_VERSION="3.27.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -37,7 +37,7 @@ function udInventory($run){
  $boot=trim(@file_get_contents('/proc/sys/kernel/random/boot_id')?:'unknown');$dir=getenv('USER_SCRIPT_DISCOVERY_CACHE_ROOT')?:'/run/user-script-discovery';$file=$dir.'/inventory.json';$uid=function_exists('posix_geteuid')?posix_geteuid():getmyuid();$cache=null;
  if($dir[0]!=='/'||is_link($dir)||is_link($file))throw new RuntimeException('Unsafe discovery cache');
  if(is_file($file)&&filesize($file)<=8388608&&fileowner($file)===$uid)$cache=json_decode(file_get_contents($file),true);
- if(is_array($cache)&&count($cache['objects']??[])===count($ids)&&array_reduce($cache['objects']??[],fn($ok,$c)=>$ok&&is_array($c)&&in_array($c['Id']??'', $ids,true)&&is_array($c['Mounts']??null)&&!isset($c['Config']['Env']),true)&&($cache['schema']??0)===1&&($cache['boot']??'')===$boot&&($cache['ids']??null)===$ids&&($cache['at']??0)<=time()&&($cache['at']??0)>=time()-15&&is_array($cache['objects']??null)&&($cache['meta']??null)!==null&&udMeta($ids,$cache['dockerRoot']??'')===$cache['meta'])return $cache['objects'];
+ if(is_array($cache)&&is_array($cache['objects']??null)&&is_string($cache['dockerRoot']??null)&&count($cache['objects'])===count($ids)&&array_reduce($cache['objects']??[],fn($ok,$c)=>$ok&&is_array($c)&&is_string($c['Name']??null)&&is_array($c['Config']??null)&&in_array($c['Id']??'', $ids,true)&&is_array($c['Mounts']??null)&&!isset($c['Config']['Env']),true)&&($cache['schema']??0)===1&&($cache['boot']??'')===$boot&&($cache['ids']??null)===$ids&&($cache['at']??0)<=time()&&($cache['at']??0)>=time()-15&&is_array($cache['objects']??null)&&($cache['meta']??null)!==null&&udMeta($ids,$cache['dockerRoot']??'')===$cache['meta'])return $cache['objects'];
  $all=$ids?json_decode($run(array_merge(['docker','inspect'],$ids)),true,512,JSON_THROW_ON_ERROR):[];
  $after=preg_split('/\s+/',trim($run(['docker','ps','-aq','--no-trunc'])),-1,PREG_SPLIT_NO_EMPTY);sort($after);
  if($ids!==$after||!is_array($all)||count($all)!==count($ids))throw new RuntimeException('Discovery inventory changed');
@@ -181,6 +181,24 @@ pd_record() {
 
 pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INFO discovery "$*";else printf 'INFO: %s\n' "$*";fi; }
 # END SHARED PATH DISCOVERY
+# BEGIN AUTOMATION EVIDENCE
+# shellcheck shell=bash
+ae_space_receipt() {
+    # A bounded explanation, never an instruction to discard protected files.
+    local root="$1" need="$2" reserve="$3" destination="$4" owner="$5" available tmp
+    [[ "$need" =~ ^[0-9]+$ && "$reserve" =~ ^[0-9]+$ && -d "$root" && ! -L "$destination" ]] || return 1
+    available=$(df -PB1 -- "$root" | awk 'NR==2{print $4}') || return 1
+    [[ "$available" =~ ^[0-9]+$ ]] || return 1
+    mkdir -p "${destination%/*}" || return 1
+    tmp=$(mktemp "${destination%/*}/.space.XXXXXX") || return 1
+    jq -nc --arg owner "$owner" --arg path "$root" --argjson at "$(date +%s)" --argjson available "$available" --argjson need "$need" --argjson reserve "$reserve" '
+      {schema:1,owner:$owner,epoch:$at,path:$path,availableBytes:$available,requiredBytes:($need+$reserve),reserveBytes:$reserve,
+       shortfallBytes:([0,$need+$reserve-$available]|max),status:(if $available>=$need+$reserve then "SUFFICIENT" else "SHORTFALL" end),
+       protected:"Minimum successful backup generations, pending journals and unresolved recovery evidence remain protected",
+       cleanup:"Only existing producer retention, expired partials and bounded log/report policies may reclaim space; no extra deletion authorized"}' >"$tmp" &&
+      chmod 600 "$tmp" && mv -f "$tmp" "$destination" || { rm -f "$tmp";return 1; }
+}
+# END AUTOMATION EVIDENCE
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Provide the single compact weekly media-stack report.
 # WORKFLOW: Read native summaries, schedules and receipts; group findings; derive sufficiently
@@ -212,7 +230,7 @@ function udInventory($run){
  $boot=trim(@file_get_contents('/proc/sys/kernel/random/boot_id')?:'unknown');$dir=getenv('USER_SCRIPT_DISCOVERY_CACHE_ROOT')?:'/run/user-script-discovery';$file=$dir.'/inventory.json';$uid=function_exists('posix_geteuid')?posix_geteuid():getmyuid();$cache=null;
  if($dir[0]!=='/'||is_link($dir)||is_link($file))throw new RuntimeException('Unsafe discovery cache');
  if(is_file($file)&&filesize($file)<=8388608&&fileowner($file)===$uid)$cache=json_decode(file_get_contents($file),true);
- if(is_array($cache)&&count($cache['objects']??[])===count($ids)&&array_reduce($cache['objects']??[],fn($ok,$c)=>$ok&&is_array($c)&&in_array($c['Id']??'', $ids,true)&&is_array($c['Mounts']??null)&&!isset($c['Config']['Env']),true)&&($cache['schema']??0)===1&&($cache['boot']??'')===$boot&&($cache['ids']??null)===$ids&&($cache['at']??0)<=time()&&($cache['at']??0)>=time()-15&&is_array($cache['objects']??null)&&($cache['meta']??null)!==null&&udMeta($ids,$cache['dockerRoot']??'')===$cache['meta'])return $cache['objects'];
+ if(is_array($cache)&&is_array($cache['objects']??null)&&is_string($cache['dockerRoot']??null)&&count($cache['objects'])===count($ids)&&array_reduce($cache['objects']??[],fn($ok,$c)=>$ok&&is_array($c)&&is_string($c['Name']??null)&&is_array($c['Config']??null)&&in_array($c['Id']??'', $ids,true)&&is_array($c['Mounts']??null)&&!isset($c['Config']['Env']),true)&&($cache['schema']??0)===1&&($cache['boot']??'')===$boot&&($cache['ids']??null)===$ids&&($cache['at']??0)<=time()&&($cache['at']??0)>=time()-15&&is_array($cache['objects']??null)&&($cache['meta']??null)!==null&&udMeta($ids,$cache['dockerRoot']??'')===$cache['meta'])return $cache['objects'];
  $all=$ids?json_decode($run(array_merge(['docker','inspect'],$ids)),true,512,JSON_THROW_ON_ERROR):[];
  $after=preg_split('/\s+/',trim($run(['docker','ps','-aq','--no-trunc'])),-1,PREG_SPLIT_NO_EMPTY);sort($after);
  if($ids!==$after||!is_array($all)||count($all)!==count($ids))throw new RuntimeException('Discovery inventory changed');
@@ -1531,6 +1549,10 @@ weekly_media_report() {
     mkdir -p "$STATE_DIR" || return 1
     stack_discover_findings "$preview" || return 1
     [[ ! -L "$report_state" && ! -L "$STATE_DIR/reports/weekly-report.txt" && ! -L "$WATCHDOG_STATE_FILE" ]] || return 1
+    ae_space_receipt "$STATE_DIR" 1843200 0 "$STATE_DIR/receipts/space-headroom.json" media_stack_report || return 1
+    if jq -e '.status=="SHORTFALL"' "$STATE_DIR/receipts/space-headroom.json" >/dev/null;then
+      printf 'Weekly report held: insufficient report staging space; previous reports retained.\n' >&2;return 1
+    fi
     input=$(mktemp "$STATE_DIR/.weekly-input.XXXXXX") || return 1
     result=$(mktemp "$STATE_DIR/.weekly-result.XXXXXX") || { rm -f "$input"; return 1; }
     saved=$(mktemp "$STATE_DIR/.weekly-state.XXXXXX") || { rm -f "$input" "$result"; return 1; }
@@ -1603,6 +1625,23 @@ weekly_media_report() {
         fi
         mv "$producer_dir/torrent-input" "$producer_dir/input"
     fi
+    local handoff_file="${MEDIA_HEALTH_STATE_FILE%/*}/policy-actions.json"
+    if [[ -f "$handoff_file" && ! -L "$handoff_file" ]] && (( $(stat -c %s "$handoff_file")<=8388608 )) && jq -e '.version==1 and (.actions|type)=="object"' "$handoff_file" >/dev/null;then
+      jq --slurpfile policy "$handoff_file" '.handoffSummary=[$policy[0].actions[]|select(.handoff.schema==1)|{app,downloadId,workflow,stage:.handoff.stage,verifiedAt:.handoff.verifiedAt,missedEligibleOpportunities:.handoff.missedEligibleOpportunities}]' "$producer_dir/input" >"$producer_dir/with-handoffs" && mv "$producer_dir/with-handoffs" "$producer_dir/input" || return 1
+    fi
+    # Existing audit view only; this does not run any producer or scheduler.
+    local work_view="${OPERATIONAL_WORK_FILE:-/mnt/vault/cloud/logs/script/backup_health_audit/reports/overdue-work.json}"
+    if [[ -f "$work_view" && ! -L "$work_view" ]] && (( $(stat -c %s "$work_view")<=2097152 )) && jq -e '.schema==1 and (.work|type)=="array"' "$work_view" >/dev/null;then
+      jq --slurpfile work "$work_view" '.operationalWork=$work[0]' "$producer_dir/input" >"$producer_dir/work-input" && mv "$producer_dir/work-input" "$producer_dir/input" || return 1
+    fi
+    printf '[]' >"$producer_dir/space"
+    local space_file
+    for space_file in /mnt/vault/cloud/logs/script/{backup_cache_appdata,backup_boot_disk,system_update_coordinator}/receipts/space-headroom.json;do
+      if [[ -f "$space_file" && ! -L "$space_file" ]] && (( $(stat -c %s "$space_file")<65536 )) && jq -e '.schema==1 and (.owner|type)=="string"' "$space_file" >/dev/null;then
+        jq --slurpfile row "$space_file" '.+[$row[0]]' "$producer_dir/space" >"$producer_dir/space.next" && mv "$producer_dir/space.next" "$producer_dir/space" || return 1
+      fi
+    done
+    jq --slurpfile space "$producer_dir/space" '.spaceHeadroom=$space[0]' "$producer_dir/input" >"$producer_dir/with-space" && mv "$producer_dir/with-space" "$producer_dir/input" || return 1
     local current_integrity="${MEDIA_INTEGRITY_RECEIPT_FILE%/*}/media_integrity_priority.json"
     if [[ -f "$current_integrity" && ! -L "$current_integrity" ]];then
       if stack_report_read_producer "$current_integrity" 'select(.schema==1 and .evidenceSchema==2 and .mode=="priority")' "$producer_dir/priority";then
@@ -2190,9 +2229,6 @@ def media_operational_reviews(data, now, cutoff, saved, safe, stamp):
             block.append('Next step: '+('Await guarded automation for pending work; review the specific manual/storage/policy blockers above.' if current else 'No further action for these closed reporting records; administrative closure is not verified recovery.'))
             blocks.append(block)
     for key,label,max_age in (('health','Media health',1200),('integrity','Media integrity',8*86400),('cleanup','Media cleanup',2*86400)):
-        owner={'health':'media_health_monitor','integrity':'media_integrity_audit','cleanup':'media_cleanup'}[key]
-        measured=data.get('scheduleConflicts',{}).get('dynamicPolicy',{}).get('freshness',{}).get(owner)
-        if measured:max_age=max(900,measured['maxAgeSeconds'])
         if key not in producers: continue # Older renderer fixtures/contracts remain supported.
         wrapper=producers[key]
         if not isinstance(wrapper,dict) or wrapper.get('status')!='available' or not isinstance(wrapper.get('snapshot'),dict):
@@ -2760,7 +2796,43 @@ def torrent_movement_summary(wrapper):
         return ["", "TORRENT MOVEMENT (7 DAYS)", "Movement receipt invalid; totals unverified. Existing transfers are unchanged."],True
 movement_lines,movement_notify=torrent_movement_summary(data.get("torrentMovement"))
 
+
 # BEGIN WEEKLY ACTION PRESENTATION
+"""Read-only weekly effectiveness from exact producer lifecycle records, not guesses."""
+def automation_effectiveness(data, now, cutoff):
+    def obj(v):return v if isinstance(v,dict) else {}
+    def seq(v):return v if isinstance(v,list) else []
+    def epoch(v):return isinstance(v,(int,float)) and not isinstance(v,bool) and 0<v<=now
+    health=obj(obj(data.get('mediaProducers')).get('health'))
+    issues=seq(health.get('issues'))
+    automatic=[r for r in issues if isinstance(r,dict) and r.get('active') is False and epoch(r.get('resolvedAt')) and r['resolvedAt']>=cutoff and r.get('resolutionKind') in ('automatic','auto_reconciled','reconciled','import_verified','cleanup_verified')]
+    reconciled=seq(health.get('reconciledThisWeek'))
+    exact_reconciled={(r.get('app'),r.get('id'),r.get('arrReconciledAt')) for r in reconciled if isinstance(r,dict) and epoch(r.get('arrReconciledAt')) and r['arrReconciledAt']>=cutoff}
+    # Different counters remain separate: lifecycle closures can refer to the
+    # same exact download as a reconciliation; never add them into one total.
+    work=obj(data.get('operationalWork'));fresh=work.get('schema')==1 and epoch(work.get('observedAt')) and now-work['observedAt']<=7200
+    rows=[r for r in seq(work.get('work')) if isinstance(r,dict) and isinstance(r.get('missedEligibleOpportunities',0),int) and not isinstance(r.get('missedEligibleOpportunities'),bool) and r.get('missedEligibleOpportunities',0)>=0] if fresh else []
+    progressing=[r for r in rows if r.get('pending') is True and not r.get('sourceUnverified') and r.get('missedEligibleOpportunities',0)<2]
+    stalled=[r for r in rows if r.get('pending') is True and r.get('scheduled') is True and not r.get('sourceUnverified') and r.get('missedEligibleOpportunities',0)>=2]
+    oldest=min((r for r in stalled if epoch(r.get('blockedSince'))),key=lambda r:r['blockedSince'],default=None)
+    lines=['AUTOMATION EFFECTIVENESS',f'Exact download reconciliations this week: {len(exact_reconciled)}; explicitly automatic issue closures: {len(automatic)} (overlap possible; not added).']
+    if fresh:
+        lines.append(f'Pending workflows: {len(progressing)} without repeated eligible misses; {len(stalled)} repeatedly deferred despite eligible opportunities.')
+        if oldest:
+            import re
+            reason=re.sub(r'(api[_-]?key|token|password)=([^\s&;]+)',r'\1=redacted',str(oldest.get('blocker','Owner evidence requires review')),flags=re.I)
+            reason=re.sub(r'/(?:mnt|boot|run)/[^\s;]+','recorded path',reason).replace('\n',' ')[:180]
+            lines.append('Oldest repeatedly blocked owner: '+str(oldest.get('name','unknown'))+' — '+reason+'. Saved --explain evidence gives the next retry.')
+    else:lines.append('Pending-work coverage unavailable/stale; no healthy backlog result inferred.')
+    handoffs=[r for r in seq(data.get('handoffSummary')) if isinstance(r,dict)]
+    verified=sum(r.get('stage')=='verified' and epoch(r.get('verifiedAt')) and r['verifiedAt']>=cutoff for r in handoffs)
+    repeated=sum(isinstance(r.get('missedEligibleOpportunities'),int) and r['missedEligibleOpportunities']>=2 and r.get('stage')!='verified' for r in handoffs)
+    if handoffs:lines.append(f'Cleanup handoffs: {verified} verified this week; {repeated} repeatedly deferred after explicit admission. Accepted requests are not completed cleanup.')
+    for record in seq(data.get('spaceHeadroom')):
+        if not isinstance(record,dict) or record.get('schema')!=1 or not epoch(record.get('epoch')) or now-record['epoch']>7*86400:continue
+        if record.get('status')=='SHORTFALL':lines.append(str(record.get('owner','Producer'))+': last admitted-space check lacked '+str(record.get('shortfallBytes',0))+' bytes; protected backups/recovery retained. This is recorded preflight evidence, not current free space.')
+    return lines
+
 """Action-focused presentation of validated weekly producer blocks.
 
 Adapters retain native identities and proof. This reducer changes reporting only:
@@ -3101,10 +3173,14 @@ def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe,
         done=email_groups(completed)
         for group in done[:5]:email+=render(group)
         if len(done)>5:email.append(str(len(done)-5)+' additional completed action group(s) are in the attachment.')
+    # One compact effectiveness view; per-item decisions remain in their owner groups.
+    effectiveness=automation_effectiveness(data,now,cutoff)
+    email+=['']+effectiveness
     detailed=['USER SCRIPT OUTCOME REPORT v1','Media Stack Weekly Review','Period: '+stamp(cutoff)+' to '+stamp(now)]
     for heading,groups in [('NEEDS YOUR ATTENTION',attention),('AUTOMATION IN PROGRESS',progress),('COMPLETED THIS WEEK',completed),('HISTORICAL / RECOVERY UNVERIFIED',history)]:
         detailed+=['',heading]
         for group in groups:detailed+=render(group,True)
+    detailed+=['']+effectiveness
     detailed+=['','EVIDENCE COUNTS AND LIMITS']+list(dict.fromkeys(summaries))
     # Leave room below the attachment limit; omit whole evidence lines, never
     # truncate a Unicode character or mislabel a partial export as complete.

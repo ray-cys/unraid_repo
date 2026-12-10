@@ -8,7 +8,7 @@ with tempfile.TemporaryDirectory(prefix='policy-handoff.') as d:
  code=r'''
  source "$3"
  trap - EXIT INT TERM HUP
- TMP_DIR="$2";LOG_DIR="$2";POLICY_DISPOSITION_FILE="$2/policy.json";DRY_RUN=false;RUN_ID=fixture
+ TMP_DIR="$2";LOG_DIR="$2";MC_ROOT="$2/cleanup";mkdir -p "$MC_ROOT/receipts/sab" "$MC_ROOT/state/sab";POLICY_DISPOSITION_FILE="$2/policy.json";DRY_RUN=false;RUN_ID=fixture
  MIN_COMPLETED_AGE_HOURS=336;MIN_POLICY_REJECTION_AGE_HOURS=6
  SONARR_ENABLED=true;SAB_HISTORY_FILE="$2/sab-history.json";source_path="$2/payload";mkdir "$source_path";printf media >"$source_path/video.mkv"
  item=$(jq -nc --argjson now "$(date +%s)" '{nzo_id:"exact",name:"Show.S01E01",storage:"/native/Show",completed:($now-7*3600),status:"Completed",category:"tv"}')
@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='policy-handoff.') as d:
  run_case(){ printf '[%s]' "$item" >"$SAB_HISTORY_FILE";rm -f "$TMP_DIR/calls";if process_completed_jobs;then :;else return 1;fi; }
  run_case;[[ -s "$TMP_DIR/calls" ]]
  active=true;run_case;[[ ! -f "$TMP_DIR/calls" ]];active=false
- jq -e '.actions.exact.status=="blocked" and (.actions.exact.reason|contains("active queue"))' "$LOG_DIR/policy-cleanup.json" >/dev/null
+ jq -e '.actions.exact.status=="blocked" and (.actions.exact.reason|contains("active queue"))' "$MC_ROOT/receipts/sab/policy-cleanup.json" >/dev/null
  proof_status_fixture=13;run_case;[[ ! -f "$TMP_DIR/calls" ]];proof_status_fixture=0
  printf '[{"id":99}]' >"$TMP_DIR/formats";run_case;[[ ! -f "$TMP_DIR/calls" ]];printf '[]' >"$TMP_DIR/formats"
  # Even a valid rejection cannot use the fast path until six hours.
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix='policy-handoff.') as d:
  # Restore intent remains a manual hold even beyond the ordinary age gate.
  item=$(jq --argjson now "$(date +%s)" '.completed=($now-400*3600)' <<<"$item")
  jq --argjson sab "$item" '.actions.exact.sab=($sab|{nzo_id,name,storage,completed,category})' "$POLICY_DISPOSITION_FILE" >"$TMP_DIR/next";mv "$TMP_DIR/next" "$POLICY_DISPOSITION_FILE"
- jq -n --argjson sab "$item" '{schema:1,records:{one:{app:"Sonarr",downloadId:"exact",policyStartedAt:100,action:"restore_requested",sab:($sab|{nzo_id,name,storage,completed,category})}}}' >"$LOG_DIR/source-removals.json"
+ jq -n --argjson sab "$item" '{schema:1,records:{one:{app:"Sonarr",downloadId:"exact",policyStartedAt:100,action:"restore_requested",sab:($sab|{nzo_id,name,storage,completed,category})}}}' >"$MC_ROOT/receipts/sab/source-removals.json"
  run_case;[[ ! -f "$TMP_DIR/calls" ]]
  printf 'Six-hour fast gate, current policy, active queue, source-proof and manual-restore protection passed\n'
  '''
@@ -45,13 +45,13 @@ with tempfile.TemporaryDirectory(prefix='policy-handoff.') as d:
  source <(awk '/^# LOCK$/{exit}{print}' "$1/user_script/media_health_monitor.sh")
  trap - INT TERM HUP
  TMP_DIR="$2";STATE_DIR="$2";POLICY_STATE_FILE="$2/policy.json";START_TIME=$(date +%s)
- MEDIA_POLICY_CLEANUP_RECEIPT="$2/policy-cleanup.json";MEDIA_CLEANUP_SOURCE_RECEIPTS="$2/source-removals.json"
+ MEDIA_POLICY_CLEANUP_RECEIPT="$2/cleanup/receipts/sab/policy-cleanup.json";MEDIA_CLEANUP_SOURCE_RECEIPTS="$2/cleanup/receipts/sab/source-removals.json"
  # Old/unmatched receipts cannot mark a current action resolved.
  policy_reconcile_cleanup
  jq -e '.actions.exact.workflow=="manual_hold" and .actions.exact.cleanup.status=="manual_restore"' "$POLICY_STATE_FILE" >/dev/null
  jq '.actions.exact as $p|{schema:1,records:{one:{app:$p.app,downloadId:$p.downloadId,policyStartedAt:$p.startedAt,targetId:$p.targetId,sab:$p.sab,at:200,action:"quarantined",sourceAbsent:true,proofKind:"policy-disposition",originalPath:"/source",destination:"/quarantine"}}}' "$POLICY_STATE_FILE" >"$MEDIA_CLEANUP_SOURCE_RECEIPTS"
  policy_reconcile_cleanup
- jq -e '.actions.exact.workflow=="resolved" and .actions.exact.cleanup.status=="quarantined"' "$POLICY_STATE_FILE" >/dev/null
+ jq -e '.actions.exact.workflow=="resolved" and .actions.exact.cleanup.status=="quarantined" and .actions.exact.handoff.stage=="verified" and .actions.exact.handoff.verifiedAt==200' "$POLICY_STATE_FILE" >/dev/null
  jq '.actions.exact.mode="replace"|.actions.exact.replacementState="waiting"' "$POLICY_STATE_FILE" >"$2/next";mv "$2/next" "$POLICY_STATE_FILE"
  policy_reconcile_cleanup;jq -e '.actions.exact.workflow=="replacement_import_pending"' "$POLICY_STATE_FILE" >/dev/null
  jq '.actions.exact.replacementState="import_verified"' "$POLICY_STATE_FILE" >"$2/next";mv "$2/next" "$POLICY_STATE_FILE"
@@ -59,6 +59,16 @@ with tempfile.TemporaryDirectory(prefix='policy-handoff.') as d:
  before=$(sha256sum "$POLICY_STATE_FILE"|cut -d ' ' -f1);policy_reconcile_cleanup;[[ "$before" == $(sha256sum "$POLICY_STATE_FILE"|cut -d ' ' -f1) ]]
  jq '.actions.exact.startedAt=101|del(.actions.exact.cleanup)' "$POLICY_STATE_FILE" >"$2/next";mv "$2/next" "$POLICY_STATE_FILE"
  policy_reconcile_cleanup;jq -e '.actions.exact.workflow!="resolved" and .actions.exact.cleanup.status=="pending"' "$POLICY_STATE_FILE" >/dev/null
+
+ # Only new, explicitly admitted companion opportunities increment a wait.
+ jq '.actions.exact as $p|{schema:1,actions:{exact:{app:$p.app,downloadId:$p.downloadId,policyStartedAt:$p.startedAt,targetId:$p.targetId,sab:$p.sab,at:300,status:"deferred",reason:"Daily quarantine action limit reached",opportunity:{schema:1,at:300,id:"run-one",code:"ACTION_LIMIT",eligible:true}}}}' "$POLICY_STATE_FILE" >"$MEDIA_POLICY_CLEANUP_RECEIPT"
+ policy_reconcile_cleanup
+ jq -e '.actions.exact.handoff.missedEligibleOpportunities==1 and .actions.exact.handoff.stage=="accepted"' "$POLICY_STATE_FILE" >/dev/null
+ policy_reconcile_cleanup
+ jq -e '.actions.exact.handoff.missedEligibleOpportunities==1' "$POLICY_STATE_FILE" >/dev/null
+ jq '.actions.exact.at=301|.actions.exact.opportunity.at=301|.actions.exact.opportunity.id="run-two"' "$MEDIA_POLICY_CLEANUP_RECEIPT" >"$2/next";mv "$2/next" "$MEDIA_POLICY_CLEANUP_RECEIPT"
+ policy_reconcile_cleanup
+ jq -e '.actions.exact.handoff.missedEligibleOpportunities==2 and .actions.exact.workflow=="cleanup_blocked"' "$POLICY_STATE_FILE" >/dev/null
 
  # Outcome events remain progress until both disposal and import are proven.
  STATE_FILE="$2/monitor.json";printf '{"monitor":{"policyNotifications":{}}}' >"$STATE_FILE"

@@ -233,6 +233,12 @@ The native `boot` schedule means first array start after reboot. A missing compl
 | `QUARANTINE_RETENTION_DAYS` | SAB payload recovery window: seven days after its verified quarantine move. |
 | `SIDECAR_BIN_ROOT` | Native sidecar bin: `/mnt/user/media/bin`. Handoff requires this to match the app’s native recycle-bin mapping and positive retention. Only approved sidecars enter `<title>/<original-subfolders>/<filename>` directly under the bin; collisions use `_2`, `_3`, etc., without overwriting. private `.sidecar_handoff` staging stays outside the bin. Fresh verified last-write timestamps start native expiry. Sonarr/Radarr control permanent cleanup (currently two days); the script never purges this bin. |
 
+Dormant Arr tracking defaults to **14 days** (`MC_STATE_PRUNE_ABSENT_DAYS` when
+explicitly overridden, otherwise 14). This is independent of the seven-day Arr
+retirement hold and native recycle-bin retention. `--state-retention` explains
+saved ages/protection reasons; a fresh complete catalogue is still required to
+prune. Media files and SAB payloads are not deleted by state pruning.
+
 ## media_health_monitor
 
 Enabled SAB scheduler entries provide the current post-processing cadence and corrective-action admission windows. The monitor reads them every 15 minutes; unavailable or ambiguous evidence holds new corrective actions while health polling continues. Grace and action-window width remain explicit policy.

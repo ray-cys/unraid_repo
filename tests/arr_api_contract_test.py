@@ -11,6 +11,8 @@ with tempfile.TemporaryDirectory() as t:
  code=r'''
 source "$2/tools/arr_api_contract.sh"
 work="$1"
+fixture_identity=old
+arr_contract_identity(){ jq -nc --arg id "$fixture_identity" '{id:$id,image:"sha256:fixture"}'; }
 printf '{"current":"v5","deprecated":["v3"]}' >"$work/info"
 printf '{"version":"5.0.0.3041"}' >"$work/status"
 arr_contract_get(){
@@ -22,6 +24,11 @@ jq -e '.selected=="v5" and .advertised=="v5"' "$work/Sonarr-contract.json" >/dev
 [[ $(wc -l <"$work/reads") == 2 ]]
 arr_contract_cached Sonarr http://fixture secret "$work" "$work/Sonarr-contract.json"
 [[ $(wc -l <"$work/reads") == 2 ]]
+fixture_identity=new
+for cache in "$work"/arr-contract-*.json;do jq '.checkedAt=0' "$cache" >"$work/expired";mv "$work/expired" "$cache";done
+arr_contract_cached Sonarr http://fixture secret "$work" "$work/Sonarr-contract.json"
+jq -e '.containerIdentity.id=="new"' "$work/Sonarr-contract.json" >/dev/null
+[[ $(wc -l <"$work/reads") == 4 ]]
 arr_contract_assert_current Sonarr http://fixture/api/v5 secret "$work"
 printf '{"version":"5.1.0"}' >"$work/status"
 if arr_contract_assert_current Sonarr http://fixture/api/v5 secret "$work";then exit 1;fi

@@ -1,3 +1,38 @@
+"""Read-only weekly effectiveness from exact producer lifecycle records, not guesses."""
+def automation_effectiveness(data, now, cutoff):
+    def obj(v):return v if isinstance(v,dict) else {}
+    def seq(v):return v if isinstance(v,list) else []
+    def epoch(v):return isinstance(v,(int,float)) and not isinstance(v,bool) and 0<v<=now
+    health=obj(obj(data.get('mediaProducers')).get('health'))
+    issues=seq(health.get('issues'))
+    automatic=[r for r in issues if isinstance(r,dict) and r.get('active') is False and epoch(r.get('resolvedAt')) and r['resolvedAt']>=cutoff and r.get('resolutionKind') in ('automatic','auto_reconciled','reconciled','import_verified','cleanup_verified')]
+    reconciled=seq(health.get('reconciledThisWeek'))
+    exact_reconciled={(r.get('app'),r.get('id'),r.get('arrReconciledAt')) for r in reconciled if isinstance(r,dict) and epoch(r.get('arrReconciledAt')) and r['arrReconciledAt']>=cutoff}
+    # Different counters remain separate: lifecycle closures can refer to the
+    # same exact download as a reconciliation; never add them into one total.
+    work=obj(data.get('operationalWork'));fresh=work.get('schema')==1 and epoch(work.get('observedAt')) and now-work['observedAt']<=7200
+    rows=[r for r in seq(work.get('work')) if isinstance(r,dict) and isinstance(r.get('missedEligibleOpportunities',0),int) and not isinstance(r.get('missedEligibleOpportunities'),bool) and r.get('missedEligibleOpportunities',0)>=0] if fresh else []
+    progressing=[r for r in rows if r.get('pending') is True and not r.get('sourceUnverified') and r.get('missedEligibleOpportunities',0)<2]
+    stalled=[r for r in rows if r.get('pending') is True and r.get('scheduled') is True and not r.get('sourceUnverified') and r.get('missedEligibleOpportunities',0)>=2]
+    oldest=min((r for r in stalled if epoch(r.get('blockedSince'))),key=lambda r:r['blockedSince'],default=None)
+    lines=['AUTOMATION EFFECTIVENESS',f'Exact download reconciliations this week: {len(exact_reconciled)}; explicitly automatic issue closures: {len(automatic)} (overlap possible; not added).']
+    if fresh:
+        lines.append(f'Pending workflows: {len(progressing)} without repeated eligible misses; {len(stalled)} repeatedly deferred despite eligible opportunities.')
+        if oldest:
+            import re
+            reason=re.sub(r'(api[_-]?key|token|password)=([^\s&;]+)',r'\1=redacted',str(oldest.get('blocker','Owner evidence requires review')),flags=re.I)
+            reason=re.sub(r'/(?:mnt|boot|run)/[^\s;]+','recorded path',reason).replace('\n',' ')[:180]
+            lines.append('Oldest repeatedly blocked owner: '+str(oldest.get('name','unknown'))+' — '+reason+'. Saved --explain evidence gives the next retry.')
+    else:lines.append('Pending-work coverage unavailable/stale; no healthy backlog result inferred.')
+    handoffs=[r for r in seq(data.get('handoffSummary')) if isinstance(r,dict)]
+    verified=sum(r.get('stage')=='verified' and epoch(r.get('verifiedAt')) and r['verifiedAt']>=cutoff for r in handoffs)
+    repeated=sum(isinstance(r.get('missedEligibleOpportunities'),int) and r['missedEligibleOpportunities']>=2 and r.get('stage')!='verified' for r in handoffs)
+    if handoffs:lines.append(f'Cleanup handoffs: {verified} verified this week; {repeated} repeatedly deferred after explicit admission. Accepted requests are not completed cleanup.')
+    for record in seq(data.get('spaceHeadroom')):
+        if not isinstance(record,dict) or record.get('schema')!=1 or not epoch(record.get('epoch')) or now-record['epoch']>7*86400:continue
+        if record.get('status')=='SHORTFALL':lines.append(str(record.get('owner','Producer'))+': last admitted-space check lacked '+str(record.get('shortfallBytes',0))+' bytes; protected backups/recovery retained. This is recorded preflight evidence, not current free space.')
+    return lines
+
 """Action-focused presentation of validated weekly producer blocks.
 
 Adapters retain native identities and proof. This reducer changes reporting only:
@@ -338,10 +373,14 @@ def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe,
         done=email_groups(completed)
         for group in done[:5]:email+=render(group)
         if len(done)>5:email.append(str(len(done)-5)+' additional completed action group(s) are in the attachment.')
+    # One compact effectiveness view; per-item decisions remain in their owner groups.
+    effectiveness=automation_effectiveness(data,now,cutoff)
+    email+=['']+effectiveness
     detailed=['USER SCRIPT OUTCOME REPORT v1','Media Stack Weekly Review','Period: '+stamp(cutoff)+' to '+stamp(now)]
     for heading,groups in [('NEEDS YOUR ATTENTION',attention),('AUTOMATION IN PROGRESS',progress),('COMPLETED THIS WEEK',completed),('HISTORICAL / RECOVERY UNVERIFIED',history)]:
         detailed+=['',heading]
         for group in groups:detailed+=render(group,True)
+    detailed+=['']+effectiveness
     detailed+=['','EVIDENCE COUNTS AND LIMITS']+list(dict.fromkeys(summaries))
     # Leave room below the attachment limit; omit whole evidence lines, never
     # truncate a Unicode character or mislabel a partial export as complete.

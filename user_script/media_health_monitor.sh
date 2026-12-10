@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.42.0"
+readonly SCRIPT_VERSION="3.43.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -37,7 +37,7 @@ function udInventory($run){
  $boot=trim(@file_get_contents('/proc/sys/kernel/random/boot_id')?:'unknown');$dir=getenv('USER_SCRIPT_DISCOVERY_CACHE_ROOT')?:'/run/user-script-discovery';$file=$dir.'/inventory.json';$uid=function_exists('posix_geteuid')?posix_geteuid():getmyuid();$cache=null;
  if($dir[0]!=='/'||is_link($dir)||is_link($file))throw new RuntimeException('Unsafe discovery cache');
  if(is_file($file)&&filesize($file)<=8388608&&fileowner($file)===$uid)$cache=json_decode(file_get_contents($file),true);
- if(is_array($cache)&&count($cache['objects']??[])===count($ids)&&array_reduce($cache['objects']??[],fn($ok,$c)=>$ok&&is_array($c)&&in_array($c['Id']??'', $ids,true)&&is_array($c['Mounts']??null)&&!isset($c['Config']['Env']),true)&&($cache['schema']??0)===1&&($cache['boot']??'')===$boot&&($cache['ids']??null)===$ids&&($cache['at']??0)<=time()&&($cache['at']??0)>=time()-15&&is_array($cache['objects']??null)&&($cache['meta']??null)!==null&&udMeta($ids,$cache['dockerRoot']??'')===$cache['meta'])return $cache['objects'];
+ if(is_array($cache)&&is_array($cache['objects']??null)&&is_string($cache['dockerRoot']??null)&&count($cache['objects'])===count($ids)&&array_reduce($cache['objects']??[],fn($ok,$c)=>$ok&&is_array($c)&&is_string($c['Name']??null)&&is_array($c['Config']??null)&&in_array($c['Id']??'', $ids,true)&&is_array($c['Mounts']??null)&&!isset($c['Config']['Env']),true)&&($cache['schema']??0)===1&&($cache['boot']??'')===$boot&&($cache['ids']??null)===$ids&&($cache['at']??0)<=time()&&($cache['at']??0)>=time()-15&&is_array($cache['objects']??null)&&($cache['meta']??null)!==null&&udMeta($ids,$cache['dockerRoot']??'')===$cache['meta'])return $cache['objects'];
  $all=$ids?json_decode($run(array_merge(['docker','inspect'],$ids)),true,512,JSON_THROW_ON_ERROR):[];
  $after=preg_split('/\s+/',trim($run(['docker','ps','-aq','--no-trunc'])),-1,PREG_SPLIT_NO_EMPTY);sort($after);
  if($ids!==$after||!is_array($all)||count($all)!==count($ids))throw new RuntimeException('Discovery inventory changed');
@@ -183,6 +183,30 @@ pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INF
 
 pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"' <<<"${1:-}" 2>/dev/null) || detail='Path discovery unavailable';if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line WARNING discovery "Path discovery deferred: $detail; no guessed mapping will be used" >&2;else printf 'Path discovery deferred: %s; no guessed mapping will be used.\n' "$detail" >&2;fi; }
 # END SHARED PATH DISCOVERY
+# BEGIN AUTOMATION EVIDENCE
+# shellcheck shell=bash
+ae_document_valid() {
+    local file="$1" kind="${2:-document}" size
+    [[ -f "$file" && ! -L "$file" ]] || return 1
+    size=$(stat -c %s "$file") || return 1
+    ((size>0 && size<=67108864)) || return 1
+    jq -e --arg kind "$kind" '
+      type=="object" and
+      all(to_entries[]|select(.key|IN("schema","version","epoch","startedAt","finishedAt","completedAt","observedAt"));
+        .value==null or ((.value|type)=="number" and (.value|isfinite) and .value>=0)) and
+      (if $kind=="arr-state" then all(to_entries[]|select(.key|IN("episodes","movies","seriesRetirements","movieRetirements","sidecarManifests","seriesActions","seasonActions"));(.value|type)=="object") else true end) and
+      (if .deferral==null then true else .deferral.schema==1 and (.deferral.code|type)=="string" and (.deferral.eligible|type)=="boolean" end)
+    ' "$file" >/dev/null 2>&1
+}
+
+ae_checkpoint_guard() {
+    local temporary="$1" destination="$2" kind=document
+    [[ "$destination" == *.json ]] || return 0
+    [[ ! -L "$destination" && ! -L "${destination%/*}" ]] || return 1
+    case "${destination##*/}" in sonarr-state.json|radarr-state.json) kind=arr-state;;esac
+    ae_document_valid "$temporary" "$kind" || { printf 'State publication held: invalid staged %s; committed state retained.\n' "${destination##*/}" >&2;return 1; }
+}
+# END AUTOMATION EVIDENCE
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Monitor Arr/SAB health and automate proven download-workflow recovery.
 # WORKFLOW: Collect native health, queues and history; reconcile exact identities; perform
@@ -214,7 +238,7 @@ function udInventory($run){
  $boot=trim(@file_get_contents('/proc/sys/kernel/random/boot_id')?:'unknown');$dir=getenv('USER_SCRIPT_DISCOVERY_CACHE_ROOT')?:'/run/user-script-discovery';$file=$dir.'/inventory.json';$uid=function_exists('posix_geteuid')?posix_geteuid():getmyuid();$cache=null;
  if($dir[0]!=='/'||is_link($dir)||is_link($file))throw new RuntimeException('Unsafe discovery cache');
  if(is_file($file)&&filesize($file)<=8388608&&fileowner($file)===$uid)$cache=json_decode(file_get_contents($file),true);
- if(is_array($cache)&&count($cache['objects']??[])===count($ids)&&array_reduce($cache['objects']??[],fn($ok,$c)=>$ok&&is_array($c)&&in_array($c['Id']??'', $ids,true)&&is_array($c['Mounts']??null)&&!isset($c['Config']['Env']),true)&&($cache['schema']??0)===1&&($cache['boot']??'')===$boot&&($cache['ids']??null)===$ids&&($cache['at']??0)<=time()&&($cache['at']??0)>=time()-15&&is_array($cache['objects']??null)&&($cache['meta']??null)!==null&&udMeta($ids,$cache['dockerRoot']??'')===$cache['meta'])return $cache['objects'];
+ if(is_array($cache)&&is_array($cache['objects']??null)&&is_string($cache['dockerRoot']??null)&&count($cache['objects'])===count($ids)&&array_reduce($cache['objects']??[],fn($ok,$c)=>$ok&&is_array($c)&&is_string($c['Name']??null)&&is_array($c['Config']??null)&&in_array($c['Id']??'', $ids,true)&&is_array($c['Mounts']??null)&&!isset($c['Config']['Env']),true)&&($cache['schema']??0)===1&&($cache['boot']??'')===$boot&&($cache['ids']??null)===$ids&&($cache['at']??0)<=time()&&($cache['at']??0)>=time()-15&&is_array($cache['objects']??null)&&($cache['meta']??null)!==null&&udMeta($ids,$cache['dockerRoot']??'')===$cache['meta'])return $cache['objects'];
  $all=$ids?json_decode($run(array_merge(['docker','inspect'],$ids)),true,512,JSON_THROW_ON_ERROR):[];
  $after=preg_split('/\s+/',trim($run(['docker','ps','-aq','--no-trunc'])),-1,PREG_SPLIT_NO_EMPTY);sort($after);
  if($ids!==$after||!is_array($all)||count($all)!==count($ids))throw new RuntimeException('Discovery inventory changed');
@@ -667,8 +691,15 @@ arr_contract_get() {
     [[ "$http" == 200 ]] && jq -e . "$output" >/dev/null
 }
 
+arr_contract_identity() {
+    local app="$1" container
+    case "$app" in Sonarr) container=${SONARR_CONTAINER:-sonarr};;Radarr) container=${RADARR_CONTAINER:-radarr};;*) return 1;;esac
+    timeout 4 docker inspect --format '{{json .}}' "$container" 2>/dev/null | jq -ce '
+      select((.Id|type)=="string" and (.Image|type)=="string")|{id:.Id,image:.Image}'
+}
+
 arr_contract_discover() {
-    local app="$1" base="${2%/}" key="$3" work="$4" output="$5" current='' candidate selected='' version='' info status known
+    local app="$1" base="${2%/}" key="$3" work="$4" output="$5" current='' candidate selected='' version='' info status known identity='null'
     case "$app" in Sonarr) known='v5 v3';;Radarr) known=v3;;*) return 1;;esac
     [[ "$base" =~ ^https?://[^[:space:]]+$ && -n "$key" && -d "$work" ]] || return 1
     info="$work/arr-$app-api-info.json";status="$work/arr-$app-api-status.json"
@@ -685,9 +716,10 @@ arr_contract_discover() {
             selected="$candidate";version=$(jq -r .version "$status");break
         fi
     done
-    jq -n --slurpfile info "$info" --arg app "$app" --arg base "$base" --arg selected "$selected" \
+    identity=$(arr_contract_identity "$app") || identity=null
+    jq -n --argjson identity "$identity" --slurpfile info "$info" --arg app "$app" --arg base "$base" --arg selected "$selected" \
       --arg version "$version" --argjson now "$(date +%s)" \
-      '{schema:1,adapterRevision:1,application:$app,applicationVersion:$version,advertised:($info[0].current // "unknown"),
+      '{schema:1,adapterRevision:2,containerIdentity:$identity,application:$app,applicationVersion:$version,advertised:($info[0].current // "unknown"),
         deprecated:($info[0].deprecated // []),selected:$selected,root:(if $selected=="" then null else $base+"/api/"+$selected end),
         ready:($selected!=""),checkedAt:$now}' >"$output" || return 1
     [[ -n "$selected" ]]
@@ -697,12 +729,22 @@ arr_contract_cached() {
     local app="$1" base="${2%/}" key="$3" work="$4" output="$5" cache scope
     scope=$(printf '%s' "$app|$base|$key" | sha256sum | cut -d ' ' -f1) || return 1
     cache="$work/arr-contract-$scope.json"
-    # Work is a new private RAM directory for every execution. Revalidate on the
-    # next run; never cache authentication failures or fall back after a write.
+    # Read-only routing may reuse a 15-second private-run observation. Every
+    # mutation still takes immediate build/version proof in assert_current.
+    if [[ -s "$cache" ]] && jq -e --argjson now "$(date +%s)" '.adapterRevision==2 and .ready==true and .checkedAt<=$now and .checkedAt>=$now-15' "$cache" >/dev/null;then cp "$cache" "$output";return;fi
+    # Cache only the implemented adapter, bound to fresh native build/version proof.
+    # Unknown identity is rediscovered; authentication failures are never cached.
+    local identity='null' status="$work/arr-$app-cache-status.json"
+    identity=$(arr_contract_identity "$app") || identity=null
+    if [[ -s "$cache" ]] && ! { jq -e --argjson identity "$identity" 'select(.adapterRevision==2 and .ready==true and $identity!=null and .containerIdentity==$identity)' "$cache" >/dev/null &&
+      arr_contract_get "$(jq -r .root "$cache")/system/status" "$key" "$status" &&
+      jq -e --slurpfile cached "$cache" '.version==$cached[0].applicationVersion' "$status" >/dev/null; };then rm -f -- "$cache";fi
     if [[ ! -s "$cache" ]];then
         arr_contract_discover "$app" "$base" "$key" "$work" "$cache.next" || { rm -f -- "$cache.next";return 1; }
         mv "$cache.next" "$cache" || return 1
     fi
+    local refreshed="$cache.refreshed"
+    jq --argjson now "$(date +%s)" '.checkedAt=$now' "$cache" >"$refreshed" && mv "$refreshed" "$cache" || return 1
     cp "$cache" "$output"
 }
 
@@ -713,6 +755,9 @@ arr_contract_assert_current() {
     record="$work/$app-contract.json"
     [[ -s "$record" ]] || return 1
     version=$(jq -er --arg root "$root" 'select(.root==$root and .ready==true)|.applicationVersion' "$record") || return 1
+    local expected actual
+    expected=$(jq -c '.containerIdentity // null' "$record") || return 1
+    if [[ "$expected" != null ]];then actual=$(arr_contract_identity "$app") && [[ "$actual" == "$expected" ]] || return 1;fi
     arr_contract_get "$root/system/status" "$key" "$status" &&
       jq -e --arg version "$version" '.version==$version' "$status" >/dev/null
 }
@@ -4878,7 +4923,7 @@ save_state() {
     local new_state="$1"
     local display_state="${STATE_STORAGE_FILE:-$STATE_FILE}"
 
-    if ! validate_state_schema "$new_state"; then
+    if ! ae_checkpoint_guard "$new_state" "$display_state" || ! validate_state_schema "$new_state"; then
 
         log "ERROR: Refusing to replace state with invalid JSON or schema: $new_state"
 
@@ -17868,6 +17913,7 @@ policy_reconcile_cleanup() {
     jq --slurpfile cleanup "$file" --slurpfile sources "$sources" --argjson now "$START_TIME" '
       ([$sources[0].records[]?|select(.proofKind=="policy-disposition" and (.at|type)=="number" and .at<=$now+300)]|sort_by(.at)|INDEX([.app,.downloadId,.policyStartedAt,.targetId]|tojson)) as $sourceIndex |
       .actions |= with_entries(.value as $p | .value |= (
+        if .handoff.identity!=null and .handoff.identity!={app:$p.app,downloadId:$p.downloadId,targetId:$p.targetId,policyStartedAt:$p.startedAt} then del(.cleanup,.handoff) else . end |
         $sourceIndex[([$p.app,$p.downloadId,$p.startedAt,$p.targetId]|tojson)] as $entry |
         (if $entry!=null and $entry.sab==$p.sab and $entry.at>=$p.startedAt then $entry else null end) as $committed |
         $cleanup[0].actions[$p.downloadId] as $c |
@@ -17881,6 +17927,20 @@ policy_reconcile_cleanup() {
           elif .cleanup.status=="manual_restore" then "manual_hold"
           elif .cleanup.status=="failed" or .cleanup.status=="blocked" or .cleanup.status=="source_unverified" then "cleanup_blocked"
           elif .mode=="replace" and .replacementState!="import_verified" then "replacement_import_pending" else "cleanup_pending" end)))' "$POLICY_STATE_FILE" >"$next" || return 1
+    # Handoff stages come only from the exact proof selected above. An accepted
+    # request/absence of a source never manufactures completed cleanup.
+    jq --argjson now "$START_TIME" '.actions|=with_entries(
+      .value as $a|.value.handoff={schema:1,owner:"media_cleanup",
+       identity:{app:$a.app,downloadId:$a.downloadId,targetId:$a.targetId,policyStartedAt:$a.startedAt},
+       requestedAt:$a.startedAt,
+       stage:(if $a.cleanup.status=="quarantined" then "verified" elif ($a.cleanup.at // 0)>=$a.startedAt and ($a.cleanup.status|IN("blocked","deferred","failed","source_unverified","waiting_grace","manual_restore")) then "accepted" else "requested" end),
+       acceptedAt:(if ($a.cleanup.at // 0)>=$a.startedAt then $a.cleanup.at else null end),
+       performedAt:(if $a.cleanup.status=="quarantined" then $a.cleanup.at else null end),
+       verifiedAt:(if $a.cleanup.status=="quarantined" then $a.cleanup.at else null end),
+       lastEligibleOpportunityAt:(if $a.cleanup.opportunity.schema==1 and $a.cleanup.opportunity.eligible==true and ($a.cleanup.opportunity.code|IN("ACTION_LIMIT","RUNTIME_BUDGET","WRITE_BUDGET")) then [$a.handoff.lastEligibleOpportunityAt // 0,$a.cleanup.opportunity.at]|max else ($a.handoff.lastEligibleOpportunityAt // 0) end),
+       missedEligibleOpportunities:(if $a.cleanup.status=="quarantined" then 0 elif $a.cleanup.opportunity.schema==1 and $a.cleanup.opportunity.eligible==true and ($a.cleanup.opportunity.code|IN("ACTION_LIMIT","RUNTIME_BUDGET","WRITE_BUDGET")) and $a.cleanup.opportunity.at>($a.handoff.lastEligibleOpportunityAt // 0) then ($a.handoff.missedEligibleOpportunities // 0)+1 else ($a.handoff.missedEligibleOpportunities // 0) end),
+       observedAt:$now,reason:($a.cleanup.reason // "Awaiting exact cleanup acknowledgement")}
+       | if .value.handoff.missedEligibleOpportunities>=2 and .value.handoff.stage!="verified" then .value.workflow="cleanup_blocked" else . end)' "$next" >"$next.handoff" && mv "$next.handoff" "$next" || return 1
     policy_publish "$next" "$POLICY_STATE_FILE" || return 1
     local cleaned_id
     # Committed source-removal receipts resolve stale filesystem notices even

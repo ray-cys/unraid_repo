@@ -363,3 +363,65 @@ All seven improvements run inside existing User Scripts invocations. No cron, ap
 The common work view remains at `backup_health_audit/reports/overdue-work.json`; it is derived evidence, not a job queue. `receipts/disposable-retirement.json` records bounded absence tracking and removals. `backup_media_remote/state/opportunistic-drill.json` retains the cooldown and per-generation attempt count. A successful follow-up sample is linked to the exact copied run and policy in the media backup receipt, without pretending another copy occurred. RAM discovery and incident state expire with the boot.
 
 The standalone scripts embed reachable helpers from `tools/operational_work.sh`, `tools/discovery_inventory_cache.php`, `tools/infrastructure_incidents.sh` and `tools/opportunistic_media_drill.sh`. `tools/sync_cross_script_automation.py` keeps these source projections aligned before the existing generators run. Invalid state, incomplete inventories, lease loss or uncertain action results retain existing evidence and defer new actions.
+
+
+## Evidence precision, diagnostics and safe automation
+
+Scan invocation is not decode progress. The common view records integrity's last
+real attempt separately and advances decode progress only from `lastDecodeProgressAt`.
+Producer copy verification and restore-sample verification remain independent.
+
+Deferral eligibility is structured: `deferral.schema=1`, a known `code`, `owner`,
+and boolean `eligible`. Runtime/read/write budgets and explicit action limits can
+establish an eligible opportunity; message wording, maintenance waits, failed
+probes and unknown reasons cannot. Distinct native due times are counted once.
+Radarr confirmation admission orders the oldest saved `missingSince` first, then
+uses the unchanged action cap. Other safety, retirement and API budgets remain.
+
+Arr adapter evidence includes the native container ID/image and application
+version. Read-only API routing can reuse a private-run observation for 15 seconds;
+build/version changes invalidate it at the next refresh. Every issued mutation
+still requires immediate native identity/version proof. Unknown response schemas
+remain operation-specific deferrals. Unsupported API contracts are never learned
+as write permissions. Credentials remain outside capability records.
+
+Core cleanup publications, monitor state, integrity checkpoints and updater state
+receive additional bounded JSON/semantic checks before native atomic publication.
+Existing validated previous-state recovery remains authoritative. The updater
+retains one `state/previous-state.json` by linking the immutable previous inode;
+it never blindly loads that journal to replay an uncertain installer. Invalid
+candidates preserve committed data. Disposable discovery caches are regenerated;
+unknown action/recovery journals are retained.
+
+`media_cleanup --state-retention` explains saved record age, absent-ID evidence and
+sidecar-manifest protection without APIs or media inspection. `backup_health_audit
+--explain SCRIPT` explains saved work and `--explain-download ID` explains exact
+policy handoffs. These commands cannot grant disposal or establish current media
+absence. Full usage is in [the CLI reference](user-scripts-cli.md).
+
+Policy handoffs keep the exact application, download ID, target ID and original
+policy start. Stages distinguish requested, accepted and verified; performed and
+verified timestamps exist only when the committed source-removal proof passes.
+A changed request identity invalidates the preceding handoff. Explicit admitted
+companion opportunities count once; repeated monitor polls do not. Native
+replacement/import verification remains separate from payload cleanup.
+
+The existing weekly stack report includes automation effectiveness: distinct
+exact-download reconciliations, explicitly automatic lifecycle closures (reported
+separately to avoid double counting), verified cleanup handoffs, progressing work,
+repeated eligible deferrals and the oldest blocked owner/reason. Stale/missing
+work evidence is unknown. Administrative archival is never a recovery count.
+
+Appdata, boot backup, update recovery and weekly-report creation publish a bounded
+`receipts/space-headroom.json` with required/reserve/available/shortfall bytes.
+Native producer checks remain authoritative; reports identify recorded preflight
+shortfalls rather than claiming current free space. Existing retention, expired
+partials and log/report cleanup perform any permitted reclamation. Two successful
+appdata generations and unresolved recovery evidence remain protected; insufficient
+capacity cannot silently lower retention. Report staging shortage preserves the
+previous reports. No additional scheduler or application schedule change is used.
+
+Repository fixtures simulate malformed and interrupted state, changed container
+identity/API version, failed APIs, full destinations, stale/future evidence,
+unmatched cleanup receipts and failed notification delivery. They use isolated
+files/transports, never production replacement/deletion/update jobs.

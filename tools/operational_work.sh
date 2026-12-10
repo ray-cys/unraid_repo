@@ -9,13 +9,13 @@ if(isset($v['name'])&&$v['name']!==$role)$v=[];
 $status=strtoupper((string)($v['status']??'UNKNOWN'));if($status==='COMPLETE')$status='COMPLETED';
 $scope='producer_check';$progress=0;$pending=in_array($status,['DEFERRED','BLOCKED','PENDING'],true);$copy=0;$sample=0;
 if($role==='host_health_monitor'){$scope='host_collection';$progress=owTime($v['lastCompleteEpoch']??0,$now);}
-elseif($role==='media_integrity_audit'){$scope='decode_progress';$progress=max(owTime($v['lastDecodeProgressAt']??0,$now),owTime($v['lastRealScanAt']??0,$now));}
+elseif($role==='media_integrity_audit'){$scope='decode_progress';$progress=owTime($v['lastDecodeProgressAt']??0,$now);}
 elseif(in_array($role,['backup_media_remote','backup_vault_remote'])){
  $scope='verified_copy';$expected=$role==='backup_media_remote'?'rsync_transfer_verified':'sha256_verified';
  if(($v['copy']??'')==='OK'&&($v['verification']??'')===$expected)$copy=$progress=owTime($v['epoch']??0,$now);
  $r=$role==='backup_media_remote'?($v['mediaRestore']['status']??'UNKNOWN'):($v['restoreDrill']??'UNKNOWN');
  $pending=$pending||($copy&&in_array(strtoupper($r),['UNVERIFIED','FAILED','PENDING','NOT_STARTED']));
- if(strtoupper($r)==='OK')$sample=owTime($v['mediaRestore']['epoch']??$v['restoreDrillEpoch']??$v['epoch']??0,$now);
+ if(strtoupper($r)==='OK')$sample=owTime($v['mediaRestore']['epoch']??$v['restoreDrillEpoch']??0,$now);
 }elseif($role==='host_startup_audit'){$scope='boot_readiness';if(in_array($status,['READY','ATTENTION','INCOMPLETE']))$progress=owTime($v['finishedAt']??$v['epoch']??0,$now);}
 elseif(!in_array($status,['FAILED','DEFERRED','RUNNING','STARTING','BLOCKED','UNKNOWN'])){
  foreach(['lastCompleteEpoch','finishedEpoch','completedAt','observedAt','epoch'] as $key){$progress=owTime($v[$key]??0,$now);if($progress)break;}
@@ -25,8 +25,10 @@ if($role==='media_cleanup'&&($v['dryRun']??true)===false&&in_array($v['mode']??'
 }
 $reason=(string)($v['blocker']??$v['summary']??$v['reason']??'No detailed producer outcome');
 $reason=preg_replace('/(api[_-]?key|token|password)=([^\s&;]+)/i','$1=redacted',$reason);$reason=substr(str_replace(["\r","\n"],' ',$reason),0,1200);
-$eligible=$role!=='system_update_coordinator'&&(($v['admissionEligible']??false)===true||($pending&&preg_match('/budget|work limit|write limit|time limit/i',$reason)));
-echo json_encode(['eligibleOpportunityVerified'=>(bool)$eligible,'schema'=>1,'role'=>$role,'status'=>$status,'progress'=>$progress,'scope'=>$scope,'pending'=>(bool)$pending,'blocker'=>$reason,'copyAt'=>$copy,'sampleAt'=>$sample],JSON_UNESCAPED_SLASHES|JSON_INVALID_UTF8_SUBSTITUTE);
+$def=$v['deferral']??null;
+$eligible=$role!=='system_update_coordinator'&&is_array($def)&&($def['schema']??0)===1&&($def['eligible']??false)===true&&in_array($def['code']??'', ['RUNTIME_BUDGET','READ_BUDGET','WRITE_BUDGET','ACTION_LIMIT'],true);
+$attempt=owTime($v['lastRealScanAt']??$v['epoch']??0,$now);
+echo json_encode(['attemptAt'=>$attempt,'deferralCode'=>is_array($def)?($def['code']??'UNKNOWN'):'UNKNOWN','eligibleOpportunityVerified'=>(bool)$eligible,'schema'=>1,'role'=>$role,'status'=>$status,'progress'=>$progress,'scope'=>$scope,'pending'=>(bool)$pending,'blocker'=>$reason,'copyAt'=>$copy,'sampleAt'=>$sample],JSON_UNESCAPED_SLASHES|JSON_INVALID_UTF8_SUBSTITUTE);
 OW_NORMALIZE
 }
 ow_pending_fields() {

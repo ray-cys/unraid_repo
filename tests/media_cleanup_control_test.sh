@@ -14,6 +14,8 @@ MC_NOTIFY_BIN="$fixture/notify";MC_NOTIFY_TIMEOUT_SECONDS=1;MC_LOCK_WAIT_SECONDS
 mc_state_ready() { usr_ops_storage_prepare "$MC_ROOT"; }
 printf '#!/bin/bash\nflock -x -n %q -c true || exit 9\nprintf "sent\\n" >>%q\n' "$STATE_EXPORT_LOCK" "$fixture/mail" >"$MC_NOTIFY_BIN"
 chmod +x "$MC_NOTIFY_BIN"
+mc_parse_cli --state-retention sonarr;[[ "$MC_ROUTE" == --state-retention ]]
+if mc_parse_cli --state-retention unknown;then exit 1;fi
 mc_parse_cli all --dry-run;[[ "$MC_ROUTE" == all && "$MC_EFFECTIVE_DRY" == true ]]
 if mc_parse_cli --execute --dry-run;then exit 1;fi
 if mc_parse_cli all --execute --dry-run;then exit 1;fi
@@ -45,6 +47,7 @@ if mc_flush;then exit 1;fi
 jq -e '.lastSentDate=="" and (.events|length)>0' "$MC_ROOT/state/notification-outbox.json" >/dev/null
 # Mover skips and backup-stage stops have explicit structured outcomes.
 MC_TMP="$fixture/work";mkdir "$MC_TMP"
+CONFIRMATION_RUNS=2
 RUN_INITIALIZED=true;ERRORS=0;MOVER_GUARD_TRIGGERED=true
 BACKUP_CLEANUP_STATUS=MOVER_SKIPPED;STRANDED_CLEANUP_STATUS=MOVER_SKIPPED;QUARANTINE_PURGE_STATUS=MOVER_SKIPPED
 mc_finish_module sab 0
