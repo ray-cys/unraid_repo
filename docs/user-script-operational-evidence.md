@@ -297,3 +297,33 @@ startup delivery logs the problem and never stops copying or suppresses a later
 failure/completion notification. Normal durable delivery retry machinery retains
 the original timestamp/context. Notices apply to new invocations; a backup which
 already started cannot be given a retrospective startup event.
+
+## Backup and system dynamic policies
+
+These policies read native configuration and measured results. They do not change User Scripts, Docker or application schedules. Existing safety policies remain authoritative. Each standalone script embeds only the shared functions it calls; `tools/system_dynamic_runtime.sh` is the reviewed source.
+
+| Producer | Dynamic behavior | Limits retained |
+| --- | --- | --- |
+| `backup_cache_appdata` | Resolve approved appdata/system share pool mappings; recognize application roles from image/labels; estimate recovery target from successful executions and recorded lifecycle progress. | Explicit paths win; different source share names or ambiguous pools stop preflight; initially stopped/recreated containers are not started; at least two verified generations remain protected. |
+| `backup_boot_disk` | Use successful runtime history to bound backend timeout. | Existing configured timeout is the ceiling; native archive and checksum validation remain required. |
+| `backup_health_audit` | Combine native schedules with bounded measured finish grace, including RAM checkpoint work. | Execution, completed copy, remote acknowledgment, restore sampling and request polling remain distinct evidence. Event jobs are not treated as periodic jobs. |
+| `backup_media_remote` | Record independent job/phase duration and throughput; observe owned worker I/O for unusually long inactivity. | Two workers maximum; telemetry uncertainty reduces admission; native rsync timeout, mount checks and per-mount deletion approvals remain. Elapsed time alone never aborts a copy. |
+| `backup_vault_remote` | Record source manifest, copy and remote SHA timing, plus independent job throughput and inactivity evidence. | SHA verification and generation promotion remain mandatory. An hourly poll does not imply an hourly transfer. ISS ownership and shutdown checks remain shared. |
+| `backup_restore_drill` | Reduce independent sample admission under load; use measured per-archive time before starting the next unit. | Existing archive count, byte, extraction and database validation limits remain. Deferred samples do not receive successful coverage. |
+| `docker_service_watchdog` | Read native job schedules for completion/frequency expectations; recognize current image/label roles and learn bounded startup allowance. | Docker health and native job outcomes stay separate. Restart budgets, maintenance suppression and unknown-evidence holds remain. |
+| `dns_redundancy_watchdog` | Discover exactly one Pi-hole role; compare custom-network address with the configured endpoint; poll recovery readiness up to its deadline. | Client-facing primary/fallback addresses remain explicit; ambiguous ownership or address disagreement prevents automatic primary recovery. |
+| `host_health_monitor` | Apply the same native schedule and measured finish allowance to frequent host evidence. | Native hardware discovery, fault thresholds, SMART/scrub policies and critical probes remain unchanged. |
+| `host_health_watchdog` | Share peer freshness rules; reduce optional syslog batch work during CPU/memory pressure. | Critical hardware probes and severity rules are never weakened by load; unread syslog resumes from the existing cursor. |
+| `ram_logs_watchdog` | Align checkpoint recency with native invocation cadence; use measured bounded archive work. | Archive time/bytes ceilings, two retained snapshots, payload checks and clean-stop/crash protection remain. |
+| `host_startup_audit` | Adjust parallel probe admission for load and bounded prior probe timing. | Array-start event ownership, stable observations and the overall decision deadline remain. Unsupported probes remain unverified. |
+| `system_update_coordinator` | Discover verified producer backup roots; use native schedule and bounded completion grace; reduce optional discovery admission under pressure. | Installer limits, approved windows, backup requirements, app activity checks, digest/readiness verification and rollback evidence remain explicit. Pending outcomes are reconciled before optional discovery. |
+
+### Timing evidence and tuning
+
+Timing is stored at each producer's `state/dynamic-timing.json`. Only successful observations contribute; keep at most 12 observations per key, 128 keys and 90 days. Records contain duration and logical bytes, not credentials. Recording is atomic, optional and coordinated with state exports; failure to record timing cannot fail an otherwise successful backup. Failed work never establishes a healthy timing baseline.
+
+Allowances use the largest retained duration plus 30 percent and 30 seconds, constrained by each caller's explicit floor and ceiling. Fewer than three observations cannot shorten the fallback. Appdata can bootstrap from its current and previous successful execution receipts. Cold or unverified evidence uses conservative fallbacks; it does not count as proof of health.
+
+`APPDATA_MAINTENANCE_MAX_SECONDS` defaults to 14400. The recovery target is advisory, not an abort timer. `DRILL_ADMISSION_SECONDS` defaults to 5400 and stops admission between archives; an already admitted sample remains governed by its existing extraction limits. Boot backup, RAM archives and readiness checks retain their configured timeout ceilings. Adjust explicit policies deliberately when hardware or operational needs change; discovery never grants broader deletion, restart or update authority.
+
+Transfer rates are logical bytes divided by recorded job duration, not a 2.5 Gb/s link benchmark. Worker process I/O proves observed activity only, not remote durability. A long quiet interval is logged once per job; successful rsync/SHA completion remains the actual copy evidence.

@@ -44,7 +44,7 @@ Source: [backup_boot_disk.sh](../user_script/backup_boot_disk.sh).
 
 **Purpose.** Create a restorable backup of the Unraid boot device and its configuration.
 
-**Workflow.** Select a supported native backup method or direct ZIP fallback, validate the archive and checksum, then publish it before applying retention. Publish the verified boot-backup location for dependent audits, restore drills and ISS copies.
+**Workflow.** Select a supported native backup method or direct ZIP fallback, validate the archive and checksum, then publish it before applying retention. Publish the verified boot-backup location for dependent audits, restore drills and ISS copies. Discover a supported backend; use bounded measured timing; create, validate and publish the archive; apply retention.
 
 **Coordination.** backup_health_audit checks completion evidence; backup_vault_remote copies completed backups to ISS; backup_restore_drill checks selected restore contents.
 
@@ -59,9 +59,9 @@ Source: [backup_cache_appdata.sh](../user_script/backup_cache_appdata.sh).
 
 **Purpose.** Create verified Docker appdata archives, including configured directories without a container owner, and optionally mirror additional shares.
 
-**Workflow.** Discover appdata owners and Plex database-backup sources from installed Docker mounts and server settings, estimate space, stop required owners, then archive, verify and recover each owner. Retain at least two verified generations. A space-constrained staged transfer preserves the newest previous vault generation alongside its verified staged replacement; interrupted handovers retain both recovery copies and the journal. After successful promotion, retain two vault generations by default; a higher configured count is supported. Before a Plex capture, wait for idle native MetaFusion, Kometa and ImageMaid work, journal their exact container identities and pause them. Independent applications return after their archives; Plex-dependent schedulers wait for local Plex captures and backend readiness.
+**Workflow.** Discover appdata owners and Plex database-backup sources from installed Docker mounts and server settings, estimate space, stop required owners, then archive, verify and recover each owner. Retain at least two verified generations. A space-constrained staged transfer preserves the newest previous vault generation alongside its verified staged replacement; interrupted handovers retain both recovery copies and the journal. After successful promotion, retain two vault generations by default; a higher configured count is supported. Before a Plex capture, wait for idle native MetaFusion, Kometa and ImageMaid work, journal their exact container identities and pause them. Independent applications return after their archives; Plex-dependent schedulers wait for local Plex captures and backend readiness. Native Docker and share policy can relocate the approved appdata/system share names to a verified pool; explicit source and staging overrides remain authoritative. Backend readiness follows verified application roles rather than container names.
 
-**Coordination.** A process-verified maintenance lease defers dependent monitoring and updates through container recovery, followed by two minutes of grace. The existing frequent Docker watchdog invokes only bounded recovery for an interrupted owner. A 77-minute recovery target reports an overrun without aborting a safe backup. Successful completed recovery and finalization permit an ISS request through backup_vault_remote; backup_health_audit and backup_restore_drill inspect evidence.
+**Coordination.** A process-verified maintenance lease defers dependent monitoring and updates through container recovery, followed by two minutes of grace. The existing frequent Docker watchdog invokes only bounded recovery for an interrupted owner. A measured recovery target starts with a 77 minute floor, uses successful execution history and recorded lifecycle progress, and stays within a four hour advisory ceiling without aborting a safe backup. Successful completed recovery and finalization permit an ISS request through backup_vault_remote; backup_health_audit and backup_restore_drill inspect evidence.
 
 **Limits.** Only the configured appdata root, discovered Plex backup sources and explicit extras are backed up; exclusions are intentional. Missing or ambiguous expected sources stop preflight. A verified staged copy protects an interrupted space-constrained handover. Container recovery takes priority over continuing archives. Recovery restarts only exact journaled, initially running containers with saved stop intent, never a recreated identity or a container initially stopped by the user. Each container has at most three recorded start attempts per recovery journal. The current and previous compact journals are retained; mount/storage failure prevents a new stop.
 
@@ -74,7 +74,7 @@ Source: [backup_health_audit.sh](../user_script/backup_health_audit.sh).
 
 **Purpose.** Check whether configured backup protection and recovery evidence are current and internally consistent.
 
-**Workflow.** Read execution receipts, manifests, backup/verification freshness, deployed-code evidence and the installed native schedule; distinguish execution from successful protection. Resolve appdata/boot sources from verified producer records instead of repeating destination paths. Publish the common overdue-work view and inspect recorded monitoring freshness; storage documentation remains in GitHub. Event-only jobs await native triggers rather than recurring completion deadlines. Track two-generation appdata retention and current-release full-budget integrity progress after production runs; pending initial validation is quiet.
+**Workflow.** Read execution receipts, manifests, backup/verification freshness, deployed-code evidence and the installed native schedule; distinguish execution from successful protection. Resolve appdata/boot sources from verified producer records instead of repeating destination paths. Publish the common overdue-work view and inspect recorded monitoring freshness; storage documentation remains in GitHub. Event-only jobs await native triggers rather than recurring completion deadlines. Track two-generation appdata retention and current-release full-budget integrity progress after production runs; pending initial validation is quiet. Read producer evidence and native schedules; allow bounded measured completion time; report actionable gaps and overdue work.
 
 **Coordination.** Consumes the backup producers, restore drill, RAM-log checkpoints and deployment registry. Retries eligible failed producer notifications without repeating the backup itself.
 
@@ -89,7 +89,7 @@ Source: [backup_media_remote.sh](../user_script/backup_media_remote.sh).
 
 **Purpose.** Maintain a remote mirror of configured media shares on ISS for recovery after loss of Hubble.
 
-**Workflow.** Check local/remote mounts, paths, space and rsync capabilities; wake ISS if needed, transfer under a shared remote-use lease, publish completion evidence and request shutdown when safe. Adapt CPU/I/O priority on both hosts and admit at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct Write setting and restore its previous runtime mode. Measure transfer CPU/network/disk counters and request a bounded isolated media restore sample before shutdown; transfer settings stay unchanged.
+**Workflow.** Check local/remote mounts, paths, space and rsync capabilities; wake ISS if needed, transfer under a shared remote-use lease, publish completion evidence and request shutdown when safe. Adapt CPU/I/O priority on both hosts and admit at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct Write setting and restore its previous runtime mode. Measure transfer CPU/network/disk counters and request a bounded isolated media restore sample before shutdown; transfer settings stay unchanged. Validate sources and deletion plans; wake ISS; adapt independent transfers; record job timing and activity; verify and confirm shutdown.
 
 **Coordination.** Shares ISS coordination with backup_vault_remote; backup_health_audit reads its completion/verification receipt. Calls backup_restore_drill against the already-awake mirror under the same ISS lease.
 
@@ -104,7 +104,7 @@ Source: [backup_vault_remote.sh](../user_script/backup_vault_remote.sh).
 
 **Purpose.** Copy completed local backups and configured vault data into independently restorable generations on ISS.
 
-**Workflow.** Consume a valid appdata completion request, wake and validate ISS, transfer and verify a staged generation, promote it atomically, acknowledge completion, then apply retention and eligible remote restore checks. Adapt CPU/I/O priority on both hosts and admit at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct Write setting and restore its previous runtime mode. Resolve appdata/boot source roots from verified producer records before request validation. Include native Arr backups and only SAB configuration ZIPs (not NZBs) from the configured arr_backup job; external Plex scheduled database backups are already part of the appdata generation.
+**Workflow.** Consume a valid appdata completion request, wake and validate ISS, transfer and verify a staged generation, promote it atomically, acknowledge completion, then apply retention and eligible remote restore checks. Adapt CPU/I/O priority on both hosts and admit at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct Write setting and restore its previous runtime mode. Resolve appdata/boot source roots from verified producer records before request validation. Include native Arr backups and only SAB configuration ZIPs (not NZBs) from the configured arr_backup job; external Plex scheduled database backups are already part of the appdata generation. Validate completed producer paths; wake ISS; adapt transfers; profile manifest, copy and SHA phases; publish and confirm shutdown.
 
 **Coordination.** backup_cache_appdata produces requests; boot backups and configured GitHub/photos data join the generation. Shares the ISS lease with backup_media_remote; backup_restore_drill and backup_health_audit consume evidence.
 
@@ -119,7 +119,7 @@ Source: [backup_restore_drill.sh](../user_script/backup_restore_drill.sh).
 
 **Purpose.** Exercise selected backup extraction and content checks in isolated temporary staging without replacing live applications.
 
-**Workflow.** Select eligible completed archives using coverage history, verify and extract within resource limits, inspect expected database/configuration contents, record coverage and remove temporary payloads. When called by backup_media_remote, restore a bounded movies/series sample from ISS to isolated Hubble staging, compare SHA-256 with stable source files and remove test copies. Resolve local archive roots from verified producer records; explicit remote-generation roots remain independently usable on ISS.
+**Workflow.** Select eligible completed archives using coverage history, verify and extract within resource limits, inspect expected database/configuration contents, record coverage and remove temporary payloads. When called by backup_media_remote, restore a bounded movies/series sample from ISS to isolated Hubble staging, compare SHA-256 with stable source files and remove test copies. Resolve local archive roots from verified producer records; explicit remote-generation roots remain independently usable on ISS. Choose least covered eligible archives; admit independent samples within measured time and load budgets; verify hashes, extraction and databases.
 
 **Coordination.** Uses appdata/boot recovery evidence locally or a completed ISS generation when called by backup_vault_remote; backup_health_audit tracks drill freshness. The media mode reuses the calling mirror backup lease and notification; it never wakes ISS or replaces archive-drill freshness evidence.
 
@@ -134,7 +134,7 @@ Source: [dns_redundancy_watchdog.sh](../user_script/dns_redundancy_watchdog.sh).
 
 **Purpose.** Monitor Unraid Pi-hole as the primary DNS resolver and the Raspberry Pi as the independent fallback.
 
-**Workflow.** Probe configured DNS answers over UDP/TCP, separate resolver failures from transport/host-access issues, then apply only the configured bounded recovery policy.
+**Workflow.** Probe configured DNS answers over UDP/TCP, separate resolver failures from transport/host-access issues, then apply only the configured bounded recovery policy. Discover one verified Pi-hole owner; check fixed primary and fallback endpoints; report address disagreement; poll bounded recovery readiness.
 
 **Coordination.** Docker DNS monitoring is delegated here by docker_service_watchdog. Resolver and host/network evidence distinguish an application outage from a broader Hubble problem. Supplies a read-only primary/fallback resolver adapter to host_startup_audit.
 
@@ -149,7 +149,7 @@ Source: [docker_service_watchdog.sh](../user_script/docker_service_watchdog.sh).
 
 **Purpose.** Monitor installed Docker availability, health and application readiness, with bounded recovery for eligible service failures.
 
-**Workflow.** Discover installed containers, apply their policy, combine Docker health with backend probes or scheduled-job evidence, and verify any permitted restart. Read the appdata producer recovery journal, leave a live owner alone and invoke its bounded recovery CLI after interruption; exact pending backup-owned stops remain outside generic restart policy.
+**Workflow.** Discover installed containers, apply their policy, combine Docker health with backend probes or scheduled-job evidence, and verify any permitted restart. Read the appdata producer recovery journal, leave a live owner alone and invoke its bounded recovery CLI after interruption; exact pending backup-owned stops remain outside generic restart policy. Discover current container identities; check health and native job cadence; allow bounded measured startup time; recover only eligible failures.
 
 **Coordination.** Honours appdata backup and updater maintenance. DNS belongs to dns_redundancy_watchdog; content/job findings are shared with media_stack_report. Dynamic inventory retires removed applications. Arr update-readiness checks discover supported API contracts and report the selected capability to the update coordinator. Supplies read-only startup policy and readiness for host_startup_audit, without job-history or update-idle gates.
 
@@ -164,7 +164,7 @@ Source: [host_health_monitor.sh](../user_script/host_health_monitor.sh).
 
 **Purpose.** Run daily storage health and maintenance checks using SMART/NVMe data, endurance, capacity and supported filesystem evidence.
 
-**Workflow.** Identify current hardware dynamically, collect supported measurements, evaluate confirmed faults and configured thresholds, and schedule eligible disk tests/scrubs under maintenance guards.
+**Workflow.** Identify current hardware dynamically, collect supported measurements, evaluate confirmed faults and configured thresholds, and schedule eligible disk tests/scrubs under maintenance guards. Discover native storage and hardware; check confirmed faults and maintenance; share schedule aware peer freshness with the frequent watchdog.
 
 **Coordination.** Shares host findings and notification ownership with host_health_watchdog. The daily job covers slower storage checks; the frequent watchdog covers fast-changing host conditions.
 
@@ -179,7 +179,7 @@ Source: [host_health_watchdog.sh](../user_script/host_health_watchdog.sh).
 
 **Purpose.** Monitor fast-changing host conditions and syslog without repeating daily SMART maintenance or waking disks solely for temperature checks.
 
-**Workflow.** Process bounded resumable syslog input and probe mounts, memory, capacity/inodes, native temperatures, LAN, Intel GPU/device evidence and monitoring freshness; persist confirmed findings and shared host status. Honour FCP-marked ordinary ignores dynamically while critical events and independent probes remain active.
+**Workflow.** Process bounded resumable syslog input and probe mounts, memory, capacity/inodes, native temperatures, LAN, Intel GPU/device evidence and monitoring freshness; persist confirmed findings and shared host status. Honour FCP-marked ordinary ignores dynamically while critical events and independent probes remain active. Collect critical host probes; drain syslog within a load aware budget; share current findings and bounded peer freshness with the daily monitor.
 
 **Coordination.** Shares lifecycle evidence with host_health_monitor, checks external Raspberry Pi observer freshness and consumes central execution/checkpoint evidence. Supplies read-only startup observations and retries pending host_startup_audit notification delivery.
 
@@ -284,7 +284,7 @@ Source: [ram_logs_watchdog.sh](../user_script/ram_logs_watchdog.sh).
 
 **Purpose.** Keep dedicated RAM-log storage ready and preserve bounded recent logs on persistent storage for diagnosis.
 
-**Workflow.** Check RAM-log readiness and capacity, checkpoint logs to vault, verify retained archives periodically, and use the clean-stop hook for a final archive. After power loss, preserve the last completed checkpoint. Discover installed RAM-log consumers from bind mounts; pre-Docker preparation can use the last complete inventory. Boot preparation also validates and restores the persistent quiet-SSH syslog include; stock SSH/PAM and rsyslog configuration files are not edited.
+**Workflow.** Check RAM-log readiness and capacity, checkpoint logs to vault, verify retained archives periodically, and use the clean-stop hook for a final archive. After power loss, preserve the last completed checkpoint. Discover installed RAM-log consumers from bind mounts; pre-Docker preparation can use the last complete inventory. Boot preparation also validates and restores the persistent quiet-SSH syslog include; stock SSH/PAM and rsyslog configuration files are not edited. Check RAM logs; use native cadence and bounded archive timing; verify and retain two snapshots plus current protection evidence.
 
 **Coordination.** Boot preparation supports applications using RAM-log mounts; backup_health_audit and host_health_watchdog independently check checkpoint/execution freshness.
 
@@ -299,7 +299,7 @@ Source: [system_update_coordinator.sh](../user_script/system_update_coordinator.
 
 **Purpose.** Discover Unraid, Docker and plugin updates and install approved current Docker/plugin candidates within guarded maintenance windows.
 
-**Workflow.** Reconcile dynamic inventory and native schedules, age candidates, check backups and active producers, archive recovery evidence, run one native installer, then verify digest/configuration/readiness before releasing holds.
+**Workflow.** Reconcile dynamic inventory and native schedules, age candidates, check backups and active producers, archive recovery evidence, run one native installer, then verify digest/configuration/readiness before releasing holds. Inventory installed apps/plugins; discover producer backup roots and native schedules; admit bounded work; install and verify approved candidates.
 
 **Coordination.** Coordinates backup producers, Docker watchdog, application leases and scheduled-job windows. Removed applications/plugins retire after complete inventories; new identities do not inherit broad approval.
 
@@ -314,7 +314,7 @@ Source: [host_startup_audit.sh](../user_script/host_startup_audit.sh).
 
 **Purpose.** Report Hubble readiness once after the first array start of each boot.
 
-**Workflow.** Settle for 30 seconds, collect small host, storage, Docker, DNS, RAM-log and native scheduler checks concurrently, then poll every 15 seconds until two stable observations or the five-minute decision deadline. Discover expected installed containers from native autostart and watchdog policies. Use fresh current-boot evidence or bounded read-only adapters; record unsupported and deferred checks explicitly.
+**Workflow.** Settle for 30 seconds, collect small host, storage, Docker, DNS, RAM-log and native scheduler checks concurrently, then poll every 15 seconds until two stable observations or the five-minute decision deadline. Discover expected installed containers from native autostart and watchdog policies. Use fresh current-boot evidence or bounded read-only adapters; record unsupported and deferred checks explicitly. Discover required startup services; run bounded parallel probes adjusted for load and prior timing; publish readiness after stable observations.
 
 **Coordination.** Consumes host, Docker and DNS watchdog read-only adapters without invoking their normal recovery paths. Respects verified appdata maintenance and pending updates. The frequent host watchdog retries pending current-boot notification delivery and promotes RAM reports when durable storage becomes available; state publication honours backup export locks.
 

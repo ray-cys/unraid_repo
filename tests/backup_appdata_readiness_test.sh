@@ -17,7 +17,7 @@ CONTAINER_STOP_STARTED[bazarr]=$(date +%s)
 docker(){
  case "$1" in
   start) printf 'start\n' >> "$work/starts";[[ "$MOCK_START" != true ]] || MOCK_RUNNING=true;;
-  inspect) printf '%s\n' "$MOCK_RUNNING";;
+  inspect) if [[ ${2:-} == -f ]];then printf '%s\n' "$MOCK_RUNNING";else printf '[{"Name":"/bazarr","Config":{"Image":"linuxserver/bazarr"},"State":{"Running":%s}}]\n' "$MOCK_RUNNING";fi;;
   *) printf 'Unexpected Docker command\n' >&2;return 1;;
  esac
 }

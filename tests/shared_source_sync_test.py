@@ -56,3 +56,15 @@ for name in ('media_cleanup','media_health_monitor','media_integrity_audit','med
     assert runtime.strip() in source
     if name=='media_stack_report':assert 'md_budget() {' not in source
 print('Dynamic media discovery/work-admission helpers match reachable standalone sources')
+
+from importlib.util import spec_from_file_location,module_from_spec
+import sys
+sys.path.insert(0,str(root/'tools'))
+from shell_module import project_module
+for name in ('backup_boot_disk','backup_cache_appdata','backup_health_audit','backup_media_remote','backup_vault_remote','backup_restore_drill','docker_service_watchdog','dns_redundancy_watchdog','host_health_monitor','host_health_watchdog','host_startup_audit','ram_logs_watchdog','system_update_coordinator'):
+    source=(root/'user_script'/f'{name}.sh').read_text()
+    prefix,rest=source.split('# BEGIN SYSTEM DYNAMIC POLICIES\n',1)
+    block,suffix=rest.split('# END SYSTEM DYNAMIC POLICIES\n',1)
+    expected=project_module((root/'tools/system_dynamic_runtime.sh').read_text(),prefix+suffix,'# Bounded measured timing and native role discovery; safety ceilings remain explicit.')
+    assert block==expected,(name,'dynamic helpers drifted')
+print('All thirteen backup/system dynamic policy projections match their reachable shared source')

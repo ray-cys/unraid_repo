@@ -1,15 +1,81 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.12.7"
+readonly SCRIPT_VERSION="1.13.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SYSTEM DYNAMIC POLICIES
+# Bounded measured timing and native role discovery; safety ceilings remain explicit.
+sd_timing_path() {
+    local role="${1:-${OPS_SCRIPT_ID:-}}" root="${SD_TIMING_ROOT:-/mnt/vault/cloud/logs/script}"
+    [[ "$role" =~ ^[a-z][a-z0-9_]*$ && "$root" == /* && ! -L "$root/$role" && ! -L "$root/$role/state" ]] || return 1
+    printf '%s/%s/state/dynamic-timing.json\n' "${root%/}" "$role"
+}
+
+sd_record_timing() (
+    local key="$1" duration="$2" rc="${3:-0}" role="${4:-${OPS_SCRIPT_ID:-}}" bytes="${5:-0}" file tmp fd export_fd now
+    [[ "$key" =~ ^[A-Za-z0-9_./:-]{1,120}$ && "$duration" =~ ^[0-9]+$ && "$rc" == 0 ]] || return 0
+    ((duration>0&&duration<=172800)) || return 0
+    [[ "$bytes" =~ ^[0-9]+$ && ${#bytes} -le 16 ]] || return 0
+    if [[ -z "${SD_TIMING_ROOT:-}" ]];then
+        case "$0" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;; *) return 0;;esac
+        mountpoint -q /mnt/vault || return 0
+    fi
+    file=$(sd_timing_path "$role") || return 0
+    [[ ! -L "$file" ]] || return 0
+    mkdir -p "${file%/*}" || return 0
+    exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 0;flock -s -n "$export_fd" || return 0
+    exec {fd}>"$file.lock" || return 0;flock -n "$fd" || return 0
+    now=$(date +%s);tmp=$(mktemp "${file%/*}/.timing.XXXXXX") || return 0
+    if [[ -f "$file" ]] && (( $(stat -c %s "$file")<=524288 ));then cat "$file" >"$tmp";else printf '{"schema":1,"samples":{}}' >"$tmp";fi
+    jq -ce --arg key "$key" --argjson bytes "$bytes" --argjson seconds "$duration" --argjson at "$now" '
+      select(.schema==1 and (.samples|type)=="object")|.samples[$key]=(((.samples[$key]//[])+[{at:$at,seconds:$seconds,bytes:$bytes,logicalBytesPerSecond:($bytes/$seconds)}])|unique_by(.at)|sort_by(.at)|.[-12:])|
+      .samples|=with_entries(.value|=map(select(.at>=$at-7776000 and .at<=$at)))|
+      .samples|=with_entries(select(.value|length>0))|.samples|= (to_entries|.[-128:]|from_entries)|.observedAt=$at' "$tmp" >"$tmp.next" && chmod 600 "$tmp.next" && mv "$tmp.next" "$file"
+    rm -f "$tmp" "$tmp.next"
+    return 0
+)
+
+sd_allowance() {
+    local key="$1" fallback="$2" floor="$3" ceiling="$4" role="${5:-${OPS_SCRIPT_ID:-}}" file evidence='[]' execution
+    file=$(sd_timing_path "$role") || { printf '%s\n' "$fallback";return; }
+    if [[ -f "$file" && ! -L "$file" ]] && (( $(stat -c %s "$file")<=524288 ));then
+        evidence=$(jq -ce --arg key "$key" --argjson now "$(date +%s)" '[.samples[$key][]?|select((.seconds|type)=="number" and .seconds>0 and .seconds<=172800 and .at>=$now-7776000 and .at<=$now)]' "$file") || evidence='[]'
+    fi
+    if [[ "$key" == total ]];then
+        execution="${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/execution/$role.json"
+        if [[ -f "$execution" && ! -L "$execution" ]] && (( $(stat -c %s "$execution")<=262144 ));then
+            evidence=$(jq -c --argjson known "$evidence" --arg role "$role" --argjson now "$(date +%s)" '$known + (if .name==$role then [.,.previousRun]|map(select((.executionStatus//.status)=="COMPLETED" and (.lastExitCode//.exitCode)==0 and .finishedAt<=$now and .finishedAt>=$now-7776000 and .durationSeconds>0 and .durationSeconds<=172800)|{at:.finishedAt,seconds:.durationSeconds}) else [] end)|unique_by(.at)' "$execution") || evidence='[]'
+        fi
+    fi
+    jq -nr --argjson rows "$evidence" --argjson fallback "$fallback" --argjson floor "$floor" --argjson cap "$ceiling" '
+      (if ($rows|length)>0 then (($rows|map(.seconds)|max)*1.30+30|ceil) else $fallback end) as $measured|
+      (if ($rows|length)<3 then [$measured,$fallback]|max else $measured end)|[.,$floor]|max|[.,$cap]|min'
+}
+
+sd_pressure_workers() {
+    local maximum="$1" load cores available total
+    cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1);read -r load _ </proc/loadavg || load=0
+    read -r available total < <(awk '/^MemAvailable:/{a=$2}/^MemTotal:/{t=$2}END{print a+0,t+0}' /proc/meminfo)
+    if awk -v l="$load" -v c="$cores" -v a="$available" -v t="$total" 'BEGIN{exit !(l>c*.85 || (t>0&&a/t<.15))}';then printf '%s\n' "$((maximum>1?maximum/2:1))";else printf '%s\n' "$maximum";fi
+}
+
+sd_supervise() {
+    local started=$(date +%s) rc=0
+    usr_ops_supervise "$@" || rc=$?
+    if ((rc==0));then
+        case "$OPS_SCRIPT_ID" in backup_boot_disk|backup_cache_appdata|backup_media_remote|backup_vault_remote) ;;
+          *) sd_record_timing total "$(( $(date +%s)-started ))" 0 || true;;esac
+    fi
+    return "$rc"
+}
+# END SYSTEM DYNAMIC POLICIES
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Test selected backups without restoring over live data.
-# WORKFLOW: Select eligible coverage; extract into isolated staging; check contents and
-#   databases; publish the drill result.
+# WORKFLOW: Choose least covered eligible archives; admit independent samples within measured
+#   time and load budgets; verify hashes, extraction and databases.
 # SAFETY LIMITS: Bound extraction and staging use; sample coverage is not a complete production
 #   restore or boot test.
 # COORDINATION: Read producer-discovered backups and media-mirror receipts; expose coverage to
@@ -343,7 +409,7 @@ usr_ops_storage_prepare() {
 # END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
-    usr_ops_supervise "$0";exit $?
+    sd_supervise "$0";exit $?
 fi
 # END SCHEDULED EXECUTION SUPERVISOR
 # BEGIN EMBEDDED USER SCRIPTS CATALOG
@@ -834,6 +900,8 @@ validate_environment() {
 # A selected archive is checked against the original producer manifest. Hashes
 # are not re-created as a new baseline. Manifest checksum must name only itself.
 select_appdata_archives() {
+    local effective_count=$MAX_APPDATA_ARCHIVES
+    ((effective_count==0)) || effective_count=$(sd_pressure_workers "$effective_count")
     local raw bytes hash name count expected i start j
     local -a names=() sizes=() hashes=() raws=()
     [[ -f "$APPDATA_BACKUP/backup_manifest.tsv" && ! -L "$APPDATA_BACKUP/backup_manifest.tsv" &&
@@ -880,7 +948,7 @@ select_appdata_archives() {
             continue
             fi
         fi
-        if (( MAX_APPDATA_ARCHIVES > 0 && ${#SELECTED_NAMES[@]} >= MAX_APPDATA_ARCHIVES )); then continue; fi
+        if (( effective_count > 0 && ${#SELECTED_NAMES[@]} >= effective_count )); then continue; fi
         SELECTED_NAMES+=("${names[$i]}"); SELECTED_BYTES+=("${sizes[$i]}")
         SELECTED_HASHES+=("${hashes[$i]}"); SELECTED_RAW+=("${raws[$i]}")
     done
@@ -947,10 +1015,17 @@ bounded_extract() {
 # SECTION: Appdata restore sample
 # Extract selected archives into isolated staging and check contents.
 drill_appdata() {
-    local i name archive hash
+    local i name archive hash unit_started estimate deadline=$(( $(date +%s)+${DRILL_ADMISSION_SECONDS:-5400} ))
     mkdir -p -- "$WORK_DIR/appdata" || return 1
     for ((i=0; i<${#SELECTED_NAMES[@]}; i++)); do
-        name="${SELECTED_NAMES[$i]}"; archive="$APPDATA_BACKUP/$name.tar.gz"
+        name="${SELECTED_NAMES[$i]}"
+        estimate=$(sd_allowance "restore/$name" 300 30 3600)
+        if (( $(date +%s)+estimate>deadline ));then
+            ARCHIVES_SKIPPED=$((ARCHIVES_SKIPPED+1));DRILL_WARNINGS=$((DRILL_WARNINGS+1));SKIPPED_NAMES+=("$name (work-admission budget)")
+            log INFO "Restore sample deferred before starting $name; current payload and all validation rules preserved";continue
+        fi
+        unit_started=$(date +%s)
+        archive="$APPDATA_BACKUP/$name.tar.gz"
         RESULT_SUMMARY="Checking appdata archive $name"
         [[ $(file_bytes "$archive") == "${SELECTED_BYTES[$i]}" ]] || return 1
         hash=$(sha256sum "$archive" | awk '{print $1}') || return 1
@@ -973,6 +1048,7 @@ drill_appdata() {
         jq --arg name "$name" --arg hash "$hash" --arg scope "$( [[ "${PLEX_SELECTIVE[$name]:-false}" == true ]] && printf databases_and_preferences || printf full_archive )" --argjson dbComplete "$( [[ "$CHECK_SQLITE_DATABASES" == true && $DATABASES_UNVERIFIED == "$before_unverified" && $DRILL_WARNINGS == "$before_warnings" ]] && printf true || printf false )" --argjson at "$(date +%s)" '.archives[$name]=((.archives[$name] // {})+{extractedAt:$at,sha256:$hash,scope:$scope,databaseVerificationComplete:$dbComplete}|if $dbComplete then .verifiedAt=$at | if $scope=="full_archive" then .lastFullRestoreAt=$at else .lastCriticalFilesRestoreAt=$at end else . end)' "$coverage" >"$coverage_tmp" && mv "$coverage_tmp" "$coverage" || return 1
         printf '%s  %s.tar.gz\n' "$hash" "$name" >>"$WORK_DIR/archive-sha256.txt"
         rm -rf -- "$WORK_DIR/appdata/$name" || return 1
+        sd_record_timing "restore/$name" "$(( $(date +%s)-unit_started ))" 0 || true
         log INFO "Restored and checked $name; temporary payload removed"
     done
 }

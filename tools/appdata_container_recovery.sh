@@ -66,14 +66,14 @@ ad_status() {
       pending:[.containers|to_entries[]|select(.value.state|IN("stop_intent","stopped","start_intent","blocked"))|.key]}' "$APPDATA_RECOVERY_FILE"
 }
 ad_prepare() {
-    local inventory targets rows owner count started
+    local inventory targets rows owner count started allowance
     (( ${#TARGET_CONTAINERS[@]}>0 )) || return 0
     inventory=$(docker inspect "${RUNNING_CONTAINERS[@]}") || return 1
     targets=$(printf '%s\n' "${TARGET_CONTAINERS[@]}" | jq -Rsc 'split("\n")|map(select(length>0))') || return 1
     rows=$(jq -c --argjson targets "$targets" 'def role:
-      ((.Config.Image // "")+" "+.Name|ascii_downcase) as $s |
-      if $s|test("kometa|lometa|metafusion|imagemaid") then "dependent"
-      elif $s|test("plexinc/pms|linuxserver/plex|binhex.*plex|/plex-media(-server)?$") then "plex" else "independent" end;
+      ((.Config.Image // "")|ascii_downcase) as $s | (.Config.Labels["unraid.media.role"]//"") as $label |
+      if ($label|IN("kometa","metafusion","imagemaid")) or ($s|test("(?:^|/)(?:kometa|metafusion|imagemaid)(?::|@|$)")) then "dependent"
+      elif (.Config.Labels["unraid.media.plex"]=="true") or ($s|test("(?:^|/)(?:plex|plexmediaserver|pms-docker|arch-plex(?:pass)?)(?::|@|$)")) then "plex" else "independent" end;
       [.[]|select(.State.Running==true)|{key:(.Name|ltrimstr("/")),value:{id:.Id,initialRunning:true,role:role,state:"planned",attempts:0}}] as $rows |
       ($rows|map(select(.value.role=="plex" and (.key as $k|$targets|index($k)!=null)))|length>0) as $plex |
       $rows|map(select((.key as $k|$targets|index($k)!=null) or ($plex and .value.role=="dependent")))|from_entries' <<<"$inventory") || return 1
@@ -85,11 +85,12 @@ ad_prepare() {
       if ! array_contains "$name" "${TARGET_CONTAINERS[@]}";then TARGET_CONTAINERS+=("$name");CONTAINER_PENDING_APPS["$name"]=0;CONTAINER_STOPPED["$name"]=false;fi
     done < <(jq -r 'to_entries[]|select(.value.role=="dependent")|.key' <<<"$rows")
     owner=$(ad_owner) || return 1
-    started=${START_TIME:-0};((started>0)) || started=$(date +%s)
+    started=$(date +%s)
+    allowance=$(sd_allowance total "$APPDATA_MAINTENANCE_SECONDS" "$APPDATA_MAINTENANCE_SECONDS" "${APPDATA_MAINTENANCE_MAX_SECONDS:-14400}" backup_cache_appdata) || allowance=$APPDATA_MAINTENANCE_SECONDS
     # One previous compact journal, never an unbounded per-run directory.
     [[ ! -f "$APPDATA_RECOVERY_FILE" ]] || cp -p "$APPDATA_RECOVERY_FILE" "$APPDATA_RECOVERY_FILE.previous" || return 1
-    jq -n --arg run "$RUN_STAMP" --argjson now "$(date +%s)" --argjson seconds "$APPDATA_MAINTENANCE_SECONDS" --argjson started "$started" --argjson owner "$owner" --argjson rows "$rows" \
-      '{schema:1,producer:"backup_cache_appdata",runId:$run,owner:$owner,startedAt:$now,targetAt:($started+$seconds),status:"active",interruptedRecovery:false,containers:$rows}' | ad_write || return 1
+    jq -n --arg run "$RUN_STAMP" --argjson now "$(date +%s)" --argjson seconds "$allowance" --argjson maximum "${APPDATA_MAINTENANCE_MAX_SECONDS:-14400}" --argjson started "$started" --argjson owner "$owner" --argjson rows "$rows" \
+      '{schema:1,producer:"backup_cache_appdata",runId:$run,owner:$owner,startedAt:$now,targetAt:($started+$seconds),hardTargetAt:($started+$maximum),progressAt:$now,status:"active",interruptedRecovery:false,containers:$rows}' | ad_write || return 1
     ad_valid || return 1
     APPDATA_RECOVERY_ACTIVE=true
 }
@@ -105,7 +106,8 @@ ad_transition() {
     [[ "$APPDATA_RECOVERY_ACTIVE" == true ]] || return 0
     local name="$1" state="$2"
     ad_update --arg name "$name" --arg state "$state" --argjson now "$(date +%s)" \
-      '.containers[$name].state=$state | .containers[$name].observedAt=$now |
+      '.containers[$name].state=$state | .containers[$name].observedAt=$now | .progressAt=$now |
+       if .hardTargetAt!=null and .targetAt<$now+300 then .targetAt=([.hardTargetAt,$now+900]|min) else . end |
        if $state=="stop_intent" then .containers[$name].stopIntentAt=$now
        elif $state=="stopped" then .containers[$name].stoppedAt=$now
        elif $state=="ready" or $state=="running" then .containers[$name].verifiedRunningAt=$now | .containers[$name].downtimeObservedSeconds=($now-(.containers[$name].stopIntentAt // $now)) else . end'

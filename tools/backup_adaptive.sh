@@ -13,6 +13,7 @@ BA_POOL_FINISHED=false
 BA_LAST_WORKER_ERROR=''
 BA_SUMMARY='Adaptive controls: not started'
 BA_WRITE_SUMMARY='ISS write mode: unchanged'
+declare -A BA_PROGRESS=() BA_ACTIVITY_AT=() BA_STARTED=() BA_WARNED=()
 declare -A BA_PIDS=() BA_STAMPS=() BA_PREV_TOTAL=() BA_PREV_IDLE=() BA_PREV_WAIT=()
 declare -A BA_CPU_BUSY=() BA_IO_BUSY=() BA_CPU_QUIET=() BA_IO_QUIET=()
 BA_CPU=10 BA_IO=7 BA_TARGET=1 BA_PEAK=0 BA_QUIET=0 BA_SAMPLES=0 BA_DEGRADED=0 BA_LAST_SAMPLE=0
@@ -142,7 +143,7 @@ ba_init() {
     ba_log 'Adaptive backup admission active: start=1, maximum=2 independent jobs; missing telemetry restricts new work to one job'
 }
 ba_worker() {
-    local index=$1 descriptor=$2 label source dest excludes bw rc=0
+    local index=$1 descriptor=$2 label source dest excludes bw rc=0 started=$(date +%s)
     # Workers must not run the parent EXIT trap or publish parent completion.
     trap - EXIT INT TERM PIPE
     trap 'exit 143' TERM INT
@@ -164,6 +165,7 @@ ba_worker() {
           --argjson manifestMs "$VAULT_PROFILE_MANIFEST_MS" --argjson transferMs "$VAULT_PROFILE_TRANSFER_MS" --argjson verifyMs "$VAULT_PROFILE_VERIFY_MS" \
           '{label:$label,index:$index,rc:$rc,fingerprint:$fingerprint,files:$files,bytes:$bytes,verified:$verified,transferred:$transferred,manifestMs:$manifestMs,transferMs:$transferMs,verifyMs:$verifyMs}' >"$BA_ROOT/$index.new" || exit 74
     fi
+    jq --argjson seconds "$(( $(date +%s)-started ))" '.durationSeconds=$seconds' "$BA_ROOT/$index.new" >"$BA_ROOT/$index.timed" && mv "$BA_ROOT/$index.timed" "$BA_ROOT/$index.new" || exit 74
     mv -f -- "$BA_ROOT/$index.new" "$BA_ROOT/$index.json" || exit 74
     return "$rc"
 }
@@ -195,6 +197,13 @@ ba_accept() {
         VAULT_PROFILE_VERIFY_MS=$((VAULT_PROFILE_VERIFY_MS+$(jq -r .verifyMs "$file")))
         [[ ! -f "$BA_ROOT/$index.profile" ]] || cat "$BA_ROOT/$index.profile" >>"$TMP_DIR/vault-profile.jsonl" || return 1
     fi
+    if ((exit_code==0)) && jq -e '.durationSeconds>0' "$file" >/dev/null;then
+        local elapsed transferred estimate
+        elapsed=$(jq -r .durationSeconds "$file");transferred=$(jq -r .transferred "$file")
+        estimate=$(sd_allowance "job/$label" "$elapsed" 1 172800) || estimate=$elapsed
+        sd_record_timing "job/$label" "$elapsed" 0 "$SCRIPT_ID" "$transferred" || true
+        ba_log "[$label] Completed in ${elapsed}s; transferred=$transferred bytes; prior bounded estimate=${estimate}s. Native timeout remains the stall guard; elapsed time alone never aborts work."
+    fi
     if ((exit_code!=0));then
         BA_LAST_WORKER_ERROR="[$label] worker exit=$exit_code; completed labels retained; incomplete work remains pending"
         ba_log "$BA_LAST_WORKER_ERROR"
@@ -215,21 +224,41 @@ ba_disjoint() {
         seen+=("$dest")
     done
 }
+ba_progress() {
+    # Local process I/O is activity evidence only, never destination verification.
+    local index=$1 now=$2 pid stamp signature label elapsed estimate
+    label=${BACKUP_JOBS[$index]%%|*}
+    signature=$(while read -r pid stamp;do
+        ba_alive "$pid" "$stamp" || continue
+        awk -v p="$pid" '/^(rchar|wchar|read_bytes|write_bytes):/{print p,$1,$2}' "/proc/$pid/io" 2>/dev/null
+    done < <(ba_tree "${BA_PIDS[$index]}" "${BA_STAMPS[$index]}") | sort | sha256sum | cut -d ' ' -f1)
+    if [[ "${BA_PROGRESS[$index]:-}" != "$signature" ]];then BA_PROGRESS[$index]=$signature;BA_ACTIVITY_AT[$index]=$now;fi
+    elapsed=$((now-${BA_STARTED[$index]:-$now}))
+    estimate=$(sd_allowance "job/$label" 21600 900 172800) || estimate=21600
+    if ((elapsed>estimate && now-${BA_ACTIVITY_AT[$index]:-$now}>=900)) && [[ ${BA_WARNED[$index]:-false} != true ]];then
+        ba_log "[$label] Longer than prior estimate (${elapsed}s/${estimate}s); no local worker I/O change observed for 15 minutes. Remote completion remains unverified; native transfer timeout still applies. No elapsed-time cancellation."
+        BA_WARNED[$index]=true
+    fi
+}
 ba_pool() {
     local next=0 index count=0 failed=0 rc now last=${BA_LAST_SAMPLE:-0}
     ba_disjoint || { ba_log 'Overlapping or ambiguous destination jobs rejected before transfer';return 1; }
     while ((next<${#BACKUP_JOBS[@]}||count>0));do
         now=$(date +%s)
-        if ((now-last>=BACKUP_ADAPTIVE_SAMPLE_SECONDS));then ba_sample;last=$now;fi
+        if ((now-last>=BACKUP_ADAPTIVE_SAMPLE_SECONDS));then
+            ba_sample;last=$now
+            for index in "${!BA_PIDS[@]}";do ba_progress "$index" "$now";done
+        fi
         for index in "${!BA_PIDS[@]}";do
             if ! ba_alive "${BA_PIDS[$index]}" "${BA_STAMPS[$index]}";then
                 rc=0;wait "${BA_PIDS[$index]}" || rc=$?
                 ba_accept "$index" "${BACKUP_JOBS[$index]}" "$rc" || failed=1
-                unset 'BA_PIDS[$index]' 'BA_STAMPS[$index]';count=$((count-1))
+                unset 'BA_PIDS[$index]' 'BA_STAMPS[$index]' 'BA_PROGRESS[$index]' 'BA_ACTIVITY_AT[$index]' 'BA_STARTED[$index]' 'BA_WARNED[$index]';count=$((count-1))
             fi
         done
         while ((next<${#BACKUP_JOBS[@]}&&count<BA_TARGET));do
             ba_worker "$next" "${BACKUP_JOBS[$next]}" &
+            BA_STARTED[$next]=$now;BA_ACTIVITY_AT[$next]=$now;BA_WARNED[$next]=false
             BA_PIDS[$next]=$!;BA_STAMPS[$next]=$(ba_stamp "$!" 2>/dev/null) || BA_STAMPS[$next]='exited'
             count=$((count+1));next=$((next+1));((count<=BA_PEAK)) || BA_PEAK=$count
         done

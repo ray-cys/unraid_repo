@@ -1,21 +1,144 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.16.9"
+readonly SCRIPT_VERSION="1.17.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SYSTEM DYNAMIC POLICIES
+# Bounded measured timing and native role discovery; safety ceilings remain explicit.
+sd_timing_path() {
+    local role="${1:-${OPS_SCRIPT_ID:-}}" root="${SD_TIMING_ROOT:-/mnt/vault/cloud/logs/script}"
+    [[ "$role" =~ ^[a-z][a-z0-9_]*$ && "$root" == /* && ! -L "$root/$role" && ! -L "$root/$role/state" ]] || return 1
+    printf '%s/%s/state/dynamic-timing.json\n' "${root%/}" "$role"
+}
+
+sd_record_timing() (
+    local key="$1" duration="$2" rc="${3:-0}" role="${4:-${OPS_SCRIPT_ID:-}}" bytes="${5:-0}" file tmp fd export_fd now
+    [[ "$key" =~ ^[A-Za-z0-9_./:-]{1,120}$ && "$duration" =~ ^[0-9]+$ && "$rc" == 0 ]] || return 0
+    ((duration>0&&duration<=172800)) || return 0
+    [[ "$bytes" =~ ^[0-9]+$ && ${#bytes} -le 16 ]] || return 0
+    if [[ -z "${SD_TIMING_ROOT:-}" ]];then
+        case "$0" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;; *) return 0;;esac
+        mountpoint -q /mnt/vault || return 0
+    fi
+    file=$(sd_timing_path "$role") || return 0
+    [[ ! -L "$file" ]] || return 0
+    mkdir -p "${file%/*}" || return 0
+    exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 0;flock -s -n "$export_fd" || return 0
+    exec {fd}>"$file.lock" || return 0;flock -n "$fd" || return 0
+    now=$(date +%s);tmp=$(mktemp "${file%/*}/.timing.XXXXXX") || return 0
+    if [[ -f "$file" ]] && (( $(stat -c %s "$file")<=524288 ));then cat "$file" >"$tmp";else printf '{"schema":1,"samples":{}}' >"$tmp";fi
+    jq -ce --arg key "$key" --argjson bytes "$bytes" --argjson seconds "$duration" --argjson at "$now" '
+      select(.schema==1 and (.samples|type)=="object")|.samples[$key]=(((.samples[$key]//[])+[{at:$at,seconds:$seconds,bytes:$bytes,logicalBytesPerSecond:($bytes/$seconds)}])|unique_by(.at)|sort_by(.at)|.[-12:])|
+      .samples|=with_entries(.value|=map(select(.at>=$at-7776000 and .at<=$at)))|
+      .samples|=with_entries(select(.value|length>0))|.samples|= (to_entries|.[-128:]|from_entries)|.observedAt=$at' "$tmp" >"$tmp.next" && chmod 600 "$tmp.next" && mv "$tmp.next" "$file"
+    rm -f "$tmp" "$tmp.next"
+    return 0
+)
+
+sd_allowance() {
+    local key="$1" fallback="$2" floor="$3" ceiling="$4" role="${5:-${OPS_SCRIPT_ID:-}}" file evidence='[]' execution
+    file=$(sd_timing_path "$role") || { printf '%s\n' "$fallback";return; }
+    if [[ -f "$file" && ! -L "$file" ]] && (( $(stat -c %s "$file")<=524288 ));then
+        evidence=$(jq -ce --arg key "$key" --argjson now "$(date +%s)" '[.samples[$key][]?|select((.seconds|type)=="number" and .seconds>0 and .seconds<=172800 and .at>=$now-7776000 and .at<=$now)]' "$file") || evidence='[]'
+    fi
+    if [[ "$key" == total ]];then
+        execution="${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/execution/$role.json"
+        if [[ -f "$execution" && ! -L "$execution" ]] && (( $(stat -c %s "$execution")<=262144 ));then
+            evidence=$(jq -c --argjson known "$evidence" --arg role "$role" --argjson now "$(date +%s)" '$known + (if .name==$role then [.,.previousRun]|map(select((.executionStatus//.status)=="COMPLETED" and (.lastExitCode//.exitCode)==0 and .finishedAt<=$now and .finishedAt>=$now-7776000 and .durationSeconds>0 and .durationSeconds<=172800)|{at:.finishedAt,seconds:.durationSeconds}) else [] end)|unique_by(.at)' "$execution") || evidence='[]'
+        fi
+    fi
+    jq -nr --argjson rows "$evidence" --argjson fallback "$fallback" --argjson floor "$floor" --argjson cap "$ceiling" '
+      (if ($rows|length)>0 then (($rows|map(.seconds)|max)*1.30+30|ceil) else $fallback end) as $measured|
+      (if ($rows|length)<3 then [$measured,$fallback]|max else $measured end)|[.,$floor]|max|[.,$cap]|min'
+}
+
+sd_pressure_workers() {
+    local maximum="$1" load cores available total
+    cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1);read -r load _ </proc/loadavg || load=0
+    read -r available total < <(awk '/^MemAvailable:/{a=$2}/^MemTotal:/{t=$2}END{print a+0,t+0}' /proc/meminfo)
+    if awk -v l="$load" -v c="$cores" -v a="$available" -v t="$total" 'BEGIN{exit !(l>c*.85 || (t>0&&a/t<.15))}';then printf '%s\n' "$((maximum>1?maximum/2:1))";else printf '%s\n' "$maximum";fi
+}
+
+sd_supervise() {
+    local started=$(date +%s) rc=0
+    usr_ops_supervise "$@" || rc=$?
+    if ((rc==0));then
+        case "$OPS_SCRIPT_ID" in backup_boot_disk|backup_cache_appdata|backup_media_remote|backup_vault_remote) ;;
+          *) sd_record_timing total "$(( $(date +%s)-started ))" 0 || true;;esac
+    fi
+    return "$rc"
+}
+# END SYSTEM DYNAMIC POLICIES
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Discover and coordinate approved Docker and plugin updates.
-# WORKFLOW: Inventory current apps/plugins; observe candidates; admit one native installer;
-#   verify image/configuration/readiness; report final outcomes.
+# WORKFLOW: Inventory installed apps/plugins; discover producer backup roots and native
+#   schedules; admit bounded work; install and verify approved candidates.
 # SAFETY LIMITS: Respect windows, daily limits and active-work guards; retain recovery evidence;
 #   no automatic OS install, reboot or database rollback.
 # COORDINATION: Use dynamic schedules and maintenance handoffs shared with producers/watchdogs;
 #   retire removed inventory after complete observations.
 # REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
+usr_scripts_schedule_evidence() {
+    local role="$1" file="${USER_SCRIPTS_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}" tmp window
+    tmp=$(mktemp /tmp/user-script-schedule.XXXXXX) || return 1
+    if usr_scripts_catalog "$file" "${USER_SCRIPTS_PHYSICAL_ROOT:-$(dirname "$file")/scripts}" >"$tmp";then
+        window=$(usr_scripts_due_window "$tmp" "$role" "$(date +%s)" 0 288000) || window='{}'
+        jq -c --arg role "$role" --argjson window "$window" '[.jobs[]|select((.role==$role or .name==$role) and .present and .enabled)] |
+          if length==1 then .[0]|{verified:true,cron,frequency,event,timezone:"Asia/Singapore",intervalSeconds:(if ($window.lastDue|type)=="number" and ($window.cutoff|type)=="number" then $window.lastDue-$window.cutoff else null end)} else {verified:false,reason:"Enabled schedule missing or ambiguous"} end' "$tmp"
+    else printf '{"verified":false,"reason":"Native schedule inventory unavailable"}\n';fi
+    rm -f -- "$tmp"
+}
+# BEGIN SHARED PATH DISCOVERY
+pd_backup_artifact_valid() {
+    local root="$1" artifact="$2" kind="$3" expected
+    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
+    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
+    if [[ "$root" == /mnt/* ]];then
+        local actual_mount
+        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
+        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
+    fi
+    if [[ "$kind" == appdata ]];then
+        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
+        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
+        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
+    elif [[ "$kind" == boot ]];then
+        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
+        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
+        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
+    else return 1;fi
+}
+
+pd_backup_root() {
+    local role="$1" override="${2:-}" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" record root artifact kind
+    if [[ -n "$override" ]];then printf '%s\n' "$override";return 0;fi
+    [[ -f "$file" && ! -L "$file" ]] || { printf 'Verified backup path registry unavailable: %s\n' "$file" >&2;return 1; }
+    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || { printf '%s: producer discovery record missing or invalid\n' "$role" >&2;return 1; }
+    root=$(jq -r .root <<<"$record");artifact=$(jq -r .artifact <<<"$record");kind=$(jq -r .kind <<<"$record")
+    case "$role:$kind" in backup_cache_appdata:appdata|backup_boot_disk:boot) ;;*) return 1;;esac
+    # Retention can remove the previously recorded generation while a newly
+    # completed generation is already published in the producer request. Use
+    # that exact manifest identity within the enrolled root; never scan guesses.
+    if [[ "$kind" == appdata ]];then
+        local request="${ISS_REQUEST_FILE:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/iss-backup-request.json}" candidate digest
+        if [[ -f "$request" && ! -L "$request" ]];then
+            candidate=$(jq -er 'select(.schema==1 and (.completedAt|type)=="number" and .completedAt>0 and (.manifestSha256|type)=="string" and (.manifestSha256|test("^[a-f0-9]{64}$")))|.generation|select(type=="string")' "$request" 2>/dev/null) || candidate=''
+            if [[ "$candidate" == "$root"/backup_* && "${candidate##*/}" =~ ^backup_[0-9]{8}_[0-9]{6}$ && $(realpath -e "$candidate" 2>/dev/null) == "$candidate" ]] &&
+               pd_backup_artifact_valid "$root" "$candidate" appdata;then
+                digest=$(jq -r .manifestSha256 "$request")
+                [[ $(sha256sum "$candidate/backup_manifest.tsv"|awk '{print $1}') != "$digest" ]] || artifact="$candidate"
+            fi
+        fi
+    fi
+    # Only compact producer evidence is verified, never the archive payload.
+    pd_backup_artifact_valid "$root" "$artifact" "$kind" || { printf '%s: recorded backup artifact unavailable or its manifest/checksum is invalid: %s\n' "$role" "$artifact" >&2;return 1; }
+    printf '%s\n' "$root"
+}
+# END SHARED PATH DISCOVERY
 # BEGIN REPORT ATTACHMENTS
 # Latest-report attachments use the existing mail transport, never system-file edits.
 usr_report_notify() (
@@ -548,7 +671,7 @@ usr_ops_storage_prepare() {
 # END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
-    usr_ops_supervise "$0";exit $?
+    sd_supervise "$0";exit $?
 fi
 # END SCHEDULED EXECUTION SUPERVISOR
 # BEGIN EMBEDDED USER SCRIPTS CATALOG
@@ -1180,26 +1303,29 @@ backup_schedule_window() {
     [[ "$kind" != plugin ]] || name=backup_boot_disk
     catalog=$(mktemp "${TMP_DIR:-/tmp}/backup-catalog.XXXXXX") || return 1
     if ! usr_scripts_catalog "$BACKUP_SCHEDULE_FILE" "${USER_SCRIPTS_PHYSICAL_ROOT:-$(dirname "$BACKUP_SCHEDULE_FILE")/scripts}" >"$catalog";then cat "$catalog";rm -f "$catalog";return 1;fi
-    usr_scripts_due_window "$catalog" "$name" "$now" "$BACKUP_FINISH_GRACE_SECONDS" "$BACKUP_MAX_AGE_SECONDS" || rc=$?
+    local measured;measured=$(sd_allowance total "$BACKUP_FINISH_GRACE_SECONDS" 900 "$BACKUP_FINISH_GRACE_SECONDS" "$name")
+    usr_scripts_due_window "$catalog" "$name" "$now" "$measured" "$BACKUP_MAX_AGE_SECONDS" || rc=$?
     rm -f -- "$catalog";return "$rc"
 }
 
 backup_evidence() {
-    local kind="$1" source manifest hash now window cutoff
+    local kind="$1" source manifest hash now window cutoff root
     now=$(date +%s);BACKUP_REASON='Verified backup evidence unavailable'
     window=$(backup_schedule_window "$kind" "$now") || { BACKUP_REASON=$(jq -r '.source // .detail // "Required backup schedule unavailable; protection is not disabled"' <<<"$window" 2>/dev/null) || BACKUP_REASON="Required backup schedule unavailable; protection is not disabled";return 1; }
     cutoff=$(jq -r .cutoff <<<"$window")
     BACKUP_REASON="Verified backup required since $(TZ=Asia/Singapore date -d "@$cutoff" '+%Y-%m-%d %H:%M SGT'); $(jq -r .source <<<"$window")"
     if [[ "$kind" == docker ]];then
+      root=$(pd_backup_root backup_cache_appdata "") || { BACKUP_REASON="Appdata producer path unverified; update held";return 1; }
       source="$STATUS_DIR/iss-backup-request.json"
-      jq -e --argjson cutoff "$cutoff" '.schema==1 and .completedAt>=$cutoff and (.generation|startswith("/mnt/vault/backup/cache_backup/backup_")) and (.manifestSha256|test("^[a-f0-9]{64}$"))' "$source" >/dev/null || return 1
+      jq -e --argjson cutoff "$cutoff" --arg root "$root" '.schema==1 and .completedAt>=$cutoff and (.generation|startswith($root+"/backup_")) and (.manifestSha256|test("^[a-f0-9]{64}$"))' "$source" >/dev/null || return 1
       manifest=$(jq -r .generation "$source")/backup_manifest.tsv
       [[ -f "$manifest" && ! -L "$manifest" ]] || return 1
       hash=$(sha256sum "$manifest"|cut -d' ' -f1)
       [[ "$hash" == "$(jq -r .manifestSha256 "$source")" ]] || return 1
       cp "$source" "$TMP_DIR/backup-evidence.json"
     else
-      source=/mnt/vault/backup/boot_disk_backup/.backup_boot_disk_state.json
+      root=$(pd_backup_root backup_boot_disk "") || { BACKUP_REASON="Boot producer path unverified; update held";return 1; }
+      source="$root/.backup_boot_disk_state.json"
       jq -e --argjson cutoff "$cutoff" '.successfulAt>=$cutoff and (.archiveSha256|test("^[a-f0-9]{64}$"))' "$source" >/dev/null || return 1
       [[ -f "$(jq -r .backupFile "$source")" ]] || return 1
       cp "$source" "$TMP_DIR/backup-evidence.json"
@@ -2470,7 +2596,12 @@ HELP
 main() {
     case "${1:-}" in --help|-h) usage;return 0;;--version) printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION";return 0;;esac
     MODE="${1:-automatic}"
-    START_EPOCH=$(date +%s);RUN_ID="$(date +%Y%m%d_%H%M%S)_$$"
+    START_EPOCH=$(date +%s)
+    local cadence interval
+    cadence=$(usr_scripts_schedule_evidence system_update_coordinator) || cadence='{}'
+    interval=$(jq -r '.intervalSeconds//0' <<<"$cadence")
+    if [[ "$interval" =~ ^[1-9][0-9]*$ ]] && ((interval>120 && interval-60<MAX_RUNTIME_SECONDS));then MAX_RUNTIME_SECONDS=$((interval-60));fi
+    MAX_CHECKS_PER_RUN=$(sd_pressure_workers "$MAX_CHECKS_PER_RUN");RUN_ID="$(date +%Y%m%d_%H%M%S)_$$"
     for cmd in jq php docker flock timeout gzip tar sha256sum sync stat find df mountpoint;do command -v "$cmd" >/dev/null || { printf 'Required command unavailable: %s\n' "$cmd" >&2;return 1; };done
     exec {UPDATE_FD}>"$LOCK_FILE";flock -n "$UPDATE_FD" || { printf 'Update coordinator already active; invocation deferred.\n';return 0; }
     if ! initialize;then

@@ -1,15 +1,95 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.26.0"
+readonly SCRIPT_VERSION="3.27.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SYSTEM DYNAMIC POLICIES
+# Bounded measured timing and native role discovery; safety ceilings remain explicit.
+sd_timing_path() {
+    local role="${1:-${OPS_SCRIPT_ID:-}}" root="${SD_TIMING_ROOT:-/mnt/vault/cloud/logs/script}"
+    [[ "$role" =~ ^[a-z][a-z0-9_]*$ && "$root" == /* && ! -L "$root/$role" && ! -L "$root/$role/state" ]] || return 1
+    printf '%s/%s/state/dynamic-timing.json\n' "${root%/}" "$role"
+}
+
+sd_record_timing() (
+    local key="$1" duration="$2" rc="${3:-0}" role="${4:-${OPS_SCRIPT_ID:-}}" bytes="${5:-0}" file tmp fd export_fd now
+    [[ "$key" =~ ^[A-Za-z0-9_./:-]{1,120}$ && "$duration" =~ ^[0-9]+$ && "$rc" == 0 ]] || return 0
+    ((duration>0&&duration<=172800)) || return 0
+    [[ "$bytes" =~ ^[0-9]+$ && ${#bytes} -le 16 ]] || return 0
+    if [[ -z "${SD_TIMING_ROOT:-}" ]];then
+        case "$0" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;; *) return 0;;esac
+        mountpoint -q /mnt/vault || return 0
+    fi
+    file=$(sd_timing_path "$role") || return 0
+    [[ ! -L "$file" ]] || return 0
+    mkdir -p "${file%/*}" || return 0
+    exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 0;flock -s -n "$export_fd" || return 0
+    exec {fd}>"$file.lock" || return 0;flock -n "$fd" || return 0
+    now=$(date +%s);tmp=$(mktemp "${file%/*}/.timing.XXXXXX") || return 0
+    if [[ -f "$file" ]] && (( $(stat -c %s "$file")<=524288 ));then cat "$file" >"$tmp";else printf '{"schema":1,"samples":{}}' >"$tmp";fi
+    jq -ce --arg key "$key" --argjson bytes "$bytes" --argjson seconds "$duration" --argjson at "$now" '
+      select(.schema==1 and (.samples|type)=="object")|.samples[$key]=(((.samples[$key]//[])+[{at:$at,seconds:$seconds,bytes:$bytes,logicalBytesPerSecond:($bytes/$seconds)}])|unique_by(.at)|sort_by(.at)|.[-12:])|
+      .samples|=with_entries(.value|=map(select(.at>=$at-7776000 and .at<=$at)))|
+      .samples|=with_entries(select(.value|length>0))|.samples|= (to_entries|.[-128:]|from_entries)|.observedAt=$at' "$tmp" >"$tmp.next" && chmod 600 "$tmp.next" && mv "$tmp.next" "$file"
+    rm -f "$tmp" "$tmp.next"
+    return 0
+)
+
+sd_allowance() {
+    local key="$1" fallback="$2" floor="$3" ceiling="$4" role="${5:-${OPS_SCRIPT_ID:-}}" file evidence='[]' execution
+    file=$(sd_timing_path "$role") || { printf '%s\n' "$fallback";return; }
+    if [[ -f "$file" && ! -L "$file" ]] && (( $(stat -c %s "$file")<=524288 ));then
+        evidence=$(jq -ce --arg key "$key" --argjson now "$(date +%s)" '[.samples[$key][]?|select((.seconds|type)=="number" and .seconds>0 and .seconds<=172800 and .at>=$now-7776000 and .at<=$now)]' "$file") || evidence='[]'
+    fi
+    if [[ "$key" == total ]];then
+        execution="${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/execution/$role.json"
+        if [[ -f "$execution" && ! -L "$execution" ]] && (( $(stat -c %s "$execution")<=262144 ));then
+            evidence=$(jq -c --argjson known "$evidence" --arg role "$role" --argjson now "$(date +%s)" '$known + (if .name==$role then [.,.previousRun]|map(select((.executionStatus//.status)=="COMPLETED" and (.lastExitCode//.exitCode)==0 and .finishedAt<=$now and .finishedAt>=$now-7776000 and .durationSeconds>0 and .durationSeconds<=172800)|{at:.finishedAt,seconds:.durationSeconds}) else [] end)|unique_by(.at)' "$execution") || evidence='[]'
+        fi
+    fi
+    jq -nr --argjson rows "$evidence" --argjson fallback "$fallback" --argjson floor "$floor" --argjson cap "$ceiling" '
+      (if ($rows|length)>0 then (($rows|map(.seconds)|max)*1.30+30|ceil) else $fallback end) as $measured|
+      (if ($rows|length)<3 then [$measured,$fallback]|max else $measured end)|[.,$floor]|max|[.,$cap]|min'
+}
+
+sd_profile() {
+    local name="$1" info
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || return 1
+    if declare -F docker_cmd >/dev/null;then info=$(docker_cmd inspect "$name" 2>/dev/null) || return 1
+    else info=$(timeout 8 docker inspect "$name" 2>/dev/null) || return 1;fi
+    jq -er 'select(length==1)|.[0]|(.Config.Labels["unraid.media.role"]//"") as $label|
+      if ($label|IN("sonarr","radarr","sabnzbd","qbittorrent","bazarr","kometa","metafusion","imagemaid","recyclarr","pihole","tautulli","seerr","prowlarr")) then $label
+      elif (.Config.Image|test("(?:^|/)(?:plex|plexmediaserver|pms-docker|arch-plex(?:pass)?)(?::|@|$)";"i")) or .Config.Labels["unraid.media.plex"]=="true" then "plex"
+      else (.Config.Image|ascii_downcase|capture("(?:^|/)(?<role>sonarr|radarr|sabnzbd|qbittorrent|bazarr|kometa|metafusion|imagemaid|recyclarr|pihole|tautulli|seerr|prowlarr)(?::|@|$)").role) end' <<<"$info"
+}
+
+sd_native_gap() {
+    timeout 8 php /dev/stdin "$1" <<'SD_NATIVE_GAP'
+<?php
+function sdValues($s,$lo,$hi){$out=[];foreach(explode(',',$s) as $p){if(!preg_match('~^(\*|\d+(?:-\d+)?)(?:/(\d+))?$~D',$p,$m))throw new Exception('Unsupported cron');$step=(int)($m[2]??1);if($step<1)throw new Exception('Cron step');if($m[1]==='*'){[$a,$b]=[$lo,$hi];}elseif(str_contains($m[1],'-'))[$a,$b]=array_map('intval',explode('-',$m[1]));else{$a=(int)$m[1];$b=isset($m[2])?$hi:$a;}if($a<$lo||$b>$hi||$a>$b)throw new Exception('Cron bounds');for($i=$a;$i<=$b;$i+=$step)$out[$i]=true;}return $out;}
+try{$f=$argv[1];if(is_link($f)||!is_file($f)||filesize($f)>1048576)throw new Exception('Invalid schedule snapshot');$v=json_decode(file_get_contents($f),true,512,JSON_THROW_ON_ERROR);if(($v['verified']??false)!==true||!is_array($v['events']??null)||count($v['events'])>128)throw new Exception('Unverified schedule');$slots=[];$now=time();foreach($v['events'] as $e){$p=preg_split('/\s+/',trim($e['cron']));if(count($p)!==5)throw new Exception('Cron count');$sets=[];foreach([[0,59],[0,23],[1,31],[1,12],[0,7]] as $i=>[$lo,$hi])$sets[$i]=sdValues($p[$i],$lo,$hi);$zone=new DateTimeZone($e['timezone']??'Asia/Singapore');$date=(new DateTimeImmutable('@'.$now))->setTimezone($zone)->setTime(0,0)->modify('-7 days');for($d=0;$d<22;$d++){$day=$date->modify('+'.$d.' days');$dom=isset($sets[2][(int)$day->format('j')]);$dow=(int)$day->format('w');$weekday=isset($sets[4][$dow])||($dow===0&&isset($sets[4][7]));if(!isset($sets[3][(int)$day->format('n')])||!($p[2]!=='*'&&$p[4]!=='*'?($dom||$weekday):($dom&&$weekday)))continue;foreach(array_keys($sets[1]) as $h)foreach(array_keys($sets[0]) as $m)$slots[$day->setTime($h,$m)->getTimestamp()]=true;}}
+ $slots=array_keys($slots);sort($slots);$max=0;$last=0;$next=0;foreach($slots as $i=>$at){if($i)$max=max($max,$at-$slots[$i-1]);if($at<=$now)$last=$at;elseif(!$next)$next=$at;}if($v['events']&&!$max)throw new Exception('No recurring slots');echo json_encode(['verified'=>true,'maxGapSeconds'=>$max,'lastAt'=>$last,'nextAt'=>$next,'disabled'=>!$v['events']]);
+}catch(Throwable $e){echo json_encode(['verified'=>false,'detail'=>$e->getMessage()]);exit(1);}
+SD_NATIVE_GAP
+}
+
+sd_supervise() {
+    local started=$(date +%s) rc=0
+    usr_ops_supervise "$@" || rc=$?
+    if ((rc==0));then
+        case "$OPS_SCRIPT_ID" in backup_boot_disk|backup_cache_appdata|backup_media_remote|backup_vault_remote) ;;
+          *) sd_record_timing total "$(( $(date +%s)-started ))" 0 || true;;esac
+    fi
+    return "$rc"
+}
+# END SYSTEM DYNAMIC POLICIES
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Monitor Docker availability and apply bounded service recovery.
-# WORKFLOW: Discover current containers; evaluate readiness and job evidence; recover
-#   interrupted backup-owned stops through the producer; restart eligible failed services.
+# WORKFLOW: Discover current container identities; check health and native job cadence; allow
+#   bounded measured startup time; recover only eligible failures.
 # SAFETY LIMITS: Separate content errors from restart authority; preserve dependency order,
 #   exact identities, retry caps and maintenance suppression; report backup overruns.
 # COORDINATION: Coordinate with appdata backups, database repair and updates; delegate weekly
@@ -210,7 +290,7 @@ usr_ops_storage_prepare() {
 # END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
-    usr_ops_supervise "$0";exit $?
+    sd_supervise "$0";exit $?
 fi
 # END SCHEDULED EXECUTION SUPERVISOR
 # BEGIN EMBEDDED USER SCRIPTS CATALOG
@@ -1443,6 +1523,14 @@ wd_native_partial_counts() {
 
 job_deadlines() {
     local name="$1" first="$2" started="$3" finished="$4" max_age="$5" runtime="$6" stamp="$4"
+    local manifest="${TMP_DIR:-/tmp}/job-schedule-${name}.json" native gap learned
+    if container_update_schedule "$name" >"$manifest" 2>/dev/null && native=$(sd_native_gap "$manifest");then
+        if jq -e '.disabled==true' <<<"$native" >/dev/null;then return 0;fi
+        gap=$(jq -r .maxGapSeconds <<<"$native")
+        learned=$(sd_allowance "job/$name" 900 60 86400)
+        [[ "$gap" =~ ^[1-9][0-9]*$ ]] && max_age=$(( (gap+learned+3599)/3600 ))
+    fi
+
     if (( started > finished && runtime > 0 && NOW - started > runtime * 3600 )); then
         observe "$name:job-overrun" CRITICAL "Scheduled job exceeded configured ${runtime}h runtime limit" || return 1
     fi
@@ -1877,10 +1965,18 @@ check_job() {
             observe "$name:job-warnings" WARNING "Recyclarr native scheduler completed with warnings: $(jq -r '.[0:4]|join("; ")' <<< "$native_warnings"); sync is not rerun by this monitor" || return 1
         fi
     fi
+    [[ "$result" != success || "$finished" -le "$started" ]] || sd_record_timing "job/$name" "$((finished-started))" 0 || true
     job_deadlines "$name" "$first" "$started" "$finished" "$max_age" "$runtime" || return 1
     for frequency in "${JOB_FREQUENCY_RULES[@]}"; do
         IFS='|' read -r key min_runs hours <<<"$frequency"
         [[ "$key" == "$profile" ]] || continue
+        local frequency_manifest="${TMP_DIR:-/tmp}/job-frequency-$name.json" frequency_native
+        if container_update_schedule "$name" >"$frequency_manifest" 2>/dev/null && frequency_native=$(sd_native_gap "$frequency_manifest");then
+            local native_gap;native_gap=$(jq -r .maxGapSeconds <<<"$frequency_native")
+            if [[ "$native_gap" =~ ^[1-9][0-9]*$ ]];then
+                min_runs=$((hours*3600/native_gap));((min_runs>=1)) || min_runs=1
+            fi
+        fi
         if (( NOW - first >= hours * 3600 )); then
             count="$(jq -r --arg name "$name" --argjson cutoff "$((NOW - hours * 3600))" '[.jobs[$name].history[] | select(. >= $cutoff)] | length' "$STATE_WORK")"
             if (( count < min_runs )); then observe "$name:job-frequency" CRITICAL "Only $count successful runs observed in ${hours}h; expected at least $min_runs" || return 1; fi
@@ -1910,15 +2006,16 @@ retire_inventory_service() {
 # reported findings; job outcome remains monitored separately. Update readiness
 # additionally requires an idle job so a native recreation does not interrupt it.
 scheduler_readiness() {
-    local name="$1" purpose="$2" processes file profile="$1" rule configured_profile log_age configured_age configured_runtime configured_source
-    log_age=6;[[ "$name" != imagemaid ]] || log_age=192
+    local name="$1" purpose="$2" processes file profile rule configured_profile log_age configured_age configured_runtime configured_source
+    profile=$(sd_profile "$name") || profile=$name
+    log_age=6;[[ "$profile" != imagemaid ]] || log_age=192
     for rule in "${JOB_RULES[@]}";do
         IFS='|' read -r configured_profile configured_age configured_runtime configured_source <<<"$rule"
         [[ "$configured_profile" != "$profile" ]] || { log_age="$configured_age";break; }
     done
     [[ "$log_age" =~ ^[1-9][0-9]*$ ]] && ((log_age<=8760)) || return 1
     processes=$(docker_cmd top "$name" -eo pid,comm,args) || return 1
-    if [[ "$name" == recyclarr ]];then
+    if [[ "$profile" == recyclarr ]];then
       grep -q 'supercronic' <<<"$processes" || return 1
       docker_cmd exec "$name" sh -c 'test -r /tmp/crontab && recyclarr --version >/dev/null' >/dev/null 2>&1 || return 1
       if [[ "$purpose" == update ]] && grep -Eq '(^|[ /])(cron\.sh|recyclarr[[:space:]]+sync)([[:space:]]|$)' <<<"$processes";then
@@ -1926,8 +2023,8 @@ scheduler_readiness() {
       else jq -n '{ready:true,classification:"ready",source:"native-scheduler",detail:"Recyclarr cron scheduler, crontab and application binary verified; job outcome is monitored separately"}';fi
       return
     fi
-    case "$name" in kometa) file=/config/logs/meta.log;;imagemaid) file=/config/logs/imagemaid.log;;*) return 1;;esac
-    grep -Eq "(^|[ /])$name\\.py([[:space:]]|$)" <<<"$processes" || return 1
+    case "$profile" in kometa) file=/config/logs/meta.log;;imagemaid) file=/config/logs/imagemaid.log;;*) return 1;;esac
+    grep -Eq "(^|[ /])$profile\\.py([[:space:]]|$)" <<<"$processes" || return 1
     docker_cmd exec -i "$name" python3 - "$profile" "$file" "$purpose" "$log_age" <<'PY'
 import datetime, json, os, re, stat, sys, time
 from zoneinfo import ZoneInfo
@@ -2023,8 +2120,9 @@ arr_activity_summary() {
       {ready:($commands|length)==0 and ($imports|length)==0,classification:(if ($commands|length)+($imports|length)>0 then "busy" else "ready" end),source:"native-arr-activity",apiCapability:.apiCapability,activeCommands:($commands|length),activeImports:($imports|length),detail:(if ($commands|length)+($imports|length)>0 then "Active Arr file-changing/unknown command or import; update deferred until completion" else "No protected Arr file operation; queued commands, downloading, pending four-hour post-processing and import warnings allow updates" end)}'
 }
 arr_update_readiness() (
-    local name="$1" metadata key port base app work root record commands queue
-    case "$name" in sonarr) app=Sonarr;;radarr) app=Radarr;;*) return 1;;esac
+    local name="$1" profile metadata key port base app work root record commands queue
+    profile=$(sd_profile "$name") || profile=$name
+    case "$profile" in sonarr) app=Sonarr;;radarr) app=Radarr;;*) return 1;;esac
     metadata=$(docker_cmd exec "$name" sh -c '
       config=/config/config.xml
       sed -n "s:.*<ApiKey>\\([^<]*\\)</ApiKey>.*:key=\\1:p; s:.*<Port>\\([^<]*\\)</Port>.*:port=\\1:p; s:.*<UrlBase>\\([^<]*\\)</UrlBase>.*:base=\\1:p" "$config"' </dev/null) || return 1
@@ -2050,10 +2148,10 @@ arr_update_readiness() (
 
 
 sab_readiness() {
-    local purpose="$1" tools processes
-    processes=$(docker_cmd top sabnzbd -eo pid,comm) || return 1
+    local purpose="$1" name="${2:-sabnzbd}" tools processes
+    processes=$(docker_cmd top "$name" -eo pid,comm) || return 1
     tools=$(awk 'NR>1 && $2 ~ /^(unrar|rar|7z|7za|7zz|7zzs|unzip|par2|par2repair|par2cmdline.*)$/ {n++} END {print n+0}' <<<"$processes")
-    docker_cmd exec -i sabnzbd /lsiopy/bin/python3 - "$purpose" "$tools" <<'PY'
+    docker_cmd exec -i "$name" /lsiopy/bin/python3 - "$purpose" "$tools" <<'PY'
 import configobj,json,sys,urllib.parse,urllib.request
 c=configobj.ConfigObj('/config/sabnzbd.ini',interpolation=False)['misc']
 q=urllib.parse.urlencode({'mode':'queue','output':'json','apikey':c['api_key'],'limit':1000})
@@ -2121,11 +2219,13 @@ watchdog_schedule_inventory() {
 container_update_schedule() {
     # Read scheduling inputs only; no Docker/app setting is changed. Unknown
     # syntax defers that app rather than guessing a time or changing its clock.
-    local name="$1" info zone
+    local name="$1" info zone profile
+    profile=$(sd_profile "$name") || profile=unknown
     valid_service_name "$name" || return 2
-    case "$name" in
+    [[ "$profile" != unknown ]] || { printf '{"schema":1,"verified":false,"events":[],"detail":"Installed scheduling role unavailable"}\n';return 0; }
+    case "$profile" in
       kometa|imagemaid|metafusion)
-        docker_cmd exec -i "$name" python3 - "$name" <<'PYSCHEDULE'
+        docker_cmd exec -i "$name" python3 - "$profile" <<'PYSCHEDULE'
 import datetime,json,os,re,sys,time
 from pathlib import Path
 name=sys.argv[1];events=[]
@@ -2163,9 +2263,9 @@ except Exception as e:
 PYSCHEDULE
         ;;
       recyclarr)
-        info=$(docker_cmd inspect recyclarr) || return 1
+        info=$(docker_cmd inspect "$name") || return 1
         zone=$(jq -r '.[0].Config.Env|map(select(startswith("TZ="))|sub("^TZ=";""))|.[0] // "UTC"|if .=="" then "UTC" else . end' <<<"$info")
-        docker_cmd exec recyclarr cat /tmp/crontab | awk '!/^#/ && /\/cron\.sh/ {print $1,$2,$3,$4,$5}' |
+        docker_cmd exec "$name" cat /tmp/crontab | awk '!/^#/ && /\/cron\.sh/ {print $1,$2,$3,$4,$5}' |
         jq -Rsc --arg zone "$zone" '{schema:1,name:"recyclarr",verified:(length>0),events:(split("\n")|map(select(length>0)|{label:"Recyclarr scheduled sync",cron:.,timezone:$zone,durationSeconds:0}))}';;
       sabnzbd)
         docker_cmd exec -i "$name" /lsiopy/bin/python3 - <<'PYSAB'
@@ -2184,7 +2284,7 @@ except Exception:
     print(json.dumps(dict(schema=1,name='sabnzbd',verified=False,events=[],detail='Native SAB schedule unavailable; update deferred')))
 PYSAB
         ;;
-      plex-media|plex-media-server)
+      plex|plex-media|plex-media-server)
         info=$(docker_cmd inspect "$name") || return 1
         zone=$(jq -r '.[0].Config.Env|map(select(startswith("TZ="))|sub("^TZ=";""))|.[0] // "UTC"|if .=="" then "UTC" else . end' <<<"$info")
         docker_cmd exec "$name" cat '/config/Library/Application Support/Plex Media Server/Preferences.xml' |
@@ -2208,10 +2308,11 @@ vpn_readiness_json() (
 )
 
 readiness_json() {
-    local name="$1" purpose="${2:-health}" info url='' spec health ready=false source=unverified detail='Application readiness unverified' result=unconfigured evidence=''
+    local name="$1" profile purpose="${2:-health}" info url='' spec health ready=false source=unverified detail='Application readiness unverified' result=unconfigured evidence=''
     valid_service_name "$name" || return 2
+    profile=$(sd_profile "$name") || profile=$name
     local plex_journal="${PLEX_OPERATION_JOURNAL:-/mnt/vault/cloud/logs/script/media_plex_dbrepair/state/active-operation.json}"
-    if [[ "$purpose" == update && ( "$name" == plex-media || "$name" == plex-media-server ) && -e "$plex_journal" ]];then
+    if [[ "$purpose" == update && "$profile" == plex && -e "$plex_journal" ]];then
       if ! jq -e --arg name "$name" '.schema==1 and .container!=$name' "$plex_journal" >/dev/null 2>&1;then jq -n --arg name "$name" '{schema:1,name:$name,ready:false,source:"pending-dbrepair",detail:"Unresolved native DBRepair operation; no update/restart until its final state is reconciled"}';return 0;fi
     fi
     TMP_DIR=$(mktemp -d /tmp/watchdog-readiness.XXXXXX) || return 1
@@ -2226,9 +2327,9 @@ readiness_json() {
         result="$PROBE_RESULT";detail="$PROBE_MESSAGE";source=application-probe
         [[ "$result" != ready ]] || ready=true
         if [[ "$ready" == false ]];then
-          case "$name" in
+          case "$profile" in
             kometa|imagemaid|recyclarr) evidence=$(scheduler_readiness "$name" "$( [[ "$purpose" == startup ]] && printf health || printf '%s' "$purpose" )" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-scheduler","detail":"Scheduler process/native completion evidence could not be verified; update deferred"}';;
-            sabnzbd) evidence=$(sab_readiness "$purpose" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-sab-api","detail":"Authenticated SAB queue/history could not be verified; update deferred"}';;
+            sabnzbd) evidence=$(sab_readiness "$purpose" "$name" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-sab-api","detail":"Authenticated SAB queue/history could not be verified; update deferred"}';;
 
           esac
         fi
@@ -2237,13 +2338,13 @@ readiness_json() {
       # just like Docker health and a direct HTTP readiness response.
       if [[ -n "$evidence" ]] && jq -e '(.ready|type)=="boolean"' <<<"$evidence" >/dev/null 2>&1;then ready=$(jq -r .ready <<<"$evidence");fi
       if [[ "$purpose" == update && "$ready" == true ]];then
-        case "$name" in
+        case "$profile" in
           kometa|imagemaid|recyclarr) [[ -n "$evidence" ]] || evidence=$(scheduler_readiness "$name" "$purpose" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-scheduler","detail":"Scheduler readiness could not be verified"}';;
-          sabnzbd) [[ -n "$evidence" ]] || evidence=$(sab_readiness "$purpose" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-sab-api","detail":"SAB activity state could not be verified"}';;
+          sabnzbd) [[ -n "$evidence" ]] || evidence=$(sab_readiness "$purpose" "$name" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-sab-api","detail":"SAB activity state could not be verified"}';;
           sonarr|radarr) evidence=$(arr_update_readiness "$name" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"native-arr-activity","detail":"Native Arr command/import activity unavailable; update deferred"}';;
-          plex-media|plex-media-server) evidence=$(plex_update_readiness "$name" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"plex-sessions","detail":"Plex sessions could not be verified; update deferred"}';;
+          plex|plex-media|plex-media-server) evidence=$(plex_update_readiness "$name" 2>/dev/null) || evidence='{"ready":false,"classification":"unverified","source":"plex-sessions","detail":"Plex sessions could not be verified; update deferred"}';;
           metafusion)
-            if ! docker_cmd exec metafusion cat /tmp/metafusion-status.json | jq -e '.state=="idle"' >/dev/null 2>&1;then evidence='{"ready":false,"classification":"busy","source":"native-metafusion","detail":"MetaFusion is active or idle state unavailable; update deferred"}';fi;;
+            if ! docker_cmd exec "$name" cat /tmp/metafusion-status.json | jq -e '.state=="idle"' >/dev/null 2>&1;then evidence='{"ready":false,"classification":"busy","source":"native-metafusion","detail":"MetaFusion is active or idle state unavailable; update deferred"}';fi;;
           pihole)
             local transport answer
             for transport in udp tcp;do
@@ -2254,7 +2355,7 @@ readiness_json() {
             [[ -n "$evidence" ]] || evidence='{"ready":true,"classification":"ready","source":"dns-fallback","detail":"Pi-hole health and independent Raspberry Pi fallback DNS verified over UDP and TCP"}';;
         esac
       fi
-      if [[ "$name" == qbittorrent && "$ready" == true && "$purpose" != startup ]];then evidence=$(vpn_readiness_json "$name") || evidence='';fi
+      if [[ "$profile" == qbittorrent && "$ready" == true && "$purpose" != startup ]];then evidence=$(vpn_readiness_json "$name") || evidence='';fi
       if [[ -n "$evidence" ]] && jq -e '(.ready|type)=="boolean" and (.detail|type)=="string"' <<<"$evidence" >/dev/null 2>&1;then
         ready=$(jq -r .ready <<<"$evidence");source=$(jq -r .source <<<"$evidence");detail=$(jq -r .detail <<<"$evidence");result=$(jq -r .classification <<<"$evidence")
       fi
@@ -2871,10 +2972,18 @@ check_service() {
     started="$(jq -r '.[0].State.StartedAt // ""' <<<"$info")"
     epoch="$(date -d "$started" +%s 2>/dev/null || printf 0)"
     uptime=$((NOW - epoch))
-    if [[ "$status" == running ]] && (( epoch > 0 && uptime >= 0 && uptime < CONTAINER_GRACE_SECONDS )); then
+    local measured_grace
+    measured_grace=$(sd_allowance "startup/$name" "$CONTAINER_GRACE_SECONDS" 30 "$CONTAINER_GRACE_SECONDS")
+    if [[ "$status" == running ]] && (( epoch > 0 && uptime >= 0 && uptime < measured_grace )); then
         FROZEN["$name"]=1
         log INFO "$name: startup grace (${uptime}s)"
         return
+    fi
+    if [[ "$status" == running && "$health" == healthy ]] && ((uptime>0&&uptime<=BOOT_GRACE_SECONDS));then
+        if ! jq -e --arg name "$name" --arg id "$id:$epoch" '.services[$name].readinessInstance==$id' "$STATE_WORK" >/dev/null;then
+            sd_record_timing "startup/$name" "$uptime" 0 || true
+            mutate --arg name "$name" --arg id "$id:$epoch" '.services[$name].readinessInstance=$id' || return 1
+        fi
     fi
     previous_id="$(jq -r --arg name "$name" '.services[$name].id // ""' "$STATE_WORK")"
     previous_count="$(jq -r --arg name "$name" '.services[$name].restartCount // 0' "$STATE_WORK")"

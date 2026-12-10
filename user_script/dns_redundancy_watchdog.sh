@@ -1,15 +1,67 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.7.3"
+readonly SCRIPT_VERSION="1.8.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'dns_redundancy_watchdog.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SYSTEM DYNAMIC POLICIES
+# Bounded measured timing and native role discovery; safety ceilings remain explicit.
+sd_timing_path() {
+    local role="${1:-${OPS_SCRIPT_ID:-}}" root="${SD_TIMING_ROOT:-/mnt/vault/cloud/logs/script}"
+    [[ "$role" =~ ^[a-z][a-z0-9_]*$ && "$root" == /* && ! -L "$root/$role" && ! -L "$root/$role/state" ]] || return 1
+    printf '%s/%s/state/dynamic-timing.json\n' "${root%/}" "$role"
+}
+
+sd_record_timing() (
+    local key="$1" duration="$2" rc="${3:-0}" role="${4:-${OPS_SCRIPT_ID:-}}" bytes="${5:-0}" file tmp fd export_fd now
+    [[ "$key" =~ ^[A-Za-z0-9_./:-]{1,120}$ && "$duration" =~ ^[0-9]+$ && "$rc" == 0 ]] || return 0
+    ((duration>0&&duration<=172800)) || return 0
+    [[ "$bytes" =~ ^[0-9]+$ && ${#bytes} -le 16 ]] || return 0
+    if [[ -z "${SD_TIMING_ROOT:-}" ]];then
+        case "$0" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;; *) return 0;;esac
+        mountpoint -q /mnt/vault || return 0
+    fi
+    file=$(sd_timing_path "$role") || return 0
+    [[ ! -L "$file" ]] || return 0
+    mkdir -p "${file%/*}" || return 0
+    exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 0;flock -s -n "$export_fd" || return 0
+    exec {fd}>"$file.lock" || return 0;flock -n "$fd" || return 0
+    now=$(date +%s);tmp=$(mktemp "${file%/*}/.timing.XXXXXX") || return 0
+    if [[ -f "$file" ]] && (( $(stat -c %s "$file")<=524288 ));then cat "$file" >"$tmp";else printf '{"schema":1,"samples":{}}' >"$tmp";fi
+    jq -ce --arg key "$key" --argjson bytes "$bytes" --argjson seconds "$duration" --argjson at "$now" '
+      select(.schema==1 and (.samples|type)=="object")|.samples[$key]=(((.samples[$key]//[])+[{at:$at,seconds:$seconds,bytes:$bytes,logicalBytesPerSecond:($bytes/$seconds)}])|unique_by(.at)|sort_by(.at)|.[-12:])|
+      .samples|=with_entries(.value|=map(select(.at>=$at-7776000 and .at<=$at)))|
+      .samples|=with_entries(select(.value|length>0))|.samples|= (to_entries|.[-128:]|from_entries)|.observedAt=$at' "$tmp" >"$tmp.next" && chmod 600 "$tmp.next" && mv "$tmp.next" "$file"
+    rm -f "$tmp" "$tmp.next"
+    return 0
+)
+
+sd_resolve_role() {
+    local role="$1" ids info after
+    ids=$(timeout 8 docker ps -aq --no-trunc) || return 1;[[ -n "$ids" ]] || return 1
+    local -a all;mapfile -t all <<<"$ids";((${#all[@]}<=256)) || return 1
+    info=$(timeout 10 docker inspect "${all[@]}") || return 1
+    after=$(timeout 8 docker ps -aq --no-trunc) || return 1
+    [[ $(sort <<<"$ids") == "$(sort <<<"$after")" ]] || return 1
+    jq -er --arg role "$role" --argjson count "${#all[@]}" 'select(length==$count)|[.[]|select(.Config.Labels["unraid.media.role"]==$role or (.Config.Image|test("(?:^|/)"+$role+"(?::|@|$)";"i")))|.Name|ltrimstr("/")]|select(length==1)|.[0]' <<<"$info"
+}
+
+sd_supervise() {
+    local started=$(date +%s) rc=0
+    usr_ops_supervise "$@" || rc=$?
+    if ((rc==0));then
+        case "$OPS_SCRIPT_ID" in backup_boot_disk|backup_cache_appdata|backup_media_remote|backup_vault_remote) ;;
+          *) sd_record_timing total "$(( $(date +%s)-started ))" 0 || true;;esac
+    fi
+    return "$rc"
+}
+# END SYSTEM DYNAMIC POLICIES
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Monitor primary Unraid Pi-hole and the independent Raspberry Pi fallback.
-# WORKFLOW: Probe DNS transports and answers; distinguish maintenance from failure; apply
-#   configured bounded recovery; report changes.
+# WORKFLOW: Discover one verified Pi-hole owner; check fixed primary and fallback endpoints;
+#   report address disagreement; poll bounded recovery readiness.
 # SAFETY LIMITS: Require repeated evidence and recovery limits; an unavailable probe does not
 #   establish a failed resolver.
 # COORDINATION: Respect Docker, backup and update maintenance; provide DNS evidence to host
@@ -163,7 +215,7 @@ usr_ops_storage_prepare() {
 # END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
-    usr_ops_supervise "$0";exit $?
+    sd_supervise "$0";exit $?
 fi
 # END SCHEDULED EXECUTION SUPERVISOR
 set -uo pipefail
@@ -921,6 +973,15 @@ fallback_recovery_needed() {
 }
 
 
+primary_endpoint_guard() {
+    local primary_native
+    primary_native=$(timeout 8 docker inspect "$PRIMARY_CONTAINER" 2>/dev/null) || primary_native='[]'
+    if jq -e --arg target "$PRIMARY_DNS_IP" 'length==1 and (.[0].HostConfig.NetworkMode|IN("bridge","host","none")|not) and ([.[0].NetworkSettings.Networks[].IPAddress|select(.!="")]|length)>0 and all(.[0].NetworkSettings.Networks[];.IPAddress!=$target)' <<<"$primary_native" >/dev/null;then
+        EVENTS+=("Primary DNS endpoint differs from verified custom-network container address; configured client-facing address retained")
+        ENABLE_PRIMARY_RECOVERY=false
+    fi
+}
+
 recover_primary() {
     maintenance_active primary && return 0
     local action="restart"
@@ -945,7 +1006,13 @@ recover_primary() {
         docker restart "$PRIMARY_CONTAINER" >/dev/null 2>&1 || true
     fi
 
-    sleep "$PRIMARY_RESTART_WAIT_SECONDS"
+    local recovery_started=$(date +%s) until=$(( $(date +%s)+PRIMARY_RESTART_WAIT_SECONDS ))
+    while (( $(date +%s)<until ));do
+        check_dns_endpoint PRIMARY "$PRIMARY_DNS_IP" "$PRIMARY_LOCAL_EXPECTED"
+        [[ "$PRIMARY_DNS_OK" != true ]] || break
+        sleep 1
+    done
+    [[ "$PRIMARY_DNS_OK" != true ]] || sd_record_timing dns-primary-startup "$(( $(date +%s)-recovery_started ))" 0 || true
     inspect_primary_container || true
     if [[ "$PRIMARY_IN_MAINTENANCE" == true ]]; then
         PRIMARY_UDP_REASON="planned maintenance; not tested"; PRIMARY_TCP_REASON="$PRIMARY_UDP_REASON"; PRIMARY_LOCAL_REASON="$PRIMARY_UDP_REASON"
@@ -984,7 +1051,13 @@ recover_fallback() {
         return 1
     fi
 
-    sleep "$FALLBACK_RESTART_WAIT_SECONDS"
+    local recovery_started=$(date +%s) until=$(( $(date +%s)+FALLBACK_RESTART_WAIT_SECONDS ))
+    while (( $(date +%s)<until ));do
+        check_dns_endpoint FALLBACK "$FALLBACK_DNS_IP" "$FALLBACK_LOCAL_EXPECTED"
+        [[ "$FALLBACK_DNS_OK" != true ]] || break
+        sleep 1
+    done
+    [[ "$FALLBACK_DNS_OK" != true ]] || sd_record_timing dns-fallback-startup "$(( $(date +%s)-recovery_started ))" 0 || true
     check_dns_endpoint FALLBACK "$FALLBACK_DNS_IP" "$FALLBACK_LOCAL_EXPECTED"
 
     if [[ "$FALLBACK_DNS_OK" == true ]]; then
@@ -1446,6 +1519,10 @@ main() {
 
     exec {STATE_EXPORT_FD}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 1
     if ! flock -s -n "$STATE_EXPORT_FD"; then printf 'State export active; DNS scan deferred.\n'; return 0; fi
+    local discovered_primary
+    if discovered_primary=$(sd_resolve_role pihole);then PRIMARY_CONTAINER=$discovered_primary
+    else ENABLE_PRIMARY_RECOVERY=false;log WARN 'Pi-hole role absent/ambiguous; fixed DNS endpoint checks continue, automatic container recovery held';fi
+    primary_endpoint_guard
     primary_maintenance_gate || return 1
     TMP_DIR="$(mktemp -d /tmp/dns-redundancy-watchdog.XXXXXX)" || return 1
     initialize_state

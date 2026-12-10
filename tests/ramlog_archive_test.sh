@@ -89,6 +89,7 @@ unset -f tar
 printf 'Bounded worker timeout preserves completed snapshots\n'
 # Success is established from read-back, not a grepped human log sentence.
 ARCHIVE_MAX_BYTES=$((256*1024*1024));ARCHIVE_TIMEOUT_SECONDS=25
+usr_scripts_schedule_evidence(){ printf '{"verified":false}\n'; }
 timeout(){ archive_ramlogs manual >/dev/null; }
 run_ramlog_archive manual
 jq -e --arg boot "$(cat "$BOOT_ID_FILE")" '.schema==1 and .bootId==$boot and .payloadBytes>0 and (.manifestSha256|length)==64' "$STATE_DIR/checkpoint.json" >/dev/null

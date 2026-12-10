@@ -225,8 +225,10 @@ hc_thermal_only_messages() {
 hc_daily_watchdog_guard() {
     local now file="${HC_FAST_RECEIPT:-/run/host-health-receipt.json}" boot schedule="${HC_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}"
     now=$(date +%s);boot=$(cat /proc/sys/kernel/random/boot_id)
+    local allowance=900
+    if declare -F sd_freshness >/dev/null;then allowance=$(sd_freshness host_health_watchdog 900 120 1200);fi
     if hc_owned_json "$schedule" && jq -e '[to_entries[]|select(.key|endswith("/host_health_watchdog/script"))][0].value.frequency as $frequency | ($frequency==null or ($frequency|IN("manual","disabled","never")))' "$schedule" >/dev/null;then HC_FAST_FRESH=0;return 0;fi
-    if hc_owned_json "$file" && jq -e --arg boot "$boot" --argjson now "$now" '.status=="COMPLETE" and .bootId==$boot and .observedAt<=$now+60 and .observedAt>=$now-900' "$file" >/dev/null;then
+    if hc_owned_json "$file" && jq -e --arg boot "$boot" --argjson now "$now" --argjson allowance "$allowance" '.status=="COMPLETE" and .bootId==$boot and .observedAt<=$now+60 and .observedAt>=$now-$allowance' "$file" >/dev/null;then
         HC_FAST_FRESH=1
         return 0
     fi
@@ -234,6 +236,8 @@ hc_daily_watchdog_guard() {
     record_finding warning monitoring monitoring.freshness '' 'Fast host watchdog evidence unavailable' 'No recent same-boot fast host receipt; daily disk checks and mount/filesystem/syslog fallbacks continue independently.' 'Review host_health_watchdog and its existing five-minute schedule. No service or disk maintenance was forced.' host_watchdog_stale
 }
 hc_storage_snapshot() {
+    local allowance=1200
+    if declare -F sd_freshness >/dev/null;then allowance=$(sd_freshness host_health_watchdog 1200 120 1200);fi
     local now="$1" file="${SYSLOG_INCIDENT_ROOT:-/mnt/vault/cloud/logs/script/host_health_watchdog}/state/incidents.json" events='[]' xfs='[]' heartbeat=0
     local ledger="${XFS_INCIDENT_FILE:-/boot/config/plugins/user.scripts/scripts/host_health_watchdog/xfs_faults.tsv}" verified=true
     if hc_owned_json "$file";then
@@ -246,7 +250,7 @@ hc_storage_snapshot() {
     file="${HC_SYSLOG_HEARTBEAT:-${STATE_DIR:-/tmp/host_health_watchdog_state}/storage-watch.epoch}"
     if [[ -f "$file" && ! -L "$file" && -O "$file" ]];then read -r heartbeat < "$file" || heartbeat=0;fi
     [[ "$heartbeat" =~ ^[0-9]+$ ]] || heartbeat=0
-    jq -nc --argjson verified "$verified" --argjson events "$events" --argjson xfs "$xfs" --argjson heartbeat "$heartbeat" --argjson now "$now" --arg execution "${HC_SYSLOG_RUN_STATUS:-NOT_COLLECTED_THIS_INVOCATION}" '{evidenceVerified:$verified,executionStatus:$execution,lastSuccessfulScanEpoch:$heartbeat,fresh:($heartbeat>0 and $heartbeat<=$now+60 and $heartbeat>=$now-1200),recentCriticalEvents:$events,openXfsSources:$xfs}'
+    jq -nc --argjson verified "$verified" --argjson events "$events" --argjson xfs "$xfs" --argjson allowance "$allowance" --argjson heartbeat "$heartbeat" --argjson now "$now" --arg execution "${HC_SYSLOG_RUN_STATUS:-NOT_COLLECTED_THIS_INVOCATION}" '{evidenceVerified:$verified,executionStatus:$execution,lastSuccessfulScanEpoch:$heartbeat,fresh:($heartbeat>0 and $heartbeat<=$now+60 and $heartbeat>=$now-$allowance),recentCriticalEvents:$events,openXfsSources:$xfs}'
 }
 hc_time_label() {
     local epoch="${1:-0}"

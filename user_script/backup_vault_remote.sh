@@ -1,15 +1,74 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.33.11"
+readonly SCRIPT_VERSION="1.34.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SYSTEM DYNAMIC POLICIES
+# Bounded measured timing and native role discovery; safety ceilings remain explicit.
+sd_timing_path() {
+    local role="${1:-${OPS_SCRIPT_ID:-}}" root="${SD_TIMING_ROOT:-/mnt/vault/cloud/logs/script}"
+    [[ "$role" =~ ^[a-z][a-z0-9_]*$ && "$root" == /* && ! -L "$root/$role" && ! -L "$root/$role/state" ]] || return 1
+    printf '%s/%s/state/dynamic-timing.json\n' "${root%/}" "$role"
+}
+
+sd_record_timing() (
+    local key="$1" duration="$2" rc="${3:-0}" role="${4:-${OPS_SCRIPT_ID:-}}" bytes="${5:-0}" file tmp fd export_fd now
+    [[ "$key" =~ ^[A-Za-z0-9_./:-]{1,120}$ && "$duration" =~ ^[0-9]+$ && "$rc" == 0 ]] || return 0
+    ((duration>0&&duration<=172800)) || return 0
+    [[ "$bytes" =~ ^[0-9]+$ && ${#bytes} -le 16 ]] || return 0
+    if [[ -z "${SD_TIMING_ROOT:-}" ]];then
+        case "$0" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;; *) return 0;;esac
+        mountpoint -q /mnt/vault || return 0
+    fi
+    file=$(sd_timing_path "$role") || return 0
+    [[ ! -L "$file" ]] || return 0
+    mkdir -p "${file%/*}" || return 0
+    exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 0;flock -s -n "$export_fd" || return 0
+    exec {fd}>"$file.lock" || return 0;flock -n "$fd" || return 0
+    now=$(date +%s);tmp=$(mktemp "${file%/*}/.timing.XXXXXX") || return 0
+    if [[ -f "$file" ]] && (( $(stat -c %s "$file")<=524288 ));then cat "$file" >"$tmp";else printf '{"schema":1,"samples":{}}' >"$tmp";fi
+    jq -ce --arg key "$key" --argjson bytes "$bytes" --argjson seconds "$duration" --argjson at "$now" '
+      select(.schema==1 and (.samples|type)=="object")|.samples[$key]=(((.samples[$key]//[])+[{at:$at,seconds:$seconds,bytes:$bytes,logicalBytesPerSecond:($bytes/$seconds)}])|unique_by(.at)|sort_by(.at)|.[-12:])|
+      .samples|=with_entries(.value|=map(select(.at>=$at-7776000 and .at<=$at)))|
+      .samples|=with_entries(select(.value|length>0))|.samples|= (to_entries|.[-128:]|from_entries)|.observedAt=$at' "$tmp" >"$tmp.next" && chmod 600 "$tmp.next" && mv "$tmp.next" "$file"
+    rm -f "$tmp" "$tmp.next"
+    return 0
+)
+
+sd_allowance() {
+    local key="$1" fallback="$2" floor="$3" ceiling="$4" role="${5:-${OPS_SCRIPT_ID:-}}" file evidence='[]' execution
+    file=$(sd_timing_path "$role") || { printf '%s\n' "$fallback";return; }
+    if [[ -f "$file" && ! -L "$file" ]] && (( $(stat -c %s "$file")<=524288 ));then
+        evidence=$(jq -ce --arg key "$key" --argjson now "$(date +%s)" '[.samples[$key][]?|select((.seconds|type)=="number" and .seconds>0 and .seconds<=172800 and .at>=$now-7776000 and .at<=$now)]' "$file") || evidence='[]'
+    fi
+    if [[ "$key" == total ]];then
+        execution="${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/execution/$role.json"
+        if [[ -f "$execution" && ! -L "$execution" ]] && (( $(stat -c %s "$execution")<=262144 ));then
+            evidence=$(jq -c --argjson known "$evidence" --arg role "$role" --argjson now "$(date +%s)" '$known + (if .name==$role then [.,.previousRun]|map(select((.executionStatus//.status)=="COMPLETED" and (.lastExitCode//.exitCode)==0 and .finishedAt<=$now and .finishedAt>=$now-7776000 and .durationSeconds>0 and .durationSeconds<=172800)|{at:.finishedAt,seconds:.durationSeconds}) else [] end)|unique_by(.at)' "$execution") || evidence='[]'
+        fi
+    fi
+    jq -nr --argjson rows "$evidence" --argjson fallback "$fallback" --argjson floor "$floor" --argjson cap "$ceiling" '
+      (if ($rows|length)>0 then (($rows|map(.seconds)|max)*1.30+30|ceil) else $fallback end) as $measured|
+      (if ($rows|length)<3 then [$measured,$fallback]|max else $measured end)|[.,$floor]|max|[.,$cap]|min'
+}
+
+sd_supervise() {
+    local started=$(date +%s) rc=0
+    usr_ops_supervise "$@" || rc=$?
+    if ((rc==0));then
+        case "$OPS_SCRIPT_ID" in backup_boot_disk|backup_cache_appdata|backup_media_remote|backup_vault_remote) ;;
+          *) sd_record_timing total "$(( $(date +%s)-started ))" 0 || true;;esac
+    fi
+    return "$rc"
+}
+# END SYSTEM DYNAMIC POLICIES
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Copy completed local backups and configured vault data to restorable ISS generations.
-# WORKFLOW: Validate completion requests; wake ISS only for eligible work; copy, hash and
-#   promote; run required checks; retain generations and shut down.
+# WORKFLOW: Validate completed producer paths; wake ISS; adapt transfers; profile manifest, copy
+#   and SHA phases; publish and confirm shutdown.
 # SAFETY LIMITS: Reject unverified producer paths; acknowledge only verified copies; retain
 #   prior evidence and restore temporary remote settings.
 # COORDINATION: Consume appdata/boot discovery and completion evidence; share the ISS lease with
@@ -421,7 +480,7 @@ usr_ops_storage_prepare() {
 # END STORAGE LAYOUT
 # BEGIN SCHEDULED EXECUTION SUPERVISOR
 if [[ "${BASH_SOURCE[0]}" == "$0" && $# == 0 && "${USR_OPS_SUPERVISED:-}" != "$OPS_SCRIPT_ID" ]];then
-    usr_ops_supervise "$0";exit $?
+    sd_supervise "$0";exit $?
 fi
 # END SCHEDULED EXECUTION SUPERVISOR
 # BEGIN EMBEDDED USER SCRIPTS CATALOG
@@ -830,6 +889,9 @@ backup_phase() {
     local now
     now=$(date +%s)
     printf '%s [PHASE] %s: %ss elapsed\n' "$(date '+%F %T')" "$BACKUP_PHASE" "$((now-BACKUP_PHASE_STARTED))" >>"$LOG_FILE"
+    if [[ "$1" != shutdown || "$BACKUP_RESULT" == OK ]];then
+        [[ -z "${BACKUP_PHASE:-}" ]] || sd_record_timing "phase/$BACKUP_PHASE" "$((now-BACKUP_PHASE_STARTED))" 0 || true
+    fi
     BACKUP_PHASE="$1"; BACKUP_PHASE_STARTED="$now"
 }
 BACKUP_PHASE_STARTED=$BACKUP_STARTED
@@ -849,6 +911,7 @@ vault_profile_record() {
         fi;;
       destination_sha256) VAULT_PROFILE_VERIFY_MS=$((VAULT_PROFILE_VERIFY_MS+elapsed));mode=remote_sha256_readback;;
     esac
+    if ((rc==0 && elapsed>=1000));then sd_record_timing "phase/$label/$stage" "$((elapsed/1000))" 0 || true;fi
     log INFO "Profile $label attempt=$attempt stage=$stage elapsed=${elapsed}ms exit=$rc source-bytes=$source_bytes transferred-file-bytes=$changed rsync-sent-bytes=$sent"
     [[ -n "${TMP_DIR:-}" && -d "$TMP_DIR" ]] || return 0
     jq -nc --arg label "$label" --arg stage "$stage" --arg mode "$mode" --argjson attempt "$attempt" --argjson elapsed "$elapsed" --argjson rc "$rc" --argjson source "$source_bytes" --argjson changed "$changed" --argjson sent "$sent" \
@@ -2237,6 +2300,7 @@ BA_POOL_FINISHED=false
 BA_LAST_WORKER_ERROR=''
 BA_SUMMARY='Adaptive controls: not started'
 BA_WRITE_SUMMARY='ISS write mode: unchanged'
+declare -A BA_PROGRESS=() BA_ACTIVITY_AT=() BA_STARTED=() BA_WARNED=()
 declare -A BA_PIDS=() BA_STAMPS=() BA_PREV_TOTAL=() BA_PREV_IDLE=() BA_PREV_WAIT=()
 declare -A BA_CPU_BUSY=() BA_IO_BUSY=() BA_CPU_QUIET=() BA_IO_QUIET=()
 BA_CPU=10 BA_IO=7 BA_TARGET=1 BA_PEAK=0 BA_QUIET=0 BA_SAMPLES=0 BA_DEGRADED=0 BA_LAST_SAMPLE=0
@@ -2366,7 +2430,7 @@ ba_init() {
     ba_log 'Adaptive backup admission active: start=1, maximum=2 independent jobs; missing telemetry restricts new work to one job'
 }
 ba_worker() {
-    local index=$1 descriptor=$2 label source dest excludes bw rc=0
+    local index=$1 descriptor=$2 label source dest excludes bw rc=0 started=$(date +%s)
     # Workers must not run the parent EXIT trap or publish parent completion.
     trap - EXIT INT TERM PIPE
     trap 'exit 143' TERM INT
@@ -2388,6 +2452,7 @@ ba_worker() {
           --argjson manifestMs "$VAULT_PROFILE_MANIFEST_MS" --argjson transferMs "$VAULT_PROFILE_TRANSFER_MS" --argjson verifyMs "$VAULT_PROFILE_VERIFY_MS" \
           '{label:$label,index:$index,rc:$rc,fingerprint:$fingerprint,files:$files,bytes:$bytes,verified:$verified,transferred:$transferred,manifestMs:$manifestMs,transferMs:$transferMs,verifyMs:$verifyMs}' >"$BA_ROOT/$index.new" || exit 74
     fi
+    jq --argjson seconds "$(( $(date +%s)-started ))" '.durationSeconds=$seconds' "$BA_ROOT/$index.new" >"$BA_ROOT/$index.timed" && mv "$BA_ROOT/$index.timed" "$BA_ROOT/$index.new" || exit 74
     mv -f -- "$BA_ROOT/$index.new" "$BA_ROOT/$index.json" || exit 74
     return "$rc"
 }
@@ -2419,6 +2484,13 @@ ba_accept() {
         VAULT_PROFILE_VERIFY_MS=$((VAULT_PROFILE_VERIFY_MS+$(jq -r .verifyMs "$file")))
         [[ ! -f "$BA_ROOT/$index.profile" ]] || cat "$BA_ROOT/$index.profile" >>"$TMP_DIR/vault-profile.jsonl" || return 1
     fi
+    if ((exit_code==0)) && jq -e '.durationSeconds>0' "$file" >/dev/null;then
+        local elapsed transferred estimate
+        elapsed=$(jq -r .durationSeconds "$file");transferred=$(jq -r .transferred "$file")
+        estimate=$(sd_allowance "job/$label" "$elapsed" 1 172800) || estimate=$elapsed
+        sd_record_timing "job/$label" "$elapsed" 0 "$SCRIPT_ID" "$transferred" || true
+        ba_log "[$label] Completed in ${elapsed}s; transferred=$transferred bytes; prior bounded estimate=${estimate}s. Native timeout remains the stall guard; elapsed time alone never aborts work."
+    fi
     if ((exit_code!=0));then
         BA_LAST_WORKER_ERROR="[$label] worker exit=$exit_code; completed labels retained; incomplete work remains pending"
         ba_log "$BA_LAST_WORKER_ERROR"
@@ -2439,21 +2511,41 @@ ba_disjoint() {
         seen+=("$dest")
     done
 }
+ba_progress() {
+    # Local process I/O is activity evidence only, never destination verification.
+    local index=$1 now=$2 pid stamp signature label elapsed estimate
+    label=${BACKUP_JOBS[$index]%%|*}
+    signature=$(while read -r pid stamp;do
+        ba_alive "$pid" "$stamp" || continue
+        awk -v p="$pid" '/^(rchar|wchar|read_bytes|write_bytes):/{print p,$1,$2}' "/proc/$pid/io" 2>/dev/null
+    done < <(ba_tree "${BA_PIDS[$index]}" "${BA_STAMPS[$index]}") | sort | sha256sum | cut -d ' ' -f1)
+    if [[ "${BA_PROGRESS[$index]:-}" != "$signature" ]];then BA_PROGRESS[$index]=$signature;BA_ACTIVITY_AT[$index]=$now;fi
+    elapsed=$((now-${BA_STARTED[$index]:-$now}))
+    estimate=$(sd_allowance "job/$label" 21600 900 172800) || estimate=21600
+    if ((elapsed>estimate && now-${BA_ACTIVITY_AT[$index]:-$now}>=900)) && [[ ${BA_WARNED[$index]:-false} != true ]];then
+        ba_log "[$label] Longer than prior estimate (${elapsed}s/${estimate}s); no local worker I/O change observed for 15 minutes. Remote completion remains unverified; native transfer timeout still applies. No elapsed-time cancellation."
+        BA_WARNED[$index]=true
+    fi
+}
 ba_pool() {
     local next=0 index count=0 failed=0 rc now last=${BA_LAST_SAMPLE:-0}
     ba_disjoint || { ba_log 'Overlapping or ambiguous destination jobs rejected before transfer';return 1; }
     while ((next<${#BACKUP_JOBS[@]}||count>0));do
         now=$(date +%s)
-        if ((now-last>=BACKUP_ADAPTIVE_SAMPLE_SECONDS));then ba_sample;last=$now;fi
+        if ((now-last>=BACKUP_ADAPTIVE_SAMPLE_SECONDS));then
+            ba_sample;last=$now
+            for index in "${!BA_PIDS[@]}";do ba_progress "$index" "$now";done
+        fi
         for index in "${!BA_PIDS[@]}";do
             if ! ba_alive "${BA_PIDS[$index]}" "${BA_STAMPS[$index]}";then
                 rc=0;wait "${BA_PIDS[$index]}" || rc=$?
                 ba_accept "$index" "${BACKUP_JOBS[$index]}" "$rc" || failed=1
-                unset 'BA_PIDS[$index]' 'BA_STAMPS[$index]';count=$((count-1))
+                unset 'BA_PIDS[$index]' 'BA_STAMPS[$index]' 'BA_PROGRESS[$index]' 'BA_ACTIVITY_AT[$index]' 'BA_STARTED[$index]' 'BA_WARNED[$index]';count=$((count-1))
             fi
         done
         while ((next<${#BACKUP_JOBS[@]}&&count<BA_TARGET));do
             ba_worker "$next" "${BACKUP_JOBS[$next]}" &
+            BA_STARTED[$next]=$now;BA_ACTIVITY_AT[$next]=$now;BA_WARNED[$next]=false
             BA_PIDS[$next]=$!;BA_STAMPS[$next]=$(ba_stamp "$!" 2>/dev/null) || BA_STAMPS[$next]='exited'
             count=$((count+1));next=$((next+1));((count<=BA_PEAK)) || BA_PEAK=$count
         done
@@ -2818,6 +2910,7 @@ Reason: $VAULT_NOTIFICATION_REASON. No ISS wake or transfer was attempted; previ
     [[ "$RECOVERY_CAPTURE_WARNING" != true ]] || importance=warning
     case "$RESTORE_DRILL_RESULT" in FAILED|WARNING) importance=warning;; esac
     if [[ -n "$REMOTE_SHUTDOWN_SKIPPED_REASON" && "$SHUTDOWN_RESULT" != deferred ]] || (( REMOTE_SHUTDOWN_FAILED != 0 )); then importance=warning; fi
+    sd_record_timing total "$(( $(date +%s)-BACKUP_STARTED ))" 0 || true
     notify_unraid "$importance" "Backup completed" "$notification_message"
     return 0
 

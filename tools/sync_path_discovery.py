@@ -12,6 +12,7 @@ names={
  'backup_health_audit':['pd_backup_artifact_valid','pd_backup_root'],
  'backup_restore_drill':['pd_backup_artifact_valid','pd_backup_root'],
  'backup_vault_remote':['pd_backup_artifact_valid','pd_backup_root'],
+ 'system_update_coordinator':['pd_backup_artifact_valid','pd_backup_root'],
  'media_cleanup':record+['pd_arr','pd_translate'],
  'media_health_monitor':record,
  'media_stack_report':['pd_query','pd_record','pd_notice'],

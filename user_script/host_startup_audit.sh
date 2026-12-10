@@ -3,15 +3,71 @@
 #backgroundOnly=true
 #clearLog=true
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.2.4"
+readonly SCRIPT_VERSION="1.3.0"
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]];then
     printf 'host_startup_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN SYSTEM DYNAMIC POLICIES
+# Bounded measured timing and native role discovery; safety ceilings remain explicit.
+sd_timing_path() {
+    local role="${1:-${OPS_SCRIPT_ID:-}}" root="${SD_TIMING_ROOT:-/mnt/vault/cloud/logs/script}"
+    [[ "$role" =~ ^[a-z][a-z0-9_]*$ && "$root" == /* && ! -L "$root/$role" && ! -L "$root/$role/state" ]] || return 1
+    printf '%s/%s/state/dynamic-timing.json\n' "${root%/}" "$role"
+}
+
+sd_record_timing() (
+    local key="$1" duration="$2" rc="${3:-0}" role="${4:-${OPS_SCRIPT_ID:-}}" bytes="${5:-0}" file tmp fd export_fd now
+    [[ "$key" =~ ^[A-Za-z0-9_./:-]{1,120}$ && "$duration" =~ ^[0-9]+$ && "$rc" == 0 ]] || return 0
+    ((duration>0&&duration<=172800)) || return 0
+    [[ "$bytes" =~ ^[0-9]+$ && ${#bytes} -le 16 ]] || return 0
+    if [[ -z "${SD_TIMING_ROOT:-}" ]];then
+        case "$0" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;; *) return 0;;esac
+        mountpoint -q /mnt/vault || return 0
+    fi
+    file=$(sd_timing_path "$role") || return 0
+    [[ ! -L "$file" ]] || return 0
+    mkdir -p "${file%/*}" || return 0
+    exec {export_fd}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}" || return 0;flock -s -n "$export_fd" || return 0
+    exec {fd}>"$file.lock" || return 0;flock -n "$fd" || return 0
+    now=$(date +%s);tmp=$(mktemp "${file%/*}/.timing.XXXXXX") || return 0
+    if [[ -f "$file" ]] && (( $(stat -c %s "$file")<=524288 ));then cat "$file" >"$tmp";else printf '{"schema":1,"samples":{}}' >"$tmp";fi
+    jq -ce --arg key "$key" --argjson bytes "$bytes" --argjson seconds "$duration" --argjson at "$now" '
+      select(.schema==1 and (.samples|type)=="object")|.samples[$key]=(((.samples[$key]//[])+[{at:$at,seconds:$seconds,bytes:$bytes,logicalBytesPerSecond:($bytes/$seconds)}])|unique_by(.at)|sort_by(.at)|.[-12:])|
+      .samples|=with_entries(.value|=map(select(.at>=$at-7776000 and .at<=$at)))|
+      .samples|=with_entries(select(.value|length>0))|.samples|= (to_entries|.[-128:]|from_entries)|.observedAt=$at' "$tmp" >"$tmp.next" && chmod 600 "$tmp.next" && mv "$tmp.next" "$file"
+    rm -f "$tmp" "$tmp.next"
+    return 0
+)
+
+sd_allowance() {
+    local key="$1" fallback="$2" floor="$3" ceiling="$4" role="${5:-${OPS_SCRIPT_ID:-}}" file evidence='[]' execution
+    file=$(sd_timing_path "$role") || { printf '%s\n' "$fallback";return; }
+    if [[ -f "$file" && ! -L "$file" ]] && (( $(stat -c %s "$file")<=524288 ));then
+        evidence=$(jq -ce --arg key "$key" --argjson now "$(date +%s)" '[.samples[$key][]?|select((.seconds|type)=="number" and .seconds>0 and .seconds<=172800 and .at>=$now-7776000 and .at<=$now)]' "$file") || evidence='[]'
+    fi
+    if [[ "$key" == total ]];then
+        execution="${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/execution/$role.json"
+        if [[ -f "$execution" && ! -L "$execution" ]] && (( $(stat -c %s "$execution")<=262144 ));then
+            evidence=$(jq -c --argjson known "$evidence" --arg role "$role" --argjson now "$(date +%s)" '$known + (if .name==$role then [.,.previousRun]|map(select((.executionStatus//.status)=="COMPLETED" and (.lastExitCode//.exitCode)==0 and .finishedAt<=$now and .finishedAt>=$now-7776000 and .durationSeconds>0 and .durationSeconds<=172800)|{at:.finishedAt,seconds:.durationSeconds}) else [] end)|unique_by(.at)' "$execution") || evidence='[]'
+        fi
+    fi
+    jq -nr --argjson rows "$evidence" --argjson fallback "$fallback" --argjson floor "$floor" --argjson cap "$ceiling" '
+      (if ($rows|length)>0 then (($rows|map(.seconds)|max)*1.30+30|ceil) else $fallback end) as $measured|
+      (if ($rows|length)<3 then [$measured,$fallback]|max else $measured end)|[.,$floor]|max|[.,$cap]|min'
+}
+
+sd_pressure_workers() {
+    local maximum="$1" load cores available total
+    cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1);read -r load _ </proc/loadavg || load=0
+    read -r available total < <(awk '/^MemAvailable:/{a=$2}/^MemTotal:/{t=$2}END{print a+0,t+0}' /proc/meminfo)
+    if awk -v l="$load" -v c="$cores" -v a="$available" -v t="$total" 'BEGIN{exit !(l>c*.85 || (t>0&&a/t<.15))}';then printf '%s\n' "$((maximum>1?maximum/2:1))";else printf '%s\n' "$maximum";fi
+}
+# END SYSTEM DYNAMIC POLICIES
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Check readiness after the array starts.
-# WORKFLOW: Run bounded readiness rounds for storage, Docker, DNS and monitoring; save the boot
-#   result and notify only when needed.
+# WORKFLOW: Discover required startup services; run bounded parallel probes adjusted for load
+#   and prior timing; publish readiness after stable observations.
 # SAFETY LIMITS: Do not repair services or repeatedly treat an array-start event as a recurring
 #   schedule; honour startup grace and maintenance.
 # COORDINATION: Consume existing producer/watchdog evidence; publish one boot-specific
@@ -580,17 +636,20 @@ sa_inventory() {
 sa_launch() {
     local key="$1"
     (
-      local worker='' remaining=$((DEADLINE-SECONDS)) limit=$PROBE_SECONDS
+      local worker='' remaining=$((DEADLINE-SECONDS)) limit worker_rc=1 probe_started=0
+      limit=$(sd_allowance "probe/$key" "$PROBE_SECONDS" 4 "$PROBE_SECONDS")
       trap '[[ -z "$worker" ]] || kill -TERM -- "-$worker" 2>/dev/null; [[ -z "$worker" ]] || wait "$worker" 2>/dev/null;exit 143' TERM INT HUP
       ((limit<=remaining)) || limit=$remaining
       if ((limit>0));then
         setsid timeout --signal=TERM --kill-after=1 "$limit" bash "$SA_SCRIPT" --worker "$WORK" "$key" "$BOOT" "$BOOT_EPOCH" "$BACKUP_DEFERRED" "$MODE" \
           >"$WORK/$key.jsonl" 2>"$WORK/$key.stderr" &
-        worker=$!;wait "$worker" || true;worker=''
+        worker=$!;probe_started=$(date +%s)
+        worker_rc=0;wait "$worker" || worker_rc=$?;worker=''
       fi
       if ! [[ -s "$WORK/$key.jsonl" ]] || ! jq -se 'all(.[];(.id|type)=="string" and (.status|IN("READY","INFO","FAILED","PENDING","DEFERRED","UNVERIFIED")))' "$WORK/$key.jsonl" >/dev/null 2>&1;then
         sa_row "$key" UNVERIFIED 'Collector returned no valid bounded result' >"$WORK/$key.jsonl"
       fi
+      if ((worker_rc==0)) && jq -se 'length>0 and all(.[];.status|IN("READY","INFO"))' "$WORK/$key.jsonl" >/dev/null;then sd_record_timing "probe/$key" "$(( $(date +%s)-probe_started ))" 0 || true;fi
     ) &
     CHILDREN+=("$!")
     if ((${#CHILDREN[@]}>=MAX_PROBE_WORKERS));then wait "${CHILDREN[0]}" || true;CHILDREN=("${CHILDREN[@]:1}");fi
@@ -600,6 +659,7 @@ sa_launch() {
 # children share the bounded worker group. No arbitrary function is dispatched.
 sa_round() {
     local name pid
+    MAX_PROBE_WORKERS=$(sd_pressure_workers "${SA_PROBE_WORKER_CEILING:-$MAX_PROBE_WORKERS}")
     [[ ! -f "$WORK/checks.json" ]] || mv "$WORK/checks.json" "$WORK/previous-checks.json"
     rm -f "$WORK/"*.jsonl
     BACKUP_DEFERRED=false;appdata_backup_deferred && BACKUP_DEFERRED=true
@@ -710,6 +770,7 @@ main() {
     for n in bash jq php timeout flock findmnt mountpoint realpath stat ip pgrep setsid;do command -v "$n" >/dev/null || { printf 'Missing startup capability: %s\n' "$n" >&2;return 2; };done
     for n in "$INITIAL_SETTLE_SECONDS" "$POLL_SECONDS" "$DECISION_SECONDS" "$PROBE_SECONDS" "$MAX_PROBE_WORKERS";do [[ "$n" =~ ^(0|[1-9][0-9]{0,3})$ ]] || return 2;done
     ((POLL_SECONDS>=1 && DECISION_SECONDS>=30 && DECISION_SECONDS<=300 && PROBE_SECONDS>=1 && PROBE_SECONDS<=20 && MAX_PROBE_WORKERS>=1 && MAX_PROBE_WORKERS<=8 && INITIAL_SETTLE_SECONDS<DECISION_SECONDS)) || return 2
+    SA_PROBE_WORKER_CEILING=$MAX_PROBE_WORKERS
     START=$SECONDS;DEADLINE=$((START+DECISION_SECONDS));BOOT=$(cat /proc/sys/kernel/random/boot_id);BOOT_EPOCH=$(awk '/^btime /{print $2}' /proc/stat)
     if [[ "$arg" == --check ]];then MODE=check
     else
@@ -755,6 +816,7 @@ main() {
       sleep "$gap"
     done
     sa_store "$WORK/report.json" true || { sa_log ERROR 'Final report could not be retained';return 1; }
+    [[ "$status" != READY ]] || sd_record_timing startup "$((SECONDS-START))" 0 || true
     PUBLISHED=true
     sa_log INFO "$(jq -r '.summary+"; conditions="+(.checks|length|tostring)+"; duration="+(.duration_seconds|tostring)+"s"' "$WORK/report.json")"
     sa_deliver || true

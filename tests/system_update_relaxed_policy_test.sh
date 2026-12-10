@@ -60,7 +60,7 @@ readiness(){ printf '{"ready":true,"detail":"Fixture idle"}' >"$TMP_DIR/readines
 collect_update_holds
 jq -e '.items["docker:radarr"].holds|(.nextAttemptAt>0) and any(.reasons[];.code=="array") and any(.reasons[];.code=="backup")' "$STATE_FILE" >/dev/null
 render_update_report >"$fixture/report"
-grep -q 'Fixture rebuild' "$fixture/report";grep -q 'Fixture backup overdue' "$fixture/report";grep -q 'Next reassessment:' "$fixture/report"
+grep -q 'Fixture rebuild' "$fixture/report";grep -q 'Fixture backup overdue' "$fixture/report";grep -q 'Next scheduled reassessment:' "$fixture/report"
 printf 'Multiple simultaneous holds and next reassessment retained in grouped report\n'
 # Known non-dispatch deferral has a short retry and releases only owned leases.
 ROLLBACK_ROOT="$fixture/recovery";mkdir -p "$ROLLBACK_ROOT"

@@ -120,9 +120,10 @@ command_name="${1:-}"
 shift || true
 
 case "$command_name" in
+    ps) printf "fixture-pihole\n";;
     inspect)
         cat <<JSON
-[{"State":{"Status":"running","Health":{"Status":"healthy"},"OOMKilled":false,"StartedAt":"2020-01-01T00:00:00Z"},"RestartCount":0}]
+[{"Name":"/pihole","Config":{"Image":"pihole/pihole:latest"},"HostConfig":{"NetworkMode":"bridge"},"State":{"Status":"running","Health":{"Status":"healthy"},"OOMKilled":false,"StartedAt":"2020-01-01T00:00:00Z"},"RestartCount":0}]
 JSON
         ;;
     info)
