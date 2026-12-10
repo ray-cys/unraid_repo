@@ -19,7 +19,7 @@ pipe=['','[Media pipeline] River | NEEDS ATTENTION','Entity key: sonarr:series:4
 r=show({'pipeline':[pipe],'health':[health]})
 assert r['actionable']==1 and r['progressGroups']==0
 assert r['body'].count('[Media pipeline] River')==1
-assert 'manual (26)' in r['body'] and '20 released episodes' in r['body']
+assert '26 import warning(s)' in r['body'] and '20 released episodes' in r['body']
 assert 'reference: exact' not in r['body'] and 'reference: exact' in r['fullBody']
 # Identical display titles never join different native IDs or unidentified producers.
 other=list(pipe);other[2]='Entity key: sonarr:series:43'
@@ -46,7 +46,7 @@ assert show({'protection':[candidate]})['actionable']==1
 # Bound complete email groups without dropping retained evidence from the TXT.
 rows=[['',f'[MetaFusion] Title {i}','Finding: distinct native mismatch'] for i in range(20)]
 r=show({'metafusion':rows})
-assert r['actionable']==20 and r['body'].count('Finding:')==8 and 'Title 19' in r['fullBody']
+assert r['actionable']==20 and r['body'].count('Finding:')==1 and '20 affected items' in r['body'] and 'Title 19' in r['fullBody']
 assert len(r['body'].encode())<12000 and len(r['fullBody'].encode())<921600
 # Exercise the actual backup adapter: only current-boot, PID/start-verified
 # execution proof collected by the shell can supersede the previous terminal state.
@@ -83,3 +83,30 @@ assert r['actionable']==0 and r['progressGroups']==1 and 'Maintenance-protected 
 r=show(data={'scheduleConflicts':{'risks':[],'coverage':['Only 1/3 completed runtimes']}})
 assert r['actionable']==0 and r['progressGroups']==0 and '1/3' not in r['body'] and '1/3' in r['fullBody']
 print('Potential conflicts, protected waits and diagnostic-only timing coverage passed')
+
+# Same instructions may share an email card, never a producer identity/state.
+rows=[]
+for i in range(5):
+ rows.append(['',f'[Media health] Sonarr | Show {i}', 'Current findings: 1; closed: 0.', '- Review: SAB_STRANDED_MEDIA; 1 related record(s).',f'  Show {i}; completed payload retained; reference: ack-{i}',f'Entity key: sonarr:series:{i+100}'])
+r=show({'health':rows})
+assert r['actionable']==5 and r['body'].count('Check the current library file/path')==1
+assert '5 affected items' in r['body'] and 'others in attachment' in r['body']
+for i in range(5):assert f'ack-{i}' in r['fullBody']
+assert 'Producer retained the finding' not in r['body']
+job=['','[ImageMaid] REVIEW REQUIRED | WARNING','Container: imagemaid; finding ID: internal-id','Message: Restore directory already exists','Recommended action: Check clear-before-move.']
+r=show({'jobs':[job]});assert 'Restore directory already exists' in r['body'] and 'internal-id' not in r['body']
+assert 'internal-id' in r['fullBody']
+summary='Cleanup sampled seven-day known-counter totals (3 distinct observed production run(s); missed runs are not reconstructed): retired=2; sidecars moved=12; empty folders removed=0; SAB payloads quarantined=4; SAB quarantine bytes purged=1024.'
+r=module.weekly_presentation({},[],0,{},now,now-604800,safe,stamp,lambda m,c:('Native','Review','owner'),8,0,[summary])
+assert '12 sidecars sent to the recycle bin' in r['body'] and '1.0 KiB' in r['body']
+assert 'empty folders removed=0' not in r['body'] and 'distinct observed production' not in r['body']
+assert 'empty folders removed=0' in r['fullBody']
+plex=['','[Plex database maintenance] WARNING','Recorded outcome: processed=2 successful=1 failed=1 repaired=0 healthy=1 warnings=0 errors=1']
+r=show({'protection':[plex]});assert '1 failed' in r['body'] and 'processed=2' not in r['body']
+assert 'processed=2' in r['fullBody']
+print('Grouped instructions retain exact references; native job messages, meaningful cleanup totals and Plex failures remain concise')
+
+candidate=['','[Media container updates] CANDIDATE | 1 app(s) | observation,schedule','- qbittorrent; first observed=internal-epoch','  Recorded hold: Candidate observation hold: 6 hour(s); Protected scheduled interval: media_torrent_management; Finish-by buffer before media_internal_long_name']
+r=show({'protection':[candidate]});assert 'Candidate stability period; Scheduled work must finish first.' in r['body']
+assert 'media_internal_long_name' not in r['body'] and 'media_internal_long_name' in r['fullBody']
+print('Candidate holds retain their meaning without clipped internal scheduling diagnostics')
