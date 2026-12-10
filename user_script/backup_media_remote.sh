@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="2.20.0"
+readonly SCRIPT_VERSION="2.20.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_media_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -88,18 +88,6 @@ sd_supervise() {
 # current.log is the latest run; archive/ contains up to RUN_LOG_KEEP-1 prior runs.
 RUN_LOG_KEEP="${RUN_LOG_KEEP:-5}"
 RUN_LOG_MAX_BYTES="${RUN_LOG_MAX_BYTES:-2097152}"
-
-usr_run_log_bound() {
-    local file="$1" max="${2:-2097152}" size temp
-    [[ "$max" =~ ^[1-9][0-9]*$ ]] && ((max>=4096)) || return 1
-    [[ -f "$file" && ! -L "$file" && $(stat -c %h "$file") == 1 ]] || return 1
-    size=$(stat -c %s "$file") || return 1
-    ((size<=max)) && return 0
-    temp=$(mktemp "${file%/*}/.run-log-tail.XXXXXX") || return 1
-    { printf '[Earlier output omitted by the per-run size safeguard]\n'; tail -c "$((max-128))" -- "$file"; } >"$temp" || { rm -f -- "$temp";return 1; }
-    # Keep the inode: an existing tee/append descriptor must not become detached.
-    cat "$temp" >"$file";local rc=$?;rm -f -- "$temp";return "$rc"
-}
 
 usr_run_log_prune() {
     local logs="$1" keep="${RUN_LOG_KEEP:-5}" retain file

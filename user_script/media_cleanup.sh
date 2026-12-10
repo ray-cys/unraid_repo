@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.28.0"
+MC_VERSION="1.28.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -1373,10 +1373,6 @@ mc_state_ready() {
 
 mc_publish() {
     ae_checkpoint_guard "$1" "$2" && sync -- "$1" && mv -f -- "$1" "$2" && sync -- "${2%/*}"
-}
-
-mc_rotate_locked() {
-    usr_run_log_bound "$MC_ROOT/logs/current.log" "$MC_LOG_MAX_BYTES" && usr_run_log_prune "$MC_ROOT/logs"
 }
 
 mc_write_line() {

@@ -1,7 +1,7 @@
 # Derived view only: never grants mutation authority or treats invocation as progress.
 audit_overdue_work_view() {
     [[ -s "${AUDIT_CATALOG_FILE:-}" ]] || return 1
-    local rows tmp name role cron record receipt execution finished started progress blocker status count window lastdue enabled seen normalized pending scope eligible pending_fields previous_view root artifact source proof_at
+    local rows tmp name role cron record receipt execution finished started progress blocker status count window lastdue enabled seen normalized pending scope eligible pending_fields previous_view root artifact source
     previous_view=$(mktemp "$STATE_DIR/.overdue-previous.XXXXXX") || return 1
     if [[ -f "$STATE_DIR/reports/overdue-work.json" ]];then cp "$STATE_DIR/reports/overdue-work.json" "$previous_view";else printf '{"work":[]}' >"$previous_view";fi
     rows=$(mktemp "$STATE_DIR/.overdue-rows.XXXXXX") || return 1

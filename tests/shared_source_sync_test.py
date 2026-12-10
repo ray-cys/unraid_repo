@@ -1,6 +1,8 @@
 """Reviewed shared sources must not regenerate superseded runtime behavior."""
 from pathlib import Path
-import json,re
+import json,re,sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
+from shell_module import project_module,functions
 root=Path(__file__).resolve().parents[1]
 pairs=[('backup_health_audit','OPERATIONAL WORK ADAPTERS','operational_work.sh'),('backup_media_remote','OPPORTUNISTIC MEDIA DRILL','opportunistic_media_drill.sh'),('media_cleanup','NATIVE SIDECAR HANDOFF','sidecar_native_bin.sh'),('backup_media_remote','EMBEDDED BACKUP START NOTIFICATION','backup_start_notification.sh'),('backup_vault_remote','EMBEDDED BACKUP START NOTIFICATION','backup_start_notification.sh'),('backup_cache_appdata','APPDATA CONTAINER RECOVERY','appdata_container_recovery.sh'),('docker_service_watchdog','WATCHDOG APPDATA RECOVERY','watchdog_appdata_recovery.sh'),('media_stack_report','WEEKLY ACTION PRESENTATION','media_weekly_presentation.py'),('backup_health_audit','PRODUCTION VALIDATION','production_validation.sh'),('media_stack_report','METAFUSION SUMMARY REVIEW','metafusion_summary_review.py'),('media_stack_report','MEDIA PROTECTION WEEKLY REPORT','media_protection_report.py'),('backup_restore_drill','MEDIA MIRROR DRILL','media_mirror_drill.sh')]
 for script,marker,module in pairs:
@@ -20,7 +22,13 @@ run_logs=json.loads((root/"tools/run_logging_scripts.json").read_text())
 for name in run_logs:
  code=(root/"user_script"/(name+".sh")).read_text()
  embedded=code.split("# BEGIN PER-RUN LOGGING\n",1)[1].split("# END PER-RUN LOGGING\n",1)[0]
- assert embedded==(root/"tools/run_logging.sh").read_text(),name
+ module=(root/"tools/run_logging.sh").read_text()
+ callers=code.split("# BEGIN PER-RUN LOGGING\n",1)[0]+code.split("# END PER-RUN LOGGING\n",1)[1]
+ reachable=functions(project_module(module,callers,module.split('usr_run_log_bound() {',1)[0]))
+ expected=module
+ for helper,body in functions(module).items():
+  if helper not in reachable:expected=expected.replace(body+'\n','',1)
+ assert embedded==expected,name
 print("All eleven per-run logging implementations match their standalone shared source")
 
 attachments=json.loads((root/'tools/report_notification_scripts.json').read_text())
