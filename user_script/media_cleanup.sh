@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.27.0"
+MC_VERSION="1.27.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -2859,7 +2859,9 @@ RADARR_RETIREMENT_PENDING_TAG="retirement-pending"
 # Existing hold start dates are retained, with fresh safety checks before removal.
 ARR_RETIREMENT_DAYS=7
 ARR_RETIREMENT_WARNING_DAYS=2
-STATE_PRUNE_ABSENT_DAYS=90
+# Prune dormant tracking only after 14 days absent from a complete Arr catalogue.
+# Current Arr entries and records with retained sidecar manifests stay protected.
+STATE_PRUNE_ABSENT_DAYS=14
 
 # Kodi sidecar quarantine. While media exists, the script records recognized
 # NFO, artwork, and external subtitle files. After the whole movie or series is
