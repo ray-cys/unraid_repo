@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.25.9"
+readonly SCRIPT_VERSION="1.25.10"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1171,7 +1171,19 @@ audit_media_postcopy_outcome() {
     if [[ "$restore" == FAILED ]];then
         result='Backup copied and transfer-verified; restore sample failed. Next: inspect the restore-sample result before relying on sampled recovery.'
     else
-        result='Backup copied and transfer-verified; restore sample was not completed. Awaiting the next scheduled backup retry; this is not a failed copy.'
+        local retry_window last_due retry_label='RETRY TIMING UNVERIFIED'
+        if [[ -s "${AUDIT_CATALOG_FILE:-}" ]] && retry_window=$(usr_scripts_due_window "$AUDIT_CATALOG_FILE" backup_media_remote "$NOW" 0 288000 2>/dev/null);then
+            last_due=$(jq -r '.lastDue // 0' <<<"$retry_window")
+            if [[ "$last_due" =~ ^[1-9][0-9]*$ ]];then
+                if ((last_due<=end));then retry_label='WAITING FOR SCHEDULED RETRY';else retry_label='SCHEDULED RETRY DUE';fi
+            fi
+        fi
+        result="$retry_label — Backup copied and transfer-verified; restore sample was not completed."
+        case "$retry_label" in
+          'WAITING FOR SCHEDULED RETRY') result+=' Awaiting the next enabled media backup slot; verification remains pending.';;
+          'SCHEDULED RETRY DUE') result+=' A scheduled retry slot has passed; review incomplete retry evidence.';;
+          *) result+=' Check the current enabled backup schedule; retry timing could not be verified.';;
+        esac
         result+=" Last attempt: $(TZ=Asia/Singapore date -d "@$end" '+%d %b %H:%M SGT')."
     fi
     [[ $(jq -r '.retention // ""' "$native") != FAILED ]] || result+=' Retention also failed.'

@@ -10,8 +10,8 @@
       "sha256": "88239cf1ab580e5e917e68ba75ab053593d145f148dd4cf181998f589b162403"
     },
     "backup_health_audit": {
-      "version": "1.25.9",
-      "sha256": "70aa39b70a4dcb25b1c7aa8e0144b6eb4a5b293af7fb7f51f326a1bdbf9bac66"
+      "version": "1.25.10",
+      "sha256": "71a9308832ca1e4eca09eec65089a3e1d7a6e0b9f6328864414ed8859db3f75b"
     },
     "backup_media_remote": {
       "version": "2.18.8",

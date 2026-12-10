@@ -47,10 +47,13 @@ printf '{"jobs":[{"name":"backup_media_remote","role":"backup_media_remote","pre
 NOW=2500;LAST_DUE=1000;REMINDER_SECONDS=1000
 usr_scripts_due_window(){ jq -nc --argjson due "$LAST_DUE" '{lastDue:$due}'; }
 audit_log(){ :; }
+message=$(audit_media_postcopy_outcome "$record")
+[[ "$message" == 'WAITING FOR SCHEDULED RETRY'* ]]
 FINDINGS=("backup_media_remote: $message")
 if audit_notification_due WARNING same same 0;then echo 'Premature daily reminder';exit 1;fi
 audit_notification_due WARNING new old "$NOW"
 LAST_DUE=2100
+[[ $(audit_media_postcopy_outcome "$record") == 'SCHEDULED RETRY DUE'* ]]
 audit_notification_due WARNING same same 0
 LAST_DUE=1000
 FINDINGS+=("Another protection failure")
