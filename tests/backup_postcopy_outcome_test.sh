@@ -40,6 +40,24 @@ printf '{"schema":2,"name":"backup_media_remote","status":"OK","epoch":1900,"sta
 message=$(audit_media_postcopy_outcome "$record")
 [[ "$message" == *'Backup copied and transfer-verified'* && "$message" == *'restore sample was not completed'* && "$message" == *'ISS shutdown observed'* ]]
 [[ "$message" != *'CPU'* && ${#message} -lt 350 ]]
+# Identical unverified-sample reminders wait for the next actual native slot.
+mkdir -p "$STATUS_DIR/execution";cp "$record" "$STATUS_DIR/execution/backup_media_remote.json"
+AUDIT_CATALOG_FILE="$fixture/catalog.json"
+printf '{"jobs":[{"name":"backup_media_remote","role":"backup_media_remote","present":true,"enabled":true,"event":false}]}' >"$AUDIT_CATALOG_FILE"
+NOW=2500;LAST_DUE=1000;REMINDER_SECONDS=1000
+usr_scripts_due_window(){ jq -nc --argjson due "$LAST_DUE" '{lastDue:$due}'; }
+audit_log(){ :; }
+FINDINGS=("backup_media_remote: $message")
+if audit_notification_due WARNING same same 0;then echo 'Premature daily reminder';exit 1;fi
+audit_notification_due WARNING new old "$NOW"
+LAST_DUE=2100
+audit_notification_due WARNING same same 0
+LAST_DUE=1000
+FINDINGS+=("Another protection failure")
+audit_notification_due WARNING same same 0
+FINDINGS=("backup_media_remote: $message")
+jq '.jobs[0].enabled=false' "$AUDIT_CATALOG_FILE" >"$fixture/next";mv "$fixture/next" "$AUDIT_CATALOG_FILE"
+audit_notification_due WARNING same same 0
 for mutation in '.epoch=900' '.startedAt=9990' '.jobs[0].exitCode=23' '.copy="FAILED"';do
  cp "$STATUS_DIR/backup_media_remote.last-success.json" "$fixture/original"
  jq "$mutation" "$fixture/original" >"$STATUS_DIR/backup_media_remote.last-success.json"

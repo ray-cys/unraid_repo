@@ -24,6 +24,8 @@ wait
 jq -e '.deliveryStatus=="sent" and .readinessWaitSeconds==9 and .identity=="request-one"' "$BACKUP_START_STATE" >/dev/null
 grep -q 'ISS was already reachable' "$root/delivery"
 grep -q '/source with spaces' "$root/delivery"
+for heading in READINESS TRANSFER 'BACKUP SCOPE' 'NEXT UPDATE';do grep -q "$heading" "$root/delivery";done
+! grep -q 'Current path:\|Log:' "$root/delivery"
 backup_start_notify First /source /target
 [[ $(wc -l <"$root/attempts") == 1 ]]
 backup_start_prepare request-one "$root/two";backup_start_notify First /source /target

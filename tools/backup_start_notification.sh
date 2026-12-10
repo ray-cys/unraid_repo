@@ -44,13 +44,19 @@ backup_start_notify() (
         if [[ "$previous" == "$BACKUP_START_ID" ]] && ((accepted>0 && now>=accepted && now-accepted<BACKUP_START_NOTIFY_REMINDER_SECONDS));then return 0;fi
     fi
     if ((BACKUP_READY_AT>0 && BACKUP_WAKE_STARTED_AT>0 && BACKUP_READY_AT>=BACKUP_WAKE_STARTED_AT));then waited=$((BACKUP_READY_AT-BACKUP_WAKE_STARTED_AT));fi
-    body="Destination: $DEST_NAS ($REMOTE)"$'\n'
-    body+="Wake/readiness: $BACKUP_WAKE_STATE"$'\n'
-    body+="SSH and array readiness confirmed; wait=${waited}s. Destination, space and transfer capability checks passed."$'\n'
-    body+="Transfer attempt: $(date '+%Y-%m-%d %H:%M:%S %Z'); first job=$label."$'\n'
-    body+="Current path: $source -> $destination"$'\n'
-    body+="Configured jobs:"$'\n'"${BACKUP_START_JOBS:0:6000}"
-    body+="Completion and verification results follow separately."$'\n'"Log: $LOG_FILE"
+    body="BACKUP TRANSFER STARTING"$'\n\n'
+    body+="READINESS"$'\n'
+    body+="Destination: $DEST_NAS"$'\n'
+    body+="$BACKUP_WAKE_STATE"$'\n'
+    body+="SSH, array, destination space and transfer checks passed. Readiness wait: ${waited}s."$'\n\n'
+    body+="TRANSFER"$'\n'
+    body+="Started: $(date '+%Y-%m-%d %H:%M:%S %Z')"$'\n'
+    body+="First job: $label"$'\n'
+    body+="Source: $source"$'\n'
+    body+="Destination path: ${destination#*:}"$'\n\n'
+    body+="BACKUP SCOPE"$'\n'"${BACKUP_START_JOBS:0:6000}"
+    [[ "${OPS_SCRIPT_ID:-}" != backup_vault_remote ]] || body+="SABnzbd: configuration ZIPs only; NZBs excluded."$'\n'
+    body+=$'\n'"NEXT UPDATE"$'\n'"Copy, verification and shutdown results will follow when this run finishes. No action is needed for this start notice."
     if [[ -x "$NOTIFY_BIN" ]] && USR_OPS_DELIVERY_CONTEXT="startup:$OPS_SCRIPT_ID:$BACKUP_START_ID" \
        usr_ops_notify timeout --kill-after=5 30 "$NOTIFY_BIN" -i normal -s "$NOTIFY_SUBJECT" -d 'ISS ready; backup transfer starting' -m "$body";then
         status=sent;accepted="$now"

@@ -2,7 +2,7 @@
 from pathlib import Path
 import json,re
 root=Path(__file__).resolve().parents[1]
-pairs=[('backup_cache_appdata','APPDATA CONTAINER RECOVERY','appdata_container_recovery.sh'),('docker_service_watchdog','WATCHDOG APPDATA RECOVERY','watchdog_appdata_recovery.sh'),('media_stack_report','WEEKLY ACTION PRESENTATION','media_weekly_presentation.py'),('backup_health_audit','PRODUCTION VALIDATION','production_validation.sh'),('media_stack_report','METAFUSION SUMMARY REVIEW','metafusion_summary_review.py'),('media_stack_report','MEDIA PROTECTION WEEKLY REPORT','media_protection_report.py'),('backup_restore_drill','MEDIA MIRROR DRILL','media_mirror_drill.sh')]
+pairs=[('backup_media_remote','EMBEDDED BACKUP START NOTIFICATION','backup_start_notification.sh'),('backup_vault_remote','EMBEDDED BACKUP START NOTIFICATION','backup_start_notification.sh'),('backup_cache_appdata','APPDATA CONTAINER RECOVERY','appdata_container_recovery.sh'),('docker_service_watchdog','WATCHDOG APPDATA RECOVERY','watchdog_appdata_recovery.sh'),('media_stack_report','WEEKLY ACTION PRESENTATION','media_weekly_presentation.py'),('backup_health_audit','PRODUCTION VALIDATION','production_validation.sh'),('media_stack_report','METAFUSION SUMMARY REVIEW','metafusion_summary_review.py'),('media_stack_report','MEDIA PROTECTION WEEKLY REPORT','media_protection_report.py'),('backup_restore_drill','MEDIA MIRROR DRILL','media_mirror_drill.sh')]
 for script,marker,module in pairs:
  code=(root/'user_script'/f'{script}.sh').read_text()
  match=re.search(r'# BEGIN '+re.escape(marker)+r'\n(.*?)\n?# END '+re.escape(marker),code,re.S)

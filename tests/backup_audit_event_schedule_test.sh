@@ -48,7 +48,7 @@ if [[ -r /proc/sys/kernel/random/boot_id ]];then
     jq -n --arg boot "$boot" '{schema:1,boot:$boot,executionStatus:"COMPLETED",startedAt:4000,lastCompletedAt:4001,finishedAt:4001,lastExitCode:0}' >"$USR_OPS_EXECUTION_ROOT/host_startup_audit.json"
     FINDINGS=();audit_script_executions;[[ ${#FINDINGS[@]} == 0 ]]
     jq '.executionStatus="FAILED"|.lastExitCode=2' "$USR_OPS_EXECUTION_ROOT/host_startup_audit.json" >"$f/next";mv "$f/next" "$USR_OPS_EXECUTION_ROOT/host_startup_audit.json"
-    FINDINGS=();audit_script_executions;[[ "${FINDINGS[*]}" == *'latest execution failed (exit=2)'* ]]
+    FINDINGS=();audit_script_executions;[[ "${FINDINGS[*]}" == *'execution failed (exit=2)'* ]]
     jq '.executionStatus="RUNNING"|.pid=999999999|.processStart="not-live"' "$USR_OPS_EXECUTION_ROOT/host_startup_audit.json" >"$f/next";mv "$f/next" "$USR_OPS_EXECUTION_ROOT/host_startup_audit.json"
     FINDINGS=();audit_script_executions;[[ "${FINDINGS[*]}" == *'recorded execution ended without a completion receipt'* ]]
     rm "$USR_OPS_EXECUTION_ROOT/host_startup_audit.json"

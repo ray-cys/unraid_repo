@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.25.8"
+readonly SCRIPT_VERSION="1.25.9"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -914,9 +914,33 @@ audit_render_report() {
     return "$rc"
 }
 
+# Keep an unchanged, proven post-copy UNVERIFIED sample visible in the report,
+# without reminding daily before its next enabled native retry slot. Never mute
+# copy/retention failures, additional findings, invalid schedules or missed slots.
+audit_media_waiting_retry() {
+    [[ ${#FINDINGS[@]} == 1 && "${FINDINGS[0]}" == *'restore sample was not completed.'* && -s "${AUDIT_CATALOG_FILE:-}" ]] || return 1
+    local job name record last_due completed window
+    job=$(jq -ce '[.jobs[]|select(.role=="backup_media_remote" and .present and .enabled and .event!=true)]|select(length==1)|.[0]' "$AUDIT_CATALOG_FILE") || return 1
+    name=$(jq -er .name <<<"$job") || return 1
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || return 1
+    record="$STATUS_DIR/execution/$name.json"
+    audit_media_postcopy_outcome "$record" >/dev/null || return 1
+    jq -e '.mediaRestore.status=="UNVERIFIED" and .retention=="OK" and .notification=="sent" and .shutdown=="offline_observed"' "$STATUS_DIR/backup_media_remote.json" >/dev/null || return 1
+    completed=$(jq -er '.lastCompletedAt|select(type=="number" and .>0)' "$record") || return 1
+    window=$(usr_scripts_due_window "$AUDIT_CATALOG_FILE" backup_media_remote "$NOW" 0 288000) || return 1
+    last_due=$(jq -er '.lastDue|select(type=="number" and .>0)' <<<"$window") || return 1
+    ((last_due<=completed && completed<=NOW+300))
+}
+
 audit_notification_due() {
     # Zero-finding outcomes, including recovery, are recorded but never mailed.
-    [[ "$1" != OK ]] && { [[ "$2" != "$3" ]] || ((NOW-$4>=REMINDER_SECONDS)); }
+    [[ "$1" != OK ]] || return 1
+    [[ "$2" == "$3" ]] || return 0
+    if audit_media_waiting_retry;then
+        audit_log 'Unchanged unverified media restore sample awaits its next enabled backup slot; finding retained, daily reminder deferred'
+        return 1
+    fi
+    ((NOW-$4>=REMINDER_SECONDS))
 }
 
 latest_path() {
@@ -1147,7 +1171,8 @@ audit_media_postcopy_outcome() {
     if [[ "$restore" == FAILED ]];then
         result='Backup copied and transfer-verified; restore sample failed. Next: inspect the restore-sample result before relying on sampled recovery.'
     else
-        result='Backup copied and transfer-verified; restore sample was not completed. Next: retry the bounded restore sample during the next backup.'
+        result='Backup copied and transfer-verified; restore sample was not completed. Awaiting the next scheduled backup retry; this is not a failed copy.'
+        result+=" Last attempt: $(TZ=Asia/Singapore date -d "@$end" '+%d %b %H:%M SGT')."
     fi
     [[ $(jq -r '.retention // ""' "$native") != FAILED ]] || result+=' Retention also failed.'
     case $(jq -r '.notification // ""' "$native") in failed|unavailable) result+=' Notification delivery also needs review.';;esac
