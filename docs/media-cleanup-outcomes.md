@@ -21,12 +21,15 @@ into several email sections. Failed delivery leaves the event pending.
   entry is removed and an import-list exclusion is added; this operation moves
   or deletes no files and does not invoke native recycling.
 - **Sidecars:** approved files move through private `.sidecar_handoff` staging
-  into `/mnt/user/media/bin/script_sidecars/<run>/movies|series/...`. Native
+  directly into `/mnt/user/media/bin/<title>/<original-subfolders>/<filename>`. Native
   configuration and Docker mapping must prove that this is the relevant Arr
   recycle bin with positive retention. SHA-256 and a fresh last-write timestamp
   are verified before handoff; source directories are removed only with `rmdir`.
   Notifications identify the native handoff and pending native expiry (currently
-  two days). The script does not purge or restore sidecars; receipts/journals stay
+  two days). Existing names are preserved; collisions use `_2`, `_3`, etc. without
+  overwriting or retiming existing bin files. A collision after intent creation
+  updates the durable destination before publishing the staged file.
+  The script does not purge or restore sidecars; receipts/journals stay
   outside the bin. A missing recycled file alone does not identify its deleter.
 - **Downloads:** reported quarantine is managed by `media_cleanup`. SABnzbd has
   no native recycle bin. Backup-file deletion and quarantine purges retain their

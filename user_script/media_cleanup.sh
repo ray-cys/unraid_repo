@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.21.0"
+MC_VERSION="1.22.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -2579,7 +2579,7 @@ umask 077
 # Release version for logs, notifications, and the HTTP User-Agent. State-file
 # version fields below are independent schema versions and must not be changed
 # merely when this release version changes.
-readonly SCRIPT_VERSION="2.13.0"
+readonly SCRIPT_VERSION="2.14.0"
 
 ###############################################################################
 # CONFIGURATION
@@ -2738,7 +2738,6 @@ NOTIFICATION_ITEM_MAX_CHARS=600
 # a long library inspection is visibly active without filling the log.
 PROGRESS_LOG_EVERY=25
 LOG_LEVEL="INFO"
-QUARANTINE_COORDINATION_LOCK="/tmp/arr_metadata_quarantine.lock"
 ACTION_RECEIPT_RETENTION_DAYS=365
 
 # ---------------------------------------------------------------------------
@@ -2783,7 +2782,6 @@ ARR_API_KEY=""
 ARR_TEMP_PREFIX=""
 ARR_USER_AGENT=""
 VERIFY_RUNTIME_DIR=""
-QUARANTINE_RUN_ID=""
 NOTIFICATION_BATCH=""
 LOG_READY=false
 LOG_FAILURE_REPORTED=false
@@ -2813,7 +2811,6 @@ CLEANUP_FOLDERS_REMOVED=0
 CLEANUP_PROGRESS_QUARANTINED=0
 CLEANUP_PROGRESS_NATIVE_MISSING=0
 CLEANUP_PROGRESS_FOLDERS_REMOVED=0
-CLEANUP_QUARANTINE_RUN_ID=""
 CLEANUP_LATE_CANDIDATES='[]'
 CLEANUP_LATE_CANDIDATE_COUNT=0
 CLEANUP_LATE_CONFIRMED_COUNT=0
@@ -3536,41 +3533,25 @@ classify_cleanup_entry() {
 }
 
 normalize_quarantine_permissions() {
-    local target="$1"
-    local quarantine_real target_real
-    local failed=false
-
-    [[ -e "$SIDECAR_BIN_ROOT" && ! -L "$SIDECAR_BIN_ROOT" ]] || {
-        log ERROR "Quarantine root is unavailable or unsafe for permission normalization: $SIDECAR_BIN_ROOT"
-        return 1
-    }
-    quarantine_real="$(realpath -- "$SIDECAR_BIN_ROOT" 2>/dev/null)" || return 1
-    target_real="$(realpath -- "$target" 2>/dev/null)" || return 1
-
-    if [[ "$target_real" != "$quarantine_real" &&
-          "$target_real" != "$quarantine_real"/* ]]; then
-        log ERROR "Refusing to change ownership or permissions outside quarantine: $target_real"
-        return 1
-    fi
-
-    # find does not follow symlinks by default. chown -h changes a symlink's
-    # own owner; chmod is limited to real directories and regular files.
-    if ! find "$target_real" -xdev ! -user "$QUARANTINE_OWNER" -exec chown -h -- "$QUARANTINE_OWNER" {} +; then
-        log ERROR "Unable to set quarantine owner '$QUARANTINE_OWNER': $target_real"
-        failed=true
-    fi
-    if ! find "$target_real" -xdev -type d ! -perm "$QUARANTINE_DIRECTORY_MODE" \
-        -exec chmod -- "$QUARANTINE_DIRECTORY_MODE" {} +; then
-        log ERROR "Unable to set quarantine directory mode $QUARANTINE_DIRECTORY_MODE: $target_real"
-        failed=true
-    fi
-    if ! find "$target_real" -xdev -type f ! -perm "$QUARANTINE_FILE_MODE" \
-        -exec chmod -- "$QUARANTINE_FILE_MODE" {} +; then
-        log ERROR "Unable to set quarantine file mode $QUARANTINE_FILE_MODE: $target_real"
-        failed=true
-    fi
-
-    [[ "$failed" == false ]]
+    local target="$1" root current owner mode
+    [[ -f "$target" && ! -L "$target" && -d "$SIDECAR_BIN_ROOT" && ! -L "$SIDECAR_BIN_ROOT" ]] || return 1
+    root=$(realpath -- "$SIDECAR_BIN_ROOT") || return 1
+    current=$(realpath -- "$target") || return 1
+    [[ "$current" == "$root"/* ]] || return 1
+    owner=$(id -u "$QUARANTINE_OWNER") || return 1
+    # Touch permissions only on this payload and its parent chain. Existing
+    # native recycled files beneath the same title folder are never traversed.
+    mode=${QUARANTINE_FILE_MODE#0}
+    [[ $(stat -c %u "$current") == "$owner" ]] || chown -- "$QUARANTINE_OWNER" "$current" || return 1
+    [[ $(stat -c %a "$current") == "$mode" ]] || chmod -- "$QUARANTINE_FILE_MODE" "$current" || return 1
+    current=${current%/*};mode=${QUARANTINE_DIRECTORY_MODE#0}
+    while :;do
+        [[ -d "$current" && ! -L "$current" && ( "$current" == "$root" || "$current" == "$root"/* ) ]] || return 1
+        [[ $(stat -c %u "$current") == "$owner" ]] || chown -- "$QUARANTINE_OWNER" "$current" || return 1
+        [[ $(stat -c %a "$current") == "$mode" ]] || chmod -- "$QUARANTINE_DIRECTORY_MODE" "$current" || return 1
+        [[ "$current" != "$root" ]] || break
+        current=${current%/*}
+    done
 }
 
 map_arr_media_path() {
@@ -3981,7 +3962,6 @@ prepare_sidecar_cleanup_manifest() {
                 lateSidecarCandidates: [],
                 cleanupPending: false,
                 cleanupProgress: {
-                    quarantineRunId: null,
                     quarantinedFiles: 0,
                     nativeMissingFiles: 0,
                     foldersRemoved: 0
@@ -4012,7 +3992,6 @@ prepare_sidecar_cleanup_manifest() {
             cleanupPending: true,
             cleanupPendingSince: ($action.completedAt // $now),
             cleanupProgress: {
-                quarantineRunId: ($action.quarantineRunId // null),
                 quarantinedFiles: ($action.quarantinedFiles // 0),
                 nativeMissingFiles: ($action.nativeMissingFiles // 0),
                 foldersRemoved: ($action.foldersRemoved // 0)
@@ -4039,7 +4018,6 @@ mark_sidecar_folder_cleanup_pending() {
         --arg media_path "$media_path" \
         --arg media_root "$media_root" \
         --arg bucket "$bucket" \
-        --arg quarantine_run_id "$CLEANUP_QUARANTINE_RUN_ID" \
         --argjson quarantined "$total_quarantined" \
         --argjson native_missing "$total_native_missing" \
         --argjson folders_removed "$total_folders_removed" \
@@ -4068,7 +4046,6 @@ mark_sidecar_folder_cleanup_pending() {
             cleanupPendingSince: ($old_manifest.cleanupPendingSince // $old_action.completedAt // $now),
             cleanupLastAttemptAt: $now,
             cleanupProgress: {
-                quarantineRunId: (if $quarantine_run_id == "" then null else $quarantine_run_id end),
                 quarantinedFiles: $quarantined,
                 nativeMissingFiles: $native_missing,
                 foldersRemoved: $folders_removed
@@ -4123,11 +4100,17 @@ sidecar_stage_path() {
     printf '%s/.sidecar_handoff/%s.payload\n' "${SIDECAR_BIN_ROOT%/*}" "$1"
 }
 sidecar_publish_staged() {
-    local id=$1 destination=$2 digest=$3 stage now
+    local id=$1 destination=$2 digest=$3 stage now chosen
     stage=$(sidecar_stage_path "$id") || return 1
-    [[ -f "$stage" && ! -L "$stage" && ! -e "$destination" && ! -L "$destination" ]] || return 1
+    SIDECAR_PUBLISHED_PATH=''
+    [[ -f "$stage" && ! -L "$stage" ]] || return 1
     [[ $(sha256sum -- "$stage" | cut -d ' ' -f1) == "$digest" ]] || return 1
     native_bin_ready || return 1
+    chosen=$(sidecar_bin_destination "$destination") || return 1
+    if [[ "$chosen" != "$destination" ]];then
+        sidecar_retarget_intent "$id" "$destination" "$chosen" || return 1
+        destination=$chosen
+    fi
     now=$(date +%s)
     touch -m -d "@$now" -- "$stage" && [[ $(stat -c %Y -- "$stage") == "$now" ]] || return 1
     ops_flush_file "$stage" || return 1
@@ -4136,7 +4119,8 @@ sidecar_publish_staged() {
     [[ ! -e "$stage" && -f "$destination" && ! -L "$destination" ]] || return 1
     normalize_quarantine_permissions "$destination" || return 1
     [[ $(stat -c %Y -- "$destination") == "$now" && $(sha256sum -- "$destination"|cut -d ' ' -f1) == "$digest" ]] || return 1
-    ops_flush_file "$destination" && sync -- "${stage%/*}" "${destination%/*}"
+    ops_flush_file "$destination" && sync -- "${stage%/*}" "${destination%/*}" || return 1
+    SIDECAR_PUBLISHED_PATH=$destination
 }
 sidecar_native_handoff() {
     local id=$1 source=$2 destination=$3 digest=$4 stage root
@@ -4149,6 +4133,32 @@ sidecar_native_handoff() {
     [[ ! -e "$source" && ! -L "$source" ]] || return 1
     sidecar_publish_staged "$id" "$destination" "$digest"
 }
+
+# Preserve existing native-bin content. Match Arr's _2, _3 naming only when
+# needed; directory hierarchy still identifies the original media title.
+sidecar_bin_destination() {
+    local base=$1 root parent name stem extension='' candidate index
+    root=$(realpath -m "$SIDECAR_BIN_ROOT") || return 1
+    [[ "$base" == "$root"/* && $(realpath -m "$base") == "$base" && "$base" != *'/../'* ]] || return 1
+    parent=${base%/*};name=${base##*/};stem=$name
+    if [[ "$name" == *.* && "$name" != .* ]];then stem=${name%.*};extension=.${name##*.};fi
+    candidate=$base
+    for ((index=1;index<=1000;index++));do
+        [[ ! -e "$candidate" && ! -L "$candidate" ]] && { printf '%s\n' "$candidate";return 0; }
+        candidate="$parent/${stem}_$((index+1))$extension"
+    done
+    return 1
+}
+sidecar_retarget_intent() {
+    local id=$1 old=$2 new=$3 tmp
+    [[ -f "$PENDING_ACTIONS_FILE" && ! -L "$PENDING_ACTIONS_FILE" ]] || return 1
+    tmp=$(mktemp "$RUNTIME_DIR/.sidecar-retarget.XXXXXX") || return 1
+    if ! jq -e --arg id "$id" --arg old "$old" --arg new "$new" --argjson at "$(date +%s)" '
+      select(.actions[$id].kind=="sidecar" and .actions[$id].destination==$old) |
+      .actions[$id].previousDestinations=(((.actions[$id].previousDestinations // [])+[$old])|.[-4:]) |
+      .actions[$id].destination=$new | .actions[$id].destinationReassignedAt=$at' "$PENDING_ACTIONS_FILE" >"$tmp" ||
+      ! ops_publish_checkpoint "$tmp" "$PENDING_ACTIONS_FILE";then rm -f "$tmp";return 1;fi
+}
 # END NATIVE SIDECAR HANDOFF
 
 quarantine_recorded_sidecars() { mc_timed_call filesystem quarantine_recorded_sidecars_core "$@"; }
@@ -4158,9 +4168,9 @@ quarantine_recorded_sidecars_core() {
     local media_root="$3"
     local current_media_path="$4"
     local manifest="$5"
-    local recorded_media_path media_real root_real quarantine_real run_root
+    local recorded_media_path media_real root_real quarantine_real
     local entry relative source source_real size expected_size hash expected_hash
-    local root_relative destination destination_parent destination_real
+    local root_relative destination destination_real
     local files_count
     local cleanup_progress
     local cleanup_plan
@@ -4177,7 +4187,6 @@ quarantine_recorded_sidecars_core() {
     CLEANUP_PROGRESS_QUARANTINED=0
     CLEANUP_PROGRESS_NATIVE_MISSING=0
     CLEANUP_PROGRESS_FOLDERS_REMOVED=0
-    CLEANUP_QUARANTINE_RUN_ID=""
     CLEANUP_LATE_CANDIDATES='[]'
     CLEANUP_LATE_CANDIDATE_COUNT=0
     CLEANUP_LATE_CONFIRMED_COUNT=0
@@ -4189,7 +4198,6 @@ quarantine_recorded_sidecars_core() {
     CLEANUP_BLOCKERS_JSON='[]'
     CLEANUP_PRESERVE_MANIFEST=false
 
-    [[ "$QUARANTINE_RUN_ID" =~ ^[0-9]{8}_[0-9]{6}_[0-9]+$ ]] || return 1
     [[ ! -L "$SIDECAR_BIN_ROOT" ]] || return 1
 
     if [[ "$manifest" == null || -z "$manifest" ]]; then
@@ -4206,15 +4214,13 @@ quarantine_recorded_sidecars_core() {
         [
             (.cleanupProgress.quarantinedFiles // 0),
             (.cleanupProgress.nativeMissingFiles // 0),
-            (.cleanupProgress.foldersRemoved // 0),
-            (.cleanupProgress.quarantineRunId // "")
+            (.cleanupProgress.foldersRemoved // 0)
         ] | @tsv
         ' <<< "$manifest")" || return 1
     IFS=$'\t' read -r \
         CLEANUP_PROGRESS_QUARANTINED \
         CLEANUP_PROGRESS_NATIVE_MISSING \
-        CLEANUP_PROGRESS_FOLDERS_REMOVED \
-        CLEANUP_QUARANTINE_RUN_ID <<< "$cleanup_progress"
+        CLEANUP_PROGRESS_FOLDERS_REMOVED <<< "$cleanup_progress"
     [[ "$CLEANUP_PROGRESS_QUARANTINED" =~ ^[0-9]+$ ]] || return 1
     [[ "$CLEANUP_PROGRESS_NATIVE_MISSING" =~ ^[0-9]+$ ]] || return 1
     [[ "$CLEANUP_PROGRESS_FOLDERS_REMOVED" =~ ^[0-9]+$ ]] || return 1
@@ -4257,7 +4263,6 @@ quarantine_recorded_sidecars_core() {
     else
         quarantine_real="${SIDECAR_BIN_ROOT%/}"
     fi
-    run_root="${quarantine_real}/script_sidecars/${QUARANTINE_RUN_ID}"
     root_relative="${media_real#"$root_real"/}"
     valid_relative_path "$root_relative" || return 1
 
@@ -4327,9 +4332,9 @@ quarantine_recorded_sidecars_core() {
             fi
         fi
 
-        destination="${run_root}/${bucket}/${root_relative}/${relative}"
+        destination=$(sidecar_bin_destination "${quarantine_real}/${root_relative}/${relative}") || return 1
         destination_real="${destination}"
-        [[ "$destination_real" == "$run_root"/* ]] || return 1
+        [[ "$destination_real" == "$quarantine_real"/* ]] || return 1
 
         if [[ "$DRY_RUN" == true ]]; then
             log INFO "DRY RUN: would move $app_name sidecar to native Arr bin: $source -> $destination"
@@ -4337,39 +4342,17 @@ quarantine_recorded_sidecars_core() {
             continue
         fi
 
-        if [[ ! -d "$run_root" ]]; then
-            mkdir -p -- "$run_root" || return 1
-        fi
-        if [[ -L "$run_root" || ! -d "$run_root" ]]; then
-            log ERROR "Native sidecar run path is not a safe directory: $run_root"
-            return 1
-        fi
-        destination_parent="$(dirname -- "$destination")"
-        mkdir -p -- "$destination_parent" || return 1
-        normalize_quarantine_permissions "$run_root" || {
-            log ERROR "Native bin directories were created but their ownership or permissions could not be normalized: $run_root"
-            return 1
-        }
-        [[ ! -e "$destination" && ! -L "$destination" ]] || {
-            log ERROR "Native bin destination already exists; refusing to overwrite it: $destination"
-            return 1
-        }
         if [[ "$DEFER_SIDECAR_CLEANUP_WHILE_MOVER" == true ]] && unraid_mover_running; then return 4; fi
         native_bin_ready || return 1
         local move_id
         move_id=$(journal_intent sidecar "$source" "$source" "$destination" "$expected_hash") || return 1
         if sidecar_native_handoff "$move_id" "$source" "$destination" "$expected_hash"; then
-            normalize_quarantine_permissions "$destination" || {
-                log ERROR "Sidecar reached the native bin but its ownership or permissions could not be normalized: $destination"
-                return 1
-            }
+            destination=$SIDECAR_PUBLISHED_PATH
             ops_flush_file "$destination" || return 1
             sync -- "$(dirname -- "$source")" "$(dirname -- "$destination")" || return 1
             journal_finish "$move_id" "Sidecar handed to verified native Arr bin with fresh expiry timestamp; file/directory changes flushed" || return 1
             CLEANUP_OPERATION_DETAILS+="Moved to native Arr bin $relative: $source -> $destination"$'\n'
             log INFO "Native Arr bin handoff completed for $app_name sidecar: $source -> $destination"
-            [[ -n "$CLEANUP_QUARANTINE_RUN_ID" ]] || \
-                CLEANUP_QUARANTINE_RUN_ID="$QUARANTINE_RUN_ID"
             ((CLEANUP_QUARANTINED += 1))
         else
             return 1
@@ -4467,8 +4450,9 @@ recover_pending_actions() {
             fi
             local stage
             stage=$(sidecar_stage_path "$id") || return 1
-            if [[ ! -e "$source" && ! -L "$source" && -f "$stage" && ! -e "$destination" && ! -L "$destination" ]];then
+            if [[ ! -e "$source" && ! -L "$source" && -f "$stage" ]];then
                 sidecar_publish_staged "$id" "$destination" "$verification" || { failed=$((failed+1));continue; }
+                destination=$SIDECAR_PUBLISHED_PATH
             fi
             if [[ ! -e "$source" && ! -L "$source" && -f "$destination" && ! -L "$destination" ]] &&
                [[ "$(sha256sum -- "$destination" | cut -d ' ' -f1)" == "$verification" ]]; then
@@ -5161,7 +5145,6 @@ sonarr_mark_sidecar_cleanup() {
     next="$(mktemp "${VERIFY_RUNTIME_DIR:-$STATE_DIR}/.state-sidecar-action.XXXXXX")" || return 1
 
     if ! jq -c --arg now "$RUN_AT" \
-        --arg run_id "$CLEANUP_QUARANTINE_RUN_ID" \
         --argjson series_id "$series_id" \
         --argjson quarantined "$total_quarantined" \
         --argjson native_missing "$total_native_missing" \
@@ -5170,7 +5153,6 @@ sonarr_mark_sidecar_cleanup() {
         | .sidecarCleanupActions[($series_id | tostring)] = {
             seriesId: $series_id,
             completedAt: $now,
-            quarantineRunId: (if $quarantined > 0 and $run_id != "" then $run_id else null end),
             quarantinedFiles: $quarantined,
             nativeMissingFiles: $native_missing,
             foldersRemoved: $folders_removed
@@ -6765,8 +6747,6 @@ main() {
         return 1
     }
 
-    exec 8>"$QUARANTINE_COORDINATION_LOCK"
-    flock -n 8 || { MC_MODULE_STATUS=DEFERRED;MC_MODULE_REASON="Metadata quarantine producer lock is active"; log WARNING "Metadata quarantine is in use; scheduled run deferred without changes."; return 0; }
     VERIFY_RUNTIME_DIR=$(mktemp -d /tmp/arr-delete-verify.XXXXXX) || return 1
     remove_stale_temp_files
     initialize_grouped_notifications || die "${INITIALIZATION_FAILURE_REASON:-Could not initialize the action journal or grouped notification state; existing records were preserved.}"
@@ -6783,16 +6763,6 @@ main() {
         send_grouped_notification
         return $?
     fi
-
-    if [[ "$QUARANTINE_KODI_SIDECARS" == true && "$DRY_RUN" == false &&
-          -e "$SIDECAR_BIN_ROOT/script_sidecars" ]]; then
-        normalize_quarantine_permissions "$SIDECAR_BIN_ROOT/script_sidecars" ||
-            die "Could not normalize native-bin sidecar ownership and permissions."
-    fi
-
-    QUARANTINE_RUN_ID="$(date '+%Y%m%d_%H%M%S')_$$"
-    [[ "$QUARANTINE_RUN_ID" =~ ^[0-9]{8}_[0-9]{6}_[0-9]+$ ]] ||
-        die "Could not create a valid quarantine run ID."
 
     log DEBUG "Starting unified Arr delete workflow v$SCRIPT_VERSION (mode=$mode, dry-run=$DRY_RUN)."
 
@@ -6930,7 +6900,6 @@ radarr_mark_sidecar_cleanup() {
     next="$(mktemp "${VERIFY_RUNTIME_DIR:-$STATE_DIR}/.state-sidecar-action.XXXXXX")" || return 1
 
     if ! jq -c --arg now "$RUN_AT" \
-        --arg run_id "$CLEANUP_QUARANTINE_RUN_ID" \
         --argjson movie_id "$movie_id" \
         --argjson quarantined "$total_quarantined" \
         --argjson native_missing "$total_native_missing" \
@@ -6939,7 +6908,6 @@ radarr_mark_sidecar_cleanup() {
         | .sidecarCleanupActions[($movie_id | tostring)] = {
             movieId: $movie_id,
             completedAt: $now,
-            quarantineRunId: (if $quarantined > 0 and $run_id != "" then $run_id else null end),
             quarantinedFiles: $quarantined,
             nativeMissingFiles: $native_missing,
             foldersRemoved: $folders_removed

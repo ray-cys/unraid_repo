@@ -231,7 +231,7 @@ The native `boot` schedule means first array start after reboot. A missing compl
 | `MIN_COMPLETED_AGE_HOURS` | SAB ordinary completed-leftover eligibility: 24 hours plus exact proof, queue and source-stability guards. |
 | `MIN_PATH_STABLE_HOURS` | SAB source must remain unchanged for 24 hours before a move. |
 | `QUARANTINE_RETENTION_DAYS` | SAB payload recovery window: seven days after its verified quarantine move. |
-| `SIDECAR_BIN_ROOT` | Native sidecar bin: `/mnt/user/media/bin`. Handoff requires this to match the app’s native recycle-bin mapping and positive retention. Only approved sidecars enter `script_sidecars/<run>/`; private `.sidecar_handoff` staging stays outside the bin. Fresh verified last-write timestamps start native expiry. Sonarr/Radarr control permanent cleanup (currently two days); the script never purges this bin. |
+| `SIDECAR_BIN_ROOT` | Native sidecar bin: `/mnt/user/media/bin`. Handoff requires this to match the app’s native recycle-bin mapping and positive retention. Only approved sidecars enter `<title>/<original-subfolders>/<filename>` directly under the bin; collisions use `_2`, `_3`, etc., without overwriting. private `.sidecar_handoff` staging stays outside the bin. Fresh verified last-write timestamps start native expiry. Sonarr/Radarr control permanent cleanup (currently two days); the script never purges this bin. |
 
 ## media_health_monitor
 
