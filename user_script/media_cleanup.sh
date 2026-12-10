@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.28.1"
+MC_VERSION="1.29.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -2275,45 +2275,111 @@ mc_sidecar_policy_fingerprint() {
     printf '%s\0' 'sidecar-inventory-policy-2' "$MAX_SIDECAR_SIZE_MB" "$EXTRA_SIDECAR_EXTENSIONS" "$AUTO_RECOGNIZE_KNOWN_AUXILIARY" "$CAPTURE_LATE_KODI_SIDECARS" "$QUARANTINE_KODI_SIDECARS" "$proof"|sha256sum|cut -d ' ' -f1
 }
 
+# BEGIN LOW-IO SIDECAR DISCOVERY
+# API/state discovery hints never authorize a sidecar move or establish file absence.
+# Optional refreshes consult only Unraid's RAM power metadata; action-time proofs
+# remain immediate and scoped to the exact cleanup candidate.
+mc_optional_sidecar_refresh_allowed() {
+    local path="$1" snapshot="$VERIFY_RUNTIME_DIR/${APP_CONTEXT:-unknown}.sidecar-power.json" now temp
+    now=$(date +%s)
+    if [[ ! -f "$snapshot" ]] || ! jq -e --argjson now "$now" '.schema==1 and .observedAt<=$now and .observedAt>=$now-15' "$snapshot" >/dev/null 2>&1;then
+      temp=$(mktemp "$VERIFY_RUNTIME_DIR/.sidecar-power.XXXXXX") || return 1
+      if ! php -d auto_prepend_file= -d auto_append_file= /dev/stdin "${MC_NATIVE_DISK_STATE_FILE:-/var/local/emhttp/disks.ini}" "$now" >"$temp" <<'MC_SIDECAR_POWER_PHP'
+<?php
+[$file,$now]=array_slice($argv,1);$now=(int)$now;$rows=[];$valid=false;
+if(is_file($file)&&!is_link($file)&&filesize($file)<=1048576&&filemtime($file)<=$now&&filemtime($file)>=$now-30){
+ $raw=@parse_ini_file($file,true,INI_SCANNER_RAW);
+ if(is_array($raw))foreach($raw as $key=>$row){$name=trim($key,'"');if(!preg_match('/^[a-z][a-z0-9_-]*$/D',$name)||!is_array($row))continue;
+  $rows[$name]=['spundown'=>$row['spundown']??null,'rotational'=>$row['rotational']??null,'status'=>$row['status']??null];
+ }
+ $valid=count($rows)>0;
+}
+echo json_encode(['schema'=>1,'observedAt'=>$now,'valid'=>$valid,'disks'=>$rows],JSON_THROW_ON_ERROR),"\n";
+MC_SIDECAR_POWER_PHP
+      then rm -f "$temp";return 1;fi
+      mv "$temp" "$snapshot" || return 1
+    fi
+    # Pure string classification: never stat a candidate path to locate its disk.
+    [[ "$path" == /mnt/* && "$path" != *'/../'* && "$path" != *'//'* ]] 2>/dev/null || return 1
+    local location="${path#/mnt/}";location=${location%%/*}
+    [[ "$location" =~ ^[a-z][a-z0-9_-]*$ ]] || return 1
+    jq -e --arg location "$location" '
+      def awake: .status=="DISK_OK" and (.rotational=="0" or (.rotational=="1" and .spundown=="0"));
+      select(.schema==1 and .valid==true)|
+      if $location=="user" or $location=="user0" then
+        [.disks|to_entries[]|select(.key|test("^disk[0-9]+$"))|.value] as $disks|
+        ($disks|length)>0 and all($disks[];awake)
+      elif $location|test("^disk[0-9]+$") then .disks[$location]!=null and (.disks[$location]|awake)
+      else [.disks|to_entries[]|select(.key==$location or (.key|test("^"+$location+"[0-9]+$")))|.value] as $members|
+        ($members|length)>0 and all($members[];awake)
+      end' "$snapshot" >/dev/null 2>&1
+}
+
+mc_sidecar_hint() {
+    local key="$1" fingerprint="$2" full_at="$3" api="$4" pending="$5"
+    jq -nc --arg key "$key" --arg fingerprint "$fingerprint" --arg api "$api" --argjson at "$full_at" --argjson pending "$pending" \
+      '{key:$key,value:{fingerprint:$fingerprint,fullAt:$at,apiFingerprint:$api,optionalRefreshPending:$pending}}' >>"$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-hints.jsonl"
+}
+
 mc_capture_sidecars() {
-    local app="$1" path="$2" root="$3" media="$4" key="$5" out="$6" previous current now last pending=false before after temp read_state="$WORK_STATE"
+    local app="$1" path="$2" root="$3" media="$4" key="$5" out="$6" previous current now last pending=false after temp read_state="$WORK_STATE"
+    local api='' saved_api='' fingerprint='' usable=false rotating=false refresh=false warm=false
     if [[ -d "${MC_SIDECAR_STATE_DIR:-}" ]];then
       read_state="$MC_SIDECAR_STATE_DIR/$key.json"
       [[ -f "$read_state" ]] || printf '{}\n' >"$read_state"
     fi
-    current=$(mktemp "$VERIFY_RUNTIME_DIR/.sidecar-signature.XXXXXX") || return 1
     previous=$(mktemp "$VERIFY_RUNTIME_DIR/.sidecar-previous.XXXXXX") || return 1
-    now=$(date +%s)
     jq -c --arg key "$key" '.sidecarManifests[$key] // null' "$read_state" >"$previous" || return 1
-    last=$(jq -r --arg key "$key" '.performance.entities[$key].fullAt // 0' "$read_state")
-    # Pending deletion/retirement/folder work never uses the settled fast path.
-    jq -e --arg key "$key" --argjson id "$key" '(.performance.pending[$key]!=null) or (.sidecarManifests[$key].cleanupPending // false) or (.seriesRetirements[$key]!=null) or (.movieRetirements[$key]!=null) or any((.episodes // {})[]; .seriesId==$id and (.missingRuns // 0)>0) or ((.movies[$key].missingRuns // 0)>0)' "$read_state" >/dev/null && pending=true
-    before=''
-    if jq -e 'type=="object" and (.files|type)=="array"' "$previous" >/dev/null && mc_timed_call filesystem mc_sidecar_fingerprint "$path" "$media" "$previous" "$current";then before=$(cat "$current");fi
-    if [[ -n "$before" && "$pending" == false && -f "${MC_ROTATING_IDS:-/nonexistent}" ]] && ! grep -Fxq -- "$key" "$MC_ROTATING_IDS" && ((now>=last && now-last<7*86400)) && jq -e --arg key "$key" --arg fingerprint "$before" '.performance.entities[$key].fingerprint==$fingerprint' "$read_state" >/dev/null;then
-        : >"$out" # Empty slurp preserves the original captured manifest verbatim.
-        printf 'reused\n' >>"$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-work"
-        rm -f "$current" "$current.dirs" "$current.records" "$current.records.paths" "$current.changed" "$current.started" "$previous";return 0
+    now=$(date +%s)
+    last=$(jq -r --arg key "$key" '.performance.entities[$key].fullAt // 0' "$read_state") || return 1
+    [[ "$last" =~ ^[0-9]+$ ]] || return 1
+    saved_api=$(jq -r --arg key "$key" '.performance.entities[$key].apiFingerprint // ""' "$read_state") || return 1
+    fingerprint=$(jq -r --arg key "$key" '.performance.entities[$key].fingerprint // ""' "$read_state") || return 1
+    if [[ -n "${MC_POLICY_FINGERPRINT:-}" && -n "${MC_SIDECAR_EVIDENCE:-}" ]];then
+      api=$(printf '%s\0' "$app" "$path" "$root" "$media" "$MC_POLICY_FINGERPRINT" "$MC_SIDECAR_EVIDENCE"|sha256sum|cut -d ' ' -f1) || return 1
     fi
-    local miss=changed_fingerprint
+    jq -e --arg key "$key" --argjson id "$key" '(.performance.pending[$key]!=null) or (.sidecarManifests[$key].cleanupPending // false) or (.seriesRetirements[$key]!=null) or (.movieRetirements[$key]!=null) or any((.episodes // {})[]; .seriesId==$id and (.missingRuns // 0)>0) or ((.movies[$key].missingRuns // 0)>0)' "$read_state" >/dev/null && pending=true
+    if jq -e --arg path "$path" 'type=="object" and .mediaPath==$path and (.files|type)=="array" and all(.files[];(.relativePath|type)=="string" and (.size|type)=="number" and .size>=0 and (.sha256|test("^[a-f0-9]{64}$")))' "$previous" >/dev/null && [[ "$fingerprint" =~ ^[a-f0-9]{64}$ ]] && ((last>0 && now>=last));then usable=true;fi
+    [[ ! -f "${MC_ROTATING_IDS:-/nonexistent}" ]] || ! grep -Fxq -- "$key" "$MC_ROTATING_IDS" || rotating=true
+    if [[ "$pending" == false && "$usable" == true && -n "$api" ]];then
+      # Enrolling a saved capture is a discovery hint, not a new physical scan.
+      if [[ -z "$saved_api" && "$rotating" == false ]] && ((now-last<7*86400));then warm=true;fi
+      if [[ "$saved_api" == "$api" || "$warm" == true ]];then
+        if [[ "$rotating" == true ]] || ((now-last>=7*86400)) || jq -e --arg key "$key" '.performance.entities[$key].optionalRefreshPending==true' "$read_state" >/dev/null;then refresh=true;fi
+        if [[ "$refresh" == false ]] || ! mc_optional_sidecar_refresh_allowed "$path";then
+          : >"$out" # Preserve the manifest; no media-directory lookup occurred.
+          printf 'reused\napi-skipped\n' >>"$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-work"
+          if [[ "$refresh" == true ]];then printf 'refresh-deferred\n' >>"$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-work";fi
+          if [[ "$warm" == true || "$refresh" == true ]];then mc_sidecar_hint "$key" "$fingerprint" "$last" "$api" "$refresh" || return 1;fi
+          rm -f "$previous";return 0
+        fi
+      fi
+    fi
+    # Optional capture of a new/changed tracked title can wait for known-awake
+    # storage. Pending deletion/retirement work retains its original proof path.
+    if [[ "$pending" == false ]] && ! mc_optional_sidecar_refresh_allowed "$path";then
+      : >"$out";printf 'refresh-deferred\n' >>"$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-work"
+      rm -f "$previous";return 0
+    fi
+    local miss=api_or_policy_changed
     if [[ "$pending" == true ]];then miss=pending_work
-    elif [[ -z "$before" ]];then miss=missing_or_unusable_manifest
-    elif ((last==0));then miss=no_previous_capture
-    elif ((now<last || now-last>=7*86400));then miss=age_refresh
-    elif [[ -f "${MC_ROTATING_IDS:-/nonexistent}" ]] && grep -Fxq -- "$key" "$MC_ROTATING_IDS";then miss=rotation_refresh;fi
+    elif [[ "$usable" == false ]];then miss=missing_or_unusable_manifest
+    elif [[ "$rotating" == true ]];then miss=rotation_refresh
+    elif ((now-last>=7*86400));then miss=age_refresh;fi
     printf '%s\n' "$miss" >>"$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-miss-reasons"
+    current=$(mktemp "$VERIFY_RUNTIME_DIR/.sidecar-signature.XXXXXX") || return 1
     touch "$current.started" || return 1
     capture_kodi_sidecars "$app" "$path" "$root" "$media" >"$out" || return 1
-    # Only stable captures become reusable. A concurrent change invalidates the
-    # hint; existing quarantine still requires its own before/after file proof.
     temp=$(mktemp "$VERIFY_RUNTIME_DIR/.sidecar-new.XXXXXX") || return 1
     jq -n --slurpfile files "$out" '{files:$files[0]}' >"$temp" || return 1
     after='';mc_timed_call filesystem mc_sidecar_fingerprint "$path" "$media" "$temp" "$current" && after=$(cat "$current")
     if ! find "$path" \( -type f -o -type d \) -cnewer "$current.started" -print -quit >"$current.changed" || [[ -s "$current.changed" ]];then after='';fi
-    jq -nc --arg key "$key" --arg fingerprint "$after" --argjson at "$now" '{key:$key,value:{fingerprint:$fingerprint,fullAt:$at}}' >>"$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-hints.jsonl" || return 1
+    [[ "$after" =~ ^[a-f0-9]{64}$ ]] || api=''
+    mc_sidecar_hint "$key" "$after" "$now" "$api" false || return 1
     printf 'captured\n' >>"$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-work"
-    rm -f "$current" "$current.dirs" "$current.records" "$current.records.paths" "$current.changed" "$current.started" "$previous"
+    rm -f "$temp" "$current" "$current.dirs" "$current.records" "$current.records.paths" "$current.changed" "$current.started" "$previous"
 }
+# END LOW-IO SIDECAR DISCOVERY
 
 mc_rotation_plan() {
     local ids="$1" out="$2" cursor
@@ -2390,7 +2456,7 @@ mc_arr_metrics() {
     [[ "${MC_CATALOGUE_COMPLETE:-false}" != true ]] || catalogue_complete=true
     inventory_complete=$catalogue_complete
     (($((${API_FAILURES:-0}+${HISTORY_FAILURES:-0}+${SIDECAR_FAILURES:-0}))==0)) || actions_complete=false
-    local discovery=0 history=0 reconciliation=0 state=0 publication=0 filesystem=0 reused=0 captured=0 requests=0
+    local discovery=0 history=0 reconciliation=0 state=0 publication=0 filesystem=0 reused=0 captured=0 requests=0 api_skipped=0 refresh_deferred=0
     local api=0 hashing=0 total=$(( $(date +%s)-${MC_COMPONENT_STARTED:-$(date +%s)} )) other
     if [[ -f "$MC_TMP/arr-$APP_CONTEXT.timings" ]]; then
       IFS=' ' read -r api hashing < <(awk '$1=="api"{a+=$2}$1=="hash"{h+=$2}END{printf "%.0f %.0f\n",a,h}' "$MC_TMP/arr-$APP_CONTEXT.timings")
@@ -2398,9 +2464,9 @@ mc_arr_metrics() {
     if [[ -f "$MC_TMP/arr-$APP_CONTEXT.timings" ]];then
       IFS=' ' read -r discovery history reconciliation state publication filesystem < <(awk '{v[$1]+=$2}END{printf "%.0f %.0f %.0f %.0f %.0f %.0f\n",v["discovery"],v["history"],v["reconciliation"],v["state"],v["publication"],v["filesystem"]}' "$MC_TMP/arr-$APP_CONTEXT.timings")
     fi
-    if [[ -f "${VERIFY_RUNTIME_DIR:-}/$APP_CONTEXT.sidecar-work" ]];then reused=$(grep -c '^reused$' "$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-work" || true);captured=$(grep -c '^captured$' "$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-work" || true);fi
+    if [[ -f "${VERIFY_RUNTIME_DIR:-}/$APP_CONTEXT.sidecar-work" ]];then reused=$(grep -c '^reused$' "$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-work" || true);captured=$(grep -c '^captured$' "$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-work" || true);api_skipped=$(grep -c '^api-skipped$' "$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-work" || true);refresh_deferred=$(grep -c '^refresh-deferred$' "$VERIFY_RUNTIME_DIR/$APP_CONTEXT.sidecar-work" || true);fi
     [[ ! -f "$MC_TMP/arr-$APP_CONTEXT.read-count" ]] || read -r requests <"$MC_TMP/arr-$APP_CONTEXT.read-count"
-    log INFO "PERFORMANCE | discovery=${discovery}ms history=${history}ms reconciliation=${reconciliation}ms state=${state}ms publication=${publication}ms filesystem=${filesystem}ms planning-reads=$requests sidecar-reused=$reused sidecar-captured=$captured | nested timings may overlap"
+    log INFO "PERFORMANCE | discovery=${discovery}ms history=${history}ms reconciliation=${reconciliation}ms state=${state}ms publication=${publication}ms filesystem=${filesystem}ms planning-reads=$requests sidecar-reused=$reused sidecar-captured=$captured sidecar-api-skipped=$api_skipped sidecar-refresh-deferred=$refresh_deferred | nested timings may overlap"
     other=$((total*1000-api-hashing)); ((other>=0)) || other=0
     log INFO "TIMING | total=${total}s api=${api}ms sidecar-capture=${hashing}ms planning-state-other=${other}ms"
     local awaiting=0 late_awaiting=0
@@ -2408,7 +2474,7 @@ mc_arr_metrics() {
       awaiting=$(jq --arg now "$RUN_AT" --argjson needed "$CONFIRMATION_RUNS" '[((.episodes // {})+(.movies // {}))[]|select(.lastObservedAt==$now and .everHadFile==true and (.missingRuns // 0)>0 and (.missingRuns // 0)<$needed)]|length' "$STATE_FILE") || return 1
       late_awaiting=$(jq --arg now "$RUN_AT" '[.sidecarManifests[]?|select(.cleanupPending==true and .cleanupLastAttemptAt==$now)|(.lateSidecarCandidates // [])|length]|add // 0' "$STATE_FILE") || return 1
     fi
-    jq -n --argjson awaiting "$awaiting" --argjson lateAwaiting "$late_awaiting" --argjson cacheMissReasons "$misses" --argjson discovery "$discovery" --argjson history "$history" --argjson reconciliation "$reconciliation" --argjson state "$state" --argjson publication "$publication" --argjson filesystem "$filesystem" --argjson reused "$reused" --argjson captured "$captured" --argjson requests "$requests" --arg app "$APP_CONTEXT" --argjson actionsComplete "$actions_complete" --argjson inventoryComplete "$inventory_complete" --argjson api "$api" --argjson hashing "$hashing" --argjson other "$other" \
+    jq -n --argjson awaiting "$awaiting" --argjson lateAwaiting "$late_awaiting" --argjson cacheMissReasons "$misses" --argjson discovery "$discovery" --argjson history "$history" --argjson reconciliation "$reconciliation" --argjson state "$state" --argjson publication "$publication" --argjson filesystem "$filesystem" --argjson reused "$reused" --argjson captured "$captured" --argjson apiSkipped "$api_skipped" --argjson refreshDeferred "$refresh_deferred" --argjson requests "$requests" --arg app "$APP_CONTEXT" --argjson actionsComplete "$actions_complete" --argjson inventoryComplete "$inventory_complete" --argjson api "$api" --argjson hashing "$hashing" --argjson other "$other" \
       --argjson scanned "$((${SERIES_SCANNED:-0}+${MOVIES_SCANNED:-0}))" --argjson present "${FILES_PRESENT:-0}" \
       --argjson sidecars "${SIDECARS_CAPTURED:-0}" --argjson moved "${SIDECARS_QUARANTINED:-0}" --argjson folders "${FOLDERS_REMOVED:-0}" \
       --argjson retired "${ARR_REMOVALS:-0}" --argjson episodeActions "${EPISODE_ACTIONS:-0}" --argjson seasonActions "${SEASON_ACTIONS:-0}" \
@@ -2416,7 +2482,7 @@ mc_arr_metrics() {
       --argjson confirmationRequired "$CONFIRMATION_RUNS" --argjson confirmed "$((${EPISODES_CONFIRMED:-0}+${MOVIES_CONFIRMED:-0}))" --argjson pending "${FOLDER_CLEANUP_PENDING:-0}" --argjson mover "${MOVER_DEFERRALS:-0}" \
       --argjson errors "$((${API_FAILURES:-0}+${HISTORY_FAILURES:-0}+${SIDECAR_FAILURES:-0}))" \
       '{application:$app,confirmationRequired:$confirmationRequired,awaitingConfirmation:$awaiting,lateSidecarsAwaitingConfirmation:$lateAwaiting,inventoryComplete:$inventoryComplete,actionsComplete:$actionsComplete,confirmedCandidates:$confirmed,episodeActions:$episodeActions,seasonActions:$seasonActions,seriesActions:$seriesActions,tagActions:$tagActions,scanned:$scanned,filesPresent:$present,sidecarsCaptured:$sidecars,sidecarsQuarantined:$moved,foldersRemoved:$folders,
-        retired:$retired,pendingFolderCleanup:$pending,moverDeferrals:$mover,errors:$errors,planningReads:$requests,sidecarInventoriesReused:$reused,sidecarInventoriesCaptured:$captured,cacheMissReasons:$cacheMissReasons,timingMs:{discovery:$discovery,history:$history,reconciliation:$reconciliation,state:$state,publication:$publication,filesystem:$filesystem,api:$api,sidecarCapture:$hashing,planningStateOther:$other}}' >"$MC_TMP/arr-$APP_CONTEXT.metrics.json" || return 1
+        retired:$retired,pendingFolderCleanup:$pending,moverDeferrals:$mover,errors:$errors,planningReads:$requests,sidecarInventoriesReused:$reused,sidecarInventoriesCaptured:$captured,sidecarApiSkipped:$apiSkipped,sidecarRefreshDeferred:$refreshDeferred,cacheMissReasons:$cacheMissReasons,timingMs:{discovery:$discovery,history:$history,reconciliation:$reconciliation,state:$state,publication:$publication,filesystem:$filesystem,api:$api,sidecarCapture:$hashing,planningStateOther:$other}}' >"$MC_TMP/arr-$APP_CONTEXT.metrics.json" || return 1
     if (( ${MOVER_DEFERRALS:-0}>0 || ${FOLDER_CLEANUP_PENDING:-0}>0 )); then
       jq -n --arg reason "Mover deferrals=${MOVER_DEFERRALS:-0}; pending folders=${FOLDER_CLEANUP_PENDING:-0}; completed actions retained" \
         '{module:"arr",status:"WARNING",reason:$reason,exit:0}' >"$MC_TMP/arr.result.json" || return 1

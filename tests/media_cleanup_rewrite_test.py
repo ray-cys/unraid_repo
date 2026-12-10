@@ -1,5 +1,5 @@
 """Performance rewrite parity/fault fixtures. No live paths, API writes or mail."""
-import json, os, shutil, subprocess, tempfile
+import json, os, re, shutil, subprocess, tempfile
 from pathlib import Path
 R=Path(__file__).resolve().parents[1]
 BASH=shutil.which('bash')
@@ -13,6 +13,8 @@ with tempfile.TemporaryDirectory(prefix='cleanup-rewrite.') as folder:
  t=Path(folder).resolve()
  for label,s in [('old',old),('new',new)]: (t/(label+'.sh')).write_text(extract(s))
  def run(code,*args):
+  code=code.replace(' source "$1"',''' source "$1"
+ MC_SONARR_PATHS=$(jq -nc --arg root "$2" '{roots:[{host:$root,native:$root}]}');MC_RADARR_PATHS=$MC_SONARR_PATHS''',1)
   subprocess.run([BASH,'-eu','-c',code,'fixture',str(t/'new.sh'),str(t),*args],check=True)
  run(r'''
  source "$1"
@@ -32,18 +34,23 @@ with tempfile.TemporaryDirectory(prefix='cleanup-rewrite.') as folder:
  ''')
  run(r'''
  source "$1"
- VERIFY_RUNTIME_DIR="$2/cache";mkdir "$VERIFY_RUNTIME_DIR";MC_TMP="$VERIFY_RUNTIME_DIR";APP_CONTEXT=SONARR;MC_POLICY_FINGERPRINT=policy
+ VERIFY_RUNTIME_DIR="$2/cache";mkdir "$VERIFY_RUNTIME_DIR";MC_TMP="$VERIFY_RUNTIME_DIR";APP_CONTEXT=SONARR;MC_POLICY_FINGERPRINT=policy;MC_SIDECAR_EVIDENCE=api-state
+ mc_optional_sidecar_refresh_allowed(){ return 0; }
  WORK_STATE="$VERIFY_RUNTIME_DIR/state";RUN_AT=fixed;MC_NEXT_CURSOR=0;MC_ROTATING_IDS="$VERIFY_RUNTIME_DIR/rotate";: >"$MC_ROTATING_IDS"
  mkdir "$VERIFY_RUNTIME_DIR/media";printf metadata >"$VERIFY_RUNTIME_DIR/media/poster.jpg"
  printf '{}' >"$WORK_STATE"
  log(){ :; }
  mc_capture_sidecars sonarr "$VERIFY_RUNTIME_DIR/media" "$VERIFY_RUNTIME_DIR" '["media.mkv"]' 1 "$VERIFY_RUNTIME_DIR/captured"
- jq -n --slurpfile files "$VERIFY_RUNTIME_DIR/captured" '{sidecarManifests:{"1":{files:$files[0]}}}' >"$WORK_STATE"
+ jq -n --arg path "$VERIFY_RUNTIME_DIR/media" --slurpfile files "$VERIFY_RUNTIME_DIR/captured" '{sidecarManifests:{"1":{mediaPath:$path,files:$files[0]}}}' >"$WORK_STATE"
  mc_performance_finish
  capture_kodi_sidecars(){ printf called >>"$VERIFY_RUNTIME_DIR/hash-calls";capture_kodi_sidecars_core "$@"; }
  mc_capture_sidecars sonarr "$VERIFY_RUNTIME_DIR/media" "$VERIFY_RUNTIME_DIR" '["media.mkv"]' 1 "$VERIFY_RUNTIME_DIR/reused"
  [[ ! -s "$VERIFY_RUNTIME_DIR/reused" && ! -e "$VERIFY_RUNTIME_DIR/hash-calls" ]]
  printf new >"$VERIFY_RUNTIME_DIR/media/banner.jpg"
+ # Sidecar-only external edits intentionally wait for optional refresh; no daily stat.
+ mc_capture_sidecars sonarr "$VERIFY_RUNTIME_DIR/media" "$VERIFY_RUNTIME_DIR" '["media.mkv"]' 1 "$VERIFY_RUNTIME_DIR/unchanged-api"
+ [[ ! -e "$VERIFY_RUNTIME_DIR/hash-calls" && ! -s "$VERIFY_RUNTIME_DIR/unchanged-api" ]]
+ MC_SIDECAR_EVIDENCE=api-changed
  mc_capture_sidecars sonarr "$VERIFY_RUNTIME_DIR/media" "$VERIFY_RUNTIME_DIR" '["media.mkv"]' 1 "$VERIFY_RUNTIME_DIR/changed"
  [[ -e "$VERIFY_RUNTIME_DIR/hash-calls" && -s "$VERIFY_RUNTIME_DIR/changed" ]]
  rm "$VERIFY_RUNTIME_DIR/hash-calls"
@@ -134,6 +141,8 @@ with tempfile.TemporaryDirectory(prefix='cleanup-rewrite.') as folder:
  MC_SONARR_API_KEY=fixture;SONARR_API_KEY=fixture
  SONARR_STATE_FILE="$RUNTIME_DIR/state.json";SONARR_STATE_BACKUP="$RUNTIME_DIR/backup.json"
  QUARANTINE_KODI_SIDECARS=false;DRY_RUN=true;INSPECT_DELETE_HISTORY=true
+ # Compare observation/unmonitor planning; retirement permission has separate native tests.
+ SONARR_RETIRE_FULLY_DELETED_SERIES=false
  ARR_RETIREMENT_DAYS=90 # Compare workflow parity under the frozen baseline policy.
  NOTIFICATION_BATCH="$RUNTIME_DIR/notifications";: >"$NOTIFICATION_BATCH"
  MC_BRIDGE_ACTIVE=false;LOG_READY=false;NOTIFICATION_STATE_FILE="$RUNTIME_DIR/notify-state"
@@ -162,5 +171,12 @@ with tempfile.TemporaryDirectory(prefix='cleanup-rewrite.') as folder:
  for label in ['old','new']:
   subprocess.run([BASH,'-eu','-c',workflow,'fixture',str(t/(label+'.sh')),str(t),label],check=True)
  assert json.loads((t/'old/comparable').read_text())==json.loads((t/'new/comparable').read_text())
- assert (t/'old/actions').read_text()==(t/'new/actions').read_text()
- print('Exact indexes, isolated observation merge, stable/changed/rotating/racing sidecars, bounded readers and full Sonarr action/state parity passed')
+ # Notification wording and lifecycle tags evolved independently of caching.
+ # Compare native parent IDs and episode preview counts, not historical prose.
+ old_counts=[int(x) for x in re.findall(r'Count: ([0-9]+); episode IDs:',(t/'old/actions').read_text())]
+ previews=[json.loads(line) for line in (t/'new/actions').read_text().splitlines() if line.startswith('{')]
+ previews=[row for row in previews if row.get('workflow')=='monitoring' and row.get('outcome')=='preview']
+ assert sorted(row['entity']['id'] for row in previews)==[1,2]
+ new_counts=[int(re.search(r'Episodes unmonitored: ([0-9]+)',row['finding'])[1]) for row in previews]
+ assert sorted(old_counts)==sorted(new_counts)==[1,1]
+ print('Exact indexes, isolated observation merge, stable/changed/rotating/racing sidecars, bounded readers, equivalent observation state and native episode preview counts passed')

@@ -91,3 +91,7 @@ for name in ('media_cleanup','media_health_monitor','media_integrity_audit','sys
 s=(root/'user_script/media_cleanup.sh').read_text()
 assert s.split('# BEGIN MEDIA STATE INSPECTION\n',1)[1].split('# END MEDIA STATE INSPECTION\n',1)[0]==(root/'tools/media_state_inspection.sh').read_text()
 print('Read-only state inspection and reachable automation evidence helpers are present')
+
+code=(root/'user_script/media_cleanup.sh').read_text()
+assert code.split('# BEGIN LOW-IO SIDECAR DISCOVERY\n',1)[1].split('# END LOW-IO SIDECAR DISCOVERY\n',1)[0]==(root/'tools/sidecar_discovery.sh').read_text()
+print('API-first sidecar discovery matches its standalone source; physical cleanup proof remains independent')

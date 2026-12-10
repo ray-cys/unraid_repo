@@ -46,8 +46,8 @@
       "sha256": "bbb543b3eeb558d18c15042e2c801a7d0f87cf5af0958243127100240a7992ae"
     },
     "media_cleanup": {
-      "version": "1.28.1",
-      "sha256": "105f85b411347d5e40586d0cd3a780f0e817a2dc1a832a1a7b1d10b1b14672b3"
+      "version": "1.29.0",
+      "sha256": "aab87168f85c9f83ff9d028c90ce8076ec08f475c8ea92bcf18f0a476b10e1bb"
     },
     "media_health_monitor": {
       "version": "3.43.0",

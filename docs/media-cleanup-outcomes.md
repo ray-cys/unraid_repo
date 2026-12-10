@@ -44,3 +44,23 @@ Sonarr and Radarr own sidecar expiry; SAB quarantine remains independent and
 script-managed with a seven-day recovery window after a verified move. Current
 CLI commands are in [the CLI reference](user-scripts-cli.md#11-media_cleanup).
 Already delivered messages remain historical evidence.
+
+
+## Disk access and sidecar verification
+
+Ordinary settled-title discovery is API/state-first and can skip media-directory
+metadata reads entirely. Logs/receipts distinguish `sidecar-api-skipped` from
+`sidecar-refresh-deferred`; deferred optional discovery is not a verified physical
+inventory or an error by itself. Recognition of external sidecar-only changes can
+wait while disks sleep. Saved capture timestamps advance only after a real stable
+capture, never after API hint reuse.
+
+Physical verification is scoped to each actual cleanup candidate, not a library
+wide filesystem scan. It checks that no video remains (including untracked media),
+then verifies recognized sidecars before native-bin handoff. Arr API absence alone
+cannot authorize disposal. Removing these checks cannot make a physical move
+require no disk access. Source or destination array disks may wake for actual
+cleanup; SSD/NVMe-only paths do not require a spinning disk. Keeping candidate
+cleanup before Mover or batching it while disks are already awake avoids additional
+wake cycles without removing proof. Scheduling and destructive-action policies
+remain unchanged.
