@@ -30,7 +30,7 @@ def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe,
             heading=re.sub(r'^\d+\. ', '',block[1]);owner=heading.split(']',1)[0].lstrip('[')
             entity=value(block,('Entity key:',))
             title=heading.split('] ',1)[-1].split(' | ')[0]
-            key=('entity',entity) if entity else (family,heading)
+            key=('entity',entity) if entity else (family,owner) if family=='protection' and owner in ('Media backup','Vault backup','Restore drill') else (family,heading)
             if family=='pipeline' and entity:pipeline_ids[entity]=heading.split(' | ')[0]
             if entity in pipeline_ids: title=pipeline_ids[entity]
             else:title=heading.split(' | ')[0] if family!='health' else heading
@@ -106,11 +106,18 @@ def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe,
                     needs_review=any(re.match(r'Review required outcomes: [1-9][0-9]*\.',line) for line in block)
                     add('attention' if needs_review else 'progress',key,title,
                         'Installed update verification needs review.' if needs_review else 'Installation recorded; follow-up verification is pending.',step=step if needs_review else '',detail=details);continue
+                outcome=data.get('weeklyBackupOutcomes',{}).get(owner)
+                if owner in ('Media backup','Vault backup','Restore drill') and isinstance(outcome,dict):
+                    add(outcome['section'],key,outcome['title'],outcome['finding'],step=outcome['step'],detail=details)
+                    continue
+                if owner in ('Media backup','Vault backup','Restore drill'):
+                    add('attention',key,'['+owner+'] Evidence unavailable','Current backup outcome could not be validated.',step='Review the producer receipt in the attached report.',detail=details)
+                    continue
                 running='RUNNING' in heading
                 if running:
                     add('progress',key,title,value(block,('Current execution:',)) or 'Backup retry is running; completion remains unverified.',detail=details);continue
-                failed=bool(re.search(r'\bFAILED\b|\bWARNING\b|\bATTENTION\b|\bERROR\b',heading)) or any('Pending ISS protection' in x or re.search(r'sample: (FAILED|WARNING|ATTENTION)',x) for x in block)
-                if failed:add('attention',key,title,next((line for line in details if 'Pending ISS protection' in line),value(block,('Recorded outcome:','Finding:')) or ' '.join(details[:2])),step='Review the owning backup/maintenance failure; retained protection is not a new successful run.',detail=details)
+                failed=bool(re.search(r'\bFAILED\b|\bWARNING\b|\bATTENTION\b|\bERROR\b',heading))
+                if failed:add('attention',key,title,value(block,('Recorded outcome:','Finding:')) or ' '.join(details[:2]),step='Review the native maintenance finding in the attached report.',detail=details)
                 elif owner=='Plex database maintenance' and any(re.search(r'(?:repaired|recovered)=[1-9]',line) for line in details):
                     add('completed',key,title,value(block,('Latest maintenance counts:',)) or 'Native repair/recovery completed.',detail=details)
                 else:add('history',key,title,'Latest recorded protection evidence.',detail=details)

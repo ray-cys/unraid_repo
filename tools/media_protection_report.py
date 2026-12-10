@@ -30,6 +30,63 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
     def age_limit(key,default):
         value=limits.get(key,default) if isinstance(limits,dict) else default
         return value if number(value) and 3600<=value<=366*86400 else default
+    outcomes=data['weeklyBackupOutcomes']={}
+    def backup_outcome(key,label,obj,running,pending_ack=False):
+        section='history';title='Verified';facts=[];step=''
+        copy_ok=obj.get('copy')=='OK' and obj.get('verification')==('rsync_transfer_verified' if key=='mediaBackup' else 'sha256_verified')
+        sample=obj.get('mediaRestore',{}).get('status','unknown') if key=='mediaBackup' and isinstance(obj.get('mediaRestore'),dict) else obj.get('restoreDrill','unknown')
+        sample=str(sample).upper()
+        pending=sample in ('UNKNOWN','UNVERIFIED','NOT_STARTED','NOT_EXPORTED','PENDING','DEFERRED')
+        native=data.get('scheduleConflicts',{}).get('nextRuns',{}).get(obj['name'],{})
+        next_at=native.get('nextAt');next_valid=number(next_at) and now<next_at<=now+604800;previous=native.get('lastEligibleAt');grace=native.get('finishGrace')
+        # A vault poll is not a promised transfer or restore attempt. Only periodic
+        # media copies and standalone drills can become overdue on their own slot.
+        overdue=(key in ('mediaBackup','restore') and moment(previous) and number(grace)
+            and previous>obj['epoch']+60 and now>previous+grace)
+        retry=(' Waiting for the next scheduled backup retry'+(' at '+stamp(next_at) if next_valid else '')+'.') if key=='mediaBackup' else ' Waiting for the next eligible ISS backup retry.'
+        if running:
+            section='progress';title='Retry running';facts=['A newer backup retry is running. Its copy and verification results are not yet confirmed.'];step='No action needed while the retry is running.'
+        elif key=='restore':
+            if obj['status']=='OK':facts=['Selected restore checks passed. This is a sample, not a complete recovery test.']
+            elif obj['status'] in ('DEFERRED','PENDING','UNVERIFIED'):
+                section='progress';title='Restore check pending';facts=['The restore sample is incomplete; existing backups are retained.'];step='Waiting for the next scheduled restore drill'+(' at '+stamp(next_at) if next_valid else '')+'. No action needed now.'
+            else:
+                section='attention';title='Restore check needs review';facts=['The selected restore checks did not pass; existing backups are retained.'];step='Review the failed restore check in the attached report before relying on that sample.'
+        elif not copy_ok:
+            section='attention';title='Copy needs review'
+            if obj.get('copy')=='OK':facts=['The copy completed, but its transfer verification was not confirmed.']
+            elif obj.get('copy') in ('not_started','NOT_STARTED'):facts=['The backup copy did not start; preflight or readiness checks did not complete.']
+            else:facts=['The latest backup copy did not complete successfully.']
+            step='Review the failed backup check in the attached report; scheduled checks continue.'
+        else:
+            facts=['Backup copied to ISS and '+('transfer verification passed.' if key=='mediaBackup' else 'SHA-256 verification passed.')]
+            blockers=[]
+            if obj.get('lastError'):blockers.append('The backup producer recorded another error; review its diagnostic evidence.')
+            if obj.get('retention') in ('FAILED','WARNING','ERROR'):blockers.append('Backup retention cleanup needs review; the verified copy is retained.')
+            if obj.get('shutdown')=='offline_observed':facts.append('ISS shutdown confirmed.')
+            elif obj.get('shutdown') in ('requested_still_reachable','FAILED'):blockers.append('ISS shutdown was not confirmed.')
+            if sample in ('FAILED','ERROR','CRITICAL','WARNING','ATTENTION'):blockers.append('The restore sample reported a failure or warning.')
+            elif pending:
+                section='progress';title='Restore check pending';facts.append('The restore sample was not completed.');step=retry.strip()+' No action needed now.'
+            if pending_ack:
+                facts[0]='The previous backup copy to ISS passed SHA-256 verification.'
+                facts.append('The latest local backup is waiting for ISS transfer confirmation.')
+                request=wrappers.get('vaultRequest',{}).get('snapshot',{})
+                cadence=native.get('cadenceSeconds');due=request.get('completedAt')
+                delivery_grace=max(900,grace) if number(grace) else 1800
+                if moment(due) and number(cadence) and cadence>0 and now-due>2*cadence+delivery_grace:
+                    blockers.append('ISS delivery has not been confirmed after two scheduled checks and their finish allowance.')
+                else:
+                    section='progress';title='ISS transfer pending';step='Waiting for the next eligible ISS backup check. No action needed now.'
+            if blockers:
+                section='attention';title='Follow-up needs review';facts+=blockers;step='Review the affected check in the attached report; the verified copy remains available.'
+            elif section=='history' and obj['status'] in ('WARNING','FAILED','ATTENTION','ERROR','CRITICAL'):
+                if obj.get('notification')=='failed':section='progress';title='Delivery retry pending';facts.append('Notification delivery is pending.');step='Automatic notification retry remains pending; no action needed now.'
+                else:section='attention';title='Producer warning';facts.append('The backup producer recorded another warning.');step='Review the producer warning in the attached report.'
+        if overdue and (key=='mediaBackup' and pending or key=='restore' and section=='progress') and not running:
+            section='attention';title='Restore retry overdue';facts.append('A scheduled retry and its finish allowance have passed without a new completed result.');step='Review why the scheduled backup or restore retry did not complete.'
+        outcomes[label]={'section':section,'title':'['+label+'] '+title,'finding':' '.join(facts),'step':step}
+        return section=='attention'
     for key,label,default in [('plex','Plex database maintenance',8*86400),('mediaBackup','Media backup',8*86400),('vaultBackup','Vault backup',3*86400),('restore','Restore drill',35*86400)]:
         try:
             obj=read(key,label)
@@ -37,6 +94,7 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
             expected={'plex':'media_plex_dbrepair','mediaBackup':'backup_media_remote','vaultBackup':'backup_vault_remote','restore':'backup_restore_drill'}[key]
             if obj.get('name')!=expected or not isinstance(obj.get('status'),str):problem(label,'Producer identity/status mismatch.');continue
             if not timestamp(label,obj,age_limit(key,default)):continue
+            pending_ack=False
             status=obj['status'];reason=safe(obj.get('summary','No producer summary supplied'),900)
             execution=obj.get('currentExecution',{})
             running=(key in ('mediaBackup','vaultBackup') and isinstance(execution,dict)
@@ -46,7 +104,7 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
                 and execution['startedAt']>obj['epoch'])
             if running: status='RUNNING'
             operated=operated or (max(cutoff,saved.get('lastReportAt',0)+1)<=obj['epoch']<=now and status in ('OK','WARNING'))
-            if status_attention(status):active+=1
+            if status_attention(status) and key=='plex':active+=1
             summary.append(f'{label}: recorded status={safe(status,30)}; observed {stamp(obj["epoch"])}'+(' (historical)' if not states[label] else '')+'.')
             lines=['',f'[{label}] {safe(status,30)}','Observed: '+stamp(obj['epoch'])+'; runtime seconds='+count(obj,'duration_seconds')+'.',('Previous attempt: ' if running else 'Recorded outcome: ')+reason]
             if running:
@@ -85,12 +143,15 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
                                 else:
                                     expected_id=request['generation'].rstrip('/').split('/')[-1]+':'+request['manifestSha256']
                                     if ack['requestId']!=expected_id or ack.get('source')!=request['generation']:
-                                        active+=1;lines.append('Pending ISS protection: the latest completed local generation has not been acknowledged by this receipt. The owning backup consumer handles delivery.')
+                                        pending_ack=True;lines.append('Pending ISS protection: the latest completed local generation has not been acknowledged by this receipt. The owning backup consumer handles delivery.')
                                     else:lines.append('Latest completed local generation matches the delivered request identity.')
                     lines.append('Vault-linked restore sample: '+safe(obj.get('restoreDrill','not exported'),40)+'; recorded sample time='+stamp(obj.get('restoreDrillEpoch',0))+'. A not-due/skipped sample is not a newly passed test.')
             else:
                 lines.append('Scope: only the producer-selected restore sample. A passed sample does not prove every app, media file or boot recovery path.')
-            lines.append('Next action: '+('Review the recorded failure/warning and the producer recovery evidence; the report does not replay operations or change backup retention.' if status_attention(status) else 'No new action was performed by reporting; follow any producer pending/deferred outcome.'))
+            if key!='plex':active+=int(backup_outcome(key,label,obj,running,pending_ack))
+            if key!='plex':next_action=outcomes[label]['step'] or 'No intervention indicated by this recorded result.'
+            else:next_action='Review the native Plex maintenance finding.' if status_attention(status) else 'No new maintenance action was performed by reporting.'
+            lines.append('Next action: '+next_action)
             blocks.append(lines)
         except (TypeError,ValueError,KeyError,AttributeError,OverflowError):problem(label,'Malformed producer fields; other sections continue independently.')
     label='Media container updates'

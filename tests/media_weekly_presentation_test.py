@@ -53,12 +53,12 @@ assert len(r['body'].encode())<12000 and len(r['fullBody'].encode())<921600
 code=(root/'user_script/media_stack_report.sh').read_text().split("<<'PYWEEKLY'\n",1)[1].split('\nPYWEEKLY\n',1)[0]
 base={'saved':{'schema':1,'nextDue':now-1},'catalogue':{'schema':1,'lastScanAt':now,'issues':{},'runs':[]},'protectionProducers':{'mediaBackup':{'status':'available','snapshot':{'name':'backup_media_remote','status':'FAILED','epoch':now-1000,'summary':'Preflight failed','currentExecution':{'schema':1,'name':'backup_media_remote','executionStatus':'RUNNING','startedAt':now-100,'finishedAt':None,'liveProof':True}}}}}
 def render():return json.loads(subprocess.check_output([sys.executable,'-c',code,str(now),'Asia/Singapore','7','11','55','8','true'],input=json.dumps(base).encode()))
-r=render();assert '[Media backup] RUNNING' in r['body'] and '[Media backup] FAILED' not in r['body']
+r=render();assert '[Media backup] Retry running' in r['body'] and '[Media backup] Copy needs review' not in r['body']
 assert 'Last proven' not in r['body'] # no invented successful copy.
 execution=base['protectionProducers']['mediaBackup']['snapshot']['currentExecution']
 for field,value in [('liveProof',False),('name','different'),('startedAt',now-2000),('startedAt',now+500),('finishedAt',now-1)]:
  old=execution[field];execution[field]=value
- assert '[Media backup] FAILED' in render()['body'],(field,value)
+ assert '[Media backup] Copy needs review' in render()['body'],(field,value)
  execution[field]=old
 print('Exact-ID groups, current/historical separation, verified closures, healthy isolation, bounded email and live-backup proof passed')
 

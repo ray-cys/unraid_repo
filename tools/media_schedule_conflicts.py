@@ -63,7 +63,7 @@ def media_schedule_conflicts(snapshot, saved, now):
             if len(samples)<3:coverage.append(row['name']+': '+str(len(samples))+'/3 recent completed runtimes');
             past=slots(row['events'],now-604800)
             cadence=sorted(set(past+events));gaps=[b-a for a,b in zip(cadence,cadence[1:])]
-            jobs[key]=dict(row,slots=events,seconds=measured,sampleCount=len(samples),gapSeconds=max(gaps,default=0),lastDue=max(past,default=0))
+            jobs[key]=dict(row,slots=events,seconds=measured,sampleCount=len(samples),gapSeconds=max(gaps,default=0),lastDue=max(past,default=0),pastSlots=past)
         except (ValueError,KeyError,TypeError,AttributeError):coverage.append(str(row.get('name',key))+': timing evidence unverified')
     def risk(a,b,at,end,slot,protected,rule):
         if a['sampleCount']<3:return
@@ -95,4 +95,11 @@ def media_schedule_conflicts(snapshot, saved, now):
     validity=min(86400,max(900,report.get('gapSeconds',14400)+1800))
     policy={'schema':1,'valid':bool(snapshot.get('jobs')) and not any(any(term in str(v).lower() for term in ('unverified','unavailable','unsupported')) for v in snapshot.get('coverage',[])),'observedAt':now,'validUntil':now+validity,'freshness':limits,
             'protectedSlots':[{'name':row['name'],'at':at} for row in jobs.values() if row['profile'] in ('backup_cache_appdata','media_plex_dbrepair') for at in row['slots']]}
-    return {'dynamicPolicy':policy,'risks':sorted(risks.values(),key=lambda r:r['nextAt'])[:16], 'coverage':list(dict.fromkeys(coverage))[:32], 'history':history,'checked':len(jobs),'observedAt':snapshot.get('observedAt',0)}
+    next_runs={}
+    for row in jobs.values():
+        if row.get('kind')!='script':continue
+        grace=max(900,min(43200,int(row['seconds']*1.3)+30))
+        next_runs[row['name']]={'nextAt':min(row['slots']),'previousAt':row['lastDue'],
+            'lastEligibleAt':max((at for at in row['pastSlots'] if at<=now-grace),default=0),
+            'cadenceSeconds':row['gapSeconds'],'finishGrace':grace}
+    return {'nextRuns':next_runs,'dynamicPolicy':policy,'risks':sorted(risks.values(),key=lambda r:r['nextAt'])[:16], 'coverage':list(dict.fromkeys(coverage))[:32], 'history':history,'checked':len(jobs),'observedAt':snapshot.get('observedAt',0)}

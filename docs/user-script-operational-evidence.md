@@ -327,3 +327,11 @@ Allowances use the largest retained duration plus 30 percent and 30 seconds, con
 `APPDATA_MAINTENANCE_MAX_SECONDS` defaults to 14400. The recovery target is advisory, not an abort timer. `DRILL_ADMISSION_SECONDS` defaults to 5400 and stops admission between archives; an already admitted sample remains governed by its existing extraction limits. Boot backup, RAM archives and readiness checks retain their configured timeout ceilings. Adjust explicit policies deliberately when hardware or operational needs change; discovery never grants broader deletion, restart or update authority.
 
 Transfer rates are logical bytes divided by recorded job duration, not a 2.5 Gb/s link benchmark. Worker process I/O proves observed activity only, not remote durability. A long quiet interval is logged once per job; successful rsync/SHA completion remains the actual copy evidence.
+
+## Weekly backup notification wording
+
+`media_stack_report` summarizes media copies, vault generations and standalone restore samples independently. Email shows the copy/verification result, any remaining follow-up and whether intervention is needed. Raw producer summaries, versions, phases and resource profiles stay in the attached evidence rather than the email.
+
+A verified copy with an unverified restore sample is shown under automation in progress as **Restore check pending**, with the next native media-backup retry time when available. This does not claim a successful restore or a new backup. A live, process-verified retry supersedes the previous terminal attempt for presentation only. Confirmed copy, verification, retention, shutdown or restore failures still require review. A missed eligible media retry escalates only after its native slot and finish allowance have passed. Vault consumer polls are not treated as promised new copies or restore samples. A newer local generation awaiting ISS confirmation is distinct from the previously SHA-verified generation; overdue delivery remains actionable.
+
+Backup entries share one owner group, including coverage gaps and current outcomes. Historical detailed evidence retains its original observation time. No transfer, wake, restore, schedule change, suppression of an unrelated fault or corrective action is performed by weekly reporting.
