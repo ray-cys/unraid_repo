@@ -48,7 +48,7 @@ Markdown pages on GitHub.
 | [Media notifications](media-notifications.md) | Consistent findings, actions, next steps, grouping and noise suppression. |
 | [Integrity audit](media-integrity-audit.md) | Sampling versus full decoding, GPU/CPU evidence, replacement safeguards and coverage limitations. |
 | [Cleanup outcomes](media-cleanup-outcomes.md) | How cleanup results distinguish actions, deferrals, failures and file disposition. |
-| [Retirement workflow](media-cleanup-retirement.md) | Monitoring/tag lifecycle, the 30-day hold and native Arr record removal. |
+| [Retirement workflow](media-cleanup-retirement.md) | Monitoring/tag lifecycle, the 7-day hold and native Arr record removal. |
 | [Cleanup performance design](media-cleanup-performance-proposal.md) | Design rationale for cached discovery and bounded cleanup; current behavior is defined by the operational guide and script. |
 | [Torrent completion transfer](torrent-completion-transfer.md) | Pre-transfer renaming, unwanted-file handling, transfer behavior and resumability. |
 | [One-time secure duplicate cleanup](secure-duplicate-cleanup.md) | A separately authorized bulk-cleanup workflow, its protected exclusions and review evidence; not a recurring User Script. |

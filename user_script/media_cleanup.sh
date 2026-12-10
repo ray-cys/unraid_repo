@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.22.0"
+MC_VERSION="1.22.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -2579,7 +2579,7 @@ umask 077
 # Release version for logs, notifications, and the HTTP User-Agent. State-file
 # version fields below are independent schema versions and must not be changed
 # merely when this release version changes.
-readonly SCRIPT_VERSION="2.14.0"
+readonly SCRIPT_VERSION="2.14.1"
 
 ###############################################################################
 # CONFIGURATION
@@ -2674,10 +2674,10 @@ RADARR_RETIRE_FULLY_DELETED_MOVIES=true
 RADARR_RETIREMENT_EXEMPT_TAG="keep-in-arr"
 RADARR_RETIREMENT_PENDING_TAG="retirement-pending"
 
-# Retirement holds are 30 days; absent-ID state retention remains independent.
+# Retirement holds are 7 days; absent-ID state retention remains independent.
 # Existing hold start dates are retained, with fresh safety checks before removal.
-ARR_RETIREMENT_DAYS=30
-ARR_RETIREMENT_WARNING_DAYS=7
+ARR_RETIREMENT_DAYS=7
+ARR_RETIREMENT_WARNING_DAYS=2
 STATE_PRUNE_ABSENT_DAYS=90
 
 # Kodi sidecar quarantine. While media exists, the script records recognized

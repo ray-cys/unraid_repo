@@ -15,7 +15,7 @@ mc_state_ready(){ usr_ops_storage_prepare "$MC_ROOT"; }
 NOTIFICATION_BATCH="$f/arr/batch";: >"$NOTIFICATION_BATCH"
 NOTIFICATION_STATE_FILE="$f/arr/state.json"
 printf '{"version":1,"attention":{"retirement:radarr:12519:upcoming":{"signature":"pending"}}}' >"$NOTIFICATION_STATE_FILE"
-SEND_GROUPED_NOTIFICATIONS=true;DRY_RUN=false;ARR_RETIREMENT_DAYS=30;NOTIFICATION_ITEM_MAX_CHARS=128
+SEND_GROUPED_NOTIFICATIONS=true;DRY_RUN=false;ARR_RETIREMENT_DAYS=7;NOTIFICATION_ITEM_MAX_CHARS=128
 queue_retirement_outcome Radarr 12519 'Ballad of a Small Player' completed 'The fully deleted movie completed its hold; files were not deleted and an exclusion was added.'
 [[ $(wc -l <"$NOTIFICATION_BATCH") == 1 ]]
 jq -e '.event=="resolved" and .key=="retirement:radarr:12519:upcoming" and .presentation.entity.id==12519 and .presentation.outcome=="completed" and .presentation.disposition.nativeArrBin=="not_used"' "$NOTIFICATION_BATCH" >/dev/null
@@ -23,7 +23,7 @@ mc_handoff_arr "$NOTIFICATION_BATCH"
 jq -e '(.events|length)==1 and .events[0].presentation.entity.id==12519 and .topics["arr:retirement:radarr:12519:upcoming"].status=="healthy"' "$MC_ROOT/state/notification-outbox.json" >/dev/null
 mc_email_events <"$MC_ROOT/state/notification-outbox.json" >"$f/rendered"
 jq -er '.[0].message' "$f/rendered" >"$f/email"
-grep -q '30-day retirement hold completed' "$f/email"
+grep -q '7-day retirement hold completed' "$f/email"
 grep -q 'Arr entry removed; import-list exclusion added' "$f/email"
 jq -e '.[0].presentation.disposition.nativeArrBin=="not_used"' "$f/rendered" >/dev/null
 ! grep -q 'historical report' "$f/email"

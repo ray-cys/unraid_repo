@@ -18,7 +18,7 @@ and current cleanup invocation.
 A retained accepted-action checkpoint is re-read on the next run. Successful
 verification closes it and records the reason. Fresh retirement eligibility,
 complete-deletion evidence, queue/recovery holds and cleanup completion are still
-required before recording the hold. This does not shorten the 30-day retirement
+required before recording the hold. This does not shorten the 7-day retirement
 period or delete media. Removal later affects the Arr entry with `deleteFiles=false`
 and requires a verified import-list exclusion.
 
@@ -30,3 +30,8 @@ log tails no longer overwhelm the generic failure message. Undelivered older
 successful actions keep their original observation time; they are historical
 actions, not new failures. Upcoming retirement notices are advance warnings,
 not unsuccessful removal attempts.
+
+The retirement hold is **7 days**, with an advance notice two days before eligibility.
+Existing hold start times are preserved. Candidates already seven days old may
+be removed on the next eligible cleanup pass after all safeguards are rechecked.
+Native recycle-bin expiry remains independent at two days.

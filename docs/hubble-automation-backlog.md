@@ -61,7 +61,7 @@ not an application startup or complete-server restore test.
 Cleanup independently allows up to 30 Sonarr and 25 Radarr retirement DELETEs per
 invocation, within the existing 50-mutation per-application ceiling and runtime
 limit. These count whole Arr records, not episodes. Exact identity, monitoring,
-30-day hold, tag preservation and native read-back checks remain required. Metrics
+7-day hold, tag preservation and native read-back checks remain required. Metrics
 separate complete catalogue discovery from completed actions; a budget deferral
 retains remaining work without reporting an API error.
 

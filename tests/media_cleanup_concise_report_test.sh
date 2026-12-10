@@ -12,7 +12,7 @@ def e($id;$native;$workflow;$outcome;$action):
  e("tags";42;"tags";"completed";"Transient plex-deleted tag"),
  e("retire";42;"retirement";"completed";"Arr entry removed; import-list exclusion added."),
  e("folder";42;"folder-cleanup";"completed";"Quarantined 3 sidecars; removed 1 empty folder."),
- e("other";43;"retirement-start";"pending";"New 30-day hold started"),
+ e("other";43;"retirement-start";"pending";"New 7-day hold started"),
  {id:"alert",module:"main",subject:"API unavailable",importance:"alert",message:"Arr API failed; payload retained",epoch:200},
  {id:"sab1",module:"sab",subject:"SAB",eventGroup:"run1",sourceOffset:0,importance:"normal",message:"Completed downloads: COMPLETED; quarantined 1 payload(s), 3 GB.\n- Quarantined [sonarr] Complete.Release.",epoch:300},
  {id:"sab2",module:"sab",subject:"SAB",eventGroup:"run1",sourceOffset:131,importance:"normal",message:"Name.S01E01: /mnt/source -> /mnt/quarantine (3 GB); exact import proof.\n",epoch:300}

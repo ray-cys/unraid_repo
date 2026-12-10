@@ -227,7 +227,7 @@ The native `boot` schedule means first array start after reboot. A missing compl
 | `MC_MAX_RUNTIME_SECONDS` | One shared 45-minute workflow budget, including confirmation waits and all modules. |
 | `MC_SONARR_MAX_RETIREMENTS` | Default 30 whole-series record removals per invocation; not a limit of 30 episodes. |
 | `MC_RADARR_MAX_RETIREMENTS` | Default 25 whole-movie record removals, subject to write/runtime budgets. |
-| `ARR_RETIREMENT_DAYS` | Thirty-day hold for eligible whole-item retirement; unrelated tags and surviving seasons remain protected. |
+| `ARR_RETIREMENT_DAYS` | Seven-day hold for eligible whole-item retirement; unrelated tags and surviving seasons remain protected. |
 | `MIN_COMPLETED_AGE_HOURS` | SAB ordinary completed-leftover eligibility: 24 hours plus exact proof, queue and source-stability guards. |
 | `MIN_PATH_STABLE_HOURS` | SAB source must remain unchanged for 24 hours before a move. |
 | `QUARANTINE_RETENTION_DAYS` | SAB payload recovery window: seven days after its verified quarantine move. |
