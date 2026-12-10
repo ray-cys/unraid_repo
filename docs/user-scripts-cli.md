@@ -121,6 +121,7 @@ on each run and retains native technical references. The status receipt records
 - `us backup_media_remote --evidence-status`: validate saved success/failed-attempt
   receipts and show whether the first native receipt is still pending; no transfer, SSH or wake.
 - `us backup_media_remote --version`: release only. No `--help` mode.
+- Internal `--retry-media-drill`: called only by `backup_vault_remote` with its current ISS lease. It retries a pending sample within time/load/cooldown limits; it cannot wake ISS, replay a mirror or shut ISS down. Without the owned lease it returns deferred (75).
 
 After a successful live copy, the mirror calls `backup_restore_drill` while ISS
 is already awake and the same remote-use lease is held. It samples **movies and

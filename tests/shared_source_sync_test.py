@@ -2,7 +2,7 @@
 from pathlib import Path
 import json,re
 root=Path(__file__).resolve().parents[1]
-pairs=[('media_cleanup','NATIVE SIDECAR HANDOFF','sidecar_native_bin.sh'),('backup_media_remote','EMBEDDED BACKUP START NOTIFICATION','backup_start_notification.sh'),('backup_vault_remote','EMBEDDED BACKUP START NOTIFICATION','backup_start_notification.sh'),('backup_cache_appdata','APPDATA CONTAINER RECOVERY','appdata_container_recovery.sh'),('docker_service_watchdog','WATCHDOG APPDATA RECOVERY','watchdog_appdata_recovery.sh'),('media_stack_report','WEEKLY ACTION PRESENTATION','media_weekly_presentation.py'),('backup_health_audit','PRODUCTION VALIDATION','production_validation.sh'),('media_stack_report','METAFUSION SUMMARY REVIEW','metafusion_summary_review.py'),('media_stack_report','MEDIA PROTECTION WEEKLY REPORT','media_protection_report.py'),('backup_restore_drill','MEDIA MIRROR DRILL','media_mirror_drill.sh')]
+pairs=[('backup_health_audit','OPERATIONAL WORK ADAPTERS','operational_work.sh'),('backup_media_remote','OPPORTUNISTIC MEDIA DRILL','opportunistic_media_drill.sh'),('media_cleanup','NATIVE SIDECAR HANDOFF','sidecar_native_bin.sh'),('backup_media_remote','EMBEDDED BACKUP START NOTIFICATION','backup_start_notification.sh'),('backup_vault_remote','EMBEDDED BACKUP START NOTIFICATION','backup_start_notification.sh'),('backup_cache_appdata','APPDATA CONTAINER RECOVERY','appdata_container_recovery.sh'),('docker_service_watchdog','WATCHDOG APPDATA RECOVERY','watchdog_appdata_recovery.sh'),('media_stack_report','WEEKLY ACTION PRESENTATION','media_weekly_presentation.py'),('backup_health_audit','PRODUCTION VALIDATION','production_validation.sh'),('media_stack_report','METAFUSION SUMMARY REVIEW','metafusion_summary_review.py'),('media_stack_report','MEDIA PROTECTION WEEKLY REPORT','media_protection_report.py'),('backup_restore_drill','MEDIA MIRROR DRILL','media_mirror_drill.sh')]
 for script,marker,module in pairs:
  code=(root/'user_script'/f'{script}.sh').read_text()
  match=re.search(r'# BEGIN '+re.escape(marker)+r'\n(.*?)\n?# END '+re.escape(marker),code,re.S)
@@ -68,3 +68,10 @@ for name in ('backup_boot_disk','backup_cache_appdata','backup_health_audit','ba
     expected=project_module((root/'tools/system_dynamic_runtime.sh').read_text(),prefix+suffix,'# Bounded measured timing and native role discovery; safety ceilings remain explicit.')
     assert block==expected,(name,'dynamic helpers drifted')
 print('All thirteen backup/system dynamic policy projections match their reachable shared source')
+
+for name in ('tools/path_discovery.sh','tools/media_dynamic_policy.php'):
+ s=(root/name).read_text().split('// BEGIN DISCOVERY INVENTORY CACHE\n',1)[1].split('// END DISCOVERY INVENTORY CACHE',1)[0]
+ assert s==(root/'tools/discovery_inventory_cache.php').read_text(),name
+s=(root/'tools/operations_contract.sh').read_text();a=s.index('# Correlate only exact,');b=s.index('# Accept the original command',a)
+assert s[a:b].strip()==(root/'tools/infrastructure_incidents.sh').read_text().strip()
+print('Shared receipt, optional retry, discovery cache and incident adapters match their canonical sources')

@@ -27,7 +27,7 @@ for path in (root / 'user_script').glob('*.sh'):
     # Only these producers own the shared failed-notification outbox. Other
     # actors use their own durable delivery state; this callback is a no-op.
     if path.stem not in ('backup_boot_disk', 'backup_cache_appdata', 'backup_media_remote', 'backup_vault_remote', 'backup_restore_drill', 'media_plex_dbrepair', 'backup_health_audit'):
-        actor_contract = re.sub(r'^    usr_ops_delivery_record .*\n', '', contract, flags=re.M)
+        actor_contract = re.sub(r'^    usr_ops_delivery_record .*\n', '', actor_contract, flags=re.M)
     callers = text[:match.start()] + text[match.end():]
     rendered = project_module(actor_contract, callers, '# shellcheck shell=bash\n# Shared operational logs, notifications and execution receipts.')
     replacement = '# BEGIN EMBEDDED OPERATIONS CONTRACT\n' + match[1] + rendered + '# END EMBEDDED OPERATIONS CONTRACT\n'

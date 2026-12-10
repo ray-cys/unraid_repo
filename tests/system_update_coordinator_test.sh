@@ -55,6 +55,7 @@ backup_evidence(){ printf '{"verified":true}' >"$TMP_DIR/backup-evidence.json"; 
 ROLLBACK_ROOT="$VAULT_MOUNT/backup/system_updates"
 prepare_recovery_set(){ mkdir -p "$ROLLBACK_ROOT/$3";cp "$TMP_DIR/definition-before.json" "$ROLLBACK_ROOT/$3/definition-before.json"; }
 start_container_lease(){ return 0; }
+prepare_native_update_diagnostics(){ mkdir -p "$TMP_DIR/native-capture";cp "$fixture/native-update" "$TMP_DIR/native-capture/update_container";printf '{}' >"$TMP_DIR/native-capture/proof.json"; }
 NATIVE_DOCKER_UPDATE="$fixture/native-update"
 printf '#!/bin/bash\nprintf "called\\n" >>"%s/native-calls"\ntouch "%s/installed"\n' "$fixture" "$fixture" >"$NATIVE_DOCKER_UPDATE";chmod +x "$NATIVE_DOCKER_UPDATE"
 adapter(){ case "$1" in
@@ -88,7 +89,7 @@ DRIFT_DIGEST="sha256:$(printf '%064d' 2)"
 if job_verified "$id";then exit 1;fi
 unset DRIFT_DIGEST
 reconcile_jobs
-jq -e --arg id "$id" '.jobs[$id].status=="COMPLETED" and .jobs[$id].versionBefore.schema==1 and .jobs[$id].versionAfter.schema==1' "$STATE_FILE" >/dev/null
+jq -e --arg id "$id" '.jobs[$id].status=="COMPLETED" and .jobs[$id].versionBefore.schema==2 and .jobs[$id].versionAfter.schema==2' "$STATE_FILE" >/dev/null
 # A zero native exit plus failed read-back remains attention, never replayed.
 job_update "$id" '.jobs[$id].status="INTENT" | .jobs[$id].verifiedScans=0'
 DRIFT_MEMORY=1;reconcile_jobs

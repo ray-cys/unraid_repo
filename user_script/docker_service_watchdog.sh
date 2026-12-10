@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.27.0"
+readonly SCRIPT_VERSION="3.28.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'docker_service_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -168,6 +168,32 @@ usr_ops_log_line() {
     printf '%s\n' "$line"
 }
 
+usr_ops_incident_route() (
+    [[ "${OPS_SCRIPT_ID:-}" != host_health_watchdog && "${1:-}" =~ ^(warning|alert)$ ]] || return 1
+    local summary="$2" message="$3" diagnostic root="${USR_INFRA_ROOT:-/run/user-script-incidents}" file fd tmp id path now boot
+    [[ ! -L "$root" && -f "$root/state.json" && ! -L "$root/state.json" ]] || return 1
+    # Corruption, hardware, storage errors and unknown causes remain independent.
+    if grep -Eqi 'corrupt|I/O error|read.only|SMART|uncorrectable|database|overheat|temperature|checksum' <<<"$summary $message";then return 1;fi
+    diagnostic=$(printf '%s\n' "$message" | sed -E '/^(Status|Summary|Actions and findings|Log|State|Runtime|Details|Next step|Action taken):/Id;/^[[:space:]]*$/d')
+    # Never delegate a mixed grouped email: unrelated findings must still notify.
+    [[ $(printf '%s\n' "$diagnostic"|wc -l) == 1 ]] || return 1
+    grep -Eqi '\b(remote|ISS)\b' <<<"$diagnostic" && return 1
+    now=$(date +%s);boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
+    file="$root/state.json"
+    while IFS=$'\t' read -r id path;do
+        [[ "$path" == /mnt/* || "$path" == /boot ]] || continue
+        [[ "$diagnostic" == *"$path"* ]] || continue
+        grep -Eqi 'not mounted|mount (is )?(missing|unavailable)|missing (required )?mount|required mount.*(missing|unavailable)' <<<"$diagnostic" || continue
+        exec {fd}>"$root/state.lock";flock -w 1 "$fd" || return 1
+        jq -e --arg id "$id" --arg boot "$boot" --argjson now "$now" '.schema==1 and .owner=="host_health_watchdog" and .boot==$boot and .observedAt<=$now+60 and .expiresAt>=$now and .expiresAt<=.observedAt+600 and any(.roots[];.id==$id and .notifiedAt>0)' "$file" >/dev/null || return 1
+        tmp=$(mktemp "$root/.related.XXXXXX") || return 1
+        jq --arg id "$id" --arg script "$OPS_SCRIPT_ID" --arg summary "${summary:0:250}" --argjson now "$now" '.related=((.related//[])|map(select(.at>=$now-86400))) | if any(.related[];.root==$id and .script==$script and .summary==$summary) then . else .related+= [{root:$id,script:$script,summary:$summary,at:$now,pending:true}] end | .related=.related[-64:]' "$file" >"$tmp" && mv "$tmp" "$file" || return 1
+        printf 'Related mount failure delegated to the existing host incident: %s; %s\n' "$id" "$OPS_SCRIPT_ID" >&2
+        return 0
+    done < <(jq -r --arg boot "$boot" --argjson now "$now" 'select(.schema==1 and .owner=="host_health_watchdog" and .boot==$boot and .observedAt<=$now+60 and .expiresAt>=$now and .expiresAt<=.observedAt+600)|.roots[]|select(.notifiedAt>0)|[.id,.path]|@tsv' "$file")
+    return 1
+)
+
 usr_ops_notify() {
     local -a args=("$@")
     local i importance=normal summary='' message='' index=-1 status=UPDATE
@@ -178,6 +204,7 @@ usr_ops_notify() {
           -m) index=$((i+1));message="${args[$index]:-}";;
         esac
     done
+    if usr_ops_incident_route "$importance" "$summary" "$message";then return 0;fi
     case "$importance" in alert|warning) status=ATTENTION;;esac
     if [[ "$message" != 'Status: '* ]];then
         message="Status: $status"$'\n'"Summary: $summary"$'\n\n'"Actions and findings:"$'\n'"${message:-$summary}"

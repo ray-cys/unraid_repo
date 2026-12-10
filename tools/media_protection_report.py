@@ -80,6 +80,8 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
                     section='progress';title='ISS transfer pending';step='Waiting for the next eligible ISS backup check. No action needed now.'
             if blockers:
                 section='attention';title='Follow-up needs review';facts+=blockers;step='Review the affected check in the attached report; the verified copy remains available.'
+            elif key=='mediaBackup' and sample=='OK' and obj.get('mediaRestore',{}).get('resolvedPreviousUnverified') is True and obj['mediaRestore'].get('opportunistic') is True and bool(obj['mediaRestore'].get('sourceRunId')) and wrappers.get('mediaSuccess',{}).get('snapshot',{}).get('schema')==2 and obj['mediaRestore'].get('sourceRunId')==wrappers.get('mediaSuccess',{}).get('snapshot',{}).get('runId') and obj['mediaRestore'].get('policySha256')==wrappers.get('mediaSuccess',{}).get('snapshot',{}).get('policySha256') and moment(obj['mediaRestore'].get('epoch')):
+                section='completed';title='Restore retry verified';facts.append('The pending restore sample passed during an owned ISS backup session.');step='No action needed for this sample. The original copy time is unchanged.'
             elif section=='history' and obj['status'] in ('WARNING','FAILED','ATTENTION','ERROR','CRITICAL'):
                 if obj.get('notification')=='failed':section='progress';title='Delivery retry pending';facts.append('Notification delivery is pending.');step='Automatic notification retry remains pending; no action needed now.'
                 else:section='attention';title='Producer warning';facts.append('The backup producer recorded another warning.');step='Review the producer warning in the attached report.'

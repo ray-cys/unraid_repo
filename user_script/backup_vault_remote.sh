@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.34.0"
+readonly SCRIPT_VERSION="1.35.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -65,6 +65,53 @@ sd_supervise() {
     return "$rc"
 }
 # END SYSTEM DYNAMIC POLICIES
+# BEGIN SHARED PATH DISCOVERY
+pd_backup_artifact_valid() {
+    local root="$1" artifact="$2" kind="$3" expected
+    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
+    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
+    if [[ "$root" == /mnt/* ]];then
+        local actual_mount
+        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
+        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
+    fi
+    if [[ "$kind" == appdata ]];then
+        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
+        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
+        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
+    elif [[ "$kind" == boot ]];then
+        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
+        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
+        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
+    else return 1;fi
+}
+
+pd_backup_root() {
+    local role="$1" override="${2:-}" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" record root artifact kind
+    if [[ -n "$override" ]];then printf '%s\n' "$override";return 0;fi
+    [[ -f "$file" && ! -L "$file" ]] || { printf 'Verified backup path registry unavailable: %s\n' "$file" >&2;return 1; }
+    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || { printf '%s: producer discovery record missing or invalid\n' "$role" >&2;return 1; }
+    root=$(jq -r .root <<<"$record");artifact=$(jq -r .artifact <<<"$record");kind=$(jq -r .kind <<<"$record")
+    case "$role:$kind" in backup_cache_appdata:appdata|backup_boot_disk:boot) ;;*) return 1;;esac
+    # Retention can remove the previously recorded generation while a newly
+    # completed generation is already published in the producer request. Use
+    # that exact manifest identity within the enrolled root; never scan guesses.
+    if [[ "$kind" == appdata ]];then
+        local request="${ISS_REQUEST_FILE:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/iss-backup-request.json}" candidate digest
+        if [[ -f "$request" && ! -L "$request" ]];then
+            candidate=$(jq -er 'select(.schema==1 and (.completedAt|type)=="number" and .completedAt>0 and (.manifestSha256|type)=="string" and (.manifestSha256|test("^[a-f0-9]{64}$")))|.generation|select(type=="string")' "$request" 2>/dev/null) || candidate=''
+            if [[ "$candidate" == "$root"/backup_* && "${candidate##*/}" =~ ^backup_[0-9]{8}_[0-9]{6}$ && $(realpath -e "$candidate" 2>/dev/null) == "$candidate" ]] &&
+               pd_backup_artifact_valid "$root" "$candidate" appdata;then
+                digest=$(jq -r .manifestSha256 "$request")
+                [[ $(sha256sum "$candidate/backup_manifest.tsv"|awk '{print $1}') != "$digest" ]] || artifact="$candidate"
+            fi
+        fi
+    fi
+    # Only compact producer evidence is verified, never the archive payload.
+    pd_backup_artifact_valid "$root" "$artifact" "$kind" || { printf '%s: recorded backup artifact unavailable or its manifest/checksum is invalid: %s\n' "$role" "$artifact" >&2;return 1; }
+    printf '%s\n' "$root"
+}
+# END SHARED PATH DISCOVERY
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Copy completed local backups and configured vault data to restorable ISS generations.
 # WORKFLOW: Validate completed producer paths; wake ISS; adapt transfers; profile manifest, copy
@@ -164,53 +211,6 @@ usr_run_log_start() {
     USR_RUN_LOG_STARTED=true
 }
 # END PER-RUN LOGGING
-# BEGIN SHARED PATH DISCOVERY
-pd_backup_artifact_valid() {
-    local root="$1" artifact="$2" kind="$3" expected
-    [[ "$root" == /*/* && "$artifact" == "$root/"* && "$artifact" != *'/../'* && "$artifact" != */.. && ! -L "$root" && ! -L "$artifact" && $(realpath -m "$root") == "$root" && $(realpath -m "$artifact") == "$artifact" ]] || return 1
-    case "$root" in /mnt/user|/mnt/cache|/mnt/vault|/boot|/tmp|/mnt) return 1;;esac
-    if [[ "$root" == /mnt/* ]];then
-        local actual_mount
-        actual_mount=$(findmnt -rn -T "$root" -o TARGET) || return 1
-        [[ "$actual_mount" == /mnt/* && ( "$root" == "$actual_mount" || "$root" == "$actual_mount/"* ) ]] || return 1
-    fi
-    if [[ "$kind" == appdata ]];then
-        [[ -f "$artifact/backup_manifest.tsv" && -f "$artifact/backup_manifest.tsv.sha256" && ! -L "$artifact/backup_manifest.tsv" && ! -L "$artifact/backup_manifest.tsv.sha256" ]] &&
-        grep -Eq '^[a-fA-F0-9]{64}  backup_manifest.tsv$' "$artifact/backup_manifest.tsv.sha256" &&
-        (cd "$artifact" && sha256sum -c --status backup_manifest.tsv.sha256)
-    elif [[ "$kind" == boot ]];then
-        [[ -f "$artifact" && -f "$artifact.sha256" && ! -L "$artifact.sha256" ]] || return 1
-        expected=$(awk 'NR==1 {sub(/^[a-fA-F0-9]+  /,"");print}' "$artifact.sha256")
-        [[ "$expected" == "${artifact##*/}" ]] && grep -Eq '^[a-fA-F0-9]{64}  [^/]+$' "$artifact.sha256"
-    else return 1;fi
-}
-
-pd_backup_root() {
-    local role="$1" override="${2:-}" file="${PATH_DISCOVERY_REGISTRY:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/producer-paths.json}" record root artifact kind
-    if [[ -n "$override" ]];then printf '%s\n' "$override";return 0;fi
-    [[ -f "$file" && ! -L "$file" ]] || { printf 'Verified backup path registry unavailable: %s\n' "$file" >&2;return 1; }
-    record=$(jq -ec --arg role "$role" 'select(.schema==1)|.producers[$role]|select(.verified==true and (.root|type)=="string" and (.artifact|type)=="string" and (.kind|IN("appdata","boot")))' "$file") || { printf '%s: producer discovery record missing or invalid\n' "$role" >&2;return 1; }
-    root=$(jq -r .root <<<"$record");artifact=$(jq -r .artifact <<<"$record");kind=$(jq -r .kind <<<"$record")
-    case "$role:$kind" in backup_cache_appdata:appdata|backup_boot_disk:boot) ;;*) return 1;;esac
-    # Retention can remove the previously recorded generation while a newly
-    # completed generation is already published in the producer request. Use
-    # that exact manifest identity within the enrolled root; never scan guesses.
-    if [[ "$kind" == appdata ]];then
-        local request="${ISS_REQUEST_FILE:-${STATUS_DIR:-/mnt/vault/cloud/logs/script/user_scripts_status}/iss-backup-request.json}" candidate digest
-        if [[ -f "$request" && ! -L "$request" ]];then
-            candidate=$(jq -er 'select(.schema==1 and (.completedAt|type)=="number" and .completedAt>0 and (.manifestSha256|type)=="string" and (.manifestSha256|test("^[a-f0-9]{64}$")))|.generation|select(type=="string")' "$request" 2>/dev/null) || candidate=''
-            if [[ "$candidate" == "$root"/backup_* && "${candidate##*/}" =~ ^backup_[0-9]{8}_[0-9]{6}$ && $(realpath -e "$candidate" 2>/dev/null) == "$candidate" ]] &&
-               pd_backup_artifact_valid "$root" "$candidate" appdata;then
-                digest=$(jq -r .manifestSha256 "$request")
-                [[ $(sha256sum "$candidate/backup_manifest.tsv"|awk '{print $1}') != "$digest" ]] || artifact="$candidate"
-            fi
-        fi
-    fi
-    # Only compact producer evidence is verified, never the archive payload.
-    pd_backup_artifact_valid "$root" "$artifact" "$kind" || { printf '%s: recorded backup artifact unavailable or its manifest/checksum is invalid: %s\n' "$role" "$artifact" >&2;return 1; }
-    printf '%s\n' "$root"
-}
-# END SHARED PATH DISCOVERY
 
 # SECTION: Producer discovery
 # Accept verified backup roots instead of guessing source locations.
@@ -301,6 +301,32 @@ usr_ops_log_line() {
     printf '%s\n' "$line"
 }
 
+usr_ops_incident_route() (
+    [[ "${OPS_SCRIPT_ID:-}" != host_health_watchdog && "${1:-}" =~ ^(warning|alert)$ ]] || return 1
+    local summary="$2" message="$3" diagnostic root="${USR_INFRA_ROOT:-/run/user-script-incidents}" file fd tmp id path now boot
+    [[ ! -L "$root" && -f "$root/state.json" && ! -L "$root/state.json" ]] || return 1
+    # Corruption, hardware, storage errors and unknown causes remain independent.
+    if grep -Eqi 'corrupt|I/O error|read.only|SMART|uncorrectable|database|overheat|temperature|checksum' <<<"$summary $message";then return 1;fi
+    diagnostic=$(printf '%s\n' "$message" | sed -E '/^(Status|Summary|Actions and findings|Log|State|Runtime|Details|Next step|Action taken):/Id;/^[[:space:]]*$/d')
+    # Never delegate a mixed grouped email: unrelated findings must still notify.
+    [[ $(printf '%s\n' "$diagnostic"|wc -l) == 1 ]] || return 1
+    grep -Eqi '\b(remote|ISS)\b' <<<"$diagnostic" && return 1
+    now=$(date +%s);boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
+    file="$root/state.json"
+    while IFS=$'\t' read -r id path;do
+        [[ "$path" == /mnt/* || "$path" == /boot ]] || continue
+        [[ "$diagnostic" == *"$path"* ]] || continue
+        grep -Eqi 'not mounted|mount (is )?(missing|unavailable)|missing (required )?mount|required mount.*(missing|unavailable)' <<<"$diagnostic" || continue
+        exec {fd}>"$root/state.lock";flock -w 1 "$fd" || return 1
+        jq -e --arg id "$id" --arg boot "$boot" --argjson now "$now" '.schema==1 and .owner=="host_health_watchdog" and .boot==$boot and .observedAt<=$now+60 and .expiresAt>=$now and .expiresAt<=.observedAt+600 and any(.roots[];.id==$id and .notifiedAt>0)' "$file" >/dev/null || return 1
+        tmp=$(mktemp "$root/.related.XXXXXX") || return 1
+        jq --arg id "$id" --arg script "$OPS_SCRIPT_ID" --arg summary "${summary:0:250}" --argjson now "$now" '.related=((.related//[])|map(select(.at>=$now-86400))) | if any(.related[];.root==$id and .script==$script and .summary==$summary) then . else .related+= [{root:$id,script:$script,summary:$summary,at:$now,pending:true}] end | .related=.related[-64:]' "$file" >"$tmp" && mv "$tmp" "$file" || return 1
+        printf 'Related mount failure delegated to the existing host incident: %s; %s\n' "$id" "$OPS_SCRIPT_ID" >&2
+        return 0
+    done < <(jq -r --arg boot "$boot" --argjson now "$now" 'select(.schema==1 and .owner=="host_health_watchdog" and .boot==$boot and .observedAt<=$now+60 and .expiresAt>=$now and .expiresAt<=.observedAt+600)|.roots[]|select(.notifiedAt>0)|[.id,.path]|@tsv' "$file")
+    return 1
+)
+
 usr_ops_notify() {
     local -a args=("$@")
     local i importance=normal summary='' message='' index=-1 status=UPDATE
@@ -311,6 +337,7 @@ usr_ops_notify() {
           -m) index=$((i+1));message="${args[$index]:-}";;
         esac
     done
+    if usr_ops_incident_route "$importance" "$summary" "$message";then return 0;fi
     case "$importance" in alert|warning) status=ATTENTION;;esac
     if [[ "$message" != 'Status: '* ]];then
         message="Status: $status"$'\n'"Summary: $summary"$'\n\n'"Actions and findings:"$'\n'"${message:-$summary}"
@@ -1546,6 +1573,21 @@ plex_sqlite_prepare_bundle() {
         plex_sqlite_bundle_valid "$root" && return 0
     done < <(timeout 8 docker ps -q --filter name=plex)
     return 1
+}
+
+vault_pending_media_drill() {
+    local script="${MEDIA_BACKUP_SCRIPT:-/boot/config/plugins/user.scripts/scripts/backup_media_remote/script}" rc=0 output
+    [[ -f "$script" && ! -L "$script" ]] || return 0
+    backup_lease_alive || return 1
+    output="$TMP_DIR/media-drill-followup.json"
+    ISS_PARENT_LEASE_TOKEN="$LEASE_TOKEN" ISS_PARENT_REMOTE="$REMOTE" timeout --signal=TERM --kill-after=5 210 /bin/bash "$script" --retry-media-drill >"$output" 2>"$TMP_DIR/media-drill-followup.err" || rc=$?
+    if ((rc==75));then log INFO 'Pending media sample not admitted; no wake/copy/restart; owning mirror rechecks on schedule';return 0;fi
+    if jq -e '.attempted==true' "$output" >/dev/null 2>&1;then
+        VAULT_MEDIA_DRILL_SUMMARY="Media restore retry: $(jq -r .status "$output"); sample only, no transfer replay."
+        log INFO "Opportunistic media restore: $(jq -r '.status+"; "+.summary' "$output")"
+    else log WARN 'Opportunistic media sample could not publish fresh completion; previous copy evidence unchanged';fi
+    backup_lease_alive || return 1
+    return 0
 }
 
 vault_remote_restore_drill() {
@@ -2901,11 +2943,13 @@ Reason: $VAULT_NOTIFICATION_REASON. No ISS wake or transfer was attempted; previ
         [[ -n "$RESTORE_DRILL_SUMMARY" ]] || RESTORE_DRILL_SUMMARY="ISS restore drill unavailable; verified backup retained. Review remote drill prerequisites/logs."
     fi
 
+    vault_pending_media_drill || { log WARN "ISS lease lost during optional media sample";return 1; }
     RESULT_SUMMARY="Verified ${GENERATION_NAME}: ${FILES_VERIFIED} files, $(human_bytes "$BYTES_TRANSFERRED"). Profiling: source manifests=${VAULT_PROFILE_MANIFEST_MS}ms; rsync=${VAULT_PROFILE_TRANSFER_MS}ms; ISS SHA256=${VAULT_PROFILE_VERIFY_MS}ms (including attempts)."
     log INFO "$RESULT_SUMMARY"
     backup_phase shutdown
     shutdown_remote || true
     notification_message=$(vault_completion_message) || return 1
+    [[ -z "${VAULT_MEDIA_DRILL_SUMMARY:-}" ]] || notification_message+=$'\n'"$VAULT_MEDIA_DRILL_SUMMARY"
     local importance=normal
     [[ "$RECOVERY_CAPTURE_WARNING" != true ]] || importance=warning
     case "$RESTORE_DRILL_RESULT" in FAILED|WARNING) importance=warning;; esac

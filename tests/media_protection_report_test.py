@@ -83,3 +83,11 @@ p=copy.deepcopy(producers);p['mediaBackup'].update(status='WARNING',mediaRestore
 r=render(p);assert '[Media backup] Follow-up needs review' in r['body']
 assert r['body'].count('[Media backup]')==1
 print('Unrelated producer errors remain actionable and each backup owner has one email group')
+
+# A later owned restore sample resolves only its exact immutable mirror receipt.
+p=copy.deepcopy(producers)
+p['mediaBackup'].update(status='WARNING',retention='OK',notification='sent',mediaRestore={'status':'OK','epoch':now-10,'opportunistic':True,'resolvedPreviousUnverified':True,'sourceRunId':'r1','policySha256':manifest})
+assert '[Media backup] Restore retry verified' in render(p)['body']
+p['mediaBackup']['mediaRestore']['sourceRunId']='different-copy'
+assert '[Media backup] Restore retry verified' not in render(p)['body']
+print('Owned restore follow-up requires exact original copy and policy evidence')

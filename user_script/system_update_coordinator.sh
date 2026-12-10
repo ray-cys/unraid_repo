@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.17.0"
+readonly SCRIPT_VERSION="1.18.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -72,26 +72,6 @@ sd_supervise() {
     return "$rc"
 }
 # END SYSTEM DYNAMIC POLICIES
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Discover and coordinate approved Docker and plugin updates.
-# WORKFLOW: Inventory installed apps/plugins; discover producer backup roots and native
-#   schedules; admit bounded work; install and verify approved candidates.
-# SAFETY LIMITS: Respect windows, daily limits and active-work guards; retain recovery evidence;
-#   no automatic OS install, reboot or database rollback.
-# COORDINATION: Use dynamic schedules and maintenance handoffs shared with producers/watchdogs;
-#   retire removed inventory after complete observations.
-# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
-# END CURRENT OPERATIONAL PURPOSE
-usr_scripts_schedule_evidence() {
-    local role="$1" file="${USER_SCRIPTS_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}" tmp window
-    tmp=$(mktemp /tmp/user-script-schedule.XXXXXX) || return 1
-    if usr_scripts_catalog "$file" "${USER_SCRIPTS_PHYSICAL_ROOT:-$(dirname "$file")/scripts}" >"$tmp";then
-        window=$(usr_scripts_due_window "$tmp" "$role" "$(date +%s)" 0 288000) || window='{}'
-        jq -c --arg role "$role" --argjson window "$window" '[.jobs[]|select((.role==$role or .name==$role) and .present and .enabled)] |
-          if length==1 then .[0]|{verified:true,cron,frequency,event,timezone:"Asia/Singapore",intervalSeconds:(if ($window.lastDue|type)=="number" and ($window.cutoff|type)=="number" then $window.lastDue-$window.cutoff else null end)} else {verified:false,reason:"Enabled schedule missing or ambiguous"} end' "$tmp"
-    else printf '{"verified":false,"reason":"Native schedule inventory unavailable"}\n';fi
-    rm -f -- "$tmp"
-}
 # BEGIN SHARED PATH DISCOVERY
 pd_backup_artifact_valid() {
     local root="$1" artifact="$2" kind="$3" expected
@@ -139,6 +119,26 @@ pd_backup_root() {
     printf '%s\n' "$root"
 }
 # END SHARED PATH DISCOVERY
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Discover and coordinate approved Docker and plugin updates.
+# WORKFLOW: Inventory installed apps/plugins; discover producer backup roots and native
+#   schedules; admit bounded work; install and verify approved candidates.
+# SAFETY LIMITS: Respect windows, daily limits and active-work guards; retain recovery evidence;
+#   no automatic OS install, reboot or database rollback.
+# COORDINATION: Use dynamic schedules and maintenance handoffs shared with producers/watchdogs;
+#   retire removed inventory after complete observations.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
+# END CURRENT OPERATIONAL PURPOSE
+usr_scripts_schedule_evidence() {
+    local role="$1" file="${USER_SCRIPTS_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}" tmp window
+    tmp=$(mktemp /tmp/user-script-schedule.XXXXXX) || return 1
+    if usr_scripts_catalog "$file" "${USER_SCRIPTS_PHYSICAL_ROOT:-$(dirname "$file")/scripts}" >"$tmp";then
+        window=$(usr_scripts_due_window "$tmp" "$role" "$(date +%s)" 0 288000) || window='{}'
+        jq -c --arg role "$role" --argjson window "$window" '[.jobs[]|select((.role==$role or .name==$role) and .present and .enabled)] |
+          if length==1 then .[0]|{verified:true,cron,frequency,event,timezone:"Asia/Singapore",intervalSeconds:(if ($window.lastDue|type)=="number" and ($window.cutoff|type)=="number" then $window.lastDue-$window.cutoff else null end)} else {verified:false,reason:"Enabled schedule missing or ambiguous"} end' "$tmp"
+    else printf '{"verified":false,"reason":"Native schedule inventory unavailable"}\n';fi
+    rm -f -- "$tmp"
+}
 # BEGIN REPORT ATTACHMENTS
 # Latest-report attachments use the existing mail transport, never system-file edits.
 usr_report_notify() (
@@ -534,6 +534,32 @@ usr_ops_log_line() {
     printf '%s\n' "$line"
 }
 
+usr_ops_incident_route() (
+    [[ "${OPS_SCRIPT_ID:-}" != host_health_watchdog && "${1:-}" =~ ^(warning|alert)$ ]] || return 1
+    local summary="$2" message="$3" diagnostic root="${USR_INFRA_ROOT:-/run/user-script-incidents}" file fd tmp id path now boot
+    [[ ! -L "$root" && -f "$root/state.json" && ! -L "$root/state.json" ]] || return 1
+    # Corruption, hardware, storage errors and unknown causes remain independent.
+    if grep -Eqi 'corrupt|I/O error|read.only|SMART|uncorrectable|database|overheat|temperature|checksum' <<<"$summary $message";then return 1;fi
+    diagnostic=$(printf '%s\n' "$message" | sed -E '/^(Status|Summary|Actions and findings|Log|State|Runtime|Details|Next step|Action taken):/Id;/^[[:space:]]*$/d')
+    # Never delegate a mixed grouped email: unrelated findings must still notify.
+    [[ $(printf '%s\n' "$diagnostic"|wc -l) == 1 ]] || return 1
+    grep -Eqi '\b(remote|ISS)\b' <<<"$diagnostic" && return 1
+    now=$(date +%s);boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
+    file="$root/state.json"
+    while IFS=$'\t' read -r id path;do
+        [[ "$path" == /mnt/* || "$path" == /boot ]] || continue
+        [[ "$diagnostic" == *"$path"* ]] || continue
+        grep -Eqi 'not mounted|mount (is )?(missing|unavailable)|missing (required )?mount|required mount.*(missing|unavailable)' <<<"$diagnostic" || continue
+        exec {fd}>"$root/state.lock";flock -w 1 "$fd" || return 1
+        jq -e --arg id "$id" --arg boot "$boot" --argjson now "$now" '.schema==1 and .owner=="host_health_watchdog" and .boot==$boot and .observedAt<=$now+60 and .expiresAt>=$now and .expiresAt<=.observedAt+600 and any(.roots[];.id==$id and .notifiedAt>0)' "$file" >/dev/null || return 1
+        tmp=$(mktemp "$root/.related.XXXXXX") || return 1
+        jq --arg id "$id" --arg script "$OPS_SCRIPT_ID" --arg summary "${summary:0:250}" --argjson now "$now" '.related=((.related//[])|map(select(.at>=$now-86400))) | if any(.related[];.root==$id and .script==$script and .summary==$summary) then . else .related+= [{root:$id,script:$script,summary:$summary,at:$now,pending:true}] end | .related=.related[-64:]' "$file" >"$tmp" && mv "$tmp" "$file" || return 1
+        printf 'Related mount failure delegated to the existing host incident: %s; %s\n' "$id" "$OPS_SCRIPT_ID" >&2
+        return 0
+    done < <(jq -r --arg boot "$boot" --argjson now "$now" 'select(.schema==1 and .owner=="host_health_watchdog" and .boot==$boot and .observedAt<=$now+60 and .expiresAt>=$now and .expiresAt<=.observedAt+600)|.roots[]|select(.notifiedAt>0)|[.id,.path]|@tsv' "$file")
+    return 1
+)
+
 usr_ops_notify() {
     local -a args=("$@")
     local i importance=normal summary='' message='' index=-1 status=UPDATE
@@ -544,6 +570,7 @@ usr_ops_notify() {
           -m) index=$((i+1));message="${args[$index]:-}";;
         esac
     done
+    if usr_ops_incident_route "$importance" "$summary" "$message";then return 0;fi
     case "$importance" in alert|warning) status=ATTENTION;;esac
     if [[ "$message" != 'Status: '* ]];then
         message="Status: $status"$'\n'"Summary: $summary"$'\n\n'"Actions and findings:"$'\n'"${message:-$summary}"
@@ -1930,7 +1957,7 @@ request_unapplied_retry() {
 
 install_one() {
     local key kind name identity candidate approved now count job_id old_id='' old_image='' recovery_path native_rc=0 post_guard_failed=false fresh version_before=null retry_parent=''
-    [[ $(jq -r .enabled "$POLICY_FILE") == true ]] && window_open && within_budget 630 || return 0
+    [[ $(jq -r .enabled "$POLICY_FILE") == true ]] && window_open && within_budget 30 || return 0
     # Uncertain/running installers remain global; completed Docker installers
     # hold only the affected dependency group while reconciliation continues.
     now=$(date +%s)
@@ -1939,6 +1966,9 @@ install_one() {
     adapter_compatible || { RESULT=DEFERRED;SUMMARY='Native update adapter unverified on this OS/interface; no automatic install';event warning 'Automatic installation deferred' "$SUMMARY; read-only evidence and existing intents retained. Validate native interfaces before enabling a new OS adapter." adapter-unverified;return 0; }
     while IFS=$'\t' read -r key kind name identity candidate;do
       [[ "$name" != unRAIDServer.plg ]] || continue
+      local estimate
+      estimate=$(jq -r --arg name "$name" --arg kind "$kind" '[.jobs[]|select(.name==$name and .kind==$kind and .installerFinishedVerified==true and (.nativeFinishedAt|type)=="number" and (.dispatchedAt|type)=="number" and .nativeFinishedAt>.dispatchedAt)|.nativeFinishedAt-.dispatchedAt]|if length>=3 then ((max*1.3+30|ceil)|[.,120]|max|[.,630]|min) else 630 end' "$STATE_FILE") || estimate=630
+      if ! within_budget "$estimate";then decision "$key" "Estimated installer work does not fit remaining run budget; next eligible pass retries";continue;fi
       approved=$(jq -r --arg kind "$kind" --arg name "$name" --arg identity "$identity" '(if $kind=="docker" then .docker[$name] else .plugins[$name] end) as $p | ($p.allow==true and $p.identity==$identity)' "$POLICY_FILE")
       [[ "$approved" == true ]] || continue
       pending_update_guard "$kind" "$name" "$identity" || { decision "$key" "$SUMMARY";continue; }
@@ -2008,7 +2038,7 @@ install_one() {
       if [[ "$kind" == docker ]];then start_container_lease "$name" "$old_id" || { defer_prepared "$job_id" 'Existing maintenance lease; native installer not called' || return 1;release_pre_dispatch;continue; };fi
       # Recheck backup/interface/window and unchanged installed identity at the
       # final boundary. A late hold is known non-dispatch, not an uncertain POST.
-      if ! window_open || ! within_budget 480 || ! adapter_compatible;then defer_prepared "$job_id" 'Final window/runtime/interface guard deferred before native installer';return 0;fi
+      if ! window_open || ! within_budget "$estimate" || ! adapter_compatible;then defer_prepared "$job_id" 'Final window/runtime/interface guard deferred before native installer';return 0;fi
       if [[ "$kind" == docker ]];then
         fresh=$(docker_cmd inspect "$name" --format '{{.Id}}') || return 1
         readiness "$name" || { decision "$key" "$(jq -r '.detail // "Application busy or readiness unverified"' "$TMP_DIR/readiness.json" 2>/dev/null)";defer_prepared "$job_id" 'Final application readiness/busy guard deferred before dispatch' || return 1;release_pre_dispatch;continue; }

@@ -21,7 +21,7 @@ APP_CONTEXT=RADARR
 mc_native_roots_safe "$f/data/bin"
 if mc_native_roots_safe "$f/data/tv/quarantine";then exit 1;fi
 # Discovery failure has an explicit deferred receipt and never starts a module.
-MC_TMP="$f/run";MC_ROOT="$f/state";mkdir "$MC_TMP" "$MC_ROOT"
+MC_TMP="$f/run";MC_ROOT="$f/state";mkdir -p "$MC_TMP" "$MC_ROOT/state"
 printf '[]' >"$MC_TMP/outcomes.json"
 MC_GUARDS_ACTIVE=true;MC_DEADLINE=$(( $(date +%s)+100 ));MC_RESULT=RUNNING;MC_OUTCOMES='';MC_CHILD_PID=''
 STATE_EXPORT_LOCK="$f/export.lock";MC_NOTIFY_LOCK="$f/notify.lock";MC_LOG_LOCK="$f/log.lock";MC_LOCK="$f/run.lock"

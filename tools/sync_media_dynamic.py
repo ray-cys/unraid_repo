@@ -3,7 +3,9 @@ from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 prefix='''# BEGIN DYNAMIC MEDIA POLICIES
 md_query() {
-    MEDIA_DYNAMIC_POLICY=1 timeout --kill-after=2 60 php /dev/stdin "$@" <<'MEDIA_DYNAMIC_PHP'
+    local cache_enabled="${USER_SCRIPT_DISCOVERY_CACHE_ENABLE:-0}"
+    case "$0" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) cache_enabled=1;;esac
+    USER_SCRIPT_DISCOVERY_CACHE_ENABLE="$cache_enabled" MEDIA_DYNAMIC_POLICY=1 timeout --kill-after=2 60 php -d auto_prepend_file= -d auto_append_file= /dev/stdin "$@" <<'MEDIA_DYNAMIC_PHP'
 '''+(root/'tools/media_dynamic_policy.php').read_text()+'''MEDIA_DYNAMIC_PHP
 }
 '''
