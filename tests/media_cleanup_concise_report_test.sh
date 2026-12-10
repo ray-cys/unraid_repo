@@ -30,6 +30,24 @@ jq -e 'any(.[];.id=="retire" and .emailSection=="Completed") and any(.[];.id=="o
 [[ $(grep -n 'API unavailable' "$f/mail"|cut -d: -f1) -lt $(grep -n '^\- \[Sonarr\]' "$f/mail"|head -1|cut -d: -f1) ]]
 ! grep -q 'Transient plex-deleted\|Old hold started\|References:\|Observed/queued:\|/mnt/' "$f/mail"
 jq -e --slurpfile raw "$f/raw" 'length==8 and all(.[];. as $e|any($raw[0].events[];.id==$e.id and .message==$e.originalMessage and (.message|length)==$e.consumed))' "$f/rendered" >/dev/null
+# A cancellation supersedes old tags/start notices without discarding source
+# events. Separate actions share the same exact entity heading.
+jq -n '{events:[
+ {id:"old-tag",module:"arr",subject:"Fixture",message:"Intermediate deletion marker",importance:"normal",epoch:100,presentation:{schema:1,entity:{app:"Sonarr",id:44,label:"Fixture"},workflow:"tags",outcome:"completed",action:"Intermediate deletion marker"}},
+ {id:"old-start",module:"arr",subject:"Fixture",message:"Old hold started",importance:"normal",epoch:200,presentation:{schema:1,entity:{app:"Sonarr",id:44,label:"Fixture"},workflow:"retirement-start",outcome:"pending",action:"Old hold started"}},
+ {id:"cancel",module:"arr",subject:"Fixture",message:"Permission removed",importance:"normal",epoch:300,presentation:{schema:1,entity:{app:"Sonarr",id:44,label:"Fixture"},workflow:"retirement",outcome:"cancelled",finding:"Retirement cancelled.",finalStage:"Retirement cancelled; Arr entry retained",action:"retire-series removed. Monitoring is not automatically re-enabled.",nextStep:"Re-add permission to start a new seven-day hold."}},
+ {id:"final-tag",module:"arr",subject:"Fixture",message:"Tags reconciled",importance:"normal",epoch:300,presentation:{schema:1,entity:{app:"Sonarr",id:44,label:"Fixture"},workflow:"tags",outcome:"completed",action:"Tags reconciled"}},
+ {id:"cleanup",module:"arr",subject:"Fixture",message:"Sidecars recycled",importance:"normal",epoch:300,presentation:{schema:1,entity:{app:"Sonarr",id:44,label:"Fixture"},workflow:"folder-cleanup",outcome:"completed",action:"Two sidecars moved to native bin."}}
+]}' >"$f/cancel-raw"
+mc_email_events <"$f/cancel-raw" >"$f/cancel-rendered"
+jq -r '.[]|select(.message!="")|.message' "$f/cancel-rendered" >"$f/cancel-mail"
+[[ $(grep -c '^\- \[Sonarr\] Fixture' "$f/cancel-mail") == 1 ]]
+grep -q 'Stage: Retirement cancelled; Arr entry retained' "$f/cancel-mail"
+grep -q 'Monitoring is not automatically re-enabled' "$f/cancel-mail"
+grep -q 'new seven-day hold' "$f/cancel-mail"
+grep -q 'Two sidecars moved to native bin' "$f/cancel-mail"
+! grep -q 'Intermediate deletion marker\|Old hold started\|Tags reconciled\| — pending' "$f/cancel-mail"
+jq -e 'length==5 and all(.[];.emailSection=="Completed")' "$f/cancel-rendered" >/dev/null
 usr_ops_notify(){ printf '%s\0' "$@" >"$f/args"; }
 body=$(cat "$f/mail")
 media_ops_notify notify -i alert -m "$body"

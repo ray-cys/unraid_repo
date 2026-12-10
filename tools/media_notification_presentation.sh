@@ -51,21 +51,29 @@ def compact_lines:
       elif test("^Completed downloads:") then sub("^Completed downloads: [A-Z_]+; ";"Download quarantine: ")
       elif test("^Quarantine purge:") then sub("^Quarantine purge: [A-Z_]+; ";"Permanent purge: ")
       else (if length>700 then .[0:700]+"… (full diagnostics retained)" else . end) end) | stable_unique;
+def lifecycle_event: .presentation.workflow as $w | ["tags","retirement-start","retirement"]|index($w)!=null;
+def final_lifecycle:
+  [.[]|select(lifecycle_event)] | sort_by([.epoch // 0,
+    (if .presentation.workflow=="retirement" then 3 elif .presentation.workflow=="retirement-start" then 2 else 1 end),.sourceOffset // 0]) | last;
 def report_group:
-  . as $g | $g[0] as $e |
+  . as $g | $g[0] as $e | final_lifecycle as $final |
   (any(.[];.importance=="alert" or .importance=="warning")) as $attention |
   (sort_by(.sourceOffset) | map(.originalMessage) | join("")) as $raw |
-  ([.[]|select(.presentation.schema==1)]|length>0) as $structured |
+  (any(.[];.presentation.schema==1)) as $structured |
   (if $structured then
-      [.[]|select(.presentation.schema==1)|.presentation |
-        select((.workflow!="tags" or (any($g[];.presentation.workflow=="retirement-start" or (.presentation.workflow=="retirement" and .presentation.outcome=="completed"))|not)) and (.workflow!="retirement-start" or (any($g[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not))) |
-        (if .workflow=="retirement" then .finding+" "+.action else .action end), (if (.outcome=="pending" or .outcome=="partial") and .nextStep!="None." then .nextStep else empty end),
-        (if .workflow==null then .disposition.text else empty end)]
+      ([.[]|select(.presentation.schema==1 and (lifecycle_event|not))|.presentation|.action,
+         (if .outcome=="partial" and .nextStep!="None." then .nextStep else empty end),
+         (if .workflow==null then .disposition.text else empty end)] +
+       (if $final!=null then [$final.presentation as $p |
+          "Stage: "+($p.finalStage // (if $p.workflow=="retirement-start" then "Seven-day retirement hold active" elif $p.workflow=="retirement" then $p.finding else "Lifecycle tags reconciled" end)),
+          "Action: "+$p.action,
+          (if ($p.nextStep // "None.")!="None." then "Next: "+$p.nextStep else empty end)] else [] end))
     else ($raw|compact_lines) end | map(select(type=="string" and length>0)) | stable_unique) as $actions |
-  (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "Completed downloads and backup cleanup" elif $e.module=="quarantine" then "Permanent quarantine purge" else $e.subject end) as $label |
+  (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "Completed downloads and backup cleanup" else $e.subject end) as $label |
   "- ["+($e.entityRow.app // $e.module)+"] "+$label+
-  (if $attention then " — NEEDS ATTENTION" elif (any(.[];.presentation.outcome=="pending" or .presentation.outcome=="partial") and (any(.[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not)) then " — pending" else "" end)+
+  (if $attention then " — NEEDS ATTENTION" elif $final.presentation.outcome=="pending" or $final.presentation.outcome=="partial" then " — pending" else "" end)+
   "\n  "+($actions|if length==0 then ($e.description // "Outcome recorded; detailed evidence retained.") else join("\n  ") end);
+
 CLEANUP_REPORT_JQ
 }
 mc_email_events() {
@@ -78,5 +86,10 @@ mc_email_events() {
            entityRow:{key:$key,app:($entity.app // .module),label:($entity.label // .subject)}}] |
       group_by(.entityRow.key) |
       sort_by([if any(.[];.importance=="alert" or .importance=="warning") then 0 else 1 end,([.[].epoch]|min)]) |
-      map((report_group) as $text | to_entries | map(.value+{message:(if .key==0 then $text else "" end)})) | add // []'
+      map((report_group) as $text |
+        (if any(.[];.importance=="alert" or .importance=="warning") then "Needs attention"
+         elif (final_lifecycle).presentation.outcome=="pending" or (final_lifecycle).presentation.outcome=="partial" then "Waiting"
+         elif any(.[];(.presentation.outcome=="pending" or .presentation.outcome=="partial") and (lifecycle_event|not)) then "Waiting"
+         else "Completed" end) as $section |
+        to_entries | map(.value+{emailSection:$section,message:(if .key==0 then $text else "" end)})) | add // []'
 }

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.23.0"
+MC_VERSION="1.24.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -962,21 +962,29 @@ def compact_lines:
       elif test("^Completed downloads:") then sub("^Completed downloads: [A-Z_]+; ";"Download quarantine: ")
       elif test("^Quarantine purge:") then sub("^Quarantine purge: [A-Z_]+; ";"Permanent purge: ")
       else (if length>700 then .[0:700]+"… (full diagnostics retained)" else . end) end) | stable_unique;
+def lifecycle_event: .presentation.workflow as $w | ["tags","retirement-start","retirement"]|index($w)!=null;
+def final_lifecycle:
+  [.[]|select(lifecycle_event)] | sort_by([.epoch // 0,
+    (if .presentation.workflow=="retirement" then 3 elif .presentation.workflow=="retirement-start" then 2 else 1 end),.sourceOffset // 0]) | last;
 def report_group:
-  . as $g | $g[0] as $e |
+  . as $g | $g[0] as $e | final_lifecycle as $final |
   (any(.[];.importance=="alert" or .importance=="warning")) as $attention |
   (sort_by(.sourceOffset) | map(.originalMessage) | join("")) as $raw |
-  ([.[]|select(.presentation.schema==1)]|length>0) as $structured |
+  (any(.[];.presentation.schema==1)) as $structured |
   (if $structured then
-      [.[]|select(.presentation.schema==1)|.presentation |
-        select((.workflow!="tags" or (any($g[];.presentation.workflow=="retirement-start" or (.presentation.workflow=="retirement" and .presentation.outcome=="completed"))|not)) and (.workflow!="retirement-start" or (any($g[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not))) |
-        (if .workflow=="retirement" then .finding+" "+.action else .action end), (if (.outcome=="pending" or .outcome=="partial") and .nextStep!="None." then .nextStep else empty end),
-        (if .workflow==null then .disposition.text else empty end)]
+      ([.[]|select(.presentation.schema==1 and (lifecycle_event|not))|.presentation|.action,
+         (if .outcome=="partial" and .nextStep!="None." then .nextStep else empty end),
+         (if .workflow==null then .disposition.text else empty end)] +
+       (if $final!=null then [$final.presentation as $p |
+          "Stage: "+($p.finalStage // (if $p.workflow=="retirement-start" then "Seven-day retirement hold active" elif $p.workflow=="retirement" then $p.finding else "Lifecycle tags reconciled" end)),
+          "Action: "+$p.action,
+          (if ($p.nextStep // "None.")!="None." then "Next: "+$p.nextStep else empty end)] else [] end))
     else ($raw|compact_lines) end | map(select(type=="string" and length>0)) | stable_unique) as $actions |
   (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "Completed downloads and backup cleanup" else $e.subject end) as $label |
   "- ["+($e.entityRow.app // $e.module)+"] "+$label+
-  (if $attention then " — NEEDS ATTENTION" elif (any(.[];.presentation.outcome=="pending" or .presentation.outcome=="partial") and (any(.[];.presentation.workflow=="retirement" and .presentation.outcome=="completed")|not)) then " — pending" else "" end)+
+  (if $attention then " — NEEDS ATTENTION" elif $final.presentation.outcome=="pending" or $final.presentation.outcome=="partial" then " — pending" else "" end)+
   "\n  "+($actions|if length==0 then ($e.description // "Outcome recorded; detailed evidence retained.") else join("\n  ") end);
+
 CLEANUP_REPORT_JQ
 }
 mc_email_events() {
@@ -991,8 +999,8 @@ mc_email_events() {
       sort_by([if any(.[];.importance=="alert" or .importance=="warning") then 0 else 1 end,([.[].epoch]|min)]) |
       map((report_group) as $text |
         (if any(.[];.importance=="alert" or .importance=="warning") then "Needs attention"
-         elif any(.[];.presentation.workflow=="retirement" and .presentation.outcome=="completed") then "Completed"
-         elif any(.[];.presentation.outcome=="pending" or .presentation.outcome=="partial") then "Waiting"
+         elif (final_lifecycle).presentation.outcome=="pending" or (final_lifecycle).presentation.outcome=="partial" then "Waiting"
+         elif any(.[];(.presentation.outcome=="pending" or .presentation.outcome=="partial") and (lifecycle_event|not)) then "Waiting"
          else "Completed" end) as $section |
         to_entries | map(.value+{emailSection:$section,message:(if .key==0 then $text else "" end)})) | add // []'
 }
@@ -2579,7 +2587,7 @@ umask 077
 # Release version for logs, notifications, and the HTTP User-Agent. State-file
 # version fields below are independent schema versions and must not be changed
 # merely when this release version changes.
-readonly SCRIPT_VERSION="2.15.0"
+readonly SCRIPT_VERSION="2.16.0"
 
 ###############################################################################
 # CONFIGURATION
@@ -2651,8 +2659,9 @@ SONARR_RETIREMENT_PENDING_TAG="retirement-pending"
 
 # Sonarr tags are series-level only.  The first tag means one or more seasons
 # of that series were unmonitored after a Plex deletion; it does NOT mean that
-# the entire series was deleted.  The second tag is added only if this script
-# unmonitors the series itself.  Existing series tags are always preserved.
+# the entire series was deleted. The second marks confirmed whole-series
+# deletion while no retirement hold is active. A hold replaces these markers
+# with retirement-pending. Unrelated and permission/protection tags survive.
 PLEX_DELETED_SEASON_TAG="plex-deleted-season"
 PLEX_DELETED_SERIES_TAG="plex-deleted-series"
 
@@ -2684,7 +2693,7 @@ STATE_PRUNE_ABSENT_DAYS=90
 # Kodi sidecar quarantine. While media exists, the script records recognized
 # NFO, artwork, and external subtitle files. After the whole movie or series is
 # confirmed fileless, surviving unchanged files are moved into the existing
-# quarantine_lifecycle.sh layout. Recognized sidecars created after the original
+# native Arr recycle-bin title layout. Recognized sidecars created after the original
 # capture must remain unchanged across two cleanup runs before they are moved.
 # Other media-linked extras remain the responsibility of Sonarr/Radarr and their
 # Recycling Bin setting.
@@ -2953,7 +2962,9 @@ queue_retirement_outcome() {
     presentation=$(jq -cn --arg app "$app" --argjson id "$id" --arg outcome "$outcome" --arg title "$title" --arg detail "$detail" --argjson days "$ARR_RETIREMENT_DAYS" --argjson preview "$preview" \
         '{schema:1,workflow:"retirement",entity:{app:$app,id:$id,label:$title},outcome:(if $preview then "preview" else $outcome end),
           finding:(if $preview then "Preview only; no retirement applied." elif $outcome=="completed" then ($days|tostring)+"-day retirement hold completed." else "Retirement cancelled." end),
-          action:(if $preview then "Proposed retirement outcome: "+$outcome+". No API or file mutation performed." elif $outcome=="completed" then "Arr entry removed; import-list exclusion added." else $detail end),nextStep:"None.",
+          action:(if $preview then "Proposed retirement outcome: "+$outcome+". No API or file mutation performed." elif $outcome=="completed" then "Arr entry removed; import-list exclusion added." else $detail+" Monitoring is not automatically re-enabled by cancellation." end),
+          finalStage:(if $preview then "Preview" elif $outcome=="completed" then "Removed from Arr; import-list excluded" else "Retirement cancelled; Arr entry retained" end),
+          nextStep:(if $outcome=="cancelled" and ($detail|contains("permission absent")) then "Re-add retire-series to permit a new seven-day hold; re-enable monitoring separately if acquisition should resume." elif $outcome=="cancelled" then "Review the cancellation reason; monitoring remains as currently configured." else "None." end),
           disposition:{nativeArrBin:"not_used",text:"No files moved or deleted by this retirement action; native Arr recycle bin not used."}}') || return 1
     [[ "$preview" == true ]] || remove_queued_stateful_notifications "$key" || return 1
     [[ "$preview" != true ]] || title="DRY RUN: $title"
@@ -2975,7 +2986,7 @@ queue_action_notification() {
 
 # Exact native IDs only; no title matching or guessed retirement deadline.
 queue_entity_action_notification() {
-    local app="$1" id="$2" label="$3" workflow="$4" outcome="$5" detail="$6" presentation started="" due="" epoch
+    local app="$1" id="$2" label="$3" workflow="$4" outcome="$5" detail="$6" presentation started="" due="" epoch stage="${7:-}" next_step="${8:-None.}"
     [[ "$id" =~ ^[1-9][0-9]*$ && ( "$app" == Sonarr || "$app" == Radarr ) ]] || return 1
     if [[ "$workflow" == retirement-start && -f "${WORK_STATE:-}" ]];then
         started=$(jq -r --arg id "$id" --arg app "$app" '(if $app=="Sonarr" then .seriesRetirements else .movieRetirements end)[$id].startedAt // empty' "$WORK_STATE") || return 1
@@ -2985,8 +2996,9 @@ queue_entity_action_notification() {
         fi
     fi
     if [[ "$DRY_RUN" == true ]];then outcome=preview;detail="Preview only: $detail No changes applied.";fi
-    presentation=$(jq -cn --arg app "$app" --argjson id "$id" --arg label "$label" --arg workflow "$workflow" --arg outcome "$outcome" --arg detail "$detail" --arg started "$started" --arg due "$due" \
-      '{schema:1,entity:{app:$app,id:$id,label:$label},workflow:$workflow,outcome:$outcome,finding:$detail,action:$detail,hold:{startedAt:$started,dueAt:$due},nextStep:"None."}') || return 1
+    presentation=$(jq -cn --arg app "$app" --argjson id "$id" --arg label "$label" --arg workflow "$workflow" --arg outcome "$outcome" --arg detail "$detail" --arg started "$started" --arg due "$due" --arg stage "$stage" --arg next "$next_step" \
+      '{schema:1,entity:{app:$app,id:$id,label:$label},workflow:$workflow,outcome:$outcome,finding:$detail,action:$detail,hold:{startedAt:$started,dueAt:$due},
+        finalStage:(if $stage!="" then $stage elif $workflow=="retirement-start" then "Retirement pending" elif $workflow=="tags" then "Lifecycle reconciled" else "Monitoring updated" end),nextStep:$next}') || return 1
     queue_action_notification "$app" "$label — $workflow" "$detail" "$presentation"
 }
 
@@ -2994,9 +3006,12 @@ queue_attention_notification() {
     local severity="$1"
     local app_name="$2"
     local title="$3"
-    local detail="$4"
+    local detail="$4" id="${5:-}" label="${6:-}" presentation=""
 
-    append_notification_record attention "$severity" "$app_name" "" "" "$title" "$detail"
+    if [[ "$id" =~ ^[1-9][0-9]*$ && ( "$app_name" == Sonarr || "$app_name" == Radarr ) && -n "$label" ]];then
+        presentation=$(jq -cn --arg app "$app_name" --argjson id "$id" --arg label "$label" --arg detail "$detail" '{schema:1,entity:{app:$app,id:$id,label:$label},workflow:"workflow-attention",outcome:"partial",action:$detail,nextStep:"Eligible work retries on schedule; review this blocker if it persists."}') || return 1
+    fi
+    append_notification_record attention "$severity" "$app_name" "" "" "$title" "$detail" "$presentation"
 }
 
 timestamp_to_epoch() {
@@ -3039,7 +3054,7 @@ queue_stateful_attention_notification() {
     local title="$5"
     local detail="$6"
     local reminder_days="$7"
-    local previous previous_at
+    local previous previous_at presentation="" entity_id label workflow
 
     [[ "$SEND_GROUPED_NOTIFICATIONS" == true ]] || return 0
     [[ -n "$NOTIFICATION_BATCH" && -f "$NOTIFICATION_BATCH" ]] || return 0
@@ -3064,8 +3079,13 @@ queue_stateful_attention_notification() {
         return 0
     fi
 
+    if [[ "$key" =~ ^(retirement|folder):(sonarr|radarr):([1-9][0-9]*)(:upcoming)?$ ]];then
+        entity_id=${BASH_REMATCH[3]};workflow=${BASH_REMATCH[1]}
+        label=$(printf '%s' "$title"|sed -E 's/ (scheduled for Arr removal|folder cleanup.*)$//')
+        presentation=$(jq -cn --arg app "$app_name" --argjson id "$entity_id" --arg label "$label" --arg workflow "$workflow-notice" --arg detail "$detail" '{schema:1,entity:{app:$app,id:$id,label:$label},workflow:$workflow,outcome:"pending",action:$detail,nextStep:"Scheduled cleanup reevaluates this item; no removal is implied by this notice."}') || return 1
+    fi
     append_notification_record attention "$severity" "$app_name" "$key" \
-        "$signature" "$title" "$detail"
+        "$signature" "$title" "$detail" "$presentation"
 }
 
 queue_stateful_resolution_notification() {
@@ -5496,11 +5516,21 @@ sonarr_touch_retirement() {
 
 # Visible tags describe the current stage; historical deletion evidence stays in
 # state. Only reserved lifecycle labels on state-proven script workflows qualify.
+arr_retirement_wait() {
+    local kind="$1" id="$2" reason="$3" field=movies next
+    [[ "$DRY_RUN" != true ]] || return 0
+    [[ "$kind" != series ]] || field=seriesActions
+    jq -e --arg field "$field" --arg id "$id" --arg reason "$reason" '(.[$field][$id].retirementWait.reason // "")==$reason' "$WORK_STATE" >/dev/null && return 0
+    next=$(mktemp "${VERIFY_RUNTIME_DIR:-$STATE_DIR}/.retirement-wait.XXXXXX") || return 1
+    jq --arg field "$field" --arg id "$id" --arg reason "$reason" --arg at "$RUN_AT" '
+      if $reason=="" then del(.[$field][$id].retirementWait)
+      else .[$field][$id].retirementWait={reason:$reason,observedAt:$at} end' "$WORK_STATE" >"$next" && mv "$next" "$WORK_STATE"
+}
 arr_record_lifecycle_tags() {
     local kind="$1" id="$2" labels="$3" reason="$4" field=movies retirement=movieRetirements next
     [[ "$DRY_RUN" != true ]] || return 0
     [[ "$kind" != series ]] || { field=seriesActions;retirement=seriesRetirements; }
-    jq -e --arg field "$field" --arg id "$id" --argjson labels "$labels" '.[$field][$id].lifecycleTags.labels==$labels' "$WORK_STATE" >/dev/null && return 0
+    jq -e --arg field "$field" --arg id "$id" --argjson labels "$labels" --arg reason "$reason" '.[$field][$id].lifecycleTags.labels==$labels and .[$field][$id].lifecycleTags.reason==$reason' "$WORK_STATE" >/dev/null && return 0
     next=$(mktemp "${VERIFY_RUNTIME_DIR:-$STATE_DIR}/.lifecycle-tags.XXXXXX") || return 1
     jq --arg field "$field" --arg retirement "$retirement" --arg id "$id" --argjson labels "$labels" --arg reason "$reason" --arg at "$RUN_AT" '
       .[$field][$id].lifecycleTags as $old |
@@ -5539,41 +5569,55 @@ arr_rebase_managed_tags() {
     return "$rc"
 }
 
+arr_lifecycle_payload() {
+    local detail="$1" desired="$2" label tag_id additions='[]' managed
+    managed=$(arr_managed_tag_ids) || return 1
+    while IFS= read -r label;do
+        tag_id='';ensure_tag_id "$label" tag_id || return 1
+        additions=$(jq -cn --argjson ids "$additions" --argjson id "$tag_id" '$ids+[$id]|unique') || return 1
+    done < <(jq -r '.[]' <<<"$desired")
+    jq -ce --argjson remove "$managed" --argjson add "$additions" '
+      select((.tags|type)=="array") | .tags=((.tags-$remove+$add)|unique)' <<<"$detail"
+}
 arr_sync_lifecycle_tags() {
-    local kind="$1" id="$2" desired="$3" managed="$4" reason="$5" detail payload label tag_id additions='[]' removals='[]' before after
+    local kind="$1" id="$2" desired="$3" reason="$4" detail payload before after old_reason outcome=completed action stage next_step="None."
     [[ "$id" =~ ^[1-9][0-9]*$ ]] || return 1
-    # Preview must not create tags or send mutations.
     if [[ "$DRY_RUN" == true ]];then log DEBUG "DRY RUN: lifecycle $kind ID=$id would show $desired; $reason";return 0;fi
     detail=$(api_get_json_uncached "/api/v3/$kind/$id") || return 1
     jq -e --argjson id "$id" '.id==$id and (.tags|type)=="array"' <<<"$detail" >/dev/null || return 1
-    while IFS= read -r label;do
-      tag_id='';ensure_tag_id "$label" tag_id || return 1
-      additions=$(jq -cn --argjson ids "$additions" --argjson id "$tag_id" '$ids+[$id]|unique') || return 1
-    done < <(jq -r '.[]' <<<"$desired")
-    while IFS= read -r label;do
-      tag_id=$(tag_id_by_label "$label")
-      [[ "$tag_id" =~ ^[1-9][0-9]*$ ]] || continue
-      removals=$(jq -cn --argjson ids "$removals" --argjson id "$tag_id" '$ids+[$id]|unique') || return 1
-    done < <(jq -r '.[]' <<<"$managed")
-    payload=$(jq -c --argjson remove "$removals" --argjson add "$additions" '.tags=((.tags-$remove+$add)|unique)' <<<"$detail") || return 1
+    payload=$(arr_lifecycle_payload "$detail" "$desired") || return 1
     before=$(jq -c '.tags|sort' <<<"$detail");after=$(jq -c '.tags|sort' <<<"$payload")
+    old_reason=$(jq -r --arg id "$id" --arg field "$(if [[ "$kind" == series ]];then echo seriesActions;else echo movies;fi)" '.[$field][$id].lifecycleTags.reason // empty' "$WORK_STATE") || return 1
+    action="Current lifecycle verified: $desired."
     if [[ "$before" != "$after" ]];then
-      api_put_json "/api/v3/$kind/$id" "$payload" || return 1
-      queue_entity_action_notification "$ARR_NAME" "$id" "$(jq -r '.title // "Media"' <<<"$detail")" tags completed "Lifecycle tags verified: $desired. $reason Other tags and monitoring settings preserved."
+        api_put_json "/api/v3/$kind/$id" "$payload" || return 1
+        action="Lifecycle tags replaced: $desired."
+        if [[ "${APP_CONTEXT:-}" == RADARR ]];then TAG_ACTIONS=$((${TAG_ACTIONS:-0}+1));fi
+    fi
+    if [[ "$before" != "$after" || ( "$old_reason" != "$reason" && ( -n "$old_reason" || "$desired" != '[]' ) ) ]];then
+        [[ "$reason" != *'Waiting:'* ]] || outcome=pending
+        stage=$(jq -r 'if length==0 then "Deletion markers cleared" elif index("retirement-pending")!=null then "Retirement pending" elif index("plex-deleted-season")!=null then "Partial-season deletion; series retained" else "Media deleted; no retirement hold active" end' <<<"$desired") || return 1
+        if [[ "$outcome" == pending ]];then next_step="Scheduled cleanup reevaluates the stated blocker; no removal is authorised until it clears.";fi
+        if [[ "$reason" == *'permission absent'* ]];then next_step="Add retire-series only if future episodes should be abandoned; otherwise keep the series.";fi
+        queue_entity_action_notification "$ARR_NAME" "$id" "$(jq -r '.title // "Media"' <<<"$detail")" tags "$outcome" "$action $reason Unrelated tags and monitoring preserved." "$stage" "$next_step"
     fi
     arr_record_lifecycle_tags "$kind" "$id" "$desired" "$reason"
 }
+
 sonarr_reconcile_lifecycle_tags() {
-    local id="$1" episodes="$2" desired='[]' managed reason
+    local id="$1" episodes="$2" desired='[]' reason wait
     sonarr_prepare_read_state || return 1
     # No provenance: do not claim/remove a manually assigned matching label.
     jq -e --arg id "$id" '(.seriesRetirements[$id]!=null) or (.seriesActions[$id]!=null) or any(.seasonActions[]?;(.seriesId|tostring)==$id) or any(.episodes[]?;(.seriesId|tostring)==$id and .everHadFile==true and (.missingRuns // 0)>0)' "$SONARR_READ_STATE" >/dev/null || return 0
     jq -e --arg id "$id" '(.seriesRetirements[$id].removedFromArrAt // "")!=""' "$SONARR_READ_STATE" >/dev/null && return 0
-    managed=$(jq -cn --arg a "$PLEX_DELETED_SERIES_TAG" --arg b "$PLEX_DELETED_SEASON_TAG" --arg p "$SONARR_RETIREMENT_PENDING_TAG" '[$a,$b,$p]|unique')
     if jq -e --arg id "$id" '(.seriesRetirements[$id].startedAt // "")!=""' "$SONARR_READ_STATE" >/dev/null;then
       desired=$(jq -cn --arg p "$SONARR_RETIREMENT_PENDING_TAG" '[$p]');reason="${ARR_RETIREMENT_DAYS}-day Arr removal hold active; deletion history retained in state."
+      wait=$(jq -r --arg id "$id" '.seriesActions[$id].retirementWait.reason // empty' "$SONARR_READ_STATE")
+      [[ -z "$wait" ]] || reason+=" Waiting: $wait"
     elif [[ $(sonarr_series_cleanup_eligible "$id" "$episodes") == true ]];then
-      desired=$(jq -cn --arg label "$PLEX_DELETED_SERIES_TAG" '[$label]');reason='Confirmed whole-series media deletion; automatic removal hold is not active.'
+      desired=$(jq -cn --arg label "$PLEX_DELETED_SERIES_TAG" '[$label]');reason='Whole-series deletion confirmed; no retirement hold is active.'
+      wait=$(jq -r --arg id "$id" '.seriesActions[$id].retirementWait.reason // empty' "$SONARR_READ_STATE")
+      [[ -z "$wait" ]] || reason+=" Waiting: $wait"
     else
       # Keep a season marker only while a previously acted-on season remains
       # completely fileless with exact current IDs and confirmed missing history.
@@ -5587,42 +5631,32 @@ sonarr_reconcile_lifecycle_tags() {
       fi
       reason='Current episode evidence reconciled; restored media clears obsolete whole-series/season markers. Partial season deletion preserves the series.'
     fi
-    arr_sync_lifecycle_tags series "$id" "$desired" "$managed" "$reason"
+    arr_sync_lifecycle_tags series "$id" "$desired" "$reason"
 }
 radarr_reconcile_lifecycle_tags() {
-    local id="$1" has_file="$2" monitored="$3" exempt="$4" desired='[]' managed reason
-    jq -e --arg id "$id" '(.movieRetirements[$id]!=null) or (.movies[$id].lastPlexDeletedTagAppliedAt!=null) or (.movies[$id].lifecycleTags!=null)' "$WORK_STATE" >/dev/null || return 0
-    managed=$(jq -cn --arg d "$PLEX_DELETED_MOVIE_TAG" --arg p "$RADARR_RETIREMENT_PENDING_TAG" '[$d,$p]|unique')
+    local id="$1" has_file="$2" monitored="$3" exempt="$4" desired='[]' reason wait
+    jq -e --arg id "$id" '(.movieRetirements[$id]!=null) or (.movies[$id].deletionConfirmedAt!=null) or (.movies[$id].lifecycleTags!=null)' "$WORK_STATE" >/dev/null || return 0
     if [[ "$has_file" == true ]];then reason='Movie media returned; deletion and retirement markers cleared.'
     elif [[ "$monitored" != true && "$exempt" != true ]] && jq -e --arg id "$id" '(.movieRetirements[$id].startedAt // "")!=""' "$WORK_STATE" >/dev/null;then
       desired=$(jq -cn --arg p "$RADARR_RETIREMENT_PENDING_TAG" '[$p]');reason="${ARR_RETIREMENT_DAYS}-day Arr removal hold active; deletion history retained in state."
+      wait=$(jq -r --arg id "$id" '.movies[$id].retirementWait.reason // empty' "$WORK_STATE")
+      [[ -z "$wait" ]] || reason+=" Waiting: $wait"
     else
-      desired=$(jq -cn --arg d "$PLEX_DELETED_MOVIE_TAG" '[$d]');reason='Previously confirmed media deletion remains; no automatic Arr removal hold is active.'
+      desired=$(jq -cn --arg d "$PLEX_DELETED_MOVIE_TAG" '[$d]');reason='Confirmed movie deletion; no retirement hold is active.'
+      wait=$(jq -r --arg id "$id" '.movies[$id].retirementWait.reason // empty' "$WORK_STATE")
+      [[ -z "$wait" ]] || reason+=" Waiting: $wait"
     fi
-    arr_sync_lifecycle_tags movie "$id" "$desired" "$managed" "$reason"
+    arr_sync_lifecycle_tags movie "$id" "$desired" "$reason"
 }
 
-# Pending is a hold marker, not a permanent deletion tag. Remove only this
-# assignment, with an uncached exact resource fetch and journalled read-back.
-arr_clear_pending_tag() {
-    local kind="$1" id="$2" label="$3" tag detail payload
-    tag=$(tag_id_by_label "$label")
-    [[ "$tag" =~ ^[1-9][0-9]*$ ]] || return 0
-    detail=$(api_get_json "/api/v3/$kind/$id") || return 1
-    jq -e --argjson id "$id" '.id==$id and (.tags|type)=="array"' <<<"$detail" >/dev/null || return 1
-    jq -e --argjson tag "$tag" '.tags|index($tag)!=null' <<<"$detail" >/dev/null || return 0
-    if [[ "$DRY_RUN" == true ]];then log INFO "DRY RUN: would remove '$label' from $ARR_NAME $id after retirement cancellation";return 0;fi
-    payload=$(jq -c --argjson tag "$tag" '.tags|=map(select(.!=$tag))' <<<"$detail") || return 1
-    api_put_json "/api/v3/$kind/$id" "$payload" || return 1
-    queue_action_notification "$ARR_NAME" 'Retirement pending tag cleared' "Exact $kind ID=$id: retirement was cancelled/cleared; '$label' removed and read-back verified. Other tags and monitoring settings preserved."
-}
+# Cancellation changes the authoritative timer first. The caller's final
+# lifecycle reconciliation publishes the resulting tag set in one native write.
 
 sonarr_cancel_retirement() {
     local series_id="$1"
     local reason="$2"
     local next suppressed="${3:-true}"
 
-    arr_clear_pending_tag series "$series_id" "$SONARR_RETIREMENT_PENDING_TAG" || return 1
     next="$(mktemp "${VERIFY_RUNTIME_DIR:-$STATE_DIR}/.state-retirement-cancel.XXXXXX")" || return 1
     if ! jq -c --arg key "$series_id" --arg now "$RUN_AT" --arg reason "$reason" --argjson suppressed "$suppressed" '
         .seriesRetirements //= {}
@@ -5647,7 +5681,6 @@ sonarr_clear_retirement() {
     local series_id="$1"
     local next
 
-    arr_clear_pending_tag series "$series_id" "$SONARR_RETIREMENT_PENDING_TAG" || return 1
     next="$(mktemp "${VERIFY_RUNTIME_DIR:-$STATE_DIR}/.state-retirement-clear.XXXXXX")" || return 1
     if ! jq -c --arg key "$series_id" --arg now "$RUN_AT" '
         .seriesActions[$key].retirementHistory=(((.seriesActions[$key].retirementHistory // [])+
@@ -5698,7 +5731,7 @@ sonarr_cancel_permission_hold() {
     # Permission remains the gate. Re-adding it may start a NEW seven-day hold,
     # never resume the cancelled timer. Other cancellation reasons stay suppressed.
     sonarr_cancel_retirement "$id" "$reason" false || return 1
-    queue_retirement_outcome Sonarr "$id" "$title" cancelled "$reason Existing media and unrelated tags retained; no Arr removal performed."
+    queue_retirement_outcome Sonarr "$id" "$title" cancelled "$reason Arr entry and unrelated tags retained; no Arr removal performed. Re-adding permission starts a new seven-day hold after eligibility checks."
 }
 
 # Return 0 when no retirement action was taken, 10 when the caller should skip
@@ -5710,13 +5743,14 @@ sonarr_process_full_retirement() {
     local series_item="$3"
     local episodes_file="$4"
     local key status existing started_at suppressed fully_deleted
-    local exempt_id pending_id
+    local exempt_id
     local has_exempt=false
     local monitored_episode_count monitored_season_count series_monitored
     local current_file_count
-    local episode_ids payload detail tag_ids warning_threshold
+    local episode_ids payload detail warning_threshold
 
     [[ "$SONARR_RETIRE_FULLY_DELETED_SERIES" == true ]] || return 0
+    arr_retirement_wait series "$series_id" "" || return 1
     key="$series_id"
     # Catalogue snapshots can age during cleanup; permission must be current.
     series_item=$(api_get_json_uncached "/api/v3/series/$series_id") || return 1
@@ -5741,9 +5775,6 @@ sonarr_process_full_retirement() {
     monitored_season_count="$(jq '[.seasons[]? | select(.monitored == true)] | length' <<< "$series_item")" || return 1
     series_monitored="$(jq -r '.monitored == true' <<< "$series_item")"
 
-    if [[ -z "$started_at" && ( "$suppressed" == true || "$has_exempt" == true || "$series_monitored" == true || "$current_file_count" != 0 || "$permission_rc" == 1 ) ]];then
-        arr_clear_pending_tag series "$series_id" "$SONARR_RETIREMENT_PENDING_TAG" || return 1
-    fi
     if [[ -n "$started_at" ]]; then
         if ((permission_rc==1));then
             sonarr_cancel_permission_hold "$series_id" "$series_title" "$SONARR_RETIREMENT_DENIAL" || return 1
@@ -5785,10 +5816,12 @@ sonarr_process_full_retirement() {
             return 10
         fi
         if [[ "$SONARR_QUEUE_AVAILABLE" != true ]]; then
+            arr_retirement_wait series "$series_id" "Hold elapsed; Sonarr queue status unavailable. Scheduled retry pending." || return 1
             log WARNING "Retirement removal for $series_title is due, but Sonarr queue status is unavailable."
             return 10
         fi
         if sonarr_queue_has_series "$series_id"; then
+            arr_retirement_wait series "$series_id" "Hold elapsed; Sonarr queue activity remains. Scheduled retry pending." || return 1
             log WARNING "Retirement removal for $series_title is due, but Sonarr still has queue activity."
             return 10
         fi
@@ -5822,25 +5855,29 @@ sonarr_process_full_retirement() {
         fi
         log ERROR "Could not remove retired series $series_title from Sonarr; it will be retried."
         queue_attention_notification ERROR Sonarr "$series_title retirement removal failed" \
-            "The series remains in Sonarr and will be retried next run."
+            "The series remains in Sonarr and will be retried next run." "$series_id" "$series_title"
         return 1
     fi
 
     [[ "$suppressed" != true && "$fully_deleted" == true ]] || return 0
     [[ "$has_exempt" != true ]] || return 0
     if ((permission_rc==1));then
+        arr_retirement_wait series "$series_id" "$SONARR_RETIREMENT_DENIAL" || return 1
         log INFO "Retirement not started for $series_title: $SONARR_RETIREMENT_DENIAL"
         return 0
     fi
     sonarr_cleanup_complete_for_retirement "$series_id" || {
+        arr_retirement_wait series "$series_id" "Sidecar or empty-folder cleanup is incomplete; retry scheduled." || return 1
         log INFO "Full-series retirement for $series_title is waiting for sidecar and folder cleanup to complete."
         return 0
     }
     if [[ "$SONARR_QUEUE_AVAILABLE" != true ]]; then
+        arr_retirement_wait series "$series_id" "Sonarr queue status unavailable; no hold started." || return 1
         log WARNING "Full-series retirement for $series_title is waiting because Sonarr queue status is unavailable."
         return 0
     fi
     if sonarr_queue_has_series "$series_id"; then
+        arr_retirement_wait series "$series_id" "Sonarr queue activity must finish; retry scheduled." || return 1
         log INFO "Full-series retirement for $series_title is waiting for Sonarr queue activity to finish."
         return 0
     fi
@@ -5863,16 +5900,8 @@ sonarr_process_full_retirement() {
     sonarr_retirement_permission "$detail" "$series_id" || permission_rc=$?
     ((permission_rc!=2)) || return 1
     if ((permission_rc==1));then log INFO "Retirement not started for $series_title: $SONARR_RETIREMENT_DENIAL";return 10;fi
-    ensure_tag_id "$SONARR_RETIREMENT_PENDING_TAG" pending_id || return 1
-    tag_ids="$(jq -cn --argjson pending "$pending_id" '[$pending]')" || return 1
-    local deletion_tags
-    deletion_tags=$(jq -c --arg a "$PLEX_DELETED_SERIES_TAG" --arg b "$PLEX_DELETED_SEASON_TAG" '[.[]|select(.label==$a or .label==$b)|.id]' <<<"$TAG_CATALOG") || return 1
-    payload="$(jq -c --argjson tags "$tag_ids" --argjson remove "$deletion_tags" '
-        .monitored = false
-        | .seasons |= map(.monitored = false)
-        | .tags //= []
-        | .tags |= ((. - $remove + $tags) | unique)
-    ' <<< "$detail")" || return 1
+    detail=$(arr_lifecycle_payload "$detail" "$(jq -cn --arg tag "$SONARR_RETIREMENT_PENDING_TAG" '[$tag]')") || return 1
+    payload=$(jq -c '.monitored=false | .seasons|=map(.monitored=false)' <<<"$detail") || return 1
     api_put_json "/api/v3/series/$series_id" "$payload" || return 1
     sonarr_mark_retirement_started "$series_id" "$series_title" "$status" || return 1
     sonarr_mark_series_action "$series_id" || return 1
@@ -6025,8 +6054,6 @@ ARR_REMOVALS=0
 SONARR_QUEUE_JSON='{"records":[]}'
 SONARR_QUEUE_AVAILABLE=false
 TAG_CATALOG=''
-PLEX_DELETED_SEASON_TAG_ID=''
-PLEX_DELETED_SERIES_TAG_ID=''
 
 trap cleanup_app EXIT
 trap 'exit 130' INT TERM
@@ -6375,7 +6402,7 @@ while IFS= read -r SERIES_ID; do
     RETIREMENT_RC=0
     sonarr_process_full_retirement "$SERIES_ID" "$SERIES_TITLE" \
         "$SERIES_ITEM" "$CURRENT_SNAPSHOT_FILE" || RETIREMENT_RC=$?
-    if [[ "$RETIREMENT_RC" == 0 || "$RETIREMENT_RC" == 10 ]];then
+    if [[ "$RETIREMENT_RC" == 10 ]];then
         sonarr_reconcile_lifecycle_tags "$SERIES_ID" "$CURRENT_SNAPSHOT_FILE" || RETIREMENT_RC=$?
     fi
     if ((RETIREMENT_RC!=0 && RETIREMENT_RC!=10)) && mc_arr_deferred;then RETIREMENT_RC=75;fi
@@ -6389,7 +6416,7 @@ while IFS= read -r SERIES_ID; do
             if ! jq -es --arg endpoint "/api/v3/series/$SERIES_ID" 'any(.[];.event=="attention" and .severity=="ERROR" and ((.detail // "")|contains($endpoint)))' "$NOTIFICATION_BATCH" >/dev/null;then
                 queue_attention_notification ERROR Sonarr \
                     "$SERIES_TITLE retirement processing failed" \
-                    "Retirement processing was not completed. Existing media, successful actions and pending checkpoints were retained; the next run reevaluates current state."
+                    "Retirement processing was not completed. Existing media, successful actions and pending checkpoints were retained; the next run reevaluates current state." "$SERIES_ID" "$SERIES_TITLE"
             fi
             continue
             ;;
@@ -6413,6 +6440,7 @@ while IFS= read -r SERIES_ID; do
     # Avoid series-detail calls except where there is an actual season plan or
     # an episode/state-qualified series plan.
     if (( SEASON_COUNT == 0 )) && [[ "$SERIES_PRECONDITION" != true ]]; then
+        sonarr_reconcile_lifecycle_tags "$SERIES_ID" "$CURRENT_SNAPSHOT_FILE" || { ((API_FAILURES += 1));log ERROR "Final lifecycle reconciliation failed for $SERIES_TITLE."; }
         continue
     fi
 
@@ -6465,14 +6493,15 @@ while IFS= read -r SERIES_ID; do
     )"
 
     if (( ACTIVE_COUNT == 0 )) && [[ "$SERIES_ACTION" != true ]]; then
+        sonarr_reconcile_lifecycle_tags "$SERIES_ID" "$CURRENT_SNAPSHOT_FILE" || { ((API_FAILURES += 1));log ERROR "Final lifecycle reconciliation failed for $SERIES_TITLE."; }
         continue
     fi
 
-    ACTION_TAG_LABELS=()
-    (( ACTIVE_COUNT > 0 )) && ACTION_TAG_LABELS+=("$PLEX_DELETED_SEASON_TAG")
-    [[ "$SERIES_ACTION" == true ]] && ACTION_TAG_LABELS+=("$PLEX_DELETED_SERIES_TAG")
-    ACTION_TAG_LABEL_TEXT="$(jq -rn --args '$ARGS.positional | join(", ")' "${ACTION_TAG_LABELS[@]}")"
-
+    ACTION_TAG_LABELS=("$PLEX_DELETED_SEASON_TAG")
+    if [[ "$SERIES_ACTION" == true || $(sonarr_series_cleanup_eligible "$SERIES_ID" "$CURRENT_SNAPSHOT_FILE") == true ]];then
+        ACTION_TAG_LABELS=("$PLEX_DELETED_SERIES_TAG")
+    fi
+    ACTION_TAG_LABEL_TEXT="${ACTION_TAG_LABELS[*]}"
     if [[ "$DRY_RUN" == true ]]; then
         if (( ACTIVE_COUNT > 0 )); then
             log INFO "DRY RUN: would unmonitor season(s) $(jq -r 'join(", ")' <<< "$ACTIVE") for $SERIES_TITLE."
@@ -6489,30 +6518,13 @@ while IFS= read -r SERIES_ID; do
         continue
     fi
 
-    # Preserve the full resource and all season values except the selected
-    # season updates. A series action changes only top-level .monitored. The
-    # selected audit tags are appended to the existing series-level tags list.
-    ACTION_TAG_IDS='[]'
-    if (( ACTIVE_COUNT > 0 )); then
-        ensure_tag_id "$PLEX_DELETED_SEASON_TAG" PLEX_DELETED_SEASON_TAG_ID || {
-            ((API_FAILURES += 1))
-            log ERROR "Could not prepare '$PLEX_DELETED_SEASON_TAG' for $SERIES_TITLE; no monitoring changes were sent."
-            continue
-        }
-        ACTION_TAG_IDS="$(jq -cn --argjson tags "$ACTION_TAG_IDS" --argjson id "$PLEX_DELETED_SEASON_TAG_ID" '$tags + [$id] | unique')"
-    fi
-    if [[ "$SERIES_ACTION" == true ]]; then
-        ensure_tag_id "$PLEX_DELETED_SERIES_TAG" PLEX_DELETED_SERIES_TAG_ID || {
-            ((API_FAILURES += 1))
-            log ERROR "Could not prepare '$PLEX_DELETED_SERIES_TAG' for $SERIES_TITLE; no monitoring changes were sent."
-            continue
-        }
-        ACTION_TAG_IDS="$(jq -cn --argjson tags "$ACTION_TAG_IDS" --argjson id "$PLEX_DELETED_SERIES_TAG_ID" '$tags + [$id] | unique')"
-    fi
+    # One reserved-tag replacement policy; manual and control tags survive.
+    DETAIL=$(arr_lifecycle_payload "$DETAIL" "$(jq -cn --args '$ARGS.positional' "${ACTION_TAG_LABELS[@]}")") || {
+        ((API_FAILURES += 1));log ERROR "Could not plan lifecycle tags for $SERIES_TITLE; monitoring unchanged.";continue;
+    }
     SERIES_PAYLOAD="$(
         jq -c --argjson active "$ACTIVE" \
-            --argjson unmonitor_series "$SERIES_ACTION" \
-            --argjson action_tags "$ACTION_TAG_IDS" '
+            --argjson unmonitor_series "$SERIES_ACTION" '
             .seasons |= map(
                 .seasonNumber as $season
                 | if ($active | index($season)) != null then
@@ -6522,8 +6534,6 @@ while IFS= read -r SERIES_ID; do
                   end
             )
             | if $unmonitor_series then .monitored = false else . end
-            | .tags //= []
-            | .tags |= ((. + $action_tags) | unique)
         ' <<< "$DETAIL"
     )"
     if api_put_json "/api/v3/series/$SERIES_ID" "$SERIES_PAYLOAD"; then
@@ -6539,6 +6549,8 @@ while IFS= read -r SERIES_ID; do
                 die "Could not record series action in temporary state."
             ((SERIES_ACTIONS += 1))
         fi
+        arr_record_lifecycle_tags series "$SERIES_ID" "$(jq -cn --args '$ARGS.positional' "${ACTION_TAG_LABELS[@]}")" "Confirmed deletion; season/series monitoring updated." || die "Cannot record final lifecycle stage."
+        sonarr_reconcile_lifecycle_tags "$SERIES_ID" "$CURRENT_SNAPSHOT_FILE" || { ((API_FAILURES += 1));log ERROR "Final lifecycle reconciliation failed for $SERIES_TITLE."; }
         log INFO "Ensured series tag(s) [$ACTION_TAG_LABEL_TEXT] on $SERIES_TITLE."
         ((TAGGED_SERIES_ACTIONS += 1))
         queue_entity_action_notification Sonarr "$SERIES_ID" "$SERIES_TITLE" monitoring completed \
@@ -6549,7 +6561,7 @@ while IFS= read -r SERIES_ID; do
         log ERROR "Season/series update failed for $SERIES_TITLE; it will be retried next run."
         queue_attention_notification ERROR Sonarr \
             "$SERIES_TITLE season or series update failed" \
-            "The monitoring and tag update will be retried during the next daily run."
+            "The monitoring and tag update will be retried during the next daily run." "$SERIES_ID" "$SERIES_TITLE"
     fi
 done <"$MC_SERIES_IDS"
 mc_timed_call state mc_sonarr_shards_finish || die 'Cannot merge per-series observations; durable action journals retained.'
@@ -6883,6 +6895,7 @@ radarr_apply_snapshot() {
                         lastSeenWithFileAt: $now,
                         missingSince: null,
                         missingRuns: 0,
+                        deletionConfirmedAt: null,
                         monitoredFilelessSince: null,
                         monitoredFilelessRuns: 0,
                         lastMonitoredFilelessRescanAt: null
@@ -6903,6 +6916,7 @@ radarr_apply_snapshot() {
                         {
                             missingSince: null,
                             missingRuns: 0,
+                            deletionConfirmedAt: null,
                             monitoredFilelessSince: ($old.monitoredFilelessSince // $now),
                             monitoredFilelessRuns: (($old.monitoredFilelessRuns // 0) + 1)
                         }
@@ -7012,11 +7026,9 @@ radarr_confirmed_movies() {
     ' "$WORK_STATE"
 }
 
-radarr_movies_missing_tag() {
-    local candidates="$1" tag_id="$2"
-    jq -c --slurpfile state "$WORK_STATE" --arg tag "$tag_id" '
-      [.[]|select(($state[0].movieRetirements[(.id|tostring)].startedAt // "")=="")|
-       select(($tag=="") or (([.tags[]?|tostring]|index($tag))==null))]' <<<"$candidates"
+radarr_unrecorded_deletions() {
+    jq -c --slurpfile state "$WORK_STATE" '
+      [.[]|select($state[0].movies[(.id|tostring)].deletionConfirmedAt==null)]' <<<"$1"
 }
 
 radarr_record_history_evidence() {
@@ -7059,13 +7071,13 @@ radarr_history_delete_event() {
     ' <<< "$history"
 }
 
-radarr_mark_tag_actions() {
+radarr_record_confirmed_deletions() {
     local ids="$1"
     local next
     next="$(mktemp "${VERIFY_RUNTIME_DIR:-$STATE_DIR}/.state-action.XXXXXX")" || return 1
     if ! jq -c --arg now "$RUN_AT" --argjson ids "$ids" '
         reduce $ids[] as $id (.;
-            .movies[($id | tostring)] |= . + {lastPlexDeletedTagAppliedAt: $now}
+            .movies[($id | tostring)] |= . + {deletionConfirmedAt: $now}
         )
     ' "$WORK_STATE" > "$next"; then
         rm -f -- "$next"
@@ -7215,7 +7227,6 @@ radarr_cancel_retirement() {
     local movie_id="$1"
     local reason="$2"
     local next
-    arr_clear_pending_tag movie "$movie_id" "$RADARR_RETIREMENT_PENDING_TAG" || return 1
     next="$(mktemp "${VERIFY_RUNTIME_DIR:-$STATE_DIR}/.state-retirement-cancel.XXXXXX")" || return 1
     if ! jq -c --arg key "$movie_id" --arg now "$RUN_AT" --arg reason "$reason" '
         .movieRetirements //= {}
@@ -7239,7 +7250,6 @@ radarr_cancel_retirement() {
 radarr_clear_retirement() {
     local movie_id="$1"
     local next
-    arr_clear_pending_tag movie "$movie_id" "$RADARR_RETIREMENT_PENDING_TAG" || return 1
     next="$(mktemp "${VERIFY_RUNTIME_DIR:-$STATE_DIR}/.state-retirement-clear.XXXXXX")" || return 1
     if ! jq -c --arg key "$movie_id" --arg now "$RUN_AT" '
         .movies[$key].retirementHistory=(((.movies[$key].retirementHistory // [])+
@@ -7270,9 +7280,8 @@ radarr_mark_removed_from_arr() {
 radarr_process_retirements() {
     local movies_file="$1"
     local movie movie_id title year monitored has_file tags record started_at suppressed
-    local exempt_id pending_id plex_id has_exempt=false tagged=false warning_threshold payload
+    local exempt_id pending_id has_exempt=false tagged=false warning_threshold payload detail
 
-    [[ "$RADARR_RETIRE_FULLY_DELETED_MOVIES" == true ]] || return 0
     local retirement_candidates
     retirement_candidates=$(mktemp "${VERIFY_RUNTIME_DIR:-$STATE_DIR}/.retirement-candidates.XXXXXX") || return 1
     # Healthy/monitored movies with no existing retirement cannot enter any
@@ -7282,9 +7291,11 @@ radarr_process_retirements() {
     jq -c --arg pending "$pending_id" --arg deleted "$(tag_id_by_label "$PLEX_DELETED_MOVIE_TAG")" --slurpfile state "$WORK_STATE" '
       .[] | select((any(.tags[]?; tostring==$pending or tostring==$deleted)) or
         (($state[0].movieRetirements[(.id|tostring)].startedAt // "") != "")
+        or $state[0].movies[(.id|tostring)].lifecycleTags!=null
         or (.hasFile != true and .monitored != true))' "$movies_file" >"$retirement_candidates" || return 1
     while IFS= read -r movie; do
         [[ -n "$movie" ]] || continue
+        [[ "$RADARR_RETIRE_FULLY_DELETED_MOVIES" == true ]] || continue
         movie_id="$(jq -r '.id' <<< "$movie")"
         title="$(jq -r '.title // "Unknown"' <<< "$movie")"
         year="$(jq -r '.year // empty' <<< "$movie")"
@@ -7296,25 +7307,15 @@ radarr_process_retirements() {
         suppressed="$(jq -r '.suppressed // false' <<< "$record")"
         has_exempt=false
         tagged=false
+        arr_retirement_wait movie "$movie_id" "" || return 1
 
         exempt_id="$(tag_id_by_label "$RADARR_RETIREMENT_EXEMPT_TAG")"
-        plex_id="$(tag_id_by_label "$PLEX_DELETED_MOVIE_TAG")"
         if [[ "$exempt_id" =~ ^[0-9]+$ ]] &&
            jq -e --argjson id "$exempt_id" 'index($id) != null' >/dev/null <<< "$tags"; then
             has_exempt=true
         fi
-        if [[ "$plex_id" =~ ^[0-9]+$ ]] &&
-           jq -e --argjson id "$plex_id" 'index($id) != null' >/dev/null <<< "$tags"; then
-            tagged=true
-        elif jq -e --arg key "$movie_id" '.movies[$key].lastPlexDeletedTagAppliedAt != null' \
-            "$WORK_STATE" >/dev/null 2>&1; then
-            tagged=true
-        fi
+        if jq -e --arg key "$movie_id" '.movies[$key].deletionConfirmedAt!=null' "$WORK_STATE" >/dev/null;then tagged=true;fi
 
-        radarr_reconcile_lifecycle_tags "$movie_id" "$has_file" "$monitored" "$has_exempt" || return 1
-        if [[ -z "$started_at" && ( "$suppressed" == true || "$has_exempt" == true || "$monitored" == true || "$has_file" == true ) ]];then
-            arr_clear_pending_tag movie "$movie_id" "$RADARR_RETIREMENT_PENDING_TAG" || return 1
-        fi
         if [[ -n "$started_at" ]]; then
             if [[ "$has_file" == true ]]; then
                 radarr_clear_retirement "$movie_id" || return 1
@@ -7342,6 +7343,7 @@ radarr_process_retirements() {
             fi
             age_at_least_days "$started_at" "$ARR_RETIREMENT_DAYS" || continue
             if [[ "$RADARR_QUEUE_AVAILABLE" != true ]] || radarr_queue_has_movie "$movie_id"; then
+                arr_retirement_wait movie "$movie_id" "Hold elapsed; Radarr queue unavailable or active. Scheduled retry pending." || return 1
                 log WARNING "Retirement removal for $title is due, but Radarr queue status is unavailable or active."
                 continue
             fi
@@ -7362,20 +7364,32 @@ radarr_process_retirements() {
                 if ((mutation_rc==75));then log INFO "Retirement deferred for $title; no DELETE was sent; completed work retained.";return 75;fi
                 log ERROR "Could not remove retired movie $title from Radarr; it will be retried."
                 queue_attention_notification ERROR Radarr "$title retirement removal failed" \
-                    "The movie remains in Radarr and will be retried next run."
+                    "The movie remains in Radarr and will be retried next run." "$movie_id" "$title"
                 return 1
             fi
             continue
         fi
 
-        [[ "$suppressed" != true && "$has_file" != true && "$monitored" != true &&
-           "$has_exempt" != true && "$tagged" == true ]] || continue
+        if [[ "$suppressed" == true || "$has_exempt" == true || "$monitored" == true ]];then
+            if [[ "$has_file" != true ]];then
+                local wait_reason="Monitoring is enabled; retirement not eligible."
+                [[ "$suppressed" != true ]] || wait_reason="Previous retirement cancellation remains suppressed; review monitoring/protection."
+                [[ "$has_exempt" != true ]] || wait_reason="Protected by keep-in-arr; Arr entry retained."
+                arr_retirement_wait movie "$movie_id" "$wait_reason" || return 1
+            fi
+            continue
+        fi
+        [[ "$has_file" != true && "$tagged" == true ]] || continue
         jq -e --arg key "$movie_id" --argjson needed "$CONFIRMATION_RUNS" '
             (.movies[$key].everHadFile == true)
             and ((.movies[$key].missingRuns // 0) >= $needed)
         ' "$WORK_STATE" >/dev/null 2>&1 || continue
-        radarr_cleanup_complete_for_retirement "$movie_id" || continue
+        radarr_cleanup_complete_for_retirement "$movie_id" || {
+            arr_retirement_wait movie "$movie_id" "Sidecar or empty-folder cleanup is incomplete; retry scheduled." || return 1
+            continue
+        }
         if [[ "$RADARR_QUEUE_AVAILABLE" != true ]] || radarr_queue_has_movie "$movie_id"; then
+            arr_retirement_wait movie "$movie_id" "Radarr queue unavailable or active; retry scheduled." || return 1
             continue
         fi
         if [[ "$DRY_RUN" == true ]]; then
@@ -7384,12 +7398,9 @@ radarr_process_retirements() {
                 "Would add '$RADARR_RETIREMENT_PENDING_TAG' and start the ${ARR_RETIREMENT_DAYS}-day hold."
             continue
         fi
-        ensure_tag_id "$RADARR_RETIREMENT_PENDING_TAG" pending_id || return 1
-        local detail remove
         detail=$(api_get_json_uncached "/api/v3/movie/$movie_id") || return 1
         jq -e --argjson id "$movie_id" '.id==$id and .hasFile!=true and .monitored!=true' <<<"$detail" >/dev/null || return 1
-        remove=$(jq -c --arg label "$PLEX_DELETED_MOVIE_TAG" '[.[]|select(.label==$label)|.id]' <<<"$TAG_CATALOG") || return 1
-        payload=$(jq -c --argjson tag "$pending_id" --argjson remove "$remove" '.tags=((.tags-$remove+[$tag])|unique)' <<<"$detail") || return 1
+        payload=$(arr_lifecycle_payload "$detail" "$(jq -cn --arg tag "$RADARR_RETIREMENT_PENDING_TAG" '[$tag]')") || return 1
         api_put_json "/api/v3/movie/$movie_id" "$payload" || return 1
         radarr_mark_retirement_started "$movie_id" "$title" "$year" || return 1
         arr_record_lifecycle_tags movie "$movie_id" "$(jq -cn --arg p "$RADARR_RETIREMENT_PENDING_TAG" '[$p]')" "${ARR_RETIREMENT_DAYS}-day Arr removal hold started; deletion history retained in state." || return 1
@@ -7397,6 +7408,16 @@ radarr_process_retirements() {
             "Movie unmonitored; ${ARR_RETIREMENT_DAYS}-day Arr removal hold started. Tag: $RADARR_RETIREMENT_PENDING_TAG."
         log INFO "Started movie retirement for $title; removal hold is ${ARR_RETIREMENT_DAYS} days."
         ((RETIREMENTS_STARTED += 1))
+    done <"$retirement_candidates"
+    while IFS= read -r movie;do
+        movie_id=$(jq -r .id <<<"$movie")
+        jq -e --arg id "$movie_id" '(.movieRetirements[$id].removedFromArrAt // "")!=""' "$WORK_STATE" >/dev/null && continue
+        jq -e --arg id "$movie_id" '.movieRetirements[$id]!=null or .movies[$id].deletionConfirmedAt!=null or .movies[$id].lifecycleTags!=null' "$WORK_STATE" >/dev/null || continue
+        detail=$(api_get_json_uncached "/api/v3/movie/$movie_id") || return 1
+        jq -e --argjson id "$movie_id" '.id==$id and (.hasFile|type)=="boolean" and (.monitored|type)=="boolean"' <<<"$detail" >/dev/null || return 1
+        has_exempt=false;exempt_id=$(tag_id_by_label "$RADARR_RETIREMENT_EXEMPT_TAG")
+        if [[ "$exempt_id" =~ ^[0-9]+$ ]] && jq -e --argjson id "$exempt_id" '.tags|index($id)!=null' <<<"$detail" >/dev/null;then has_exempt=true;fi
+        radarr_reconcile_lifecycle_tags "$movie_id" "$(jq -r .hasFile <<<"$detail")" "$(jq -r .monitored <<<"$detail")" "$has_exempt" || return 1
     done <"$retirement_candidates"
     rm -f -- "$retirement_candidates"
 }
@@ -7534,7 +7555,6 @@ ARR_REMOVALS=0
 RADARR_QUEUE_JSON='{"records":[]}'
 RADARR_QUEUE_AVAILABLE=false
 TAG_CATALOG=''
-PLEX_DELETED_MOVIE_TAG_ID=''
 
 trap cleanup_app EXIT
 trap 'exit 130' INT TERM
@@ -7726,18 +7746,17 @@ CONFIRMED="$(radarr_confirmed_movies "$RADARR_ACTION_SNAPSHOT_FILE")" ||
 MOVIES_CONFIRMED="$(jq length <<< "$CONFIRMED")"
 
 if (( MOVIES_CONFIRMED > 0 )); then
-    PLEX_DELETED_MOVIE_TAG_ID="$(jq -r --arg label "$PLEX_DELETED_MOVIE_TAG" 'first(.[] | select(.label == $label) | .id) // empty' <<< "$TAG_CATALOG")"
-        ACTION_CANDIDATES="$(radarr_movies_missing_tag "$CONFIRMED" "$PLEX_DELETED_MOVIE_TAG_ID")" ||
-            die "Could not calculate movies that need the '$PLEX_DELETED_MOVIE_TAG' tag."
+        ACTION_CANDIDATES="$(radarr_unrecorded_deletions "$CONFIRMED")" ||
+            die "Could not calculate unrecorded confirmed movie deletions."
         ACTION_CANDIDATE_COUNT="$(jq length <<< "$ACTION_CANDIDATES")"
         if [[ "${MC_GUARDS_ACTIVE:-false}" == true ]] && ((ACTION_CANDIDATE_COUNT>MC_RADARR_MAX_TAG_MOVIES));then
-            mc_defer_work RADARR_TAG_REMAINDER "$((ACTION_CANDIDATE_COUNT-MC_RADARR_MAX_TAG_MOVIES)) movie tag candidates remain beyond the bulk limit; retry next run"
+            mc_defer_work RADARR_TAG_REMAINDER "$((ACTION_CANDIDATE_COUNT-MC_RADARR_MAX_TAG_MOVIES)) movie confirmation candidates remain beyond the per-run limit; retry next run"
             ACTION_CANDIDATES=$(jq -c --argjson limit "$MC_RADARR_MAX_TAG_MOVIES" 'sort_by(.id)|.[:$limit]' <<<"$ACTION_CANDIDATES") || return 1
             ACTION_CANDIDATE_COUNT=$(jq length <<<"$ACTION_CANDIDATES")
         fi
 
         if (( ACTION_CANDIDATE_COUNT == 0 )); then
-            log DEBUG "All $MOVIES_CONFIRMED confirmed movie(s) already have the '$PLEX_DELETED_MOVIE_TAG' tag."
+            log DEBUG "All $MOVIES_CONFIRMED confirmed movie deletions already have state evidence."
         else
             ELIGIBLE_IDS='[]'
             while IFS= read -r MOVIE; do
@@ -7772,72 +7791,20 @@ if (( MOVIES_CONFIRMED > 0 )); then
 
                 if [[ "$REQUIRE_DELETE_HISTORY_EVENT" == true ]] &&
                    { [[ "$HISTORY_INSPECTED" != true ]] || [[ "$HISTORY_EVIDENCE" == null ]]; }; then
-                    log INFO "Not tagging $MOVIE_LABEL because no verified movieFileDeleted History event is available."
+                    log INFO "Not confirming deletion for $MOVIE_LABEL because no verified movieFileDeleted History event is available."
                     queue_attention_notification WARNING Radarr \
-                        "$MOVIE_LABEL tag action awaiting History evidence" \
-                        "The required movieFileDeleted event is unavailable; the movie remains untagged."
+                        "$MOVIE_LABEL deletion confirmation awaiting History evidence" \
+                        "The required movieFileDeleted event is unavailable; the movie remains protected from retirement."
                     continue
                 fi
 
                 ELIGIBLE_IDS="$(jq -c --argjson movie_id "$MOVIE_ID" '. + [$movie_id] | unique' <<< "$ELIGIBLE_IDS")" ||
-                    die "Could not extend the tag action plan."
+                    die "Could not extend the confirmed-deletion plan."
             done < <(jq -c '.[]' <<< "$ACTION_CANDIDATES")
 
             ELIGIBLE_COUNT="$(jq length <<< "$ELIGIBLE_IDS")"
-            if (( ELIGIBLE_COUNT > 0 )); then
-                if [[ "$DRY_RUN" == true ]]; then
-                    if [[ ! "$PLEX_DELETED_MOVIE_TAG_ID" =~ ^[0-9]+$ ]]; then
-                        log INFO "DRY RUN: would create Radarr tag '$PLEX_DELETED_MOVIE_TAG'."
-                    fi
-                    while IFS= read -r MOVIE; do
-                        [[ -n "$MOVIE" ]] || continue
-                        log INFO "DRY RUN: would add '$PLEX_DELETED_MOVIE_TAG' to $(radarr_movie_name "$MOVIE")."
-                        queue_action_notification Radarr \
-                            "$(radarr_movie_name "$MOVIE") tag update" \
-                            "Tag to add: $PLEX_DELETED_MOVIE_TAG"
-                    done < <(
-                        jq -c --argjson ids "$ELIGIBLE_IDS" '
-                            [ .[] | . as $movie | select(($ids | index($movie.id)) != null) ][]
-                        ' <<< "$ACTION_CANDIDATES" | jq -c .
-                    )
-                    TAG_ACTIONS="$ELIGIBLE_COUNT"
-                else
-                    ensure_tag_id "$PLEX_DELETED_MOVIE_TAG" PLEX_DELETED_MOVIE_TAG_ID || {
-                        ((API_FAILURES += 1))
-                        log ERROR "Could not prepare '$PLEX_DELETED_MOVIE_TAG'; confirmed movies will be retried next run."
-                        PLEX_DELETED_MOVIE_TAG_ID=''
-                    }
-                    if [[ "$PLEX_DELETED_MOVIE_TAG_ID" =~ ^[0-9]+$ ]]; then
-                        PAYLOAD="$(jq -cn --argjson ids "$ELIGIBLE_IDS" --argjson tag_id "$PLEX_DELETED_MOVIE_TAG_ID" '
-                            {movieIds: $ids, tags: [$tag_id], applyTags: "add"}
-                        ')"
-                        if api_put_json "/api/v3/movie/editor" "$PAYLOAD"; then
-                            radarr_mark_tag_actions "$ELIGIBLE_IDS" ||
-                                die "Could not record applied tag actions."
-                            while IFS= read -r MOVIE; do
-                                [[ -n "$MOVIE" ]] || continue
-                                log INFO "Added '$PLEX_DELETED_MOVIE_TAG' to $(radarr_movie_name "$MOVIE")."
-                                queue_entity_action_notification Radarr "$(jq -r .id <<<"$MOVIE")" "$(jq -r .title <<<"$MOVIE")" tags completed \
-                                    "Added tag: $PLEX_DELETED_MOVIE_TAG"
-                            done < <(
-                                jq -c --argjson ids "$ELIGIBLE_IDS" '
-                                    [ .[] | . as $movie | select(($ids | index($movie.id)) != null) ][]
-                                ' <<< "$ACTION_CANDIDATES" | jq -c .
-                            )
-                            TAG_ACTIONS="$ELIGIBLE_COUNT"
-                        else
-                            if [[ "$?" == 75 ]];then
-                                log INFO 'Bulk tag update deferred before dispatch; current tags and candidates retained.'
-                            else
-                                ((API_FAILURES += 1))
-                                log ERROR "Bulk tag update failed; confirmed movies will be retried next run."
-                                queue_attention_notification ERROR Radarr \
-                                    "Confirmed movie tag update failed" \
-                                    "$ELIGIBLE_COUNT confirmed movie(s) could not be tagged and will be retried."
-                            fi
-                        fi
-                    fi
-                fi
+            if (( ELIGIBLE_COUNT > 0 )) && [[ "$DRY_RUN" != true ]];then
+                radarr_record_confirmed_deletions "$ELIGIBLE_IDS" || die "Could not record confirmed deletion evidence."
             fi
         fi
 fi

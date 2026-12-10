@@ -27,6 +27,12 @@ mc_entity_email_body() {
       " — recorded actions and outstanding attention\n"+
       "Arr entries removed: "+([.[]|select(.presentation.workflow=="retirement" and .presentation.outcome=="completed")|.entityRow.key]|unique|length|tostring)+
       " | Retirement holds started: "+([.[]|select(.presentation.workflow=="retirement-start" and .presentation.outcome=="pending")|.entityRow.key]|unique|length|tostring)+"\n\n"+
-      ([.[]|select(.message!="")|.message]|join("\n\n"))+
+      ([.[]|select(.message!="")] as $rows |
+       ["Needs attention","Completed","Waiting"] | map(. as $section |
+         [$rows[]|select(.emailSection==$section)|.message] |
+         if length>0 then $section+"\n"+join("\n\n") else empty end) | join("\n\n"))+
+      "\n\nNext step: "+(if any(.[];.importance=="warning" or .importance=="alert") then "Review the attention entries above; eligible work retries automatically."
+        elif any(.[];.presentation.outcome=="pending" or .presentation.outcome=="partial" or (.message|contains(" — pending"))) then "No immediate intervention indicated; guarded pending work retries on schedule."
+        else "No further action indicated for these completed outcomes." end)+
       "\n\nFile handling: sidecars enter the native Arr recycle bin for application-owned expiry. SAB downloads use separate script-managed quarantine; SABnzbd has no native recycle bin. Retirement does not move library media."' "$1"
 }

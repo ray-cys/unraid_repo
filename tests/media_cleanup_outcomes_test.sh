@@ -23,7 +23,7 @@ mc_handoff_arr "$NOTIFICATION_BATCH"
 jq -e '(.events|length)==1 and .events[0].presentation.entity.id==12519 and .topics["arr:retirement:radarr:12519:upcoming"].status=="healthy"' "$MC_ROOT/state/notification-outbox.json" >/dev/null
 mc_email_events <"$MC_ROOT/state/notification-outbox.json" >"$f/rendered"
 jq -er '.[0].message' "$f/rendered" >"$f/email"
-grep -q '7-day retirement hold completed' "$f/email"
+grep -q 'Stage: Removed from Arr; import-list excluded' "$f/email"
 grep -q 'Arr entry removed; import-list exclusion added' "$f/email"
 jq -e '.[0].presentation.disposition.nativeArrBin=="not_used"' "$f/rendered" >/dev/null
 ! grep -q 'historical report' "$f/email"
@@ -74,4 +74,8 @@ OPS_NOTIFICATION_STATE="$f/ops.json";QUARANTINE_DIR="$f/download-quarantine"
 printf '{"topics":{},"outbox":[{"id":"fixture","eventId":"fixture","queuedAt":"2026-12-01T00:00:00+08:00","kind":"action","topic":"download","importance":"normal","subject":"Download cleanup","description":"Action","message":"Quarantined 1 payload"}]}' >"$OPS_NOTIFICATION_STATE"
 mc_handoff_ops sab
 jq -e 'any(.events[];.module=="sab" and .fileDisposition.manager=="media_cleanup" and (.fileDisposition.text|contains("SABnzbd has no native recycle bin")))' "$MC_ROOT/state/notification-outbox.json" >/dev/null
+# Exact native context keeps item-specific failures under the same title.
+: >"$NOTIFICATION_BATCH"
+queue_attention_notification ERROR Sonarr 'Fixture retirement processing failed' 'Native verification pending; catalogue retained.' 42 Fixture
+jq -e '.presentation.entity.id==42 and .presentation.entity.app=="Sonarr" and .presentation.workflow=="workflow-attention" and .presentation.outcome=="partial"' "$NOTIFICATION_BATCH" >/dev/null
 printf 'Single completion/cancellation, exact identity, blocker closure, truthful partial/preview outcomes, full evidence and SAB quarantine labels passed\n'

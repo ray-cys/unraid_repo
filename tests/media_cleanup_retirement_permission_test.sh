@@ -11,7 +11,6 @@ SONARR_RETIRE_CONTINUING_SERIES=false;SONARR_QUEUE_AVAILABLE=true
 printf '[{"id":11,"monitored":false,"hasFile":false}]' >"$f/episodes.json"
 sonarr_prepare_read_state(){ :; };sonarr_series_cleanup_eligible(){ echo true; }
 tag_id_by_label(){ case "$1" in keep-in-arr) echo 1;;retire-series) echo 2;;esac; }
-arr_clear_pending_tag(){ echo cleared >>"$f/actions"; }
 queue_retirement_outcome(){ printf '%s\n' "$*" >>"$f/outcomes"; }
 queue_stateful_attention_notification(){ :; };log(){ :; }
 sonarr_touch_retirement(){ :; };age_at_least_days(){ return 0; };sonarr_queue_has_series(){ return 1; }
@@ -49,6 +48,7 @@ reset_case continuing '[9]';run_case
 jq '.tags=[2,9]' "$f/initial.json" >"$f/final.json";cp "$f/final.json" "$f/initial.json";echo 0 >"$f/count"
 sonarr_cleanup_complete_for_retirement(){ return 0; };api_put_json(){ :; }
 ensure_tag_id(){ printf -v "$2" %s 3; };sonarr_mark_series_action(){ :; };queue_entity_action_notification(){ :; }
+arr_lifecycle_payload(){ jq '.tags=((.tags-[3])+[3]|unique)' <<<"$1"; }
 TAG_CATALOG='[]';RETIREMENTS_STARTED=0
 run_case
 jq -e --arg now "$RUN_AT" '.seriesRetirements["42"].startedAt==$now and .seriesRetirements["42"].suppressed==false and (.seriesActions["42"].retirementHistory|length)==1' "$WORK_STATE" >/dev/null

@@ -64,12 +64,12 @@ RUN_ID=fixture;LOG_FILE="$1/log"
 printf '2026-11-28 | ERROR | media_cleanup | run=fixture | phase=arr/SONARR | Exact failure reason\n' > "$LOG_FILE"
 current_workflow_error_details > "$1/detail" 2> "$1/awk-error"
 grep -q 'Exact failure reason' "$1/detail";[[ ! -s "$1/awk-error" ]]
-mc_state_ready(){ return 0; }
+mc_state_ready(){ usr_ops_storage_prepare "$MC_ROOT"; }
 STATE_EXPORT_LOCK="$1/export.lock";MC_ROOT="$1/outbox";MC_NOTIFY_LOCK="$1/notify.lock";mkdir "$MC_ROOT"
 mc_note arr failed 'Wrapper failure' 'Exact cause already queued' true
-jq -e '.topics["main:arr"].status=="failed" and (.events|length)==0' "$MC_ROOT/notification-outbox.json" >/dev/null
+jq -e '.topics["main:arr"].status=="failed" and (.events|length)==0' "$MC_ROOT/state/notification-outbox.json" >/dev/null
 mc_note arr failed 'Wrapper failure without details' 'Fallback must remain visible' false
-jq -e 'any(.events[];.subject=="Wrapper failure without details")' "$MC_ROOT/notification-outbox.json" >/dev/null
+jq -e 'any(.events[];.subject=="Wrapper failure without details")' "$MC_ROOT/state/notification-outbox.json" >/dev/null
 printf '[PASS] Native auto tags reconcile exact checkpoints; manual/lifecycle/monitoring/identity remain strict; unavailable rules fail closed; awk diagnostics preserved\n'
 '''
     subprocess.run([os.environ.get('BASH_BIN', shutil.which('bash')), '-euo', 'pipefail', '-c', code, 'fixture', str(folder)], check=True)
