@@ -264,3 +264,42 @@ post-processing durations this report does not claim it will finish before MetaF
 Read-only `--report-preview` includes the assessment but does not save runtime samples
 or send email. Ordinary scheduled checks accumulate samples in the existing state;
 there is no new collector job, report archive or timer.
+
+## Dynamic media discovery, freshness and admission
+
+The media scripts resolve unique installed application roles using supported image
+identities or an existing `unraid.media.role` label. Labels are read only; no Docker
+configuration is edited. Zero or multiple matches hold the affected path-dependent
+work. Native API health collection remains independent. Primary Plex reporting
+retains its enrolled machine identifier, so renaming does not switch reporting to
+a different Plex server. DBRepair already discovers all supported Plex instances.
+
+Integrity scopes come from complete Arr root-folder responses and relevant Plex
+library locations, translated through verified bind mounts inside the verifier's
+current host-media boundary. Paths outside that boundary, private libraries,
+downloads, recycle bins and quarantine remain excluded by explicit policy. The
+scanner accepts nested roots without broadening to their parent. Removed scopes
+retain inactive file evidence; they do not imply corruption, recovery or deletion.
+Existing replacement proof, monitoring/tags and exact native identity safeguards
+still apply. A host-media-boundary change remains held for review.
+
+When at least three completed runtimes exist, freshness is calculated from the
+largest observed native scheduling gap, measured maximum runtime and bounded finish
+grace. This applies to regular media producers, Plex maintenance and media mirrors.
+An hourly vault handoff poll does not create an hourly backup requirement; vault
+and restore completion evidence keeps its independent meaning. Missing, disabled
+or unsupported schedules do not invent a healthy outcome or a new deadline.
+
+`receipts/dynamic-policy.json` is a small, derived receipt published by ordinary
+report checks, with an expiry based on the report's native cadence. It contains
+freshness calculations and upcoming appdata/DBRepair starts, never credentials.
+Integrity, cleanup and torrent management can reduce admission before those starts;
+host CPU/memory pressure reduces work within existing ceilings. Torrent admission
+is checked between payloads, not by killing an active rsync. Health polling stays
+active while new corrective work may wait. Stale/missing horizon evidence falls
+back to explicit ceilings and existing live locks/leases; it never grants permission
+to ignore a guard. Preview does not publish or modify the receipt.
+
+Schedules, corruption proof, two-run confirmations, tag overrides, retirement holds,
+retention and mutation/replacement limits remain explicit policies. Backups retain
+existing state-export locks and known state paths; derived receipts can be rebuilt.

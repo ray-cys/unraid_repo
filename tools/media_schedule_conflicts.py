@@ -18,7 +18,7 @@ def media_schedule_conflicts(snapshot, saved, now):
             if step<1 or not lo<=a<=b<=hi:raise ValueError('Cron bounds')
             matched=matched or any(a<=v<=b and (v-a)%step==0 for v in ([0,7] if dow and value==0 else [value]))
         return matched
-    def slots(events):
+    def slots(events,anchor=now):
         result=set()
         if not isinstance(events,list) or len(events)>128:raise ValueError('Event limit')
         for event in events:
@@ -26,7 +26,7 @@ def media_schedule_conflicts(snapshot, saved, now):
             if len(parts)!=5:raise ValueError('Cron count')
             for i,lo,hi in [(0,0,59),(1,0,23),(2,1,31),(3,1,12),(4,0,7)]:field(parts[i],lo,hi,lo,i==4)
             # A day/time lookup avoids scanning every minute for every event.
-            start=now//60*60
+            start=anchor//60*60
             for day in range(9):
                 date=datetime.datetime.fromtimestamp(start,zone).date()+datetime.timedelta(days=day)
                 dom=field(parts[2],1,31,date.day);dow=field(parts[4],0,7,(date.weekday()+1)%7,True)
@@ -40,7 +40,7 @@ def media_schedule_conflicts(snapshot, saved, now):
                         for fold in (0,1):
                             t=int(dt.replace(fold=fold).timestamp())
                             back=datetime.datetime.fromtimestamp(t,zone)
-                            if (back.hour,back.minute)==(hour,minute) and now<=t<now+604800:result.add(t)
+                            if (back.hour,back.minute)==(hour,minute) and anchor<=t<anchor+604800:result.add(t)
         return sorted(result)
     def integer(v):return isinstance(v,int) and not isinstance(v,bool)
     raw=snapshot.get('jobs',{})
@@ -61,7 +61,9 @@ def media_schedule_conflicts(snapshot, saved, now):
             # A lone result is retained for enrollment, never treated as a reliable maximum.
             measured=max((r['finished']-r['started'] for r in samples),default=0)
             if len(samples)<3:coverage.append(row['name']+': '+str(len(samples))+'/3 recent completed runtimes');
-            jobs[key]=dict(row,slots=events,seconds=measured,sampleCount=len(samples))
+            past=slots(row['events'],now-604800)
+            cadence=sorted(set(past+events));gaps=[b-a for a,b in zip(cadence,cadence[1:])]
+            jobs[key]=dict(row,slots=events,seconds=measured,sampleCount=len(samples),gapSeconds=max(gaps,default=0),lastDue=max(past,default=0))
         except (ValueError,KeyError,TypeError,AttributeError):coverage.append(str(row.get('name',key))+': timing evidence unverified')
     def risk(a,b,at,end,slot,protected,rule):
         if a['sampleCount']<3:return
@@ -84,4 +86,13 @@ def media_schedule_conflicts(snapshot, saved, now):
                     if slot<at:continue
                     if slot>=at+a['seconds']:break
                     risk(a,b,at,at+a['seconds'],slot,protected,'maintenance may defer application run' if protected else 'MetaFusion may still be running when Kometa starts')
-    return {'risks':sorted(risks.values(),key=lambda r:r['nextAt'])[:16], 'coverage':list(dict.fromkeys(coverage))[:32], 'history':history,'checked':len(jobs),'observedAt':snapshot.get('observedAt',0)}
+    limits={}
+    for key,row in jobs.items():
+        if row['sampleCount']>=3 and row['gapSeconds']>0:
+            limits[row['name']]={'maxAgeSeconds':row['gapSeconds']+row['seconds']+max(900,min(7200,row['seconds']//4)),
+                                'cadenceSeconds':row['gapSeconds'],'runtimeSeconds':row['seconds'],'samples':row['sampleCount']}
+    report=jobs.get('script/media_stack_report',{})
+    validity=min(86400,max(900,report.get('gapSeconds',14400)+1800))
+    policy={'schema':1,'valid':bool(snapshot.get('jobs')) and not any(any(term in str(v).lower() for term in ('unverified','unavailable','unsupported')) for v in snapshot.get('coverage',[])),'observedAt':now,'validUntil':now+validity,'freshness':limits,
+            'protectedSlots':[{'name':row['name'],'at':at} for row in jobs.values() if row['profile'] in ('backup_cache_appdata','media_plex_dbrepair') for at in row['slots']]}
+    return {'dynamicPolicy':policy,'risks':sorted(risks.values(),key=lambda r:r['nextAt'])[:16], 'coverage':list(dict.fromkeys(coverage))[:32], 'history':history,'checked':len(jobs),'observedAt':snapshot.get('observedAt',0)}

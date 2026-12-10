@@ -56,7 +56,7 @@ def metafusion_review():
         if (not isinstance(changes, dict)
                 or any(not isinstance(k, str) or type(v) is not int or v < 0 for k, v in changes.items())):
             raise ValueError("invalid latest-run change counts")
-        if now - min(generated, finished) > 8 * 3600:
+        if now - min(generated, finished) > data.get('scheduleConflicts',{}).get('dynamicPolicy',{}).get('freshness',{}).get('metafusion',{}).get('maxAgeSeconds',8*3600):
             problems.append("Latest findings export is older than eight hours; these counts are historical, not current verification.")
         if run["status"] != "completed":
             problems.append("Latest MetaFusion run is incomplete; these counts do not establish complete coverage.")

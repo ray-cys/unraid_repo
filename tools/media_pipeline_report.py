@@ -171,6 +171,6 @@ def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
         blocks.append(block)
     # Keep ordinary old acquisition/subtitle waits compact in email; full rows stay in fullBody.
     activity=bool(imports or available_count or subtitle_downloads)
-    state={'schema':1,'observedAt':native['observedAt'],'episodeOffset':native.get('episodeOffset',0),'trackingSince':old.get('trackingSince',now),'events':events,'observations':observations,'requests':dict(sorted(((k,v) for k,v in request_state.items() if isinstance(v,dict) and v.get('seen',0)>=now-31*86400),key=lambda pair:pair[1]['seen'],reverse=True)[:2000])}
+    state={'schema':1,'observedAt':native['observedAt'],'primaryPlexMachineId':native.get('plex',{}).get('machineId') or old.get('primaryPlexMachineId',''),'episodeOffset':native.get('episodeOffset',0),'trackingSince':old.get('trackingSince',now),'events':events,'observations':observations,'requests':dict(sorted(((k,v) for k,v in request_state.items() if isinstance(v,dict) and v.get('seen',0)>=now-31*86400),key=lambda pair:pair[1]['seen'],reverse=True)[:2000])}
     if state['trackingSince']>cutoff:sums.append('Pipeline observation began during this week. Native retained history may backfill imports/subtitles; unavailable earlier request transitions are not reconstructed.')
     return blocks,sums,attention,int(bool(warnings)),state,bool(groups or warnings or activity)

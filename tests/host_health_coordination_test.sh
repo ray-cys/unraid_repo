@@ -72,8 +72,8 @@ hh_expected_mounts | grep -Fx /mnt/user >/dev/null || exit 1
 printf 'mdState="STOPPED"\nshareUser="e"\n' > "$HH_VAR_INI"
 if hh_expected_mounts | grep -Fx /mnt/user >/dev/null;then echo 'FAIL: stopped array requires FUSE mount';exit 1;fi
 # Optional historical data corruption must not block a live critical observation.
-SYSLOG_INCIDENT_ROOT="$work/incidents";mkdir -p "$SYSLOG_INCIDENT_ROOT"
-printf '{broken' > "$SYSLOG_INCIDENT_ROOT/incidents.json"
+SYSLOG_INCIDENT_ROOT="$work/incidents";mkdir -p "$SYSLOG_INCIDENT_ROOT/state"
+printf '{broken' > "$SYSLOG_INCIDENT_ROOT/state/incidents.json"
 combined=$(hc_combined_health "$HH_OBSERVATIONS" "$HH_STATE" "$HH_NOW")
 assert '.healthStatus=="CRITICAL" and .storage.evidenceVerified==false' "$combined" 'Optional summary failure cannot hide active CPU overheating'
 printf 'PASS: %s coordination assertions plus delivered-owner, failed-delivery and mixed-fault checks\n' "$count"

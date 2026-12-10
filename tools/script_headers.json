@@ -79,8 +79,8 @@
   ],
   "media_integrity_audit": [
     "Detect actionable media corruption and coordinate native Arr replacement.",
-    "Inventory exact file versions; run bounded sample/full decode checks; confirm matching normal CPU/GPU primary-video failures; track replacement and re-verification.",
-    "Samples are not full verification; preserve originals for Arr-owned import/recycling; require two-run primary-video proof and fresh host health before recovery.",
+    "Discover eligible native library scopes and verifier; run bounded sample/full checks; confirm genuine primary-video failures; track native replacement and verify imports.",
+    "Samples are not full verification; preserve originals for Arr-owned import/recycling; require two-run primary-video proof and fresh host health before recovery. Preserve inactive scope evidence and private/quarantine exclusions; unverified host remapping remains held.",
     "Use Bazarr verifier/GPU capabilities; share media leases and recovery holds with health, cleanup and updates; publish weekly evidence."
   ],
   "media_plex_dbrepair": [
@@ -91,7 +91,7 @@
   ],
   "media_stack_report": [
     "Provide the single compact weekly media-stack report.",
-    "Read native summaries, schedules and producer receipts; group findings and outcomes; compare current timing with measured completed runtimes.",
+    "Read native summaries, schedules and receipts; group findings; derive sufficiently sampled freshness and protected-work horizons; compare timing with measured runtimes.",
     "Reporting does not repair applications, edit configuration or infer success from missing/stale evidence; retain bounded reports.",
     "Combine MetaFusion, Kometa, Recyclarr, ImageMaid, pipeline, integrity, cleanup, Plex, backup and update evidence."
   ],

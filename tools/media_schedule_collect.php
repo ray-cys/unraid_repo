@@ -9,7 +9,7 @@ function scCollect($now,$scriptRoot,$scheduleFile,$watchdog,$statusRoot,$run='sc
  $watch=scRead($watchdog);$watched=$watch['jobs']??[];
  foreach($native??[] as $row){
   $path=$row['script']??'';$name=basename(dirname($path));
-  if(!preg_match('/^(media_[a-z_]+|backup_cache_appdata)$/D',$name)||$path!==$scriptRoot.'/'.$name.'/script'||!is_file($path)||is_link($path)||($row['frequency']??'')==='disabled')continue;
+  if(!preg_match('/^(media_[a-z_]+|backup_[a-z_]+)$/D',$name)||$path!==$scriptRoot.'/'.$name.'/script'||!is_file($path)||is_link($path)||($row['frequency']??'')==='disabled')continue;
   if(($row['frequency']??'')!=='custom'){$out['coverage'][]=$name.': event/non-custom timing not projected';continue;}
   $id='script/'.$name;$e=scRead($statusRoot.'/execution/'.$name.'.json',262144);$samples=[];
   foreach(is_array($e)&&($e['schema']??0)===1&&($e['name']??'')===$name?[$e,$e['previousRun']??null]:[] as $r)if(is_array($r)&&($r['executionStatus']??$r['status']??'')==='COMPLETED'&&($r['lastExitCode']??$r['exitCode']??-1)===0)$samples[]=['started'=>$r['startedAt']??0,'finished'=>$r['finishedAt']??0,'complete'=>true];

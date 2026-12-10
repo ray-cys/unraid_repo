@@ -30,3 +30,10 @@ a['events'][0]['cron']='0,garbage * * * *';assert not run([a])['risks'] and 'unv
 # Convert each app's native zone before comparison (UTC midnight == 08:00 SGT).
 a=row('meta','metafusion','0 0 * * *',zone='UTC');b=row('kometa','kometa','30 8 * * *');assert run([a,b])['risks']
 print('Measured overlaps, protected waits, native zones, sample enrollment, retired identities and unsafe-evidence rejection passed')
+# Native cadence/runtime-derived freshness is additive, and unknown timing cannot grant a horizon.
+a=row('media_cleanup','media_cleanup','15 22 * * *',duration=1800)
+r=run([a]);fresh=r['dynamicPolicy']['freshness']['media_cleanup']
+assert fresh['cadenceSeconds']==86400 and fresh['maxAgeSeconds']==86400+1800+900
+r=m.media_schedule_conflicts({'schema':1,'jobs':{'a':a},'coverage':['User Scripts schedule unavailable']},{},now)
+assert r['dynamicPolicy']['valid'] is False
+print('Native cadence plus measured duration/grace and unverified-horizon protection passed')

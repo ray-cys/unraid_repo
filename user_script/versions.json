@@ -46,28 +46,28 @@
       "sha256": "33fdff182f684ee7c8004d5f7793c7a851a9284a7e214595ff372b3f97e2bde9"
     },
     "media_cleanup": {
-      "version": "1.25.0",
-      "sha256": "402b94d5a83d73039d8d5cd22670d7241959c6170babedef13d543e03b840524"
+      "version": "1.26.0",
+      "sha256": "30e1f42a023729a4054adc707854e8aa9373f871cc271c748126e394d045a5c2"
     },
     "media_health_monitor": {
-      "version": "3.40.0",
-      "sha256": "ff23fd8f09bb1093d1ba86e232da4bc8eef0b6f9fe4fef93c34d95894f82df38"
+      "version": "3.41.0",
+      "sha256": "570336fe5ed49662cd1d4c36adb964ea56b718611806f8a4685d57473324e4c7"
     },
     "media_integrity_audit": {
-      "version": "4.4.0",
-      "sha256": "48e2c888304ae72aeecc2349e2b61eaa31003a1b744e10e63e12a109d95b5a28"
+      "version": "4.5.0",
+      "sha256": "d000039be18874c63bc12c117ad80b3c3c0632fea8002070af87ab6a04a886bf"
     },
     "media_plex_dbrepair": {
       "version": "3.8.0",
       "sha256": "b96345ec898aecec56d8bc55f5c4193eb553b3338a30d87e5442cdb69e33ef41"
     },
     "media_stack_report": {
-      "version": "3.22.0",
-      "sha256": "a305447bda41f104aadd3ec5537b36e574d6caa221efb81fc0e34ad79bc5f3fa"
+      "version": "3.23.0",
+      "sha256": "cdfa6001fbd9496742fb30eca5f2a0b2c9e76b016d4241142e5508f482eeeae5"
     },
     "media_torrent_management": {
-      "version": "3.10.0",
-      "sha256": "e5803dea38b2f0d70e2b6734749224c775c91fc8ef6eee4db7181358648f6a9e"
+      "version": "3.11.0",
+      "sha256": "903f66459948614e18f34c1f10ad427e0338e278968001d3d193d9ca387a9991"
     },
     "ram_logs_watchdog": {
       "version": "3.7.2",

@@ -7,7 +7,7 @@ export fixture repo
 bash <<'INTEGRITY'
 set -euo pipefail
 source "$repo/user_script/media_integrity_audit.sh"
-TMP_DIR="$fixture/work";STATE_DIR="$fixture/state";STATUS_DIR="$fixture/status";mkdir -p "$TMP_DIR" "$STATE_DIR" "$STATUS_DIR"
+TMP_DIR="$fixture/work";STATE_DIR="$fixture/state";STATUS_DIR="$fixture/status";mkdir -p "$TMP_DIR" "$STATE_DIR/state" "$STATE_DIR/reports" "$STATUS_DIR"
 : >"$STATE_DIR/state.json.gz"
 STATE_FILE="$STATE_DIR/state.json.gz";LOG_FILE="$STATE_DIR/log";RECOVERY_FILE="$STATE_DIR/recovery.json"
 printf '{"schema":1,"workflow":"arr-native","actions":{}}' >"$RECOVERY_FILE"
@@ -19,11 +19,18 @@ cat >"$NOTIFY_BIN" <<'NOTIFY'
 flock -x -n "$STATE_EXPORT_LOCK" -c true || exit 9
 printf 'accepted\n' >"$fixture/accepted"
 NOTIFY
-chmod +x "$NOTIFY_BIN";MODE=scan;WORKER_FINISHED=false;RECOVERY_NOTE=''
+chmod +x "$NOTIFY_BIN";AUTO_RECOVERY_ENABLED=false;MODE=scan;WORKER_FINISHED=false;RECOVERY_NOTE=''
 write_report WARNING 'Fixture repeatable corruption; no media action performed' >"$fixture/console"
-[[ -s "$fixture/accepted" && ! -e "$STATE_DIR/pending-notification.json" ]]
+[[ -s "$fixture/accepted" && ! -e "$STATE_DIR/state/pending-notification.json" ]]
 jq -e '.coverage.knownFiles==1 and .coverage.pendingVerification==1 and .coverage.oldestPendingObservedAt==1000 and .recoveryEnabled==false and .notification=="sent"' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
 printf 'Integrity notification releases export lease; real report records coverage and keeps recovery disabled\n'
+# Known planned admission waits must not generate another integrity alert.
+rm -f "$fixture/accepted";INTEGRITY_ADMISSION_ONLY=true
+write_report DEFERRED 'Planned appdata maintenance active; discovery deferred' >"$fixture/admission-console"
+[[ ! -e "$fixture/accepted" ]]
+jq -e '.admissionDeferred==true and .auditAttention==false and .notification=="suppressed"' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
+printf 'Known maintenance admission is recorded without false integrity email or scan credit\n'
+
 INTEGRITY
 bash <<'METADATA'
 set -euo pipefail

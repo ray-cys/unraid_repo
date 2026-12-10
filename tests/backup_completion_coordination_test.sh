@@ -80,7 +80,7 @@ printf 'backup gate and bounded startup grace fixtures passed\n'
 bash <<'DRILL'
 set -euo pipefail
 source "$ROOT/user_script/backup_restore_drill.sh"
-LOG_DIR="$TEST_ROOT/logs"; mkdir -p "$LOG_DIR"; LOG_FILE="$LOG_DIR/drill.log"
+LOG_DIR="$TEST_ROOT/logs"; mkdir -p "$LOG_DIR/receipts"; LOG_FILE="$LOG_DIR/drill.log"
 APPDATA_BACKUP="$TEST_ROOT/archives"; mkdir "$APPDATA_BACKUP"
 mkdir -p "$TEST_ROOT/source/app"
 printf 'critical config\n' >"$TEST_ROOT/source/app/config.txt"
@@ -183,8 +183,8 @@ exit 1
 FAILURE
 if vault_remote_restore_drill;then exit 1;fi
 [[ "$RESTORE_DRILL_RESULT" == FAILED && "$RESTORE_DRILL_SUMMARY" == *exact.db* ]]
-jq -e '.status=="FAILED"' "$LOG_DIR/restore-drill-latest.json" >/dev/null
-[[ -f "$LOG_DIR/restore-drill-previous.json" ]]
+jq -e '.status=="FAILED"' "$LOG_DIR/receipts/restore-drill-latest.json" >/dev/null
+[[ -f "$LOG_DIR/receipts/restore-drill-previous.json" ]]
 # A receipt from a different invocation is never accepted.
 ssh_exec() { if [[ "$1" == cat* ]];then printf '{"invocationId":"old","sourceGeneration":"old","epoch":1,"summary":"old success"}';else bash -c "$1";fi; }
 if vault_remote_restore_drill;then exit 1;fi

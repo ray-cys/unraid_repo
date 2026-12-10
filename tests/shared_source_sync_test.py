@@ -47,3 +47,12 @@ for marker,path in [('MEDIA SCHEDULE CONFLICT PROJECTION','tools/media_schedule_
     assert code.split('# BEGIN '+marker+'\n',1)[1].split('# END '+marker,1)[0].strip()==(root/path).read_text().strip()
 assert code.split("<<'MEDIA_CONFLICT_PHP'\n",1)[1].split('\nMEDIA_CONFLICT_PHP',1)[0].strip()==(root/'tools/media_schedule_collect.php').read_text().strip()
 print('Read-only schedule collector, measured projection and weekly presentation match standalone sources')
+
+for name in ('media_cleanup','media_health_monitor','media_integrity_audit','media_stack_report','media_torrent_management'):
+    source=(root/'user_script'/f'{name}.sh').read_text()
+    assert source.split("<<'MEDIA_DYNAMIC_PHP'\n",1)[1].split('\nMEDIA_DYNAMIC_PHP',1)[0].strip()==(root/'tools/media_dynamic_policy.php').read_text().strip()
+    runtime=(root/'tools/media_dynamic_runtime.sh').read_text()
+    runtime=runtime if name!='media_stack_report' else runtime.split('md_budget() {',1)[0]
+    assert runtime.strip() in source
+    if name=='media_stack_report':assert 'md_budget() {' not in source
+print('Dynamic media discovery/work-admission helpers match reachable standalone sources')

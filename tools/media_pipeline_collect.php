@@ -206,8 +206,13 @@ function mpCollect(){
     foreach($inventory as $c){
         $name=ltrim($c['Name'],'/');
         $image=strtolower($c['Config']['Image']??'');
-        foreach(['seerr','sonarr','radarr','bazarr','tautulli'] as $p)if($name===$p||preg_match('#(?:/|^)'.preg_quote($p,'#').'(?::|@|$)#',$image))$profiles[$p][]=$c;
-        if($name===(getenv('PIPELINE_PLEX_CONTAINER')?:'plex-media-server'))$profiles['plex'][]=$c;
+        foreach(['seerr','sonarr','radarr','bazarr','tautulli'] as $p)if(($c['Config']['Labels']['unraid.media.role']??'')===$p||preg_match('#(?:/|^)'.preg_quote($p,'#').'(?::|@|$)#',$image))$profiles[$p][]=$c;
+        if(preg_match('~(?:^|/)(plex|plexmediaserver|pms-docker)(?::|@|$)~i',$image)||($c['Config']['Labels']['unraid.media.plex']??'')==='true'){
+            $primaryId=$previous['primaryPlexMachineId']??'';
+            if($primaryId!==''){
+                try{$prefs=@simplexml_load_string(mpConfig($c,'/config/Library/Application Support/Plex Media Server/Preferences.xml'),'SimpleXMLElement',LIBXML_NONET);if((string)($prefs['MachineIdentifier']??'')===$primaryId)$profiles['plex'][]=$c;}catch(Throwable $ignored){}
+            }elseif($name===(getenv('PIPELINE_PLEX_CONTAINER')?:'plex-media-server'))$profiles['plex'][]=$c;
+        }
     }
     foreach($profiles as $profile=>$matches){
         $out['coverage'][$profile]=['complete'=>false,'detail'=>'Collection not completed'];

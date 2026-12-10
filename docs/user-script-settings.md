@@ -256,7 +256,7 @@ Enabled SAB scheduler entries provide the current post-processing cadence and co
 
 | Setting | Meaning and implications |
 | --- | --- |
-| `LIBRARY_SUBDIRS` | Configured media-library scopes; current movies, series and formula1. Secure/quarantine/download roots are not added automatically. |
+| `LIBRARY_EXCLUSIONS` | Explicit path components and Plex library titles excluded from dynamically discovered Arr/Plex scan scopes. Private and quarantine locations stay excluded. |
 | `MAX_RUNTIME_SECONDS` | Two-hour invocation budget, including waits and inventory, not two hours guaranteed decoder time. |
 | `GPU_SAMPLING_ENABLED` | Use compatible existing Intel GPU decoding where verified; GPU faults/disagreement do not independently authorize replacement. |
 | `SAMPLE_MEDIA_SECONDS` | Thirty-second sample range, with distinct beginning/interior/end positions; sampling is not a full-file certification. |
@@ -322,7 +322,7 @@ policy, recycling, action budgets and guarded verification remain in effect.
 | `WEEKLY_REPORT_MINUTE` | Weekly email minute, default 55. The existing six daily invocations refresh evidence and retry delivery. |
 | `WEEKLY_REPORT_MAX_ITEMS` | Priority action groups shown in email, capped at eight even when an older setting is larger. All remaining groups stay in the two retained TXT reports. Native automation waits and verified actions use separate compact summaries. |
 | `METAFUSION_FINDINGS_FILE` | Optional explicit compact-summary override; normally discover it through current Docker mounts. |
-| `KOMETA_CONTAINER` | Existing primary Python renderer; ImageMaid is the configured fallback, not an application task started by this report. |
+| `METAFUSION_FINDINGS_NATIVE_PATH` | Native compact-summary location inside the discovered MetaFusion container. Renderer names are discovered from installed Kometa/ImageMaid roles, not maintained here. |
 
 ## media_torrent_management
 
