@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.21.0"
+readonly SCRIPT_VERSION="3.22.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -8,8 +8,8 @@ if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
 fi
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Provide the single compact weekly media-stack report.
-# WORKFLOW: Read current native summaries and producer receipts; group related findings; report
-#   important outcomes and unresolved work.
+# WORKFLOW: Read native summaries, schedules and producer receipts; group findings and outcomes;
+#   compare current timing with measured completed runtimes.
 # SAFETY LIMITS: Reporting does not repair applications, edit configuration or infer success
 #   from missing/stale evidence; retain bounded reports.
 # COORDINATION: Combine MetaFusion, Kometa, Recyclarr, ImageMaid, pipeline, integrity, cleanup,
@@ -1297,6 +1297,89 @@ PIPELINE_PHP
 }
 # END MEDIA PIPELINE COLLECTOR
 
+# BEGIN MEDIA SCHEDULE CONFLICT COLLECTOR
+# Read native schedules and completed timings only. Never install or edit schedules.
+stack_schedule_collect() {
+    local output="$1" epoch="$2"
+    MEDIA_CONFLICT_COLLECTOR=1 timeout --kill-after=2 50 php -d memory_limit=128M /dev/stdin "$epoch" \
+      "${USER_SCRIPTS_ROOT:-/boot/config/plugins/user.scripts/scripts}" \
+      "${USER_SCRIPTS_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}" \
+      "$WATCHDOG_STATE_FILE" "$STATUS_DIR" >"$output" 2>/dev/null <<'MEDIA_CONFLICT_PHP'
+<?php
+// Read-only schedule/runtime snapshot. Full configuration and credentials are never exported.
+function scRead($path,$limit=33554432){if(is_link($path)||!is_file($path)||filesize($path)>$limit)return null;return json_decode(file_get_contents($path),true);}
+function scRun(array $args){$p=proc_open($args,[0=>['pipe','r'],1=>['pipe','w'],2=>['file','/dev/null','w']],$pipes);if(!is_resource($p))return null;fclose($pipes[0]);$out=stream_get_contents($pipes[1],1048577);fclose($pipes[1]);$rc=proc_close($p);return $rc===0&&strlen($out)<=1048576?$out:null;}
+function scClock($v){if(!is_string($v)||!preg_match('/^(\d{1,2}):(\d{2})$/D',trim($v),$m)||(int)$m[1]>23||(int)$m[2]>59)throw new Exception('Unsupported clock');return (int)$m[2].' '.(int)$m[1];}
+function scCollect($now,$scriptRoot,$scheduleFile,$watchdog,$statusRoot,$run='scRun'){
+ $out=['schema'=>1,'observedAt'=>$now,'jobs'=>[],'coverage'=>[]];$native=scRead($scheduleFile,1048576);
+ if(!is_array($native))$out['coverage'][]='User Scripts schedule unavailable';
+ $watch=scRead($watchdog);$watched=$watch['jobs']??[];
+ foreach($native??[] as $row){
+  $path=$row['script']??'';$name=basename(dirname($path));
+  if(!preg_match('/^(media_[a-z_]+|backup_cache_appdata)$/D',$name)||$path!==$scriptRoot.'/'.$name.'/script'||!is_file($path)||is_link($path)||($row['frequency']??'')==='disabled')continue;
+  if(($row['frequency']??'')!=='custom'){$out['coverage'][]=$name.': event/non-custom timing not projected';continue;}
+  $id='script/'.$name;$e=scRead($statusRoot.'/execution/'.$name.'.json',262144);$samples=[];
+  foreach(is_array($e)&&($e['schema']??0)===1&&($e['name']??'')===$name?[$e,$e['previousRun']??null]:[] as $r)if(is_array($r)&&($r['executionStatus']??$r['status']??'')==='COMPLETED'&&($r['lastExitCode']??$r['exitCode']??-1)===0)$samples[]=['started'=>$r['startedAt']??0,'finished'=>$r['finishedAt']??0,'complete'=>true];
+  $out['jobs'][$id]=['id'=>$id,'name'=>$name,'profile'=>$name,'kind'=>'script','identity'=>$path,'events'=>[['cron'=>$row['custom']??'','timezone'=>'Asia/Singapore']],'samples'=>$samples];
+ }
+ $before=$run(['timeout','8','docker','ps','-aq','--no-trunc']);
+ if($before===null){$out['coverage'][]='Installed Docker inventory unavailable';return $out;}
+ $ids=array_values(array_filter(explode("\n",trim($before))));if(count($ids)>256){$out['coverage'][]='Docker inventory limit reached';return $out;}
+ $inventory=$ids?json_decode($run(array_merge(['timeout','10','docker','inspect'],$ids))??'',true):[];
+ $after=$run(['timeout','8','docker','ps','-aq','--no-trunc']);$a=$ids;$b=array_values(array_filter(explode("\n",trim($after??''))));sort($a);sort($b);
+ if(!is_array($inventory)||count($inventory)!==count($ids)||count(array_unique(array_column($inventory,'Id')))!==count($ids)||array_diff($ids,array_column($inventory,'Id'))||$after===null||$a!==$b){$out['coverage'][]='Docker inventory changed/unverified';return $out;}
+ $deadline=microtime(true)+25;
+ foreach($inventory as $c){
+  $image=$c['Config']['Image']??'';$name=ltrim($c['Name']??'','/');
+  if(!preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]*$/D',$name))continue;
+  if(!preg_match('~(?:^|/)(kometa|metafusion|imagemaid|recyclarr|sabnzbd)(?::|@|$)~i',$image,$m))continue;
+  $profile=strtolower($m[1]);$id='docker/'.$name;$env=[];
+  foreach($c['Config']['Env']??[] as $v){$p=explode('=',$v,2);if(in_array($p[0],['TZ','KOMETA_TIME','KOMETA_RUN','SCHEDULE'],true))$env[$p[0]]=$p[1]??'';}
+  $zone=$env['TZ']??'UTC';$events=[];$samples=[];$j=$watched[$name]??[];
+  foreach(array_merge($j['runLog']['maintenance']['runs']??[] ,array_values($j['weeklyReview']['runs']??[])) as $r)if(is_array($r))$samples[]=['started'=>$r['started']??0,'finished'=>$r['finished']??0,'complete'=>($r['complete']??false)===true];
+  if(in_array($j['result']??'', ['success','failed','errors'],true))$samples[]=['started'=>$j['started']??0,'finished'=>$j['finished']??0,'complete'=>true];
+  try{
+   if(microtime(true)>$deadline)throw new Exception('Collector budget reached');
+   if($profile==='kometa'){
+    if(in_array(strtolower($env['KOMETA_RUN']??'false'),['true','1'],true))throw new Exception('One-shot mode');
+    $times=explode(',',$env['KOMETA_TIME']??'');foreach($times as $time)$events[]=['cron'=>scClock($time).' * * *','timezone'=>$zone];
+   }elseif($profile==='imagemaid'){
+    $days=['sunday'=>0,'monday'=>1,'tuesday'=>2,'wednesday'=>3,'thursday'=>4,'friday'=>5,'saturday'=>6];
+    foreach(explode(',',$env['SCHEDULE']??'') as $spec){$parts=explode('|',trim($spec));$clock=scClock(array_shift($parts));$day='*';foreach($parts as $part){if(preg_match('/^weekly\((\w+)\)$/D',$part,$m)&&isset($days[strtolower($m[1])]))$day=(string)$days[strtolower($m[1])];elseif($part!=='daily'&&!preg_match('/^mode=[a-z]+$/D',$part))throw new Exception('Unknown schedule clause');}$events[]=['cron'=>$clock.' * * '.$day,'timezone'=>$zone];}
+   }elseif($profile==='recyclarr'){
+    $cron=$run(['timeout','5','docker','exec',$name,'cat','/tmp/crontab']);if($cron===null)throw new Exception('Cron unavailable');
+    foreach(explode("\n",$cron) as $line)if(preg_match('~^\s*([^#\s]+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(?:/bin/sh\s+)?/cron\.sh\s*$~D',$line,$m))$events[]=['cron'=>$m[1],'timezone'=>$zone];
+   }else{
+    $program=$profile==='metafusion'?"import json,yaml; from pathlib import Path; s=yaml.safe_load(Path('/config/kometa.yml').read_text()).get('settings',{}); assert isinstance(s.get('schedule'),bool); print(json.dumps({'enabled':s['schedule'],'times':s.get('run_times',[])}))":"import json,configobj; c=configobj.ConfigObj('/config/sabnzbd.ini',interpolation=False)['misc']; print(json.dumps({'rows':c.get('schedlines')}))";
+    $v=json_decode($run(['timeout','5','docker','exec',$name,$profile==='sabnzbd'?'/lsiopy/bin/python3':'python3','-c',$program])??'',true);if(!is_array($v))throw new Exception('Native schedule unavailable');
+    if($profile==='metafusion'){
+     if(($v['enabled']??null)===false)continue;
+     if(($v['enabled']??null)!==true||!is_array($v['times']??null))throw new Exception('Schedule unverified');
+     foreach($v['times'] as $time)$events[]=['cron'=>scClock($time).' * * *','timezone'=>$zone];
+    }else{
+     if(!is_array($v['rows']??null))throw new Exception('SAB schedule unverified');
+     foreach($v['rows'] as $row){$p=preg_split('/\s+/',trim($row));if(($p[0]??'')==='0')continue;if(($p[4]??'')!=='resume_post')continue;
+      if(count($p)!==5||$p[0]!=='1'||!ctype_digit($p[1])||!ctype_digit($p[2])||(int)$p[1]>59||(int)$p[2]>23||!preg_match('/^(?:[1-7]+|\*)$/D',$p[3]))throw new Exception('SAB timing unverified');
+      $events[]=['cron'=>$p[1].' '.$p[2].' * * '.($p[3]==='*'?'*':implode(',',array_map(fn($d)=>(int)$d%7,str_split($p[3])))),'timezone'=>$zone];
+     }
+    }
+   }
+   if(!$events){$out['coverage'][]=$name.': no recurring native slots';continue;}
+   $out['jobs'][$id]=['id'=>$id,'name'=>$name,'profile'=>$profile,'kind'=>'docker','identity'=>$image,'events'=>$events,'samples'=>array_slice($samples,-192)];
+  }catch(Throwable $e){$out['coverage'][]=$name.': native timing unavailable/unsupported';}
+ }
+ return $out;
+}
+if(getenv('MEDIA_CONFLICT_COLLECTOR')==='1'){
+ try{$result=scCollect((int)$argv[1],$argv[2],$argv[3],$argv[4],$argv[5]);$result['jobs']=(object)$result['jobs'];echo json_encode($result,JSON_THROW_ON_ERROR),"\n";}catch(Throwable $e){echo json_encode(['schema'=>1,'observedAt'=>(int)$argv[1],'jobs'=>new stdClass,'coverage'=>['Schedule collector unavailable']]),"\n";exit(1);}
+}
+MEDIA_CONFLICT_PHP
+    if ! jq -e '.schema==1 and (.jobs|type)=="object" and (.coverage|type)=="array"' "$output" >/dev/null 2>&1;then
+        printf '{"schema":1,"jobs":{},"coverage":["Read-only schedule collector unavailable or timed out"]}' >"$output"
+    fi
+}
+# END MEDIA SCHEDULE CONFLICT COLLECTOR
+
 # SECTION: Weekly report assembly
 # Combine current important findings and verified producer outcomes.
 weekly_media_report() {
@@ -1460,6 +1543,10 @@ weekly_media_report() {
     fi
     jq --slurpfile retirement "$retirement_input" '.retirementReview=$retirement[0]' "$input" >"$input.next" && mv "$input.next" "$input" || return 1
     rm -f "$retirement_input"
+    local conflict_input="$STATE_DIR/.native-conflict-snapshot.$$"
+    stack_schedule_collect "$conflict_input" "$epoch" || return 1
+    jq --slurpfile schedules "$conflict_input" '.nativeSchedules=$schedules[0]' "$input" >"$input.next" && mv "$input.next" "$input" || return 1
+    rm -f "$conflict_input"
     local native_schedule="$STATE_DIR/.native-weekly-schedule.$$"
     media_schedule_policy native "${USER_SCRIPTS_SCHEDULE_FILE:-/boot/config/plugins/user.scripts/schedule.json}" "$epoch" media_stack_report "$WEEKLY_REPORT_TIMEZONE" "$WEEKLY_REPORT_WEEKDAY" "$WEEKLY_REPORT_HOUR" "$WEEKLY_REPORT_MINUTE" >"$native_schedule" || true
     jq --slurpfile schedule "$native_schedule" '.schedulePolicy=$schedule[0]' "$input" >"$input.next" && mv "$input.next" "$input" || return 1
@@ -2350,6 +2437,96 @@ def torrent_movement_summary(wrapper):
     except (KeyError,TypeError,ValueError):
         return ["", "TORRENT MOVEMENT (7 DAYS)", "Movement receipt invalid; totals unverified. Existing transfers are unchanged."],True
 movement_lines,movement_notify=torrent_movement_summary(data.get("torrentMovement"))
+# BEGIN MEDIA SCHEDULE CONFLICT PROJECTION
+"""Bounded read-only seven-day projection using native schedules and completed run times."""
+def media_schedule_conflicts(snapshot, saved, now):
+    import datetime, re
+    from zoneinfo import ZoneInfo
+    coverage=list(snapshot.get('coverage',[]))[:32];history={};jobs={};risks={}
+    def field(text,lo,hi,value,dow=False):
+        if not re.fullmatch(r'[0-9*,/\-]+',text):raise ValueError('Unsupported cron')
+        matched=False
+        for part in text.split(','):
+            pieces=part.split('/')
+            if len(pieces)>2:raise ValueError('Cron step')
+            step=int(pieces[1]) if len(pieces)==2 else 1
+            base=pieces[0]
+            if base=='*':a,b=lo,hi
+            elif re.fullmatch(r'\d+-\d+',base):a,b=map(int,base.split('-'))
+            elif base.isdigit():a=int(base);b=hi if len(pieces)==2 else a
+            else:raise ValueError('Cron range')
+            if step<1 or not lo<=a<=b<=hi:raise ValueError('Cron bounds')
+            matched=matched or any(a<=v<=b and (v-a)%step==0 for v in ([0,7] if dow and value==0 else [value]))
+        return matched
+    def slots(events):
+        result=set()
+        if not isinstance(events,list) or len(events)>128:raise ValueError('Event limit')
+        for event in events:
+            parts=event['cron'].split();zone=ZoneInfo(event['timezone'])
+            if len(parts)!=5:raise ValueError('Cron count')
+            for i,lo,hi in [(0,0,59),(1,0,23),(2,1,31),(3,1,12),(4,0,7)]:field(parts[i],lo,hi,lo,i==4)
+            # A day/time lookup avoids scanning every minute for every event.
+            start=now//60*60
+            for day in range(9):
+                date=datetime.datetime.fromtimestamp(start,zone).date()+datetime.timedelta(days=day)
+                dom=field(parts[2],1,31,date.day);dow=field(parts[4],0,7,(date.weekday()+1)%7,True)
+                valid=(dom or dow) if parts[2]!='*' and parts[4]!='*' else dom and dow
+                if not valid or not field(parts[3],1,12,date.month):continue
+                for hour in range(24):
+                    if not field(parts[1],0,23,hour):continue
+                    for minute in range(60):
+                        if not field(parts[0],0,59,minute):continue
+                        dt=datetime.datetime.combine(date,datetime.time(hour,minute),zone)
+                        for fold in (0,1):
+                            t=int(dt.replace(fold=fold).timestamp())
+                            back=datetime.datetime.fromtimestamp(t,zone)
+                            if (back.hour,back.minute)==(hour,minute) and now<=t<now+604800:result.add(t)
+        return sorted(result)
+    def integer(v):return isinstance(v,int) and not isinstance(v,bool)
+    raw=snapshot.get('jobs',{})
+    if not isinstance(raw,dict) or len(raw)>48:return {'risks':[],'coverage':['Schedule inventory invalid/oversized'],'history':{},'checked':0}
+    for key,row in raw.items():
+        if not isinstance(row,dict):continue
+        try:
+            identity=row['identity'];profile=row['profile'];events=slots(row['events'])
+            if not events:raise ValueError('No slot within seven days')
+            prior=saved.get(key,{}) if isinstance(saved,dict) else {}
+            old=prior.get('samples',[]) if prior.get('identity')==identity else []
+            samples={}
+            for r in (old+row.get('samples',[]))[-384:]:
+                a,b=r.get('started'),r.get('finished')
+                if r.get('complete') is True and integer(a) and integer(b) and now-1209600<=b<=now and 0<b-a<=172800:samples[(a,b)]={'started':a,'finished':b,'complete':True}
+            samples=sorted(samples.values(),key=lambda r:r['finished'])[-64:]
+            history[key]={'identity':identity,'samples':samples}
+            # A lone result is retained for enrollment, never treated as a reliable maximum.
+            measured=max((r['finished']-r['started'] for r in samples),default=0)
+            if len(samples)<3:coverage.append(row['name']+': '+str(len(samples))+'/3 recent completed runtimes');
+            jobs[key]=dict(row,slots=events,seconds=measured,sampleCount=len(samples))
+        except (ValueError,KeyError,TypeError,AttributeError):coverage.append(str(row.get('name',key))+': timing evidence unverified')
+    def risk(a,b,at,end,slot,protected,rule):
+        if a['sampleCount']<3:return
+        key=(a['id'],b['id'],rule)
+        item=risks.setdefault(key,{'source':a['name'],'target':b['name'],'rule':rule,'protected':protected,'occurrences':0,'nextAt':slot,'sourceAt':at,'overlapSeconds':0,'runtimeSeconds':a['seconds'],'samples':a['sampleCount']})
+        item['occurrences']+=1;item['overlapSeconds']=max(item['overlapSeconds'],end-slot)
+    for key,a in jobs.items():
+        if not a['seconds']:continue
+        # Native slots are projections, not proof that guarded work actually ran.
+        for at,next_at in zip(a['slots'],a['slots'][1:]):
+            if at+a['seconds']>next_at:risk(a,a,at,at+a['seconds'],next_at,False,'runtime exceeds next invocation gap')
+        for other,b in jobs.items():
+            if key==other:continue
+            protected=a['profile'] in ('backup_cache_appdata','media_plex_dbrepair') and b['profile'] in ('kometa','metafusion','imagemaid')
+            sequence=a['profile']=='metafusion' and b['profile']=='kometa'
+            if not (protected or sequence):continue
+            for at in a['slots']:
+                # Check only downstream starts during this measured duration.
+                for slot in b['slots']:
+                    if slot<at:continue
+                    if slot>=at+a['seconds']:break
+                    risk(a,b,at,at+a['seconds'],slot,protected,'maintenance may defer application run' if protected else 'MetaFusion may still be running when Kometa starts')
+    return {'risks':sorted(risks.values(),key=lambda r:r['nextAt'])[:16], 'coverage':list(dict.fromkeys(coverage))[:32], 'history':history,'checked':len(jobs),'observedAt':snapshot.get('observedAt',0)}
+# END MEDIA SCHEDULE CONFLICT PROJECTION
+
 # BEGIN WEEKLY ACTION PRESENTATION
 """Action-focused presentation of validated weekly producer blocks.
 
@@ -2549,6 +2726,22 @@ def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe,
                 str(len(removed))+' entries removed; '+str(len(cancelled))+' hold cancellations recorded this week.',
                 'Native catalogue removal does not delete library media; import-list exclusions follow the cleanup receipt.',
                 detail=[str(r) for r in removed+cancelled])
+    conflicts=data.get('scheduleConflicts',{})
+    for protected in (False,True):
+        rows=[r for r in conflicts.get('risks',[]) if r.get('protected') is protected]
+        if not rows:continue
+        descriptions=[r['source']+' → '+r['target']+': next '+stamp(r['nextAt'])+'; measured maximum '+str(round(r['runtimeSeconds']/60,1))+'m from '+str(r['samples'])+' completed runs; projected overlap up to '+str(round(r['overlapSeconds']/60,1))+'m ('+str(r['occurrences'])+' slot(s)/7 days)' for r in rows]
+        add('progress' if protected else 'attention',('schedule-conflicts',protected),
+            '[Scheduling] Maintenance-protected waits' if protected else '[Scheduling] Potential run overlaps',
+            '; '.join(descriptions[:3]),
+            'Read-only projection; no observed failure or schedule change is inferred. Existing coordination guards retain ownership.',
+            'Allow maintenance guards to defer work; review timing only if these waits are disruptive.' if protected else 'Review the stated timing gap against recent runtimes; no automatic schedule change is made.',
+            detail=descriptions)
+    if conflicts.get('coverage'):
+        add('history',('schedule-coverage',),'[Scheduling] Evidence limits',
+            '; '.join(conflicts['coverage']),
+            'No overlap is inferred where native timing or three recent completed runtimes are unavailable.',
+            'Runtime samples accumulate on the existing report schedule; no additional job is installed.')
     if 'schedulePolicy' in data and data.get('schedulePolicy',{}).get('valid') is not True:
         add('attention',('schedule','unverified'),'[Weekly schedule] Native timing unverified','Read-only native schedule could not be validated; existing report deadline retained.','No cron entries changed.','Review the enabled User Scripts schedule.')
     attention=list(buckets['attention'].values());progress=list(buckets['progress'].values());completed=list(buckets['completed'].values());history=list(buckets['history'].values())
@@ -2614,6 +2807,8 @@ families={'pipeline':pipeline_blocks,'metafusion':mf_blocks,'jobs':job_blocks,
           'media':[b for b in media_blocks if len(b)>1 and not b[1].startswith('[Media health]')],
           'protection':protection_blocks}
 if kometa_problem: families['jobs']=job_blocks+[['','[Kometa] COVERAGE UNVERIFIED',kometa_problem]]
+schedule_conflicts=media_schedule_conflicts(data.get('nativeSchedules',{}),saved.get('scheduleRuntimeSamples',{}),now)
+data['scheduleConflicts']=schedule_conflicts
 presentation=weekly_presentation(families,issues,latest_start,data,now,cutoff,safe,stamp,advice,maximum,updates_completed,
     mf_summary+job_summary+media_summary+protection_summary+pipeline_summary+movement_lines)
 body=presentation['body']+'\n'+'\n'.join(movement_lines)+'\n\nDetails: see attached report.'
@@ -2624,9 +2819,9 @@ if saved.get("scheduleKey")!=schedule_key and saved.get("lastReportAt",0)>0:
     eligible=data.get("schedulePolicy",{}).get("latestDue",0)
     if saved["lastReportAt"]<eligible<=now:next_due=min(next_due,eligible)
 due = now >= next_due
-new_state = { "schema":1, "presentationVersion":2, "pipeline":pipeline_state, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
+new_state = { "schema":1, "presentationVersion":2, "scheduleRuntimeSamples":schedule_conflicts["history"], "pipeline":pipeline_state, "scheduleKey":schedule_key, "lastCheckedAt":now, "nextDue":next_review() if due else next_due,
              "renderer":(sys.argv[8] if len(sys.argv)>8 else "not supplied"), "lastEvidenceAt":scan, "kometaEvidenceOk":not bool(kometa_problem),
-             "metafusionEvidenceOk":not mf_partial,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-summary-v2","metafusion-actionable-v1","weekly-notification-owner-v1","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1","torrent-movement-v1","compact-pipeline-v1","action-groups-v2"],"lastReportAt":saved.get("lastReportAt",0)}
+             "metafusionEvidenceOk":not mf_partial,"metafusionChanges":mf_changes,"metafusionExtractionCoverage":mf_coverage,"producerEvidenceOk":job_handoff,"mediaEvidenceOk":media_states,"cleanupObservedRuns":cleanup_runs,"protectionEvidenceOk":protection_states,"reportCapabilities":["scheduled-job-review-v1","metafusion-summary-v2","metafusion-actionable-v1","weekly-notification-owner-v1","metafusion-extraction-coverage-v1","media-operations-review-v1","media-protection-review-v1","torrent-movement-v1","compact-pipeline-v1","action-groups-v2","measured-schedule-conflicts-v1"],"lastReportAt":saved.get("lastReportAt",0)}
 if due:
     new_state["lastReportAt"] = now
 print(json.dumps({"state":new_state,"due":due,"send":due and bool(presentation["actionGroups"] or presentation["progressGroups"] or presentation["completedGroups"] or movement_notify),"actionable":presentation["actionable"],"actionGroups":presentation["actionGroups"],"progressGroups":presentation["progressGroups"],"completedGroups":presentation["completedGroups"],"historicalGroups":presentation["historicalGroups"],"resolved":resolved+job_resolved,"lifecycleClosures":media_resolved,
@@ -2734,7 +2929,7 @@ appdata_backup_deferred() {
 main() {
     if [[ ${1:-} == --version ]]; then printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"; return; fi
     if [[ ${1:-} == --help ]]; then
-        printf 'Usage: bash script [--version|--weekly-report|--report-preview]\nNormal and --weekly-report runs check the weekly reporting deadline. MetaFusion owns metadata/artwork maintenance; this script reads operational evidence only. --weekly-report checks the weekly deadline only; no YAML edits. --report-preview prints the current review without email, state updates or YAML edits. Native MetaFusion compact summary counts and latest-run changes join watchdog Kometa, Recyclarr and ImageMaid catalogues, media-health lifecycle state, integrity coverage and full-scope cleanup receipts; no second log scan or media scan. Similar issues are grouped with counts and examples; cleanup totals cover observed production receipts only. Plex DB maintenance, media/vault backup proof, restore samples and verified/pending media Docker updates are included from local receipts. Up-to-date apps are omitted; prolonged candidates default to 48 hours. No ISS wake, API mutation, library scan, update, database maintenance or restore is triggered. Bounded native GETs collect the request/import/subtitle/Plex pipeline. Latest-run resolved counts are not weekly recovery totals and do not generate all-clear mail. Only two weekly reports are retained. This is the only weekly notification owner. Producers retain new/changed incident and verified-action alerts; passive MetaFusion provider waits and routine healthy detail do not require review. Healthy unchanged weeks are silent. Missing/stale exports are reported as unverified. Review defaults to Sunday 11:55 Asia/Singapore, first available invocation afterward.\n'; return
+        printf 'Usage: bash script [--version|--weekly-report|--report-preview]\nNormal and --weekly-report runs check the weekly reporting deadline. MetaFusion owns metadata/artwork maintenance; this script reads operational evidence only. --weekly-report checks the weekly deadline only; no YAML edits. --report-preview prints the current review without email, state updates or YAML edits. Native MetaFusion compact summary counts and latest-run changes join watchdog Kometa, Recyclarr and ImageMaid catalogues, media-health lifecycle state, integrity coverage and full-scope cleanup receipts; no second log scan or media scan. Similar issues are grouped with counts and examples; cleanup totals cover observed production receipts only. Plex DB maintenance, media/vault backup proof, restore samples and verified/pending media Docker updates are included from local receipts. Up-to-date apps are omitted; prolonged candidates default to 48 hours. No ISS wake, API mutation, library scan, update, database maintenance or restore is triggered. Bounded native GETs collect the request/import/subtitle/Plex pipeline. Latest-run resolved counts are not weekly recovery totals and do not generate all-clear mail. Only two weekly reports are retained. Read-only native schedules and recent completed runtimes identify potential overlaps; this report never changes Docker, application or cron schedules. This is the only weekly notification owner. Producers retain new/changed incident and verified-action alerts; passive MetaFusion provider waits and routine healthy detail do not require review. Healthy unchanged weeks are silent. Missing/stale exports are reported as unverified. Review defaults to Sunday 11:55 Asia/Singapore, first available invocation afterward.\n'; return
     fi
     case "${1:-}" in ''|--weekly-report|--report-preview) ;; *) return 2;; esac
     umask 077

@@ -91,7 +91,7 @@
   ],
   "media_stack_report": [
     "Provide the single compact weekly media-stack report.",
-    "Read current native summaries and producer receipts; group related findings; report important outcomes and unresolved work.",
+    "Read native summaries, schedules and producer receipts; group findings and outcomes; compare current timing with measured completed runtimes.",
     "Reporting does not repair applications, edit configuration or infer success from missing/stale evidence; retain bounded reports.",
     "Combine MetaFusion, Kometa, Recyclarr, ImageMaid, pipeline, integrity, cleanup, Plex, backup and update evidence."
   ],

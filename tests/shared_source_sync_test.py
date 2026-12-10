@@ -41,3 +41,9 @@ for script in ('media_integrity_audit','media_plex_dbrepair'):
     code=(root/'user_script'/f'{script}.sh').read_text()
     block=code.split('# BEGIN MEDIA PLEX INVENTORY\n',1)[1].split('# END MEDIA PLEX INVENTORY',1)[0]
     assert block.strip()==(root/'tools/media_plex_inventory.sh').read_text().strip()
+
+code=(root/'user_script/media_stack_report.sh').read_text()
+for marker,path in [('MEDIA SCHEDULE CONFLICT PROJECTION','tools/media_schedule_conflicts.py'),('WEEKLY ACTION PRESENTATION','tools/media_weekly_presentation.py')]:
+    assert code.split('# BEGIN '+marker+'\n',1)[1].split('# END '+marker,1)[0].strip()==(root/path).read_text().strip()
+assert code.split("<<'MEDIA_CONFLICT_PHP'\n",1)[1].split('\nMEDIA_CONFLICT_PHP',1)[0].strip()==(root/'tools/media_schedule_collect.php').read_text().strip()
+print('Read-only schedule collector, measured projection and weekly presentation match standalone sources')

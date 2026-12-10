@@ -72,3 +72,14 @@ r=show(data=data);assert r['actionable']==0 and r['progressGroups']==1 and 'Prot
 data={'mediaProducers':{'health':{'snapshot':{'issues':[{'active':True,'stage':'awaiting-archival','app':'Sonarr','title':'Old pack','message':'Earliest administrative archival: tomorrow'}]}}}}
 r=show(data=data);assert r['actionable']==0 and r['progressGroups']==1 and 'No acknowledgement required' in r['body']
 print('Fresh native retirement controls and administrative-archival progress presentation passed')
+
+# Schedule overlap is forecast evidence, with protected waits kept out of attention.
+conflict={'source':'MetaFusion','target':'Kometa','protected':False,'nextAt':now+100,'runtimeSeconds':2400,'samples':3,'overlapSeconds':600,'occurrences':7}
+r=show(data={'scheduleConflicts':{'risks':[conflict],'coverage':[]}})
+assert r['actionable']==1 and 'Potential run overlaps' in r['body'] and 'no observed failure' in r['body']
+conflict['protected']=True
+r=show(data={'scheduleConflicts':{'risks':[conflict],'coverage':[]}})
+assert r['actionable']==0 and r['progressGroups']==1 and 'Maintenance-protected waits' in r['body']
+r=show(data={'scheduleConflicts':{'risks':[],'coverage':['Only 1/3 completed runtimes']}})
+assert r['actionable']==0 and r['progressGroups']==0 and '1/3' not in r['body'] and '1/3' in r['fullBody']
+print('Potential conflicts, protected waits and diagnostic-only timing coverage passed')

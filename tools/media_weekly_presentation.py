@@ -196,6 +196,22 @@ def weekly_presentation(families, issues, latest_start, data, now, cutoff, safe,
                 str(len(removed))+' entries removed; '+str(len(cancelled))+' hold cancellations recorded this week.',
                 'Native catalogue removal does not delete library media; import-list exclusions follow the cleanup receipt.',
                 detail=[str(r) for r in removed+cancelled])
+    conflicts=data.get('scheduleConflicts',{})
+    for protected in (False,True):
+        rows=[r for r in conflicts.get('risks',[]) if r.get('protected') is protected]
+        if not rows:continue
+        descriptions=[r['source']+' → '+r['target']+': next '+stamp(r['nextAt'])+'; measured maximum '+str(round(r['runtimeSeconds']/60,1))+'m from '+str(r['samples'])+' completed runs; projected overlap up to '+str(round(r['overlapSeconds']/60,1))+'m ('+str(r['occurrences'])+' slot(s)/7 days)' for r in rows]
+        add('progress' if protected else 'attention',('schedule-conflicts',protected),
+            '[Scheduling] Maintenance-protected waits' if protected else '[Scheduling] Potential run overlaps',
+            '; '.join(descriptions[:3]),
+            'Read-only projection; no observed failure or schedule change is inferred. Existing coordination guards retain ownership.',
+            'Allow maintenance guards to defer work; review timing only if these waits are disruptive.' if protected else 'Review the stated timing gap against recent runtimes; no automatic schedule change is made.',
+            detail=descriptions)
+    if conflicts.get('coverage'):
+        add('history',('schedule-coverage',),'[Scheduling] Evidence limits',
+            '; '.join(conflicts['coverage']),
+            'No overlap is inferred where native timing or three recent completed runtimes are unavailable.',
+            'Runtime samples accumulate on the existing report schedule; no additional job is installed.')
     if 'schedulePolicy' in data and data.get('schedulePolicy',{}).get('valid') is not True:
         add('attention',('schedule','unverified'),'[Weekly schedule] Native timing unverified','Read-only native schedule could not be validated; existing report deadline retained.','No cron entries changed.','Review the enabled User Scripts schedule.')
     attention=list(buckets['attention'].values());progress=list(buckets['progress'].values());completed=list(buckets['completed'].values());history=list(buckets['history'].values())

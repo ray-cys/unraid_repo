@@ -236,3 +236,31 @@ Arr catalogue/tag labels when available. Continuing-series approvals, intentiona
 are grouped with counts and bounded examples. This report never grants permission,
 changes tags, re-enables monitoring or removes an Arr entry. Missing current native
 evidence is not treated as proof that a blocker cleared.
+
+## Dynamic schedule-conflict review
+
+The weekly report reads enabled, installed User Scripts schedules and supported native
+Kometa, MetaFusion, ImageMaid, Recyclarr and SAB schedules. Removed/disabled scripts
+and removed apps do not retain projected slots. No Docker, application or cron
+schedule is changed. Unsupported timing remains unverified.
+
+Completed runtime evidence comes from the Docker watchdog and script execution
+receipts. The existing weekly-report state retains at most 64 unique completed runs
+per current identity, for 14 days. A runtime projection requires at least three
+recent completed observations; repeat collection does not inflate the sample count.
+The seven-day projection uses the measured maximum, without invented durations.
+A historical maximum is a planning risk, not a prediction that every run takes that long.
+
+The report groups potential self-overruns and MetaFusion-to-Kometa overlaps under
+**Scheduling — Potential run overlaps**. Appdata backup or Plex database maintenance
+overlapping Plex-dependent jobs is shown separately as **Maintenance-protected waits**;
+existing coordination may defer those runs, and the report does not call this an
+application failure. Groups include the next affected slot, sample count, maximum
+runtime, projected overlap and affected slot count. Missing timing/runtime evidence
+is diagnostic detail in the attachment, not another recurring warning. In particular,
+a SAB resume time does not prove when post-processing finishes; without measured
+post-processing durations this report does not claim it will finish before MetaFusion.
+
+Read-only `--report-preview` includes the assessment but does not save runtime samples
+or send email. Ordinary scheduled checks accumulate samples in the existing state;
+there is no new collector job, report archive or timer.
