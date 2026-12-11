@@ -84,3 +84,7 @@ payload from automatic re-quarantine.
 - [State and recovery files](../docs/state-file-layout.md)
 
 Download-ledger issue evaluation resumes after its last evaluated ID when the runtime budget expires. This is deferred coverage, not a ledger failure or proof of recovery; unvisited issues remain protected. Actual JSON/state/notification failures remain errors. The saved position is internal state and requires no manual acknowledgement.
+
+Performance and deferred work: issue evaluation parses each ledger row once; lifecycle checks exclude issues already seen before reading their details; notification delivery uses one read-only presentation snapshot. Exact-history and exact-file reconciliation finish together per candidate and checkpoint before the next candidate, with least-recent-attempt ordering and unchanged two-scan proof requirements. A partial slice preserves completed proofs and unseen issues. Due SAB completed-source slices alternate priority with the ledger within existing invocations; their own item/time and mount safeguards still apply. No additional scheduler or increased runtime/action allowance is installed.
+
+`state/state.json` retains `monitor.workProgress` for reconciliation, ledger-issue and filesystem slices (checked counts, deferred work/cursors), and at most four `monitor.recentRuns` with completed phase timings. `phaseTimings` retains the last completed observation during the next scan. A candidate or slice checkpoint is not proof of download/import completion.

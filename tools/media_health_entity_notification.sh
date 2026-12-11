@@ -48,7 +48,7 @@ monitor_entity_text() {
     # ACKs after this page is accepted. Older blocked stages cannot inflate counts.
     while IFS= read -r row;do
       row=$(monitor_reporting_context "$row") || return 1
-      text=$(notification_record_text "$row") || return 1
+      text=$(notification_record_text "$row" true) || return 1
       jq -nc --argjson r "$row" --arg text "$text" "$(monitor_notice_jq)"'
         def line($prefix): [$text|split("\n")[]|select(startswith($prefix))|ltrimstr($prefix)]|first // "";
         ($r.event // "new") as $event | ($r|mh_status) as $status |

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.44.2"
+readonly SCRIPT_VERSION="3.45.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -1010,7 +1010,7 @@ monitor_entity_text() {
     # ACKs after this page is accepted. Older blocked stages cannot inflate counts.
     while IFS= read -r row;do
       row=$(monitor_reporting_context "$row") || return 1
-      text=$(notification_record_text "$row") || return 1
+      text=$(notification_record_text "$row" true) || return 1
       jq -nc --argjson r "$row" --arg text "$text" "$(monitor_notice_jq)"'
         def line($prefix): [$text|split("\n")[]|select(startswith($prefix))|ltrimstr($prefix)]|first // "";
         ($r.event // "new") as $event | ($r|mh_status) as $status |
@@ -4922,12 +4922,27 @@ initialize_state() {
     exit 3
 }
 
+validate_monitor_checkpoint() {
+    local file="$1" destination="$2" bytes
+    [[ -f "$file" && ! -L "$file" && ! -L "$destination" && ! -L "${destination%/*}" ]] || return 1
+    bytes=$(stat -c %s "$file") || return 1
+    ((bytes>0 && bytes<=67108864)) || return 1
+    jq -e '
+      type=="object" and
+      all(to_entries[]|select(.key|IN("schema","version","epoch","startedAt","finishedAt","completedAt","observedAt"));
+        .value==null or ((.value|type)=="number" and (.value|isfinite) and .value>=0)) and
+      (if .deferral==null then true else .deferral.schema==1 and (.deferral.code|type)=="string" and (.deferral.eligible|type)=="boolean" end) and
+      (.version|type)=="number" and .version>=17 and
+      all(.issues,.sabProgress,.downloadLedger,.downloadDismissalBatches,.sabServerStats,.apiCapabilities,.historyCursors,.monitor,.monitor.notification,.telemetry,.telemetry.patterns;type=="object") and
+      ((.monitor.lastDetailedSummaryAt // 0)|type)=="number"' "$file" >/dev/null 2>&1
+}
+
 save_state() {
 
     local new_state="$1"
     local display_state="${STATE_STORAGE_FILE:-$STATE_FILE}"
 
-    if ! ae_checkpoint_guard "$new_state" "$display_state" || ! validate_state_schema "$new_state"; then
+    if ! validate_monitor_checkpoint "$new_state" "$display_state"; then
 
         log "ERROR: Refusing to replace state with invalid JSON or schema: $new_state"
 
@@ -5002,8 +5017,6 @@ begin_monitor_run() {
         .monitor.lastPhase = "startup"
         |
         .monitor.lastError = ""
-        |
-        .monitor.phaseTimings = {}
         ' \
         "$STATE_FILE" >"$tmp" || return 1
 
@@ -5043,7 +5056,8 @@ complete_monitor_run() {
                 {};
                 .[$timing.phase] = $timing.seconds
             )
-        )
+        ) |
+        .monitor.recentRuns=((.monitor.recentRuns // [])+[{startedAt:.monitor.lastStartedAt,completedAt:$now,status:$status,phases:.monitor.phaseTimings}]|.[-4:])
         ' \
         "$STATE_FILE" >"$tmp" || return 1
 
@@ -7679,12 +7693,14 @@ resolve_missing_issues() {
     local only_key="${1:-}"
 
     active_records=$(
-        jq -c --arg only "$only_key" '
+        jq -c --arg only "$only_key" --rawfile seen "$SEEN_ISSUES_FILE" '
+            ($seen|split("\n")|map({key:.,value:true})|from_entries) as $seen |
             .issues
             | to_entries[]
             | select(.value.active == true)
             # Reporting is checked after the ordinary lifecycle snapshot.
             | select($only=="" or .key==$only)
+            | select($seen[.key]!=true)
         ' "$STATE_FILE"
     )
 
@@ -7917,11 +7933,26 @@ queue_group_notification() {
     log "Queued issue for grouped notification"
 }
 
+prepare_monitor_reporting_snapshot() {
+    MONITOR_REPORTING_SNAPSHOT="${TMP_DIR}/reporting-snapshot.json"
+    jq -c '{monitor:{missedImports:(.monitor.missedImports // {})},downloadLedger:(.downloadLedger // {}|
+      with_entries(.value|=with_entries(select(.key|IN("arrGrabbedAt","sabQueuedAt","arrQueueLastSeen","sabQueueLastSeen","firstSeen", "arrImportedAt","arrFailedAt","arrIgnoredAt","arrReconciledAt","sabCompletedAt","sabFailedAt","manuallyDismissedAt","historicalArchivedAt","flowEnrolled","targets","reconciliationLastScanOk")))))}' \
+      "$STATE_FILE" >"$MONITOR_REPORTING_SNAPSHOT" || return 1
+    local blockers="${MEDIA_CLEANUP_BLOCKERS_FILE:-/mnt/vault/cloud/logs/script/media_cleanup/state/sab/cleanup-blockers.json}"
+    MONITOR_REPORTING_BLOCKERS="${TMP_DIR}/reporting-blocker-snapshot.json"
+    if [[ -f "$blockers" && ! -L "$blockers" ]] && jq -e '.schema==1 and (.downloads|type)=="object"' "$blockers" >/dev/null;then
+        cp "$blockers" "$MONITOR_REPORTING_BLOCKERS"
+    else printf '{"downloads":{}}' >"$MONITOR_REPORTING_BLOCKERS";fi
+}
+
 monitor_reporting_context() {
     local record="$1" blockers="${MEDIA_CLEANUP_BLOCKERS_FILE:-/mnt/vault/cloud/logs/script/media_cleanup/state/sab/cleanup-blockers.json}" input="$TMP_DIR/reporting-blockers.json"
     [[ -f "${STATE_FILE:-}" ]] || { printf '%s\n' "$record";return 0; }
-    if [[ -f "$blockers" && ! -L "$blockers" ]] && jq -e '.schema==1 and (.downloads|type)=="object"' "$blockers" >/dev/null;then cp "$blockers" "$input";else printf '{"downloads":{}}' >"$input";fi
-    TZ=Asia/Singapore jq -c --slurpfile state "$STATE_FILE" --slurpfile blockers "$input" --argjson now "$START_TIME" --argjson days "$HISTORICAL_REVIEW_ARCHIVE_DAYS" '
+    local reporting_state="$STATE_FILE"
+    if [[ -n "${MONITOR_REPORTING_SNAPSHOT:-}" && -f "$MONITOR_REPORTING_SNAPSHOT" && -f "${MONITOR_REPORTING_BLOCKERS:-}" ]];then
+        reporting_state="$MONITOR_REPORTING_SNAPSHOT";input="$MONITOR_REPORTING_BLOCKERS"
+    elif [[ -f "$blockers" && ! -L "$blockers" ]] && jq -e '.schema==1 and (.downloads|type)=="object"' "$blockers" >/dev/null;then cp "$blockers" "$input";else printf '{"downloads":{}}' >"$input";fi
+    TZ=Asia/Singapore jq -c --slurpfile state "$reporting_state" --slurpfile blockers "$input" --argjson now "$START_TIME" --argjson days "$HISTORICAL_REVIEW_ARCHIVE_DAYS" --argjson recoveryEnabled "$AUTOMATION_MISSED_IMPORT_ENABLED" '
       (.issueKey // ""|split(":")|last // ""|ascii_downcase) as $id | ($state[0].downloadLedger[$id] // {}) as $ledger |
       ([$ledger.arrGrabbedAt,$ledger.sabQueuedAt,$ledger.arrQueueLastSeen,$ledger.sabQueueLastSeen,$ledger.firstSeen]|map(. // 0)|max) as $last |
       if (.event // "new"|IN("resolved","completed","reconciled","dismissed","batch-dismissed")) then del(.reporting)
@@ -7938,6 +7969,11 @@ monitor_reporting_context() {
           finding:"Completed download has no verified import.",action:((if $m.pending then "Recovery pending: " else "Recovery held: " end)+$m.reason+". Payload preserved; no forced import or library deletion."),
           next:(if $m.pending then "Automatic recovery/verification continues within existing windows and retry budgets. No acknowledgement is required."
                 else "Review the specific identity, policy, monitoring, source or retry blocker above; automatic import remains guarded." end)}
+      elif $recoveryEnabled==true and .classification=="DOWNLOAD_FLOW_IMPORT_MISSING" and $ledger.flowEnrolled==true and
+        ([$ledger.arrImportedAt,$ledger.arrFailedAt,$ledger.arrIgnoredAt,$ledger.arrReconciledAt,$ledger.manuallyDismissedAt]|map(. // 0)|max)==0 then
+        .reporting={status:"pending",outcome:"Awaiting automatic recovery assessment",finding:"Completed download has no verified import yet.",
+          action:"Exact-target reconciliation and guarded import eligibility are queued; payload preserved.",
+          next:"Automatic checks resume on scheduled scans. Only a proven source, identity, policy or retry blocker requires review; no forced import or acknowledgement is needed."}
       elif (.classification|startswith("SAB_STRANDED")) and ($blockers[0].downloads[$id] // null)!=null and $blockers[0].downloads[$id].observedAt>=$now-172800 then
         .reporting={status:"review",finding:("Last cleanup blocker: "+$blockers[0].downloads[$id].reason+"; observed "+($blockers[0].downloads[$id].observedAt|strflocaltime("%Y-%m-%d %H:%M %Z"))),action:"Cleanup preserved the payload; current library/import proof is insufficient.",next:"Scheduled cleanup retries exact evidence. Review the stated identity/path/source blocker if it persists."}
       else . end' <<<"$record"
@@ -7945,7 +7981,7 @@ monitor_reporting_context() {
 
 notification_record_text() {
     local record="$1"
-    record=$(monitor_reporting_context "$record") || return 1
+    if [[ "${2:-false}" != true ]];then record=$(monitor_reporting_context "$record") || return 1;fi
     # Presentation only: the durable outbox/state retain the complete evidence.
     jq -r '
       def short($n): gsub("[\\r\\n\\t]+";" ") | gsub(" +";" ") | if length>$n then .[0:$n]+"…" else . end;
@@ -7996,6 +8032,7 @@ notification_record_text() {
          else (.automation.reason|short(360)) end
        elif ($class|startswith("CF_REJECT")) then "Await guarded policy evaluation; a lower score alone does not authorize disposal."
        elif $class=="ARR_POLICY_AUTOMATION" and ($detail|contains("distinct below-minimum downloads")) then "Review recent Recyclarr/profile changes. Only replacement searches are held; redundant releases continue within their normal budgets."
+       elif $class|test("^(ARR_DOWNLOAD_FAILED_HISTORY|SAB_DOWNLOAD_FAILED_.*)$") then "Recorded failure of this attempt only. Native Arr retry and newer exact-target import are checked automatically; review only if no current attempt or verified file succeeds."
        elif $class|startswith("SAB_STALLED_") then "Check SAB connections, provider errors and the active job. Monitoring rechecks automatically; no restart, rejection or replacement is triggered by this alert."
        elif $class=="SAB_STRANDED_POLICY_CLEANUP" then "Guarded cleanup retries on schedule; inspect the specific cleanup blocker if it persists. No library deletion is required."
        elif $class=="ARR_PACK_AUTOMATION" then "Native pack import is rechecked automatically. Any unresolved mapping protects the payload; review the named proof stage if it persists."
@@ -8119,6 +8156,7 @@ send_grouped_notification() {
     monitor_outbox_load || return 1
     [ -f "$NOTIFICATION_BATCH" ] || return 0
     [ -s "$NOTIFICATION_BATCH" ] || return 0
+    prepare_monitor_reporting_snapshot || return 1
 
     local total
     local sorted_file
@@ -8261,15 +8299,9 @@ record_normalized_issue() {
 
     now=$(date +%s)
 
-    active=$(jq -r \
-        --arg key "$issue_key" \
-        '(.issues[$key].active // false) | tostring' \
-        "$STATE_FILE")
-
-    first_seen=$(jq -r \
-        --arg key "$issue_key" \
-        '.issues[$key].firstSeen // 0' \
-        "$STATE_FILE")
+    local previous_signature
+    IFS='|' read -r active first_seen previous_signature < <(jq -r --arg key "$issue_key" \
+        '(.issues[$key] // {})|[(.active==true),(.firstSeen // 0),(.signature // "")]|join("|")' "$STATE_FILE")
 
     if [ "$active" = true ] &&
        [[ "$first_seen" =~ ^[0-9]+$ ]] &&
@@ -8296,7 +8328,7 @@ record_normalized_issue() {
         "$stage" \
         "$signature_message")
 
-    if issue_transition_should_persist "$issue_key" "$signature"; then
+    if [[ "$active" != true || "$previous_signature" != "$signature" ]]; then
         persist_issue_transition=true
     fi
 
@@ -11473,7 +11505,7 @@ process_sab_orphans() {
 
         [ -n "$item" ] || continue
         if (( fs_processed > 0 && SECONDS-fs_started >= SAB_FILESYSTEM_BATCH_SECONDS )); then break; fi
-        runtime_budget_allows_optional_phase "sab-filesystem-batch" || return 1
+        runtime_budget_allows_optional_phase "sab-filesystem-batch" || break
         fs_last=$(jq -r '.auditKey' <<<"$item") || return 1
         ((fs_processed++)) || true
 
@@ -11930,10 +11962,12 @@ process_sab_orphans() {
     local fs_state="${TMP_DIR}/state.fs-progress.json"
     # End-of-pass means all records after the previous cursor were inspected.
     # New/changed records sorting before it are picked up on the next hourly pass.
-    if (( fs_processed >= fs_total )); then
-        fs_last=""
+    if (( fs_processed >= fs_total )); then fs_last=""
+    elif (( fs_processed == 0 ));then fs_last="$fs_cursor"
     fi
-    jq --arg cursor "$fs_last" '.monitor.sabFilesystemCursor=$cursor' "$STATE_FILE" >"$fs_state" && save_state "$fs_state" || return 1
+    jq --arg cursor "$fs_last" --argjson checked "$fs_processed" --argjson total "$fs_total" --argjson now "$START_TIME" '
+      .monitor.sabFilesystemCursor=$cursor |
+      .monitor.workProgress.filesystem={observedAt:$now,checked:$checked,remaining:($total-$checked),cursor:$cursor}' "$STATE_FILE" >"$fs_state" && save_state "$fs_state" || return 1
     log "SAB filesystem slice: checked=$fs_processed remaining=$((fs_total-fs_processed)); unchecked issues preserved"
 }
 
@@ -11951,6 +11985,31 @@ carry_deferred_filesystem_issue_counts() {
     IFS=$'\t' read -r info warning error <<<"$counts"
     INFO_COUNT=$((INFO_COUNT+info)); WARNING_COUNT=$((WARNING_COUNT+warning)); ERROR_COUNT=$((ERROR_COUNT+error))
     TOTAL_ISSUES=$((TOTAL_ISSUES+info+warning+error))
+}
+
+run_sab_filesystem_slice() {
+if sab_filesystem_scan_due; then
+  if runtime_budget_allows_optional_phase "sab-filesystem-scan"; then
+    start_monitor_phase "sab-filesystem-scan"
+    prepare_sab_filesystem_scan || true
+    if ! process_sab_orphans; then SAB_FILESYSTEM_SCAN_OK=false; fi
+    if [ "$SAB_FILESYSTEM_SCAN_OK" = true ] && [ "$SAB_HISTORY_OK" = true ] &&
+       [ "$SONARR_QUEUE_OK" = true ] && [ "$RADARR_QUEUE_OK" = true ] &&
+       [ -z "$(jq -r '.monitor.sabFilesystemCursor // ""' "$STATE_FILE")" ]; then
+        fs_cursor_tmp="${TMP_DIR}/state.filesystem-cursor.json"
+        jq --argjson now "$START_TIME" '.monitor.sabFilesystemLastSuccessfulAt=$now' "$STATE_FILE" >"$fs_cursor_tmp" && save_state "$fs_cursor_tmp"
+    fi
+    end_monitor_phase "sab-filesystem-scan"
+  else
+    SAB_FILESYSTEM_SCAN_OK=false
+    SAB_FILESYSTEM_SCAN_DEFERRED=true
+    SAB_FILESYSTEM_SCAN_REASON="Runtime budget deferred filesystem scan"
+  fi
+else
+    SAB_FILESYSTEM_SCAN_OK=false
+    SAB_FILESYSTEM_SCAN_DEFERRED=true
+    SAB_FILESYSTEM_SCAN_REASON="Scheduled hourly filesystem audit not due; prior issues preserved"
+fi
 }
 
 sab_filesystem_scan_due() {
@@ -14065,7 +14124,7 @@ update_download_reconciliation_state() {
         --argjson now "$START_TIME" \
         --argjson confirmRuns "$DOWNLOAD_LEDGER_RECONCILE_CONFIRM_RUNS" \
         '
-        reduce $results[] as $result (
+        reduce ($results|group_by(.id)|map(last))[] as $result (
             .;
             ($result.id // "") as $id
             |
@@ -14103,7 +14162,8 @@ update_download_reconciliation_state() {
                                 (.downloadLedger[$id].reconciliationCandidateRuns // 0) > 0
                             then
                                 (.downloadLedger[$id].reconciliationCandidateRuns // 0) +
-                                (if $result.kind=="target-satisfied" and $now-(.downloadLedger[$id].reconciliationCandidateLastSeenAt // 0)<240 then 0 else 1 end)
+                                (if $now<=(.downloadLedger[$id].reconciliationCandidateLastSeenAt // 0) or
+                                    ($result.kind=="target-satisfied" and $now-(.downloadLedger[$id].reconciliationCandidateLastSeenAt // 0)<240) then 0 else 1 end)
                             else 1
                             end
                         ) as $candidateRuns
@@ -14697,7 +14757,6 @@ perform_download_ledger_reconciliation() {
     [ "$DOWNLOAD_LEDGER_RECONCILE_ENABLED" = true ] || return 0
 
     local candidates_file="${TMP_DIR}/download-reconciliation-candidates.jsonl"
-    local file_candidates="${TMP_DIR}/download-reconciliation-file-candidates.txt"
     local record
     local download_id
     local app
@@ -14707,7 +14766,6 @@ perform_download_ledger_reconciliation() {
     local candidate_key
 
     : >"$DOWNLOAD_LEDGER_RECONCILIATION_RESULTS_FILE"
-    : >"$file_candidates"
 
     jq -c \
         --argjson now "$START_TIME" \
@@ -14768,6 +14826,8 @@ perform_download_ledger_reconciliation() {
                 )
             )
             | {
+                confirmRank:(if (.value.reconciliationCandidateRuns // 0)>0 then 0 else 1 end),
+                lastAttempt:(.value.reconciliationLastAttemptAt // 0),
                 activeRank: (
                     if ($issues["FLOW:DOWNLOAD:" + .key].active // false)
                     then 0
@@ -14778,98 +14838,59 @@ perform_download_ledger_reconciliation() {
                 record: .value
             }
         ]
-        | sort_by(.activeRank, .candidateEpoch)
+        | sort_by(.confirmRank, .lastAttempt, .activeRank, .candidateEpoch)
         | .[:$maximum]
         | .[].record
         ' "$STATE_FILE" >"$candidates_file" || return 1
 
+    local deferred=false processed=0 selected
+    selected=$(wc -l <"$candidates_file")
     while IFS= read -r record; do
-
-        [ -n "$record" ] || continue
-        runtime_budget_allows_optional_phase "exact-history-batch" || return 1
-
+        [[ -n "$record" ]] || continue
+        if ! runtime_budget_allows_optional_phase "exact-reconciliation-batch";then deferred=true;break;fi
         download_id=$(jq -r '.id' <<<"$record")
         app=$(jq -r '.app // ""' <<<"$record")
-
         download_ledger_can_evaluate "$app" || continue
         ((DOWNLOAD_LEDGER_RECONCILIATION_CHECKED_COUNT++)) || true
-
         candidate_key=$(stable_issue_hash "${app}|${download_id}")
         history_page="${TMP_DIR}/${app,,}-reconcile-history-${candidate_key}.json"
         identity_history="${TMP_DIR}/${app,,}-reconcile-identities-${candidate_key}.json"
-
-        if ! fetch_arr_history_by_download_id \
-            "$app" \
-            "$download_id" \
-            "$history_page"
-        then
+        : >"$DOWNLOAD_LEDGER_RECONCILIATION_RESULTS_FILE"
+        # Finish and checkpoint each exact candidate before taking another.
+        # No history-only batch can consume the budget ahead of all file checks.
+        if ! fetch_arr_history_by_download_id "$app" "$download_id" "$history_page";then
             ((DOWNLOAD_LEDGER_RECONCILIATION_FAILED_COUNT++)) || true
-            log "WARNING: ${app} exact history reconciliation failed for ${download_id}: endpoint=${API_LAST_ENDPOINT}; ${API_LAST_ERROR}"
-            write_download_reconciliation_result \
-                "$download_id" "$app" false false \
-                "" "" "INFO" "" \
-                "Exact history API check failed" \
-                "Endpoint: ${API_LAST_ENDPOINT}; ${API_LAST_ERROR}"
-            continue
+            write_download_reconciliation_result "$download_id" "$app" false false "" "" INFO "" \
+                "Exact history API check failed" "Endpoint: ${API_LAST_ENDPOINT}; ${API_LAST_ERROR}" || return 1
+        else
+            collect_targeted_history_identities "$app" "$history_page" "$identity_history" || return 1
+            update_download_ledger_state || return 1
+            if ! record_exact_history_reconciliation "$download_id" "$app" "$history_page";then
+                refreshed_record=$(jq -c --arg id "${download_id,,}" '.downloadLedger[$id] // empty' "$STATE_FILE") || return 1
+                [[ -n "$refreshed_record" ]] || return 1
+                if ! record_inactive_target_reconciliation "$download_id" "$app" "$refreshed_record";then
+                    record_arr_database_file_reconciliation "$download_id" "$app" "$refreshed_record" || true
+                    if jq -se --arg id "$download_id" 'any(.[];.id==$id and .scanOk==true and .evidenceFound==false)' "$DOWNLOAD_LEDGER_RECONCILIATION_RESULTS_FILE" >/dev/null;then
+                        review_current_targets_satisfied "$download_id" "$app" "$refreshed_record" || true
+                        local review_reason_state="$TMP_DIR/review-reason-state.json"
+                        jq --arg id "$download_id" --arg reason "$REVIEW_TARGET_REASON" --argjson now "$START_TIME" \
+                            '.downloadLedger[$id].targetSatisfactionLastReason=$reason|.downloadLedger[$id].targetSatisfactionCheckedAt=$now' \
+                            "$STATE_FILE" >"$review_reason_state" && save_state "$review_reason_state" || return 1
+                    fi
+                fi
+            fi
         fi
-
-        collect_targeted_history_identities \
-            "$app" \
-            "$history_page" \
-            "$identity_history" || true
-
-        if record_exact_history_reconciliation \
-            "$download_id" \
-            "$app" \
-            "$history_page"
-        then
-            continue
-        fi
-
-        printf '%s\t%s\n' "$download_id" "$app" >>"$file_candidates"
-
+        update_download_reconciliation_state || return 1
+        processed=$((processed+1))
     done <"$candidates_file"
-
-    # Merge exact identities discovered from targeted history before the
-    # database-file fallback evaluates Sonarr/Radarr object records.
-    if ! update_download_ledger_state; then
-        log "ERROR: Unable to merge targeted Arr identities into download ledger"
-        return 1
-    fi
-
-    while IFS=$'\t' read -r download_id app; do
-
-        [ -n "$download_id" ] || continue
-        runtime_budget_allows_optional_phase "exact-file-batch" || return 1
-
-        refreshed_record=$(jq -c \
-            --arg id "${download_id,,}" \
-            '.downloadLedger[$id] // empty' \
-            "$STATE_FILE")
-
-        [ -n "$refreshed_record" ] || continue
-
-        if record_inactive_target_reconciliation "$download_id" "$app" "$refreshed_record";then continue;fi
-        record_arr_database_file_reconciliation \
-            "$download_id" \
-            "$app" \
-            "$refreshed_record" || true
-        # Existing files may satisfy a requirement without proving this attempt
-        # imported them. Keep that distinct from native import ownership.
-        if jq -se --arg id "$download_id" 'any(.[];.id==$id and .scanOk==true and .evidenceFound==false)' "$DOWNLOAD_LEDGER_RECONCILIATION_RESULTS_FILE" >/dev/null;then
-            review_current_targets_satisfied "$download_id" "$app" "$refreshed_record" || true
-            local review_reason_state="$TMP_DIR/review-reason-state.json"
-            jq --arg id "$download_id" --arg reason "$REVIEW_TARGET_REASON" --argjson now "$START_TIME" '.downloadLedger[$id].targetSatisfactionLastReason=$reason|.downloadLedger[$id].targetSatisfactionCheckedAt=$now' "$STATE_FILE" >"$review_reason_state" && save_state "$review_reason_state" || return 1
-        fi
-
-    done <"$file_candidates"
-
-    if ! update_download_reconciliation_state; then
-        log "ERROR: Unable to update automatic download reconciliation state"
-        return 1
-    fi
-
+    local progress="$TMP_DIR/reconciliation-progress.json"
+    jq --argjson now "$START_TIME" --argjson selected "$selected" --argjson processed "$processed" --argjson deferred "$deferred" \
+       '.monitor.workProgress.reconciliation={observedAt:$now,selected:$selected,checked:$processed,deferred:$deferred}' \
+       "$STATE_FILE" >"$progress" && save_state "$progress" || return 1
     queue_download_reconciliation_notifications || return 1
+    log "Exact reconciliation slice: checked=$processed selected=$selected deferred=$deferred; completed candidate results checkpointed"
+    [[ "$deferred" != true ]] || return 75
+    return 0
 }
 
 download_ledger_arr_queue_contains() {
@@ -14941,8 +14962,12 @@ apply_policy_ledger_dispositions() {
 # Persist only the last evaluated record. A runtime deferral is partial coverage,
 # never a failed ledger or evidence that unseen issues have recovered.
 save_download_ledger_issue_cursor() {
-    local cursor="$1" tmp="${TMP_DIR}/state.ledger-issue-cursor.json"
-    jq --arg cursor "$cursor" '.monitor.downloadLedgerIssueCursor=$cursor' \
+    local cursor="$1" checked="${2:-0}" selected="${3:-0}" complete="${4:-true}" tmp="${TMP_DIR}/state.ledger-issue-cursor.json"
+    jq --arg cursor "$cursor" --argjson checked "$checked" --argjson selected "$selected" --argjson complete "$complete" --argjson now "$START_TIME" '
+        if $complete or $cursor!="" then .monitor.downloadLedgerIssueCursor=$cursor else . end |
+        (.monitor.workProgress.ledgerIssues.completedAt // 0) as $previous |
+        .monitor.workProgress.ledgerIssues={observedAt:$now,checked:$checked,selected:$selected,deferred:($complete|not),
+          cursor:(.monitor.downloadLedgerIssueCursor // ""),completedAt:(if $complete then $now else $previous end)}' \
         "$STATE_FILE" >"$tmp" && save_state "$tmp"
 }
 
@@ -14951,7 +14976,7 @@ process_download_ledger_issues() {
 
     local now
     local records_file="${TMP_DIR}/download-ledger-records.jsonl"
-    local last_evaluated="" record_id
+    local last_evaluated="" record_id evaluated=0 total
 
     now=$(date +%s)
 
@@ -14964,18 +14989,18 @@ process_download_ledger_issues() {
           | sort_by(.id) | (map(select(.id > $cursor)) + map(select(.id <= $cursor)))[]' \
         "$STATE_FILE" >"$records_file" || return 1
 
+    total=$(wc -l <"$records_file")
     while IFS= read -r record; do
 
         [ -n "$record" ] || continue
         if ! runtime_budget_allows_optional_phase "download-ledger-batch";then
             # Keep the previous cursor if no record could be evaluated this run.
-            if [[ -n "$last_evaluated" ]];then
-                save_download_ledger_issue_cursor "$last_evaluated" || return 1
-            fi
+            save_download_ledger_issue_cursor "$last_evaluated" "$evaluated" "$total" false || return 1
             return 75
         fi
         record_id=$(jq -er '.id|select(type=="string" and length>0)' <<<"$record") || return 1
         last_evaluated="$record_id"
+        evaluated=$((evaluated+1))
 
         local download_id
         local app
@@ -15002,26 +15027,23 @@ process_download_ledger_issues() {
         local detail
         local current_arr_issue=false
 
-        download_id=$(jq -r '.id' <<<"$record")
-        app=$(jq -r '.app // ""' <<<"$record")
-        flow_enrolled=$(jq -r '(.flowEnrolled // false) | tostring' <<<"$record")
-
+        # One parse, with NUL delimiters: titles/messages may contain tabs or newlines.
+        local -a fields=()
+        mapfile -d '' -t fields < <(jq -j '[.id,(.app // ""),(.flowEnrolled==true),
+            (.title // .release // "Unknown download"),(.release // "Unknown release"),
+            (.arrGrabbedAt // 0),(.sabQueuedAt // 0),(.sabQueueLastSeen // 0),(.sabCompletedAt // 0),(.sabFailedAt // 0),
+            (.arrImportedAt // 0),(.arrFailedAt // 0),(.arrIgnoredAt // 0),(.arrReconciledAt // 0),(.manuallyDismissedAt // 0),
+            (.reconciliationCandidateRuns // 0),(.arrQueueLastSeen // 0),(.arrQueueStatus // "not observed"),
+            (.sabStatus // "not observed"),(.reconciliationLastReason // "Not yet checked"),(.reconciliationLastDetail // "")]
+            | .[] | tostring,"\u0000"' <<<"$record")
+        [[ ${#fields[@]} == 21 ]] || return 1
+        download_id=${fields[0]};app=${fields[1]};flow_enrolled=${fields[2]}
         download_ledger_can_evaluate "$app" || continue
-        [ "$flow_enrolled" = true ] || continue
-
-        title=$(jq -r '.title // .release // "Unknown download"' <<<"$record")
-        release=$(jq -r '.release // "Unknown release"' <<<"$record")
-        grabbed_at=$(jq -r '.arrGrabbedAt // 0' <<<"$record")
-        sab_queued_at=$(jq -r '.sabQueuedAt // 0' <<<"$record")
-        sab_queue_last_seen=$(jq -r '.sabQueueLastSeen // 0' <<<"$record")
-        sab_completed_at=$(jq -r '.sabCompletedAt // 0' <<<"$record")
-        sab_failed_at=$(jq -r '.sabFailedAt // 0' <<<"$record")
-        arr_imported_at=$(jq -r '.arrImportedAt // 0' <<<"$record")
-        arr_failed_at=$(jq -r '.arrFailedAt // 0' <<<"$record")
-        arr_ignored_at=$(jq -r '.arrIgnoredAt // 0' <<<"$record")
-        arr_reconciled_at=$(jq -r '.arrReconciledAt // 0' <<<"$record")
-        manually_dismissed_at=$(jq -r '.manuallyDismissedAt // 0' <<<"$record")
-        reconciliation_candidate_runs=$(jq -r '.reconciliationCandidateRuns // 0' <<<"$record")
+        [[ "$flow_enrolled" == true ]] || continue
+        title=${fields[3]};release=${fields[4]};grabbed_at=${fields[5]};sab_queued_at=${fields[6]}
+        sab_queue_last_seen=${fields[7]};sab_completed_at=${fields[8]};sab_failed_at=${fields[9]}
+        arr_imported_at=${fields[10]};arr_failed_at=${fields[11]};arr_ignored_at=${fields[12]};arr_reconciled_at=${fields[13]}
+        manually_dismissed_at=${fields[14]};reconciliation_candidate_runs=${fields[15]}
 
         if (( arr_imported_at > 0 ||
               arr_failed_at > 0 ||
@@ -15120,11 +15142,11 @@ process_download_ledger_issues() {
         detail+="Download ID: ${download_id}"$'\n'
         detail+="Release: ${release}"$'\n'
         detail+="Exact flow age: ${age_minutes} minute(s)"$'\n'
-        detail+="Historical Arr queue status (last seen epoch $(jq -r '.arrQueueLastSeen // 0' <<<"$record")): $(jq -r '.arrQueueStatus // "not observed"' <<<"$record"); not a current queue observation"$'\n'
-        detail+="Last SAB status: $(jq -r '.sabStatus // "not observed"' <<<"$record")"
+        detail+="Historical Arr queue status (last seen epoch ${fields[16]}): ${fields[17]}; not a current queue observation"$'\n'
+        detail+="Last SAB status: ${fields[18]}"
 
-        detail+=$'\n'"Reconciliation: $(jq -r '.reconciliationLastReason // "Not yet checked"' <<<"$record")"
-        detail+=$'\n'"Evidence: $(jq -r '.reconciliationLastDetail // ""' <<<"$record")"
+        detail+=$'\n'"Reconciliation: ${fields[19]}"
+        detail+=$'\n'"Evidence: ${fields[20]}"
 
         record_normalized_issue \
             "FLOW:DOWNLOAD:${download_id}" \
@@ -15145,7 +15167,7 @@ process_download_ledger_issues() {
         ((DOWNLOAD_LEDGER_ISSUE_COUNT++)) || true
 
     done <"$records_file"
-    save_download_ledger_issue_cursor "" || return 1
+    save_download_ledger_issue_cursor "" "$evaluated" "$total" true || return 1
     return 0
 }
 
@@ -15199,10 +15221,13 @@ process_exact_download_ledger() {
     fi
 
     apply_policy_ledger_dispositions || return 1
-    if ! perform_download_ledger_reconciliation; then
-        log "ERROR: Unable to complete automatic download reconciliation"
-        return 1
-    fi
+    local reconciliation_rc=0
+    perform_download_ledger_reconciliation || reconciliation_rc=$?
+    case "$reconciliation_rc" in
+        0) ;;
+        75) log "INFO: Exact reconciliation partially completed; remaining candidates resume by least-recent attempt";;
+        *) log "ERROR: Unable to complete automatic download reconciliation; completed checkpoints retained";return 1;;
+    esac
 
     if ! queue_download_batch_dismissal_notifications; then
         log "ERROR: Unable to queue batch download-dismissal notifications"
@@ -15231,7 +15256,7 @@ process_exact_download_ledger() {
             ;;
     esac
 
-    DOWNLOAD_LEDGER_SCAN_OK=true
+    [[ "$reconciliation_rc" != 0 ]] || DOWNLOAD_LEDGER_SCAN_OK=true
     return 0
 }
 
@@ -19413,6 +19438,14 @@ if runtime_budget_allows_optional_phase "import-receipts"; then
     end_monitor_phase "import-receipts"
 fi
 
+SAB_FILESYSTEM_SLICE_ATTEMPTED=false
+# Use the existing five-minute invocations; no added scheduler. Alternate due
+# slices to prevent a large exact-ledger backlog starving completed-source checks.
+if (( (START_TIME / (MONITOR_EXPECTED_INTERVAL_MINUTES*60)) % 2 == 0 )) && sab_filesystem_scan_due;then
+    run_sab_filesystem_slice
+    SAB_FILESYSTEM_SLICE_ATTEMPTED=true
+fi
+
 if runtime_budget_allows_optional_phase "download-ledger-reconciliation"; then
     start_monitor_phase "download-ledger-reconciliation"
     process_exact_download_ledger || true
@@ -19425,28 +19458,7 @@ fi
 # SAB CROSS-APP CHECK
 ###############################################################################
 
-if sab_filesystem_scan_due; then
-  if runtime_budget_allows_optional_phase "sab-filesystem-scan"; then
-    start_monitor_phase "sab-filesystem-scan"
-    prepare_sab_filesystem_scan || true
-    if ! process_sab_orphans; then SAB_FILESYSTEM_SCAN_OK=false; fi
-    if [ "$SAB_FILESYSTEM_SCAN_OK" = true ] && [ "$SAB_HISTORY_OK" = true ] &&
-       [ "$SONARR_QUEUE_OK" = true ] && [ "$RADARR_QUEUE_OK" = true ] &&
-       [ -z "$(jq -r '.monitor.sabFilesystemCursor // ""' "$STATE_FILE")" ]; then
-        fs_cursor_tmp="${TMP_DIR}/state.filesystem-cursor.json"
-        jq --argjson now "$START_TIME" '.monitor.sabFilesystemLastSuccessfulAt=$now' "$STATE_FILE" >"$fs_cursor_tmp" && save_state "$fs_cursor_tmp"
-    fi
-    end_monitor_phase "sab-filesystem-scan"
-  else
-    SAB_FILESYSTEM_SCAN_OK=false
-    SAB_FILESYSTEM_SCAN_DEFERRED=true
-    SAB_FILESYSTEM_SCAN_REASON="Runtime budget deferred filesystem scan"
-  fi
-else
-    SAB_FILESYSTEM_SCAN_OK=false
-    SAB_FILESYSTEM_SCAN_DEFERRED=true
-    SAB_FILESYSTEM_SCAN_REASON="Scheduled hourly filesystem audit not due; prior issues preserved"
-fi
+if [[ "$SAB_FILESYSTEM_SLICE_ATTEMPTED" != true ]];then run_sab_filesystem_slice;fi
 
 start_monitor_phase "state-maintenance"
 carry_deferred_filesystem_issue_counts || log "WARNING: Could not summarize preserved filesystem issues"
