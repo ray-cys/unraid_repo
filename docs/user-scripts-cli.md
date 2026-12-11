@@ -669,3 +669,10 @@ appdata-retention and current-release full-budget integrity check. It reads one
 receipt, performs no probes, sends no email and starts no jobs. Pending evidence
 is explicitly different from failure or a passed scan. See the
 [validation rules and production schedule](hubble-automation-backlog.md#production-validation-after-deployment).
+
+### Media health incremental survey progress
+
+`media_health_monitor --automation-status` includes compact per-application
+missing-media catalogue completion time/count and current survey next-page,
+collected-count and error fields. Preparation resumes on existing monitor scans;
+this command is read-only and does not start a survey, import or search.

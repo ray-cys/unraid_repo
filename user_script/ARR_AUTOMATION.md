@@ -156,3 +156,39 @@ age thresholds are still evaluated for each row. Negative historical API retries
 are staggered by at most one expected cadence; new native imports and positive
 confirmation checks are not delayed. RAM indexes and caches confer no mutation
 permission and are removed with the invocation's temporary workspace.
+
+## Incremental missing-media discovery
+
+Missing-media catalogue preparation is read-only and runs on the existing monitor
+invocations, including outside action windows. It reads at most one 500-record
+native page per application per invocation, with a 20-second soft preparation
+envelope checked between applications. Individual API timeouts remain bounded.
+Successful pages are checkpointed in `automation-actions.json` under
+`missing.<application>.survey`; failed pages retry from the same cursor. Changing
+totals, duplicate IDs, incomplete coverage or unsupported identities do not
+publish a replacement catalogue. A partial scan never authorizes a search.
+
+A complete compact catalogue retains IDs and parent IDs, rather than full native
+responses. The weekly survey interval and 5,000-record ceiling are unchanged.
+Existing `baselineIds`, selections, rotation cursor and action history are
+preserved. Discovery refreshes in advance of the next weekly selection deadline;
+a catalogue prewarmed days earlier cannot substitute for this fresh pass. Catalogue expiry starts a new bounded pass; stale or partial evidence
+cannot be used for dispatch. A stalled partial pass restarts after enough expected
+cadences to cover the configured record ceiling plus two grace scans.
+
+`--automation-status` shows catalogue age/count, next page, collected count and
+survey errors without printing all cached IDs. New searches still require an
+approved native action window, the four-candidate/application selection limit,
+shared action budgets, seven-day target cooldown, two independent observations,
+and repeated fresh monitoring/history/queue/file/protection checks. No additional
+scheduler or native application configuration is introduced.
+
+## Batched lifecycle checkpoints
+
+The monitor retains each source-specific resolution guard and filters issues seen
+this run. Eligible transitions are then saved together, preserving acknowledgement
+reset and flapping behaviour. A shared `monitor.pendingResolutions` delivery journal
+is saved with the transition before notification preparation. Interrupted delivery
+resumes through the existing durable outbox; a failed checkpoint publishes no
+resolution notification. The journal is cleared after successful preparation.
+Already-cleared pending notices do not count as newly resolved issues on retry.

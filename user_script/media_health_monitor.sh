@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.46.1"
+readonly SCRIPT_VERSION="3.47.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -211,6 +211,7 @@ ae_checkpoint_guard() {
 # PURPOSE: Monitor Arr/SAB health and automate proven download-workflow recovery.
 # WORKFLOW: Collect native health, queues and history; prepare bounded recovery proofs before
 #   native action windows; repair monitoring identities only from two authoritative proofs;
+#   resume missing-media catalogue pages, batch eligible lifecycle checkpoints;
 #   submit guarded Auto imports/searches and group findings, waiting states and outcomes.
 # SAFETY LIMITS: Preserve uncertain or required downloads; no forced import or blind library
 #   deletion; obey action windows, budgets and native read-back.
@@ -4681,7 +4682,7 @@ validate_state_schema() {
 
     local candidate="$1"
 
-    jq -e "$(identity_validation_jq)"'
+    jq -e "$(identity_validation_jq)$(lifecycle_validation_jq)"'
         (.version | type) == "number"
         and (.version >= 17)
         and (.issues | type) == "object"
@@ -4696,7 +4697,7 @@ validate_state_schema() {
         and (.monitor.notification | type) == "object"
         and (.telemetry | type) == "object"
         and (.telemetry.patterns | type) == "object"
-        and identity_extensions_valid
+        and identity_extensions_valid and lifecycle_extensions_valid
         ' "$candidate" >/dev/null 2>&1
 }
 
@@ -4926,14 +4927,14 @@ validate_monitor_checkpoint() {
     [[ -f "$file" && ! -L "$file" && ! -L "$destination" && ! -L "${destination%/*}" ]] || return 1
     bytes=$(stat -c %s "$file") || return 1
     ((bytes>0 && bytes<=67108864)) || return 1
-    jq -e "$(identity_validation_jq)"'
+    jq -e "$(identity_validation_jq)$(lifecycle_validation_jq)"'
       type=="object" and
       all(to_entries[]|select(.key|IN("schema","version","epoch","startedAt","finishedAt","completedAt","observedAt"));
         .value==null or ((.value|type)=="number" and (.value|isfinite) and .value>=0)) and
       (if .deferral==null then true else .deferral.schema==1 and (.deferral.code|type)=="string" and (.deferral.eligible|type)=="boolean" end) and
       (.version|type)=="number" and .version>=17 and
       all(.issues,.sabProgress,.downloadLedger,.downloadDismissalBatches,.sabServerStats,.apiCapabilities,.historyCursors,.monitor,.monitor.notification,.telemetry,.telemetry.patterns;type=="object") and
-      ((.monitor.lastDetailedSummaryAt // 0)|type)=="number" and identity_extensions_valid' "$file" >/dev/null 2>&1
+      ((.monitor.lastDetailedSummaryAt // 0)|type)=="number" and identity_extensions_valid and lifecycle_extensions_valid' "$file" >/dev/null 2>&1
 }
 
 save_state() {
@@ -6379,29 +6380,20 @@ mark_notified() {
 # RESOLUTION TRACKING
 ###############################################################################
 
-mark_issue_resolved() {
-
-    local issue_key="$1"
-
-    local now
-    local tmp
-    local transition_cutoff
-    local flap_suppression_seconds
-
-    now=$(date +%s)
-    transition_cutoff=$((now - FLAP_WINDOW_MINUTES * 60))
-    flap_suppression_seconds=$((FLAP_SUPPRESSION_MINUTES * 60))
-
-    tmp="$TMP_DIR/state.resolved.json"
-
-    jq \
-        --arg key "$issue_key" \
-        --argjson now "$now" \
-        --argjson flapEnabled "$FLAP_DETECTION_ENABLED" \
-        --argjson transitionCutoff "$transition_cutoff" \
-        --argjson flapThreshold "$FLAP_TRANSITION_THRESHOLD" \
-        --argjson flapSuppressionSeconds "$flap_suppression_seconds" \
-        '
+# BEGIN MEDIA HEALTH LIFECYCLE BATCH
+# shellcheck shell=bash
+# Apply the existing resolution transition once for an already-guarded key batch.
+# No notification is published before this checkpoint validates and saves.
+# Pending delivery keys share the transition checkpoint, so interruption cannot
+# lose unresolved notification work between resolution and outbox insertion.
+mark_issues_resolved() {
+    local keys="$1" now="$2" tmp="$TMP_DIR/state.resolved.json"
+    jq --slurpfile rows "$keys" --argjson now "$now" \
+      --argjson flapEnabled "$FLAP_DETECTION_ENABLED" \
+      --argjson transitionCutoff "$((now-FLAP_WINDOW_MINUTES*60))" \
+      --argjson flapThreshold "$FLAP_TRANSITION_THRESHOLD" \
+      --argjson flapSuppressionSeconds "$((FLAP_SUPPRESSION_MINUTES*60))" '
+      reduce ($rows[]|select(._resume!=true)|.key) as $key (.;
         if .issues[$key] then
             (.issues[$key] // {}) as $old
             |
@@ -6433,7 +6425,8 @@ mark_issue_resolved() {
                 and ($wasFlapping | not)
             ) as $startFlapping
             |
-            .issues[$key].active = false
+            .monitor.pendingResolutions[$key]={resolvedAt:$now}
+            | .issues[$key].active = false
             |
             .issues[$key].resolvedAt = $now
             |
@@ -6462,11 +6455,24 @@ mark_issue_resolved() {
         else
             .
         end
-        ' \
-        "$STATE_FILE" >"$tmp" || return 1
-
-    save_state "$tmp"
+      )' "$STATE_FILE" >"$tmp" && save_state "$tmp"
 }
+
+finish_resolution_batch() {
+    local rows="$1" tmp="$TMP_DIR/state.resolution-finished.json"
+    jq --slurpfile rows "$rows" 'reduce $rows[] as $r (.;del(.monitor.pendingResolutions[$r.key]))' "$STATE_FILE" >"$tmp" && save_state "$tmp"
+}
+
+lifecycle_validation_jq() {
+    cat <<'LIFECYCLE_VALIDATION_JQ'
+def lifecycle_extensions_valid:
+  .monitor.pendingResolutions==null or
+  ((.monitor.pendingResolutions|type)=="object" and
+   all(.monitor.pendingResolutions|to_entries[];(.key|length)>0 and
+     (.value.resolvedAt|type)=="number" and .value.resolvedAt>0 and (.value.resolvedAt|floor)==.value.resolvedAt));
+LIFECYCLE_VALIDATION_JQ
+}
+# END MEDIA HEALTH LIFECYCLE BATCH
 
 ###############################################################################
 # OPERATOR ACKNOWLEDGEMENT AND DOWNLOAD DISMISSAL
@@ -7661,14 +7667,17 @@ resolve_missing_issues() {
     debug_log "Checking previously active issues for resolution"
 
     local active_records
+    local eligible="$TMP_DIR/resolution-eligible.jsonl" now
+    now=$(date +%s)
+    : >"$eligible"
     local only_key="${1:-}"
 
     active_records=$(
         jq -c --arg only "$only_key" --rawfile seen "$SEEN_ISSUES_FILE" '
             ($seen|split("\n")|map({key:.,value:true})|from_entries) as $seen |
-            .issues
-            | to_entries[]
-            | select(.value.active == true)
+            . as $state | .issues | to_entries[]
+            | . + {_resume:(.value.active!=true and $state.monitor.pendingResolutions[.key]!=null)}
+            | select(.value.active == true or ._resume)
             # Reporting is checked after the ordinary lifecycle snapshot.
             | select($only=="" or .key==$only)
             | select($seen[.key]!=true)
@@ -7681,6 +7690,26 @@ resolve_missing_issues() {
     }
 
     while IFS= read -r record; do
+        local -a guard_fields=()
+        mapfile -d '' -t guard_fields < <(jq -j '[.key,(.value.app // "")]|.[]|tostring,"\u0000"' <<<"$record")
+        [[ ${#guard_fields[@]} == 2 ]] || return 1
+        issue_seen_this_run "${guard_fields[0]}" && continue
+        if ! jq -e '._resume==true' <<<"$record" >/dev/null;then
+            source_can_resolve "${guard_fields[1]}" "${guard_fields[0]}" || continue
+        fi
+        printf '%s\n' "$record" >>"$eligible"
+    done <<<"$active_records"
+    [[ -s "$eligible" ]] || return 0
+    mark_issues_resolved "$eligible" "$now" || { log 'WARNING: Resolution checkpoint failed; no resolutions or notifications published';return 1; }
+    # One compact post-save projection replaces repeated full-state lookups.
+    jq -c --slurpfile rows "$eligible" --argjson now "$now" --argjson start "$START_TIME" '
+      . as $s|$rows[]|. as $row|.key as $key|$s.issues[$key] as $i|
+      {key:$key,value:$i,resumed:$row._resume,automaticKind:(if ($key|startswith("FLOW:DOWNLOAD:")) then
+        ($s.downloadLedger[$key|ltrimstr("FLOW:DOWNLOAD:")]|if (.arrReconciledAt // 0)>0 then (.reconciliationKind // "automatic") else "" end) else "" end),
+       flapping:(($i.flappingUntil // 0)>$now),stallRetired:(($key|startswith("SABnzbd:queue:stalled:")) and
+        ($s.sabProgress[$key|ltrimstr("SABnzbd:queue:stalled:")]|.eligible==false and .lastSeen>=$start))}' \
+      "$STATE_FILE" >"$eligible.rows" || return 1
+    while IFS= read -r record; do
 
         [ -n "$record" ] || continue
 
@@ -7689,7 +7718,6 @@ resolve_missing_issues() {
         local title
         local classification
         local first_seen
-        local now
         local lifetime_hours
         local notified_signature
         local severity
@@ -7697,139 +7725,100 @@ resolve_missing_issues() {
         local automatic_reconciliation=false
         local reconciliation_kind=""
 
-        issue_key=$(echo "$record" | jq -r '.key')
-        source=$(echo "$record" | jq -r '.value.app // ""')
-        title=$(echo "$record" | jq -r '.value.title // "Unknown"')
-        classification=$(echo "$record" | jq -r '.value.classification // "Unknown"')
-        severity=$(echo "$record" | jq -r '.value.severity // "INFO"')
-        notified_signature=$(echo "$record" | jq -r '.value.notifiedSignature // ""')
-
+        local -a fields=()
+        mapfile -d '' -t fields < <(jq -j '[.key,(.value.app // ""),(.value.title // "Unknown"),(.value.classification // "Unknown"),
+          (.value.severity // "INFO"),(.value.notifiedSignature // ""),(.value.firstSeen // 0),.automaticKind,.flapping,.stallRetired,.resumed,(.value.resolvedAt // 0)]|.[]|tostring,"\u0000"' <<<"$record")
+        [[ ${#fields[@]} == 12 ]] || return 1
+        issue_key=${fields[0]};source=${fields[1]};title=${fields[2]};classification=${fields[3]};severity=${fields[4]};notified_signature=${fields[5]}
+        first_seen=${fields[6]};reconciliation_kind=${fields[7]}
+        [[ -z "$reconciliation_kind" ]] || automatic_reconciliation=true
         notification_policy_mode=$(reminder_policy_for_classification \
             "$classification" \
             "$severity")
         notification_policy_mode=${notification_policy_mode%%$'\t'*}
-
-        case "$issue_key" in
-            FLOW:DOWNLOAD:*)
-                local reconciliation_download_id="${issue_key#FLOW:DOWNLOAD:}"
-                reconciliation_kind=$(jq -r \
-                    --arg id "${reconciliation_download_id,,}" \
-                    'if (.downloadLedger[$id].arrReconciledAt // 0) > 0
-                     then (.downloadLedger[$id].reconciliationKind // "automatic")
-                     else ""
-                     end' \
-                    "$STATE_FILE")
-                [ -n "$reconciliation_kind" ] && automatic_reconciliation=true
-                ;;
-        esac
-
-        if issue_seen_this_run "$issue_key"; then
-            continue
-        fi
-
-        #
-        # Do not declare resolution if the relevant API was unavailable.
-        #
-
-        if ! source_can_resolve "$source" "$issue_key"; then
-
-            debug_log "Resolution deferred for $issue_key because required source scan was unavailable"
-
-            continue
-        fi
-
-        first_seen=$(echo "$record" | jq -r '.value.firstSeen // 0')
-
-        now=$(date +%s)
 
         lifetime_hours=0
 
         if [[ "$first_seen" =~ ^[0-9]+$ ]] &&
            (( first_seen > 0 ))
         then
-            lifetime_hours=$(( (now - first_seen) / 3600 ))
+            lifetime_hours=$(( (${fields[11]} - first_seen) / 3600 ))
         fi
 
-        if mark_issue_resolved "$issue_key"; then
 
-            ((RESOLVED_COUNT++)) || true
+        if [[ ${fields[10]} != true ]];then ((RESOLVED_COUNT++)) || true;fi
 
-            log "------------------------------------------------------------"
-            log "Issue resolved"
-            log "Source: $source"
-            log "Media: $title"
-            log "Previous classification: $classification"
-            log "Observed lifetime: approximately ${lifetime_hours}h"
-            log "Resolution notification enabled: $SEND_RESOLUTION_NOTIFICATIONS"
-            persistent_log \
-                "RESOLVED" \
-                "${source} | ${classification} | ${title} | lifetime=${lifetime_hours}h | automatic_reconciliation=${automatic_reconciliation} | reconciliation_method=${reconciliation_kind:-none}"
+        log "------------------------------------------------------------"
+        log "Issue resolved"
+        log "Source: $source"
+        log "Media: $title"
+        log "Previous classification: $classification"
+        log "Observed lifetime: approximately ${lifetime_hours}h"
+        log "Resolution notification enabled: $SEND_RESOLUTION_NOTIFICATIONS"
+        persistent_log \
+            "RESOLVED" \
+            "${source} | ${classification} | ${title} | lifetime=${lifetime_hours}h | automatic_reconciliation=${automatic_reconciliation} | reconciliation_method=${reconciliation_kind:-none}"
 
-            if issue_is_flapping "$issue_key" "$now"; then
+        if [[ "$FLAP_DETECTION_ENABLED" == true && ${fields[8]} == true ]]; then
 
-                ((FLAPPING_SUPPRESSED_COUNT++)) || true
+            ((FLAPPING_SUPPRESSED_COUNT++)) || true
+            ((NOTIFICATIONS_SUPPRESSED++)) || true
+            debug_log "Resolution notification suppressed during flapping episode: $issue_key"
+
+        elif [ "$automatic_reconciliation" = true ]; then
+
+            # A richer, one-time AUTO-RECONCILED record is already queued.
+            # Suppress the generic "condition no longer present" duplicate.
+            debug_log "Generic resolution notification replaced by automatic reconciliation detail: $issue_key"
+
+        elif [[ ${fields[9]} == true ]];then
+            persistent_log INFO "Stall classification retired for $issue_key: verified pause/wait; no completed download or import inferred"
+            ((NOTIFICATIONS_SUPPRESSED++)) || true
+        elif [ "$notification_policy_mode" = "once" ]; then
+
+            # An event aging out of a history/warning window is not a
+            # verified recovery. Keep the lifecycle transition in state and
+            # logs without generating a misleading second email.
+            if [ "$SEND_RESOLUTION_NOTIFICATIONS" = true ] &&
+               [ -n "$notified_signature" ]
+            then
+                ((EVENT_RESOLUTION_SUPPRESSED_COUNT++)) || true
                 ((NOTIFICATIONS_SUPPRESSED++)) || true
-                debug_log "Resolution notification suppressed during flapping episode: $issue_key"
-
-            elif [ "$automatic_reconciliation" = true ]; then
-
-                # A richer, one-time AUTO-RECONCILED record is already queued.
-                # Suppress the generic "condition no longer present" duplicate.
-                debug_log "Generic resolution notification replaced by automatic reconciliation detail: $issue_key"
-
-            elif [[ "$issue_key" == SABnzbd:queue:stalled:* ]] &&
-                 jq -e --arg id "${issue_key#SABnzbd:queue:stalled:}" --argjson start "$START_TIME" '.sabProgress[$id]|.eligible==false and .lastSeen>=$start' "$STATE_FILE" >/dev/null;then
-                persistent_log INFO "Stall classification retired for $issue_key: verified pause/wait; no completed download or import inferred"
-                ((NOTIFICATIONS_SUPPRESSED++)) || true
-            elif [ "$notification_policy_mode" = "once" ]; then
-
-                # An event aging out of a history/warning window is not a
-                # verified recovery. Keep the lifecycle transition in state and
-                # logs without generating a misleading second email.
-                if [ "$SEND_RESOLUTION_NOTIFICATIONS" = true ] &&
-                   [ -n "$notified_signature" ]
-                then
-                    ((EVENT_RESOLUTION_SUPPRESSED_COUNT++)) || true
-                    ((NOTIFICATIONS_SUPPRESSED++)) || true
-                fi
-
-                debug_log "Resolution notification suppressed for notification-once event: $issue_key"
-
-            elif [ "$SEND_RESOLUTION_NOTIFICATIONS" = true ] &&
-                 [ -n "$notified_signature" ]; then
-
-                local resolution_signature resolution_detail='Condition is no longer present'
-                if [[ "$issue_key" == SABnzbd:policy-cleanup:* ]];then
-                    resolution_detail=$(jq -r --arg id "${issue_key#SABnzbd:policy-cleanup:}" '.actions[$id].cleanup|"Guarded quarantine and source removal verified. Action: "+.sourcePath+" -> "+.quarantinePath+". Script-managed quarantine retention applies; library media unchanged."' "$POLICY_STATE_FILE")
-                elif [[ "$issue_key" == PACK:REVIEW:* ]];then
-                    resolution_detail=$(jq -r --arg id "${issue_key#PACK:REVIEW:}" '.jobs[$id].reason' "$PACK_STATE_FILE")
-                fi
-                resolution_signature=$(issue_signature \
-                    "$source" \
-                    "$issue_key" \
-                    "$classification" \
-                    "INFO" \
-                    "resolved" \
-                    "resolved")
-
-                queue_group_notification \
-                    "$issue_key" \
-                    "$resolution_signature" \
-                    "$source" \
-                    "$title" \
-                    "$classification" \
-                    "INFO" \
-                    "$lifetime_hours" \
-                    "$resolution_detail" \
-                    "resolved"
             fi
 
-        else
+            debug_log "Resolution notification suppressed for notification-once event: $issue_key"
 
-            log "WARNING: Failed to mark issue resolved: $issue_key"
+        elif [ "$SEND_RESOLUTION_NOTIFICATIONS" = true ] &&
+             [ -n "$notified_signature" ]; then
+
+            local resolution_signature resolution_detail='Condition is no longer present'
+            if [[ "$issue_key" == SABnzbd:policy-cleanup:* ]];then
+                resolution_detail=$(jq -r --arg id "${issue_key#SABnzbd:policy-cleanup:}" '.actions[$id].cleanup|"Guarded quarantine and source removal verified. Action: "+.sourcePath+" -> "+.quarantinePath+". Script-managed quarantine retention applies; library media unchanged."' "$POLICY_STATE_FILE")
+            elif [[ "$issue_key" == PACK:REVIEW:* ]];then
+                resolution_detail=$(jq -r --arg id "${issue_key#PACK:REVIEW:}" '.jobs[$id].reason' "$PACK_STATE_FILE")
+            fi
+            resolution_signature=$(issue_signature \
+                "$source" \
+                "$issue_key" \
+                "$classification" \
+                "INFO" \
+                "resolved" \
+                "resolved")
+
+            queue_group_notification \
+                "$issue_key" \
+                "$resolution_signature" \
+                "$source" \
+                "$title" \
+                "$classification" \
+                "INFO" \
+                "$lifetime_hours" \
+                "$resolution_detail" \
+                "resolved" || return 1
         fi
 
-    done <<<"$active_records"
+    done <"$eligible.rows"
+    finish_resolution_batch "$eligible"
 }
 
 ###############################################################################
@@ -17308,21 +17297,95 @@ automation_build_missing_candidate() {
         command:(if $kind=="episode" then {name:"EpisodeSearch",episodeIds:[$target]} else {name:"MoviesSearch",movieIds:[$target]} end)}' >"$output"
 }
 
-automation_fetch_missing() {
-    local app="$1" root="$2" key="$3" output="$4" page=1 loaded=0 total=0 records="$TMP_DIR/automation-missing-pages.jsonl" count
-    : >"$records"
-    while ((loaded<AUTOMATION_MISSING_MAX_RECORDS)); do
-        api_get "$root/wanted/missing?page=$page&pageSize=500&monitored=true" "$key" "$output" || return 1
-        jq -e '(.records|type)=="array" and (.totalRecords|type)=="number"' "$output" >/dev/null || return 1
-        total=$(jq '.totalRecords' "$output"); count=$(jq '.records|length' "$output")
-        ((total<=AUTOMATION_MISSING_MAX_RECORDS)) || return 1
-        jq -c '.records[]' "$output" >>"$records" || return 1
-        loaded=$((loaded+count)); ((loaded>=total)) && break
-        ((count>0)) || return 1; page=$((page+1))
-    done
-    jq -s --argjson total "$total" 'unique_by(.id) | select(length==$total) | {records:.,totalRecords:$total}' "$records" >"$output" || return 1
-    jq -e '.records|type=="array"' "$output" >/dev/null
+# BEGIN MEDIA HEALTH MISSING SURVEY
+# shellcheck shell=bash
+# Read-only catalogue preparation. One native page/application/invocation;
+# partial pages never authorize a search or replace a protected legacy baseline.
+automation_missing_cache() {
+    local app="$1" output="$2"
+    jq --arg app "$app" --argjson now "$START_TIME" --argjson age "$((AUTOMATION_MISSING_SURVEY_HOURS*3600))" \
+      --argjson max "$AUTOMATION_MISSING_MAX_RECORDS" \
+      --argjson lead "$(( ((AUTOMATION_MISSING_MAX_RECORDS+499)/500+2)*MONITOR_EXPECTED_INTERVAL_MINUTES*60 ))" '
+      .missing[$app] as $missing | (($missing.surveyedAt // 0)+$age) as $due | $missing.catalogue|select(.schema==1 and (.completedAt|type)=="number" and .completedAt<=$now and .completedAt>=$now-$age and
+        (($missing.surveyedAt // 0)==0 or $now<$due-$lead or .completedAt>=$due-$lead) and
+        (.records|type)=="array" and (.records|length)==.totalRecords and .totalRecords<=$max and .totalRecords>=0 and
+        all(.records[];(.id|type)=="number" and .id>0 and (.id|floor)==.id and
+          (if $app=="Sonarr" then (.seriesId|type)=="number" and .seriesId>0 and (.seriesId|floor)==.seriesId else true end)) and
+        ([.records[].id]|unique|length)==.totalRecords)|{records,totalRecords,completedAt}' "$AUTOMATION_STATE_FILE" >"$output" || return 1
+    [[ -s "$output" ]]
 }
+
+automation_missing_survey_error() {
+    local app="$1" message="$2" restart="${3:-false}"
+    automation_state_update '.missing[$app].surveyError=$message |
+      if $restart then .missing[$app].survey={schema:1,status:"collecting",startedAt:$now,page:1,totalRecords:null,records:[],lastAttemptAt:$now,restarts:((.missing[$app].survey.restarts // 0)+1)}
+      else .missing[$app].survey.lastAttemptAt=$now end' \
+      --arg app "$app" --arg message "$message" --argjson restart "$restart" --argjson now "$START_TIME"
+}
+
+automation_prepare_missing_surveys() {
+    [[ "$ARR_AUTOMATION_ENABLED" == true ]] && automation_api_ready || return 0
+    local app root key page response="$TMP_DIR/missing-survey-page.json" current="$TMP_DIR/missing-survey-current.json"
+    local next="$TMP_DIR/missing-survey-next.json" catalogue="$TMP_DIR/missing-survey-cache.json"
+    local deadline=$(( $(date +%s)+20 ))
+    local max_age=$(( ((AUTOMATION_MISSING_MAX_RECORDS+499)/500+2)*MONITOR_EXPECTED_INTERVAL_MINUTES*60 ))
+    for app in Sonarr Radarr;do
+      runtime_budget_allows_optional_phase missing-catalogue-survey || break
+      (( $(date +%s)<deadline )) || break
+      automation_missing_cache "$app" "$catalogue" && continue
+      jq --arg app "$app" '(.missing[$app].survey // null)|if .status=="complete" then null else . end' "$AUTOMATION_STATE_FILE" >"$current" || return 1
+      if jq -e '.!=null' "$current" >/dev/null;then
+        if ! jq -e --argjson max "$AUTOMATION_MISSING_MAX_RECORDS" '
+          .schema==1 and (.page|type)=="number" and .page>0 and (.page|floor)==.page and
+          .page<=($max/500|ceil)+1 and (.startedAt|type)=="number" and
+          (.records|type)=="array" and (.records|length)<=$max and
+          all(.records[];(.id|type)=="number" and .id>0 and (.id|floor)==.id) and
+          ([.records[].id]|unique|length)==(.records|length) and
+          (.totalRecords==null or ((.totalRecords|type)=="number" and .totalRecords>=0 and .totalRecords<=$max))' "$current" >/dev/null;then
+          automation_missing_survey_error "$app" 'Saved missing-media page progress is invalid; searches remain held until the progress record is reviewed' || return 1
+          continue
+        fi
+      fi
+      if jq -e --argjson now "$START_TIME" --argjson maxAge "$max_age" '.==null or .status=="complete" or .startedAt>$now or $now-.startedAt>$maxAge' "$current" >/dev/null;then
+        jq -n --argjson now "$START_TIME" '{schema:1,status:"collecting",startedAt:$now,page:1,totalRecords:null,records:[],lastAttemptAt:0,restarts:0}' >"$current" || return 1
+      fi
+      page=$(jq -r .page "$current")
+      IFS=$'\t' read -r root key < <(arr_reconciliation_connection "$app")
+      if ! api_get "$root/wanted/missing?page=$page&pageSize=500&monitored=true" "$key" "$response";then
+        # Keep the last successful page cursor; an API retry must not skip rows.
+        automation_state_update '.missing[$app].survey=$current[0]' --arg app "$app" --slurpfile current "$current" || return 1
+        automation_missing_survey_error "$app" 'Missing-media catalogue page unavailable; successful page progress retained for the next scan; no search authorized by partial coverage' || return 1
+        continue
+      fi
+      if ! jq -e --arg app "$app" --argjson max "$AUTOMATION_MISSING_MAX_RECORDS" '
+        (.records|type)=="array" and (.records|length)<=500 and (.totalRecords|type)=="number" and
+        .totalRecords>=0 and .totalRecords<=$max and (.totalRecords|floor)==.totalRecords and
+        all(.records[];(.id|type)=="number" and .id>0 and (.id|floor)==.id and
+          (if $app=="Sonarr" then (.seriesId|type)=="number" and .seriesId>0 and (.seriesId|floor)==.seriesId else true end))' "$response" >/dev/null;then
+        automation_missing_survey_error "$app" 'Native missing-media page exceeds the record limit or has an unsupported identity/shape; previous catalogue and baseline retained' true || return 1
+        continue
+      fi
+      # Changed totals or repeated IDs mean pagination shifted. Restart discovery
+      # rather than claiming complete coverage from a mixed catalogue generation.
+      if ! jq -e --slurpfile c "$current" '($c[0].totalRecords==null or .totalRecords==$c[0].totalRecords) and
+        ([.records[].id]+[$c[0].records[].id]|length)==([.records[].id]+[$c[0].records[].id]|unique|length) and
+        ((.records|length)>0 or .totalRecords==0) and
+        (($c[0].records|length)+(.records|length))<=.totalRecords' "$response" >/dev/null;then
+        automation_missing_survey_error "$app" 'Native missing-media catalogue changed during pagination; bounded discovery restarted; existing selected targets and baseline preserved' true || return 1
+        continue
+      fi
+      jq --slurpfile c "$current" --argjson now "$START_TIME" --arg app "$app" '
+        $c[0]+{lastAttemptAt:$now,totalRecords:.totalRecords,page:($c[0].page+1),
+          records:($c[0].records+[.records[]|if $app=="Sonarr" then {id,seriesId} else {id} end])} |
+        .status=(if (.records|length)==.totalRecords then "complete" else "collecting" end)' "$response" >"$next" || return 1
+      automation_state_update '.missing[$app].survey=$next[0] | .missing[$app].surveyError="" |
+        if $next[0].status=="complete" then
+          .missing[$app].catalogue={schema:1,completedAt:$now,totalRecords:$next[0].totalRecords,records:$next[0].records} |
+          .missing[$app].survey|=del(.records)
+        else . end' --arg app "$app" --slurpfile next "$next" --argjson now "$START_TIME" || return 1
+    done
+}
+# END MEDIA HEALTH MISSING SURVEY
 
 # Media integrity recovery owns this hold until a replacement passes full
 # planned-range verification. Review/uncertain states never expire silently.
@@ -17381,26 +17444,23 @@ process_media_integrity_recovery() {
 
 automation_missing_searches() {
     automation_window_open || return 0
-    local app root key wanted="$TMP_DIR/automation-wanted.json" baseline window surveyed cursor count selected="$TMP_DIR/automation-selected.json"
-    local item target parent kind candidate="$TMP_DIR/automation-missing-candidate.json" hash previous survey_error
+    local app root key wanted="$TMP_DIR/automation-wanted.json" baseline window surveyed count selected="$TMP_DIR/automation-selected.json"
+    local item target parent kind candidate="$TMP_DIR/automation-missing-candidate.json" hash previous
     window=$(jq -r --argjson now "$START_TIME" --argjson width "$AUTOMATION_BATCH_WINDOW_MINUTES" '.monitor.sabSchedule | if .mode=="continuous" then ($now/($width*60)|floor|tostring) else (.lastResumeAt|tostring) end' "$STATE_FILE")
     for app in Sonarr Radarr; do
         surveyed=$(jq -r --arg app "$app" '.missing[$app].surveyedAt // 0' "$AUTOMATION_STATE_FILE")
         previous=$(jq -r --arg app "$app" '.missing[$app].window // ""' "$AUTOMATION_STATE_FILE")
-        survey_error=$(jq -r --arg app "$app" '.missing[$app].surveyError // ""' "$AUTOMATION_STATE_FILE")
-        if ((START_TIME-surveyed<AUTOMATION_MISSING_SURVEY_HOURS*3600)) && [ "$previous" != "$window" ] && [ -z "$survey_error" ]; then continue; fi
+        if ((START_TIME-surveyed<AUTOMATION_MISSING_SURVEY_HOURS*3600)) && [ "$previous" != "$window" ]; then continue; fi
         IFS=$'\t' read -r root key < <(arr_reconciliation_connection "$app")
-        if ! automation_fetch_missing "$app" "$root" "$key" "$wanted"; then
-            automation_state_update '.missing[$app].surveyError=$error' --arg app "$app" \
-              --arg error "Native wanted/missing survey was unavailable or incomplete (maximum $AUTOMATION_MISSING_MAX_RECORDS records). No speculative searches were submitted; retry waits for the next approved window." || return 1
+        if ! automation_missing_cache "$app" "$wanted"; then
+            debug_log "$app missing-media selection waits for complete, fresh incremental catalogue coverage"
             continue
         fi
-        automation_state_update '.missing[$app].surveyError=""' --arg app "$app" || return 1
         baseline=$(jq -r --arg app "$app" '.missing[$app].baselineAt // 0' "$AUTOMATION_STATE_FILE")
         if ((baseline==0)); then
             # Existing missing backlogs have unknown deletion history at deploy.
             # Preserve them rather than redownloading something deleted in Plex.
-            automation_state_update '.missing[$app]={baselineAt:$now,baselineIds:[$wanted[0].records[].id],surveyedAt:$now,window:$window,cursor:0,selected:[]}' \
+            automation_state_update '.missing[$app] += {baselineAt:$now,baselineIds:[$wanted[0].records[].id],surveyedAt:$now,window:$window,cursor:0,selected:[]}' \
               --arg app "$app" --argjson now "$START_TIME" --arg window "$window" --slurpfile wanted "$wanted" || return 1
             count=$(jq '.records|length' "$wanted")
             automation_event "missing-baseline:$app" "$app" 'Missing-media search baseline recorded' \
@@ -18419,6 +18479,7 @@ process_arr_automation() {
         automation_reconcile_commands || return 1
         automation_followup_imports || return 1
         automation_refresh_search_outcomes || return 1
+        automation_prepare_missing_surveys || return 1
         [[ "$ARR_AUTOMATION_ENABLED" != true ]] || automation_missed_import_retries || return 1
         automation_retry_exhaustion || { automation_preserve_retry_exhaustion;return 1; }
     else automation_preserve_retry_exhaustion;fi
@@ -19051,7 +19112,9 @@ fi
 # /bin/bash SCRIPT --automation-status: read-only action/hold/search baseline summary.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --automation-status ]]; then
     if [ -f "$STATE_DIR/state/automation-actions.json" ]; then
-        jq '{profiles,missing:(.missing|with_entries(.value |= {baselineAt,baselineCount:(.baselineIds|length),surveyedAt,window,cursor,selectedIds:[.selected[]?.id]})),
+        jq '{profiles,missing:(.missing|with_entries(.value |= {baselineAt,baselineCount:(.baselineIds|length),surveyedAt,window,cursor,selectedIds:[.selected[]?.id],surveyError,
+          catalogue:{completedAt:.catalogue.completedAt,totalRecords:.catalogue.totalRecords},
+          survey:{status:.survey.status,nextPage:(if .survey.status=="complete" then null else .survey.page end),recordsCollected:(if .survey.status=="complete" then (.survey.totalRecords // 0) else (.survey.records // []|length) end),totalRecords:.survey.totalRecords,lastAttemptAt:.survey.lastAttemptAt}})),
           retryExhaustions:([(.retryExhaustions // {})[]]|sort_by(.checkedAt)|reverse|.[:50]),
           actionCount:(.actions|length),recentActions:([.actions[]|{app,kind,packId,targetId,downloadId,status,outcome,commandId,startedAt,missedImportRecovery:(.missedImport!=null),targetCount:(.missedImport.targets // {}|length),verifiedFileIds}]|sort_by(.startedAt)|reverse|.[:50])}' "$STATE_DIR/state/automation-actions.json"
     else printf 'No automation state recorded.\n'; fi
