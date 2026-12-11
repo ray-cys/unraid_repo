@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.43.1"
+readonly SCRIPT_VERSION="3.43.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -7498,6 +7498,21 @@ print_lifecycle_command_help() {
 # DETERMINE WHETHER SOURCE WAS HEALTHY ENOUGH TO DECLARE RESOLUTION
 ###############################################################################
 
+# Positive per-attempt proof is independent of an optional ledger batch reaching
+# every other record. Partial/failed collection still cannot infer recovery from
+# absence. Native import or completed exact reconciliation closes this attempt;
+# later Plex deletion does not reopen its old download-flow alert.
+download_ledger_terminal_proof() {
+    local app="$1" issue_key="$2" id="${2#FLOW:DOWNLOAD:}"
+    [[ "$issue_key" == FLOW:DOWNLOAD:* && -s "$STATE_FILE" ]] || return 1
+    jq -e --arg id "${id,,}" --arg app "$app" '
+      .downloadLedger[$id] as $d | $d!=null and $d.app==$app and
+      (($d.arrImportedAt // 0)>0 or
+       (($d.arrReconciledAt // 0)>0 and $d.reconciliationLastScanOk==true and
+        ($d.reconciliationCandidateRuns // 0)>=2 and ($d.reconciliationPolicyRevision // 0)>=3 and
+        ($d.reconciliationKind|IN("verified-arr-file-record","exact-history-imported","exact-history-failed","exact-history-ignored","target-satisfied","inactive_target"))))' "$STATE_FILE" >/dev/null
+}
+
 source_can_resolve() {
 
     local source="$1"
@@ -7510,7 +7525,7 @@ source_can_resolve() {
             case "$issue_key" in
 
                 FLOW:DOWNLOAD:*)
-                    [ "$DOWNLOAD_LEDGER_SCAN_OK" = true ] &&
+                    { [ "$DOWNLOAD_LEDGER_SCAN_OK" = true ] || download_ledger_terminal_proof Sonarr "$issue_key"; } &&
                     [ "$SONARR_AUDIT_OK" = true ] &&
                     [ "$SONARR_QUEUE_OK" = true ] &&
                     [ "$SAB_HISTORY_OK" = true ] &&
@@ -7548,7 +7563,7 @@ source_can_resolve() {
             case "$issue_key" in
 
                 FLOW:DOWNLOAD:*)
-                    [ "$DOWNLOAD_LEDGER_SCAN_OK" = true ] &&
+                    { [ "$DOWNLOAD_LEDGER_SCAN_OK" = true ] || download_ledger_terminal_proof Radarr "$issue_key"; } &&
                     [ "$RADARR_AUDIT_OK" = true ] &&
                     [ "$RADARR_QUEUE_OK" = true ] &&
                     [ "$SAB_HISTORY_OK" = true ] &&

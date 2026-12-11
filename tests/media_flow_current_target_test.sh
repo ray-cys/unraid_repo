@@ -21,3 +21,17 @@ record='{"source":"Sonarr","title":"Episode","classification":"DOWNLOAD_FLOW_IMP
 text=$(notification_record_text "$record")
 [[ "$text" == *'no matching import or failure'* && "$text" == *'Exact episode has no valid file'* && "$text" != *'Finding: Exact flow age'* ]]
 printf 'Newer exact-target queue coverage, pack completeness, parent isolation, queue warning protection and truthful missing-import presentation passed\n'
+
+# Partial optional work cannot retain an exact, already-proven terminal flow.
+DOWNLOAD_LEDGER_SCAN_OK=false;SONARR_AUDIT_OK=true;SONARR_QUEUE_OK=true
+RADARR_AUDIT_OK=true;RADARR_QUEUE_OK=true;SAB_HISTORY_OK=true;SAB_QUEUE_OK=true
+printf '{"downloadLedger":{"s":{"app":"Sonarr","arrImportedAt":200},"r":{"app":"Radarr","arrReconciledAt":200,"reconciliationLastScanOk":true,"reconciliationCandidateRuns":2,"reconciliationPolicyRevision":3,"reconciliationKind":"verified-arr-file-record"},"unknown":{"app":"Sonarr"}}}' >"$STATE_FILE"
+source_can_resolve Sonarr FLOW:DOWNLOAD:s
+source_can_resolve Radarr FLOW:DOWNLOAD:r
+if source_can_resolve Sonarr FLOW:DOWNLOAD:unknown;then exit 1;fi
+if source_can_resolve Sonarr FLOW:DOWNLOAD:r;then exit 1;fi
+SONARR_QUEUE_OK=false
+if source_can_resolve Sonarr FLOW:DOWNLOAD:s;then exit 1;fi
+SONARR_QUEUE_OK=true;SAB_HISTORY_OK=false
+if source_can_resolve Radarr FLOW:DOWNLOAD:r;then exit 1;fi
+printf 'Partial ledger work accepts exact terminal proof only; unknown attempts, wrong owners and unhealthy required collectors remain unresolved\n'
