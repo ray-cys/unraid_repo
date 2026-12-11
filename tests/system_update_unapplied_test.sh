@@ -44,3 +44,18 @@ jq '.id="container-new"|.imageId="image-new"' "$f/native" >"$f/next";mv "$f/next
 request_unapplied_retry arrived
 [[ "$SUMMARY" == *'already installed and ready; no retry queued'* ]]
 printf 'Unchanged-image classification, third-image hold, configuration proof, one-shot retry and linked verified closure passed\n'
+# A timeout must not be marked successful or retried from one observation.
+mutate '.jobs.timeout=(.jobs.old+{status:"ATTENTION",nativeExit:124,nativeFinishedAt:1,installerFinishedVerified:false,noOpRetryApprovedAt:0,retryOf:"",oldId:"container-old",oldImage:"image-old"})'
+local_digest=old
+jq '.id="container-old"|.imageId="image-old"' "$f/native" >"$f/next";mv "$f/next" "$f/native"
+if job_verified timeout;then exit 1;fi
+[[ "$VERIFY_DETAIL" == *'exit=124'* ]]
+if verify_unapplied_installer_completion timeout;then exit 1;fi
+jq -e '.jobs.timeout.installerFinishedVerified==false and .jobs.timeout.installerNoOpObservation.at>0' "$STATE_FILE" >/dev/null
+if request_unapplied_retry timeout;then exit 1;fi
+mutate '.jobs.timeout.installerNoOpObservation.at-=61'
+job_verified timeout && exit 1
+verify_unapplied_installer_completion timeout
+request_unapplied_retry timeout
+jq -e '.jobs.timeout.status=="DEFERRED" and .jobs.timeout.nativeExit==124 and .jobs.timeout.installerNoOpVerifiedAt>0' "$STATE_FILE" >/dev/null
+printf 'Timed-out installer requires separated unchanged-image/settings/readiness/idle proof; retry stays one-shot and never claims success\n'

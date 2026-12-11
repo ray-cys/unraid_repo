@@ -8,12 +8,14 @@ export repo fixture
 bash <<'REPORT'
 set -euo pipefail
 source "$repo/user_script/media_stack_report.sh"
+KOMETA_CONTAINER=kometa;REPORT_FALLBACK_CONTAINER=imagemaid
 STATE_DIR="$fixture/state";STACK_REPORT_RENDERER_LOCK_DIR="$fixture/renderers";mkdir -p "$STATE_DIR"
 log(){ printf '%s\n' "$*" >>"$fixture/log"; }
 app_update_requested(){ [[ "${handoff:-false}" == true && "$1" == report-renderer:kometa ]]; }
 timeout(){ [[ ${1:-} != --kill-after=* ]] || shift;shift;"$@"; }
 docker(){
     local renderer=$3
+    cat >/dev/null # consume the framed stdin, as the real Python worker does
     printf '%s\n' "$renderer" >>"$fixture/calls"
     # This is the same shared lease the updater must acquire before stopping it.
     if flock -s -n "$STACK_REPORT_RENDERER_LOCK_DIR/$renderer.lock" -c true;then
@@ -31,6 +33,14 @@ printf '{}' >"$fixture/input"
 stack_report_render "$program" 100 "$fixture/input" "$fixture/result" true
 [[ "$STACK_REPORT_RENDERER" == kometa ]]
 jq -e '.body=="kometa"' "$fixture/result" >/dev/null
+# Execute a renderer larger than Linux MAX_ARG_STRLEN through the real bootstrap.
+original_docker=$(declare -f docker)
+docker(){ shift 3; "$@"; }
+large=$(printf '%140000s' '' | tr ' ' '#')$'\n'
+large+="$program"
+stack_report_render "$large" 100 "$fixture/input" "$fixture/result" true
+jq -e '.body=="kometa"' "$fixture/result" >/dev/null
+eval "$original_docker"
 failure=transport
 stack_report_render "$program" 100 "$fixture/input" "$fixture/result" true
 [[ "$STACK_REPORT_RENDERER" == imagemaid ]]

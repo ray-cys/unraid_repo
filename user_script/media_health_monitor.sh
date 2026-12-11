@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.43.0"
+readonly SCRIPT_VERSION="3.43.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -7931,7 +7931,13 @@ notification_record_text() {
       (if $native!="" then $native else $detail end) as $reason |
       ([try ($reason | capture("AfterRename:.*?\\((?<after>-?[0-9]+)\\).*?Existing:.*?\\((?<existing>-?[0-9]+)\\).*?BeforeRename:.*?\\((?<before>-?[0-9]+)\\)")) catch null][0] // null) as $renamed |
       ([try ($reason | capture("New:.*?\\((?<new>-?[0-9]+)\\).*?Existing:.*?\\((?<existing>-?[0-9]+)\\)")) catch null][0] // null) as $scores |
-      (if .reporting.finding!=null then .reporting.finding elif $class|startswith("CF_REJECT") then
+      (if .reporting.finding!=null then .reporting.finding
+       elif $class|IN("DOWNLOAD_FLOW_IMPORT_MISSING","DOWNLOAD_FLOW_SAB_VANISHED","DOWNLOAD_FLOW_NOT_REACHED_SAB","DOWNLOAD_FLOW_REVIEW_REQUIRED") then
+         (firstline("^Finding: ")|sub("^Finding: ";"")) as $flow |
+         (if $flow!="" then $flow elif $class=="DOWNLOAD_FLOW_IMPORT_MISSING" then "SAB completed this attempt; no matching import or failure is recorded." else $class end)+
+         (if $class=="DOWNLOAD_FLOW_IMPORT_MISSING" and ($detail|contains("Automatic handling: A newer exact-target attempt")|not) then
+           " "+(firstline("^Reconciliation: ")|sub("^Reconciliation: ";"")) else "" end)
+       elif $class|startswith("CF_REJECT") then
         if $renamed!=null then "Import held: score changes from "+$renamed.before+" before renaming to "+$renamed.after+" afterward; existing media scores "+$renamed.existing+"."
         elif $class=="CF_REJECT_RENAME_CONFLICT" then "Import held: Custom Format scoring differs after renaming; score comparison requires review."
         elif $scores!=null then "Import held: downloaded release scores "+$scores.new+"; existing media scores "+$scores.existing+"."
@@ -7959,6 +7965,9 @@ notification_record_text() {
        elif $class=="ARR_PACK_AUTOMATION" then "Native pack import is rechecked automatically. Any unresolved mapping protects the payload; review the named proof stage if it persists."
        elif $class|test("API_(UNREACHABLE|UNAVAILABLE)|SAB.*UNREACHABLE") then "Check application availability and connectivity; monitoring will retry."
        elif $class|test("PERMISSION|ACCESS|SPACE|DISK|PATH") then "Correct the reported storage, path or access condition; another download may not fix it."
+       elif $class=="DOWNLOAD_FLOW_IMPORT_MISSING" then
+         if $detail|contains("Automatic handling: A newer exact-target attempt") then "Await the active download/import; no manual dismissal or replacement is required."
+         else "Completed download has no verified import. Review the exact source/import blocker; preserve the payload and use native Auto import, not forced import." end
        elif $class|test("DOWNLOAD_FLOW_REVIEW_REQUIRED") then "Review the historical download outcome; import or cancellation has not been proven."
        elif $event=="progress" then "Await verified completion; review any cleanup or processing blocker shown above."
        else "Review the stated finding; detailed evidence is retained in the monitor state and logs." end) as $next |
@@ -14808,6 +14817,28 @@ download_ledger_arr_queue_contains() {
     ' "$queue_file" >/dev/null
 }
 
+# A fresh attempt can cover an older attempt's exact targets. This changes
+# reporting to waiting only; it never establishes import or closes the ledger.
+# All pack targets must be covered, with explicit native IDs and parent IDs.
+download_ledger_target_retry_active() {
+    local app="$1" record="$2" queue_file
+    case "$app" in Sonarr) queue_file="$SONARR_QUEUE";;Radarr) queue_file="$RADARR_QUEUE";;*) return 1;;esac
+    [[ -s "$queue_file" ]] || return 1
+    jq -e --argjson old "$record" --slurpfile state "$STATE_FILE" '
+      (if type=="array" then . else .records end) as $queue |
+      ($old.targets // {}|[.[]]) as $targets |
+      ($targets|length)>0 and ($targets|length)<=40 and all($targets[];. as $t|
+        any($queue[]; . as $q | (.downloadId // ""|ascii_downcase) as $id |
+          $id!="" and $id!=($old.id|ascii_downcase) and
+          ($state[0].downloadLedger[$id].arrGrabbedAt // 0)>($old.arrGrabbedAt // 0) and
+          (.status // ""|ascii_downcase|IN("downloading","paused","queued","delay","completed")) and
+          (.trackedDownloadStatus // "ok"|ascii_downcase)=="ok" and
+          (if $old.app=="Sonarr" then
+            $t.type=="episode" and ($t.episodeId // 0)>0 and ($t.seriesId // 0)>0 and .seriesId==$t.seriesId and
+            ((.episodeId==$t.episodeId) or ((.episodeIds // [])|index($t.episodeId)!=null))
+           else $t.type=="movie" and ($t.movieId // 0)>0 and .movieId==$t.movieId end)))' "$queue_file" >/dev/null
+}
+
 # Historical ambiguity remains visible, but is distinct from a live failure.
 # Successful Arr/SAB audits and complete queues are mandatory at the caller.
 download_ledger_needs_review() {
@@ -14985,10 +15016,18 @@ process_download_ledger_issues() {
             message="Historical download outcome is unverified; absent from current Arr/SAB queues and available SAB history. Import or cancellation is not confirmed"
         fi
 
-        detail="Download ID: ${download_id}"$'\n'
+        if download_ledger_target_retry_active "$app" "$record";then
+            severity=INFO;stage=waiting
+            message="A newer download is active for every exact target; the earlier attempt remains unverified"
+        fi
+        detail="Finding: ${message}"$'\n'
+        if [[ "$stage" == waiting ]];then
+            detail+="Automatic handling: A newer exact-target attempt is active; await native import. The old attempt is retained, not marked imported."$'\n'
+        fi
+        detail+="Download ID: ${download_id}"$'\n'
         detail+="Release: ${release}"$'\n'
         detail+="Exact flow age: ${age_minutes} minute(s)"$'\n'
-        detail+="Last Arr queue status: $(jq -r '.arrQueueStatus // "not observed"' <<<"$record")"$'\n'
+        detail+="Historical Arr queue status (last seen epoch $(jq -r '.arrQueueLastSeen // 0' <<<"$record")): $(jq -r '.arrQueueStatus // "not observed"' <<<"$record"); not a current queue observation"$'\n'
         detail+="Last SAB status: $(jq -r '.sabStatus // "not observed"' <<<"$record")"
 
         detail+=$'\n'"Reconciliation: $(jq -r '.reconciliationLastReason // "Not yet checked"' <<<"$record")"

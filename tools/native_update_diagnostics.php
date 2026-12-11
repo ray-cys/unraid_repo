@@ -19,7 +19,7 @@ try {
     $sucError=(bool)preg_match('/class=["\x27]error["\x27]/i',$sucMessage);
     $sucText=html_entity_decode(strip_tags(substr($sucMessage,7)),ENT_QUOTES|ENT_HTML5,'UTF-8');
     $sucText=trim(preg_replace('/[\x00-\x20]+/',' ',$sucText));
-    if(!$sucError&&!preg_match('/^(Error:|Configuration not found|Status:|Digest:|Successfully |TOTAL DATA PULLED:|The command (failed|finished))/i',$sucText))continue;
+    if(!$sucError&&!preg_match('/^(Error:|Configuration not found|Status:|Digest:|Successfully |TOTAL DATA PULLED:|The command (failed|finished)|Pulling image:|Stopping container:|Removing container:)/i',$sucText))continue;
     if(preg_match('/(?:--env\b|-e\s|--password\b)/i',$sucText))continue;
     $sucText=preg_replace('~(https?://)[^\s/@]+:[^\s/@]+@~i','$1[REDACTED]@',$sucText);
     $sucText=preg_replace('~(https?://[^\s?#]+)[?#][^\s]+~i','$1?[REDACTED]',$sucText);

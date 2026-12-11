@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.19.0"
+readonly SCRIPT_VERSION="1.19.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'system_update_coordinator.sh %s\n' "$SCRIPT_VERSION"
@@ -1778,7 +1778,7 @@ job_verified() {
       if [[ $(jq -r .local <<<"$current") != "$expected" ]];then
         if jq -e --arg id "$id" --arg local "$(jq -r .local <<<"$current")" --slurpfile after "$TMP_DIR/definition-after.json" '
           .jobs[$id] as $j|$local==$j.previous and $after[0].id==$j.oldId and $after[0].imageId==$j.oldImage' "$STATE_FILE" >/dev/null;then
-          verification_failed image_not_applied 'Update not applied; the previous container and image remain in place. Native exit zero did not establish installation.'
+          verification_failed image_not_applied "Update not applied; the previous container and image remain in place. Native installer exit=$(jq -r --arg id "$id" '.jobs[$id].nativeExit // "unrecorded"' "$STATE_FILE"); no successful installation is inferred."
         else verification_failed digest_mismatch "Unexpected installed image; approved digest=$expected; observed=$(jq -r .local <<<"$current"). Identity verification is held for review.";fi
         return 1
       fi
@@ -1845,6 +1845,33 @@ record_verified_installation() {
       else . end'
 }
 
+# A timed-out native process is not successful. Two separated, identical live
+# observations may establish that it ended without changing this container.
+# This releases only the global uncertainty gate; the affected job stays held
+# until an explicit one-shot retry or a separately verified installation.
+verify_unapplied_installer_completion() {
+    local id="$1" name before proof prior_at prior_proof now
+    jq -e --arg id "$id" '.jobs[$id] as $j|$j.kind=="docker" and ($j.nativeExit|IN(0,124,137,143)) and $j.installerFinishedVerified!=true and ($j.nativeFinishedAt // 0)>0' "$STATE_FILE" >/dev/null || return 1
+    native_installer_idle || return 1
+    [[ "${VERIFY_REASON:-}" == image_not_applied ]] || return 1
+    name=$(jq -r --arg id "$id" '.jobs[$id].name' "$STATE_FILE")
+    before="$(jq -r --arg id "$id" '.jobs[$id].recoveryPath' "$STATE_FILE")/definition-before.json"
+    [[ -f "$before" && ! -L "$before" ]] || return 1
+    jq -e --slurpfile old "$before" '.running==true and .id==$old[0].id and .imageId==$old[0].imageId and .templateHash==$old[0].templateHash' "$TMP_DIR/definition-after.json" >/dev/null || return 1
+    update_definition_preserved "$before" "$TMP_DIR/definition-after.json" || return 1
+    readiness "$name" --readiness || return 1
+    proof=$(jq -Sc . "$TMP_DIR/definition-after.json" | sha256sum | cut -d ' ' -f1) || return 1
+    prior_at=$(jq -r --arg id "$id" '.jobs[$id].installerNoOpObservation.at // 0' "$STATE_FILE")
+    prior_proof=$(jq -r --arg id "$id" '.jobs[$id].installerNoOpObservation.sha256 // ""' "$STATE_FILE")
+    now=$(date +%s)
+    if [[ "$prior_proof" == "$proof" ]] && ((prior_at>0 && now-prior_at>=60));then
+        job_update "$id" '.jobs[$id].installerFinishedVerified=true | .jobs[$id].installerNoOpVerifiedAt=$now' --argjson now "$now"
+    elif [[ "$prior_proof" != "$proof" || "$prior_at" == 0 ]];then
+        job_update "$id" '.jobs[$id].installerNoOpObservation={at:$now,sha256:$proof}' --argjson now "$now" --arg proof "$proof" || return 1
+        return 1
+    else return 1;fi
+}
+
 reconcile_jobs() {
     local id name count prior_status
     while read -r id;do
@@ -1872,6 +1899,7 @@ reconcile_jobs() {
           event normal "$subject" "$name: $recovery_note$evidence. Recovery evidence retained at $(jq -r --arg id "$id" '.jobs[$id].recoveryPath' "$STATE_FILE"); no automatic restore or database rollback was performed." "$event_key" || return 1
         fi
       else
+        if [[ "${VERIFY_REASON:-}" == image_not_applied ]];then verify_unapplied_installer_completion "$id" || true;fi
         record_job_verification "$id" || return 1
         if [[ "${VERIFY_REASON:-}" == readiness ]] && (( $(date +%s)-$(jq -r --arg id "$id" '.jobs[$id].dispatchedAt // 0' "$STATE_FILE")<1200 ));then
           job_update "$id" '.jobs[$id].verifiedScans=0 | .jobs[$id].status="VERIFYING"' || return 1
@@ -1944,7 +1972,7 @@ try {
     $sucError=(bool)preg_match('/class=["\x27]error["\x27]/i',$sucMessage);
     $sucText=html_entity_decode(strip_tags(substr($sucMessage,7)),ENT_QUOTES|ENT_HTML5,'UTF-8');
     $sucText=trim(preg_replace('/[\x00-\x20]+/',' ',$sucText));
-    if(!$sucError&&!preg_match('/^(Error:|Configuration not found|Status:|Digest:|Successfully |TOTAL DATA PULLED:|The command (failed|finished))/i',$sucText))continue;
+    if(!$sucError&&!preg_match('/^(Error:|Configuration not found|Status:|Digest:|Successfully |TOTAL DATA PULLED:|The command (failed|finished)|Pulling image:|Stopping container:|Removing container:)/i',$sucText))continue;
     if(preg_match('/(?:--env\b|-e\s|--password\b)/i',$sucText))continue;
     $sucText=preg_replace('~(https?://)[^\s/@]+:[^\s/@]+@~i','$1[REDACTED]@',$sucText);
     $sucText=preg_replace('~(https?://[^\s?#]+)[?#][^\s]+~i','$1?[REDACTED]',$sucText);
@@ -1979,7 +2007,7 @@ request_unapplied_retry() {
     if jq -e --arg id "$id" '.jobs[$id].kind=="docker" and .jobs[$id].status=="COMPLETED"' "$STATE_FILE" >/dev/null;then
         SUMMARY='Original update already verified; no retry queued';log INFO "$SUMMARY";return 0
     fi
-    jq -e --arg id "$id" '.jobs[$id] as $j|$j.kind=="docker" and $j.status=="ATTENTION" and $j.nativeExit==0 and $j.installerFinishedVerified==true and ($j.retryOf // "")=="" and ($j.noOpRetryApprovedAt // 0)==0' "$STATE_FILE" >/dev/null || return 1
+    jq -e --arg id "$id" '.jobs[$id] as $j|$j.kind=="docker" and $j.status=="ATTENTION" and ($j.nativeExit==0 or (($j.nativeExit|IN(124,137,143)) and ($j.installerNoOpVerifiedAt // 0)>0)) and $j.installerFinishedVerified==true and ($j.retryOf // "")=="" and ($j.noOpRetryApprovedAt // 0)==0' "$STATE_FILE" >/dev/null || return 1
     native_installer_idle || return 1
     if job_verified "$id";then
         SUMMARY='Approved image is already installed and ready; no retry queued; normal follow-up verification continues'
@@ -2637,6 +2665,8 @@ the configured Singapore windows, reconciliation and grouped reporting. Schedule
                                candidate hold (1-168 hours); one update/run stays fixed.
 --retry-unapplied JOB_ID        Approve one guarded retry only when the old image,
                                container/settings and running state remain verified unchanged.
+                               Timeouts require two unchanged idle/readiness observations
+                               at least 60 seconds apart in normal checks/--reconcile-only.
                                Retried jobs cannot request another retry; no installer runs
                                from this command. Normal maintenance windows/quotas apply.
 --resolve JOB_ID NOTE           Close a reviewed failed/uncertain job without

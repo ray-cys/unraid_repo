@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.27.0"
+readonly SCRIPT_VERSION="3.27.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -1001,7 +1001,22 @@ stack_report_finish() {
 # Only the Python worker actually used by this report coordinates with updates.
 # Native JSON producers remain independent; no scheduled preflight relationship.
 stack_report_render() {
-    local program="$1" epoch="$2" input="$3" result="$4" preview="$5" renderer fd attempt rc seen='|'
+    local program="$1" epoch="$2" input="$3" result="$4" preview="$5" renderer fd attempt rc bootstrap bytes seen='|'
+    # Keep the renderer below Linux's per-argument limit. Code and JSON use a
+    # bounded, length-framed stdin stream; neither is shell-evaluated.
+    bytes=$(LC_ALL=C printf '%s' "$program" | wc -c) || return 1
+    ((bytes>0 && bytes<=1048576)) || return 1
+    [[ -f "$input" && ! -L "$input" ]] && (( $(stat -c %s "$input")<=67108864 )) || return 1
+    bootstrap='import sys,io
+n=sys.stdin.buffer.readline(16)
+if not n.endswith(b"\n") or not n.strip().isdigit(): raise ValueError("Invalid renderer frame")
+n=int(n)
+if not 0<n<=1048576: raise ValueError("Renderer program exceeds limit")
+p=sys.stdin.buffer.read(n)
+d=sys.stdin.buffer.read(67108865)
+if len(p)!=n or len(d)>67108864: raise ValueError("Incomplete/oversized renderer input")
+sys.stdin=io.StringIO(d.decode("utf-8"))
+exec(compile(p.decode("utf-8"),"<weekly-renderer>","exec"),{"__name__":"__main__"})'
     [[ ! -L "$STACK_REPORT_RENDERER_LOCK_DIR" && $(realpath -m "$STACK_REPORT_RENDERER_LOCK_DIR") == "$STACK_REPORT_RENDERER_LOCK_DIR" ]] || return 1
     mkdir -p "$STACK_REPORT_RENDERER_LOCK_DIR" || return 1
     for renderer in "$KOMETA_CONTAINER" "$REPORT_FALLBACK_CONTAINER";do
@@ -1016,9 +1031,10 @@ stack_report_render() {
         if ! flock -x -n "$fd";then exec {fd}>&-;continue;fi
         attempt=$(mktemp "$STATE_DIR/.renderer-result.XXXXXX") || { exec {fd}>&-;return 1; }
         rc=0
-        timeout --kill-after=3 25 docker exec -i "$renderer" python3 -c "$program" "$epoch" \
+        { printf '%s\n' "$bytes"; printf '%s' "$program"; cat "$input"; } |
+        timeout --kill-after=3 25 docker exec -i "$renderer" python3 -c "$bootstrap" "$epoch" \
           "$WEEKLY_REPORT_TIMEZONE" "$WEEKLY_REPORT_WEEKDAY" "$WEEKLY_REPORT_HOUR" "$WEEKLY_REPORT_MINUTE" \
-          "$WEEKLY_REPORT_MAX_ITEMS" "$preview" "$renderer" <"$input" >"$attempt" 2>"$attempt.err" || rc=$?
+          "$WEEKLY_REPORT_MAX_ITEMS" "$preview" "$renderer" >"$attempt" 2>"$attempt.err" || rc=$?
         if ((rc==0)) && jq -e '.state.schema==1 and (.body|type=="string")' "$attempt" >/dev/null 2>&1;then
             mv "$attempt" "$result" || { rm -f "$attempt" "$attempt.err";exec {fd}>&-;return 1; }
             rm -f "$attempt.err";exec {fd}>&-
@@ -1027,7 +1043,7 @@ stack_report_render() {
             return 0
         fi
         rm -f "$attempt" "$attempt.err";exec {fd}>&-
-        log WARNING "Renderer $renderer unavailable or returned invalid report evidence; trying the next configured worker"
+        log WARNING "Renderer $renderer failed (exit=$rc) or returned invalid report evidence; trying the next configured worker"
     done
     return 1
 }
@@ -1549,8 +1565,13 @@ weekly_media_report() {
     mkdir -p "$STATE_DIR" || return 1
     stack_discover_findings "$preview" || return 1
     [[ ! -L "$report_state" && ! -L "$STATE_DIR/reports/weekly-report.txt" && ! -L "$WATCHDOG_STATE_FILE" ]] || return 1
-    ae_space_receipt "$STATE_DIR" 1843200 0 "$STATE_DIR/receipts/space-headroom.json" media_stack_report || return 1
-    if jq -e '.status=="SHORTFALL"' "$STATE_DIR/receipts/space-headroom.json" >/dev/null;then
+    local space_receipt="$STATE_DIR/receipts/space-headroom.json"
+    [[ "$preview" != true ]] || space_receipt=$(mktemp "$STATE_DIR/.preview-space.XXXXXX") || return 1
+    ae_space_receipt "$STATE_DIR" 1843200 0 "$space_receipt" media_stack_report || { [[ "$preview" != true ]] || rm -f "$space_receipt";return 1; }
+    local space_shortfall=false
+    jq -e '.status=="SHORTFALL"' "$space_receipt" >/dev/null && space_shortfall=true
+    [[ "$preview" != true ]] || rm -f "$space_receipt"
+    if [[ "$space_shortfall" == true ]];then
       printf 'Weekly report held: insufficient report staging space; previous reports retained.\n' >&2;return 1
     fi
     input=$(mktemp "$STATE_DIR/.weekly-input.XXXXXX") || return 1

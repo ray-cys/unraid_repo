@@ -498,7 +498,7 @@ policy only unless installation/reconciliation is explicitly described.
 | `--hold docker\|plugin NAME HOURS` | Set one installed identity's observation hold, 1–168 hours. |
 | `--limits DOCKER PLUGINS HOLD_HOURS` | Daily caps: Docker 1–12, plugins 0–4, hold 1–168 hours; one installer per invocation remains. |
 | `--archive-limit GIB` | Previous-image archive bound, 1–8 GiB. |
-| `--retry-unapplied JOB_ID` | Queue one controlled retry after proving the prior container/image/settings unchanged, the installer finished and the application is ready. No installation from this command; normal windows/quotas apply. Retried jobs cannot request another retry. |
+| `--retry-unapplied JOB_ID` | Queue one controlled retry after proving the prior container/image/settings unchanged, the installer finished and the application is ready. A timed-out installer additionally requires two identical, idle/readiness observations at least 60 seconds apart during `--reconcile-only` or normal checks; timeout is never update success. No installation from this command; normal windows/quotas apply. Retried jobs cannot request another retry. |
 | `--resolve JOB_ID "NOTE"` | Close a reviewed uncertain/failed job without claiming success or replaying an installer/recovery. |
 
 Removed identities retire after two complete inventories; do not delete journals
