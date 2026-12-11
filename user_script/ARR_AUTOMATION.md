@@ -30,6 +30,22 @@ it. Progress and verified outcomes use the existing grouped notification outbox.
 reads only isolated completed-download folders through SAB for source proof;
 it does not scan library directories on Hubble or authorize payload disposal.
 
+## SAB progress alerts
+
+The native global pause is checked independently of per-job labels. SAB can
+retain `Downloading` on waiting or globally paused slots. Download-stall clocks
+run only for an eligible physical queue head (excluding native duplicate,
+encrypted and per-job pause holds); explicit Force priority can bypass a global
+pause. Measured queue throughput resets the download clock rather than blaming
+a waiting job. Pauses, queue waits and unobserved maintenance gaps start a fresh
+baseline. Post-processing stage checks remain independent of download pauses.
+
+Confirmed pause/wait classifications retire obsolete stall alerts without a
+per-episode recovery-email flood. This records a monitor classification change,
+not completed downloads or imports. Genuine alerts display the no-progress
+interval and a specific next step. The monitor never resumes SAB, changes its
+schedule or rejects/replaces media because of a stall alone.
+
 ## Cleanup and retirement
 
 The daily consolidated cleanup consumes verified native history and durable

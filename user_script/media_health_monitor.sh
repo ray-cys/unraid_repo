@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.44.0"
+readonly SCRIPT_VERSION="3.44.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -7790,6 +7790,10 @@ resolve_missing_issues() {
                 # Suppress the generic "condition no longer present" duplicate.
                 debug_log "Generic resolution notification replaced by automatic reconciliation detail: $issue_key"
 
+            elif [[ "$issue_key" == SABnzbd:queue:stalled:* ]] &&
+                 jq -e --arg id "${issue_key#SABnzbd:queue:stalled:}" --argjson start "$START_TIME" '.sabProgress[$id]|.eligible==false and .lastSeen>=$start' "$STATE_FILE" >/dev/null;then
+                persistent_log INFO "Stall classification retired for $issue_key: verified pause/wait; no completed download or import inferred"
+                ((NOTIFICATIONS_SUPPRESSED++)) || true
             elif [ "$notification_policy_mode" = "once" ]; then
 
                 # An event aging out of a history/warning window is not a
@@ -7963,6 +7967,11 @@ notification_record_text() {
          (if $flow!="" then $flow elif $class=="DOWNLOAD_FLOW_IMPORT_MISSING" then "SAB completed this attempt; no matching import or failure is recorded." else $class end)+
          (if $class=="DOWNLOAD_FLOW_IMPORT_MISSING" and ($detail|contains("Automatic handling: A newer exact-target attempt")|not) then
            " "+(firstline("^Reconciliation: ")|sub("^Reconciliation: ";"")) else "" end)
+       elif $class|startswith("SAB_STALLED_") then
+         if $event=="resolved" then "Previously observed stall is no longer present; download completion/import is not inferred."
+         else (firstline("^SAB stage: ")|sub("^SAB stage: ";""))+": "+
+         (firstline("^No progress: |^Past advertised propagation readiness: ")|sub("^No progress: ";"no measured progress for ")|sub("^Past advertised propagation readiness: ";"past propagation readiness by "))+
+         ". Pause/queue waiting time is excluded." end
        elif $class|startswith("CF_REJECT") then
         if $renamed!=null then "Import held: score changes from "+$renamed.before+" before renaming to "+$renamed.after+" afterward; existing media scores "+$renamed.existing+"."
         elif $class=="CF_REJECT_RENAME_CONFLICT" then "Import held: Custom Format scoring differs after renaming; score comparison requires review."
@@ -7987,6 +7996,7 @@ notification_record_text() {
          else (.automation.reason|short(360)) end
        elif ($class|startswith("CF_REJECT")) then "Await guarded policy evaluation; a lower score alone does not authorize disposal."
        elif $class=="ARR_POLICY_AUTOMATION" and ($detail|contains("distinct below-minimum downloads")) then "Review recent Recyclarr/profile changes. Only replacement searches are held; redundant releases continue within their normal budgets."
+       elif $class|startswith("SAB_STALLED_") then "Check SAB connections, provider errors and the active job. Monitoring rechecks automatically; no restart, rejection or replacement is triggered by this alert."
        elif $class=="SAB_STRANDED_POLICY_CLEANUP" then "Guarded cleanup retries on schedule; inspect the specific cleanup blocker if it persists. No library deletion is required."
        elif $class=="ARR_PACK_AUTOMATION" then "Native pack import is rechecked automatically. Any unresolved mapping protects the payload; review the named proof stage if it persists."
        elif $class|test("API_(UNREACHABLE|UNAVAILABLE)|SAB.*UNREACHABLE") then "Check application availability and connectivity; monitoring will retry."
@@ -9923,6 +9933,7 @@ observe_sab_progress() {
     local remaining="$7"
     local labels="${8:-}"
     local propagation_delay_minutes="${9:-0}"
+    local progress_eligible="${10:-true}" eligibility_reason="${11:-Native stage observation}" queue_flowing="${12:-false}"
 
     [ -n "$download_id" ] || return 0
     [[ "$propagation_delay_minutes" =~ ^[0-9]+$ ]] || propagation_delay_minutes=0
@@ -9942,6 +9953,7 @@ observe_sab_progress() {
         --arg category "$category" \
         --arg remaining "$remaining" \
         --arg labels "$labels" \
+        --argjson eligible "$progress_eligible" --arg eligibilityReason "$eligibility_reason" --argjson queueFlowing "$queue_flowing" \
         --argjson propagationDelayMinutes "$propagation_delay_minutes" \
         '{
             id: $id,
@@ -9952,7 +9964,7 @@ observe_sab_progress() {
             name: $name,
             category: $category,
             remaining: $remaining,
-            labels: $labels,
+            labels: $labels, eligible:$eligible, eligibilityReason:$eligibilityReason,queueFlowing:$queueFlowing,
             propagationDelayMinutes: $propagationDelayMinutes
         }' >>"$SAB_PROGRESS_OBSERVATIONS_FILE"
 }
@@ -9973,7 +9985,7 @@ evaluate_sab_progress() {
 
     jq \
         --slurpfile observations "$observations_array" \
-        --argjson now "$now" \
+        --argjson now "$now" --argjson gap "$(( (MONITOR_EXPECTED_INTERVAL_MINUTES+MONITOR_MISSED_RUN_GRACE_MINUTES)*60 ))" \
         '
         reduce ($observations[0][]?) as $item (
             .;
@@ -9986,9 +9998,10 @@ evaluate_sab_progress() {
                 category: $item.category,
                 remaining: $item.remaining,
                 labels: ($item.labels // ""),
-                lastSeen: $now,
+                lastSeen: $now, eligible:($item.eligible != false),eligibilityReason:($item.eligibilityReason // "Native stage observation"),
                 lastProgressAt: (
-                    if ($old.signature // "") == $item.signature
+                    if $item.sourceKind=="queue" and ($item.eligible==false or ($item.queueFlowing // false)==true or ($old.eligible // false)==false or $now-($old.lastSeen // 0)>$gap) then $now
+                    elif ($old.signature // "") == $item.signature
                     then ($old.lastProgressAt // $now)
                     else $now
                     end
@@ -10040,6 +10053,7 @@ evaluate_sab_progress() {
         local title
         local detail
 
+        jq -e '.eligible!=false' <<<"$observation" >/dev/null || continue
         source_kind=$(jq -r '.sourceKind' <<<"$observation")
         owner=$(jq -r '.owner' <<<"$observation")
         download_id=$(jq -r '.id' <<<"$observation")
@@ -10128,9 +10142,34 @@ evaluate_sab_progress() {
     done <"$SAB_PROGRESS_OBSERVATIONS_FILE"
 }
 
+# SAB can label paused and waiting slots Downloading. Queue state and physical
+# queue index must establish transfer eligibility before starting a stall clock.
+# Duplicate/encrypted/per-job paused holds have their own classifications.
+sab_progress_queue_context() {
+    jq '
+      def force: (.priority // ""|tostring|ascii_downcase|IN("force","2"));
+      def blocked: (.status // ""|ascii_downcase)=="paused" or
+        (.priority // ""|tostring|ascii_downcase|IN("paused","-2","duplicate","-3")) or
+        ((.labels // []|if type=="array" then join(" ") else tostring end)|test("(^|[ ,|])(DUPLICATE|ENCRYPTED)($|[ ,|])";"i"));
+      .queue as $q | (($q.paused==true) or (($q.status // ""|ascii_downcase)=="paused")) as $paused |
+      ([$q.slots[]?|select((.status // ""|ascii_downcase)=="downloading" and (blocked|not) and (($paused|not) or force))|
+        select((.index|type)=="number" and .index>=0)]|sort_by(.index)|.[0].nzo_id // "") as $head |
+      .queue.slots|=map(
+        .stallEligible=(if $paused and (force|not) then false elif blocked then false
+          elif (.status // ""|ascii_downcase)=="downloading" then .nzo_id==$head
+          else true end) |
+        .stallQueueFlowing=((($q.kbpersec // "0")|tonumber? // 0)>0) |
+        .stallEligibilityReason=(if $paused and (force|not) then "SAB queue globally paused"
+          elif blocked then "Native job hold; not an active transfer"
+          elif (.status // ""|ascii_downcase)=="downloading" and .nzo_id!=$head then "Waiting behind another job or active transfer unverified"
+          else "Native queue head/stage eligible for progress" end))' "$1" >"$2"
+}
+
 process_sab_live_progress() {
 
     if [ "$SAB_QUEUE_OK" = true ] && [ -f "$SAB_QUEUE" ]; then
+        local progress_queue="$TMP_DIR/sab-progress-queue-context.json"
+        sab_progress_queue_context "$SAB_QUEUE" "$progress_queue" || return 1
 
         while IFS= read -r item; do
 
@@ -10181,9 +10220,12 @@ process_sab_live_progress() {
                 "$status" \
                 "$remaining" \
                 "$labels" \
-                "$propagation_delay_minutes"
+                "$propagation_delay_minutes" \
+                "$(jq -r '.stallEligible' <<<"$item")" \
+                "$(jq -r '.stallEligibilityReason' <<<"$item")" \
+                "$(jq -r '.stallQueueFlowing' <<<"$item")"
 
-        done < <(jq -c '.queue.slots[]?' "$SAB_QUEUE")
+        done < <(jq -c '.queue.slots[]?' "$progress_queue")
     fi
 
     if [ "$SAB_HISTORY_OK" = true ] && [ -f "$SAB_HISTORY" ]; then
