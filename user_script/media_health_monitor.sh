@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.45.6"
+readonly SCRIPT_VERSION="3.46.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -209,8 +209,9 @@ ae_checkpoint_guard() {
 # END AUTOMATION EVIDENCE
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Monitor Arr/SAB health and automate proven download-workflow recovery.
-# WORKFLOW: Collect native health, queues and history; reconcile exact identities; perform
-#   eligible bounded actions and guarded missed-import recovery; group findings and outcomes.
+# WORKFLOW: Collect native health, queues and history; prepare bounded recovery proofs before
+#   native action windows; repair monitoring identities only from two authoritative proofs;
+#   submit guarded Auto imports/searches and group findings, waiting states and outcomes.
 # SAFETY LIMITS: Preserve uncertain or required downloads; no forced import or blind library
 #   deletion; obey action windows, budgets and native read-back.
 # COORDINATION: Hand verified payload disposition to media_cleanup; honour backups, updates and
@@ -3857,11 +3858,12 @@ analyze_arr_queue_reasons() {
 
         [ -n "$record" ] || continue
 
-        index=$(jq -r '.index // 0' <<<"$record")
-        label=$(jq -r '.label // "Status message"' <<<"$record")
-        reason_message=$(jq -r '.message // ""' <<<"$record")
+        local -a reason_fields=()
+        mapfile -d '' -t reason_fields < <(jq -j '[(.index // 0),(.label // "Status message"),(.message // "")]|.[]|tostring,"\u0000"' <<<"$record")
+        [[ ${#reason_fields[@]} == 3 ]] || return 1
+        index=${reason_fields[0]};label=${reason_fields[1]};reason_message=${reason_fields[2]}
 
-        classification=$(classify_issue \
+        classification=$(queue_cached_classification \
             "$tracked_status" \
             "$tracked_state" \
             "$status" \
@@ -3886,11 +3888,7 @@ analyze_arr_queue_reasons() {
             fi
         fi
 
-        normalized=$(normalize_arr_message "$(arr_pattern_raw_message \
-            "$tracked_status" \
-            "$tracked_state" \
-            "$status" \
-            "$reason_message")")
+        normalized=$(queue_cached_normalization "$tracked_status" "$tracked_state" "$status" "$reason_message") || return 1
 
         jq -nc \
             --argjson index "$index" \
@@ -4683,7 +4681,7 @@ validate_state_schema() {
 
     local candidate="$1"
 
-    jq -e '
+    jq -e "$(identity_validation_jq)"'
         (.version | type) == "number"
         and (.version >= 17)
         and (.issues | type) == "object"
@@ -4698,6 +4696,7 @@ validate_state_schema() {
         and (.monitor.notification | type) == "object"
         and (.telemetry | type) == "object"
         and (.telemetry.patterns | type) == "object"
+        and identity_extensions_valid
         ' "$candidate" >/dev/null 2>&1
 }
 
@@ -4927,14 +4926,14 @@ validate_monitor_checkpoint() {
     [[ -f "$file" && ! -L "$file" && ! -L "$destination" && ! -L "${destination%/*}" ]] || return 1
     bytes=$(stat -c %s "$file") || return 1
     ((bytes>0 && bytes<=67108864)) || return 1
-    jq -e '
+    jq -e "$(identity_validation_jq)"'
       type=="object" and
       all(to_entries[]|select(.key|IN("schema","version","epoch","startedAt","finishedAt","completedAt","observedAt"));
         .value==null or ((.value|type)=="number" and (.value|isfinite) and .value>=0)) and
       (if .deferral==null then true else .deferral.schema==1 and (.deferral.code|type)=="string" and (.deferral.eligible|type)=="boolean" end) and
       (.version|type)=="number" and .version>=17 and
       all(.issues,.sabProgress,.downloadLedger,.downloadDismissalBatches,.sabServerStats,.apiCapabilities,.historyCursors,.monitor,.monitor.notification,.telemetry,.telemetry.patterns;type=="object") and
-      ((.monitor.lastDetailedSummaryAt // 0)|type)=="number"' "$file" >/dev/null 2>&1
+      ((.monitor.lastDetailedSummaryAt // 0)|type)=="number" and identity_extensions_valid' "$file" >/dev/null 2>&1
 }
 
 save_state() {
@@ -5823,36 +5822,8 @@ issue_signature() {
 ###############################################################################
 
 issue_transition_should_persist() {
-
-    local issue_key="$1"
-    local signature="$2"
-
-    local previous_signature
-    local previous_active
-
-    previous_signature=$(
-        jq -r \
-            --arg key "$issue_key" \
-            '.issues[$key].signature // ""' \
-            "$STATE_FILE"
-    )
-
-    previous_active=$(
-        jq -r \
-            --arg key "$issue_key" \
-            '(.issues[$key].active // false) | tostring' \
-            "$STATE_FILE"
-    )
-
-    if [ "$previous_active" != "true" ]; then
-        return 0
-    fi
-
-    if [ "$previous_signature" != "$signature" ]; then
-        return 0
-    fi
-
-    return 1
+    jq -e --arg key "$1" --arg signature "$2" \
+      '(.issues[$key] // {})|.active!=true or .signature!=$signature' "$STATE_FILE" >/dev/null
 }
 
 issue_ack_id() {
@@ -7935,7 +7906,7 @@ queue_group_notification() {
 
 prepare_monitor_reporting_snapshot() {
     MONITOR_REPORTING_SNAPSHOT="${TMP_DIR}/reporting-snapshot.json"
-    jq -c '{monitor:{missedImports:(.monitor.missedImports // {})},downloadLedger:(.downloadLedger // {}|
+    jq -c '{monitor:{missedImports:(.monitor.missedImports // {}),identityReview:(.monitor.identityReview // {}),sabSchedule:.monitor.sabSchedule},downloadLedger:(.downloadLedger // {}|
       with_entries(.value|=with_entries(select(.key|IN("arrGrabbedAt","sabQueuedAt","arrQueueLastSeen","sabQueueLastSeen","firstSeen", "arrImportedAt","arrFailedAt","arrIgnoredAt","arrReconciledAt","sabCompletedAt","sabFailedAt","manuallyDismissedAt","historicalArchivedAt","flowEnrolled","targets","reconciliationLastScanOk")))))}' \
       "$STATE_FILE" >"$MONITOR_REPORTING_SNAPSHOT" || return 1
     local blockers="${MEDIA_CLEANUP_BLOCKERS_FILE:-/mnt/vault/cloud/logs/script/media_cleanup/state/sab/cleanup-blockers.json}"
@@ -7956,6 +7927,10 @@ monitor_reporting_context() {
       (.issueKey // ""|split(":")|last // ""|ascii_downcase) as $id | ($state[0].downloadLedger[$id] // {}) as $ledger |
       ([$ledger.arrGrabbedAt,$ledger.sabQueuedAt,$ledger.arrQueueLastSeen,$ledger.sabQueueLastSeen,$ledger.firstSeen]|map(. // 0)|max) as $last |
       if (.event // "new"|IN("resolved","completed","reconciled","dismissed","batch-dismissed")) then del(.reporting)
+      elif .classification=="ARR_AUTOMATION" and (.detail // ""|contains("Acquisition status:")) then
+        def named($prefix): [.detail // ""|split("\n")[]|select(startswith($prefix))|ltrimstr($prefix)]|first // "";
+        .reporting={status:"pending",outcome:"Search completed; acquisition/import follow-up",finding:named("Finding: "),
+          action:named("Action taken: "),next:named("Recommended next step: ")}
       elif .classification=="DOWNLOAD_FLOW_REVIEW_REQUIRED" and $ledger.flowEnrolled==true and
         ([$ledger.arrImportedAt,$ledger.arrFailedAt,$ledger.arrIgnoredAt,$ledger.arrReconciledAt,$ledger.sabCompletedAt,$ledger.sabFailedAt,$ledger.manuallyDismissedAt,$ledger.historicalArchivedAt]|map(. // 0)|max)==0 and ($ledger.targets|type)=="object" and ($ledger.targets|length)==0 and $last>0 and $ledger.reconciliationLastScanOk==true then
         .reporting={status:"pending",finding:"Historical download outcome remains unknown; awaiting guarded administrative archival.",
@@ -7965,15 +7940,20 @@ monitor_reporting_context() {
       elif .classification=="DOWNLOAD_FLOW_IMPORT_MISSING" and ($state[0].monitor.missedImports[$id].checkedAt // 0)>0 and
         $state[0].monitor.missedImports[$id].checkedAt<=$now and $state[0].monitor.missedImports[$id].checkedAt>=$now-21600 then
         ($state[0].monitor.missedImports[$id]) as $m |
-        .reporting={status:(if $m.pending then "pending" else "review" end),outcome:(if $m.pending then "Awaiting automatic import recovery" else "Needs attention" end),
-          finding:"Completed download has no verified import.",action:((if $m.pending then "Recovery pending: " else "Recovery held: " end)+$m.reason+". Payload preserved; no forced import or library deletion."),
-          next:(if $m.pending then "Automatic recovery/verification continues within existing windows and retry budgets. No acknowledgement is required."
+        .reporting={status:(if $m.pending then "pending" else "review" end),outcome:(if $m.reasonCode=="target_owned" then "Waiting for tracked download" elif $m.status=="ready_waiting_window" then "Ready; awaiting approved import window" elif $m.pending then "Awaiting automatic import recovery" else "Needs attention" end),
+          finding:(if $m.reasonCode=="target_owned" then "A native queue entry already covers this exact download/target." else "Completed download has no verified import." end),action:((if $m.pending then "Recovery pending: " else "Recovery held: " end)+$m.reason+". Payload preserved; no forced import or library deletion."),
+          next:(if $m.reasonCode=="target_owned" then "Allow the tracked native job to finish; its own import/policy faults are monitored. No competing import or manual acknowledgement is required."
+                elif $m.pending then "Automatic recovery/verification continues within existing windows and retry budgets. No acknowledgement is required."
                 else "Review the specific identity, policy, monitoring, source or retry blocker above; automatic import remains guarded." end)}
       elif .classification=="DOWNLOAD_FLOW_IMPORT_MISSING" and $ledger.app=="Sonarr" and
         ([$ledger.targets[]?|select(.type=="episode")|.seriesId|select(type=="number" and .>0)]|unique|length)>1 then
-        .reporting={status:"review",outcome:"Exact series identity requires review",finding:"This download has conflicting Sonarr series IDs in its saved/native target evidence.",
-          action:"Automatic import is held; the script will not choose a series by title or overwrite existing media.",
-          next:"Review the download grab/import mapping in Sonarr. Reconciliation retries exact evidence; a file in a different series cannot close this issue."}
+        ($state[0].monitor.identityReview[$id] // {}) as $identity |
+        (($identity.status=="observing" or $identity.status=="waiting") and ($identity.checkedAt // 0)>=$now-21600) as $pendingIdentity |
+        .reporting={status:(if $pendingIdentity then "pending" else "review" end),outcome:(if $pendingIdentity then "Exact identity verification pending" else "Exact series identity requires review" end),
+          finding:"This download has conflicting Sonarr series IDs in its saved/native target evidence.",
+          action:(($identity.reason // "Automatic import is held; no series is chosen by title")+". Existing targets and media preserved until authoritative proof."),
+          next:(if $pendingIdentity then "Bounded native-history/provider verification continues; two independent proofs are required before monitoring identity can be repaired."
+            else "Review the exact grab/import mapping in Sonarr if native evidence remains mixed. A file in a different series cannot close this issue." end)}
       elif $recoveryEnabled==true and .classification=="DOWNLOAD_FLOW_IMPORT_MISSING" and $ledger.flowEnrolled==true and
         ([$ledger.arrImportedAt,$ledger.arrFailedAt,$ledger.arrIgnoredAt,$ledger.arrReconciledAt,$ledger.manuallyDismissedAt]|map(. // 0)|max)==0 then
         .reporting={status:"pending",outcome:"Awaiting automatic recovery assessment",finding:"Completed download has no verified import yet.",
@@ -8003,6 +7983,7 @@ notification_record_text() {
       ([try ($reason | capture("AfterRename:.*?\\((?<after>-?[0-9]+)\\).*?Existing:.*?\\((?<existing>-?[0-9]+)\\).*?BeforeRename:.*?\\((?<before>-?[0-9]+)\\)")) catch null][0] // null) as $renamed |
       ([try ($reason | capture("New:.*?\\((?<new>-?[0-9]+)\\).*?Existing:.*?\\((?<existing>-?[0-9]+)\\)")) catch null][0] // null) as $scores |
       (if .reporting.finding!=null then .reporting.finding
+       elif $class=="ARR_AUTOMATION" and ($detail|contains("Acquisition status:")) then (firstline("^Finding: ")|sub("^Finding: ";""))
        elif $class|IN("DOWNLOAD_FLOW_IMPORT_MISSING","DOWNLOAD_FLOW_SAB_VANISHED","DOWNLOAD_FLOW_NOT_REACHED_SAB","DOWNLOAD_FLOW_REVIEW_REQUIRED") then
          (firstline("^Finding: ")|sub("^Finding: ";"")) as $flow |
          (if $flow!="" then $flow elif $class=="DOWNLOAD_FLOW_IMPORT_MISSING" then "SAB completed this attempt; no matching import or failure is recorded." else $class end)+
@@ -9051,6 +9032,105 @@ arr_queue_presentation() {
        "Completed scan/search commands do not prove import. Payload and library media remain unchanged by this report."]|join("\n")' "$queue"
 }
 
+# BEGIN MEDIA HEALTH QUEUE INDEX
+# shellcheck shell=bash
+# Read-only, per-invocation indexes. Never authorize mutations from these files;
+# final command guards fetch fresh native queues independently.
+prepare_media_queue_index() {
+    local output="$1" sonarr="$2" radarr="$3" sab="$4" now="${5:-$START_TIME}"
+    jq -n --argjson now "$now" --slurpfile s "$sonarr" --slurpfile r "$radarr" --slurpfile b "$sab" '
+      def pos:type=="number" and .>0 and floor==.;
+      def rows($app): .records[] | . as $q |
+        {app:$app,queueId:.id,downloadId:(.downloadId // ""|ascii_downcase),status:(.status // "unknown"),
+         trackedStatus:(.trackedDownloadStatus // "unknown"),state:(.trackedDownloadState // "unknown"),
+         parentId:(if $app=="Sonarr" then .seriesId else .movieId end),
+         ids:(if $app=="Sonarr" then
+           if (.episodeIds // []|type)=="array" and all(.episodeIds[]?;pos) and
+             ((.episodeId // 0)==0 or (.episodeId|pos)) and
+             ((.episodeIds // []|length)==0 or (.episodeId // 0)==0 or (.episodeId as $e|.episodeIds|index($e))!=null)
+           then ([.episodeIds[]?,(.episodeId // empty)]|map(select(pos))|unique) else [] end
+           else [(.movieId // empty)]|map(select(pos)) end)};
+      if ($s[0].records|type)!="array" or ($r[0].records|type)!="array" or ($b[0].queue.slots|type)!="array"
+      then error("Incomplete native queue index inputs") else . end |
+      ([$s[0]|rows("Sonarr")] + [$r[0]|rows("Radarr")]) as $rows |
+      {schema:1,observedAt:$now,
+       downloads:(reduce ($rows[]|select(.downloadId!="")) as $q ({};.[$q.downloadId]+=[ $q ])),
+       targets:(reduce ($rows[]|select((.parentId|pos) and (.ids|length)>0)|. as $q|.ids[]|
+         {key:($q.app+":"+($q.parentId|tostring)+":"+tostring),row:$q}) as $x ({};.[$x.key]+=[ $x.row ])),
+       unknownParents:(reduce ($rows[]|select((.ids|length)==0 and (.parentId|pos))) as $q
+         ({};.[($q.app+":"+($q.parentId|tostring))]+=[ $q ])),
+       unknownApps:([$rows[]|select((.parentId|pos)|not)|.app]|unique),
+       sab:(reduce $b[0].queue.slots[] as $q ({};.[($q.nzo_id // ""|ascii_downcase)]={
+         downloadId:($q.nzo_id // ""|ascii_downcase),category:($q.cat // $q.category // ""|ascii_downcase),status:$q.status})),
+       unmappedSAB:([$b[0].queue.slots[]|. as $q|(.nzo_id // ""|ascii_downcase) as $id|
+         select(all($rows[];.downloadId!=$id))|{downloadId:$id,category:($q.cat // $q.category // ""|ascii_downcase),status:$q.status}])}
+      ' >"$output"
+}
+
+media_ownership_jq() {
+    cat <<'OWNERSHIP_JQ'
+def media_ownership($app;$id;$d;$i;$cat):
+      if $i.schema!=1 or ($i.targets|type)!="object" then error("Invalid ownership index") else . end |
+      [($i.downloads[$id][]?),($d.targets[]?|. as $t|
+        (if $app=="Sonarr" then ($t.seriesId // 0) else ($t.movieId // 0) end) as $parent |
+        (if $app=="Sonarr" then ($t.episodeId // 0) else ($t.movieId // 0) end) as $target |
+        $i.targets[$app+":"+($parent|tostring)+":"+($target|tostring)][]?)]|unique_by([.app,.queueId]) as $owners |
+      [($d.targets[]?|(if $app=="Sonarr" then .seriesId else .movieId end)|tostring) as $parent|
+        $i.unknownParents[$app+":"+$parent][]?] as $unknown |
+      if any($owners[];.app!=$app) then {status:"review",reasonCode:"cross_app_identity",reason:"The exact download ID is tracked by a different Arr application; identity requires review",owners:$owners}
+      elif ($owners|length)>0 or $i.sab[$id]!=null then
+        {status:"waiting",reasonCode:"target_owned",reason:"Another current native queue entry owns this download or exact target; waiting for its import or disposition",owners:$owners,sabOwner:$i.sab[$id]}
+      elif ($unknown|length)>0 or ($i.unknownApps|index($app))!=null then
+        {status:"review",reasonCode:"unknown_queue_scope",reason:"A native queue row has incomplete target IDs in the affected application/series; overlap cannot be excluded",owners:$unknown}
+      elif any($i.unmappedSAB[];.category==$cat) then
+        {status:"review",reasonCode:"unknown_sab_owner",reason:"An untracked SAB job in the same category has no verified native target mapping; competing import cannot be excluded",owners:[$i.unmappedSAB[]|select(.category==$cat)]}
+      else {status:"ready",reasonCode:"unowned",reason:"No current native job owns the exact targets",owners:[]} end;
+OWNERSHIP_JQ
+}
+
+missed_import_ownership() {
+    local app="$1" id="$2" record="$3" index="$4" output="$5" category="$SAB_TV_CATEGORY"
+    [[ "$app" != Radarr ]] || category="$SAB_MOVIE_CATEGORY"
+    jq -n --arg app "$app" --arg id "$id" --arg cat "${category,,}" --slurpfile d "$record" --slurpfile i "$index" \
+      "$(media_ownership_jq)"' media_ownership($app;$id;$d[0];$i[0];$cat)' >"$output"
+}
+
+prepare_arr_queue_rows() {
+    jq -c --arg app "$1" '
+      def pad:tostring|if length<2 then "0"+. else . end;
+      .records[]?|. as $q|. + {_monitorFields:[(.id // ""),(.downloadId // ""),
+        (if $app=="Sonarr" and (.series.title // "")!="" then .series.title+
+          (if .episode.seasonNumber!=null and .episode.episodeNumber!=null then " - S"+(.episode.seasonNumber|pad)+"E"+(.episode.episodeNumber|pad)+
+             (if (.episode.title // "")!="" then " - "+.episode.title else "" end) else "" end)
+         elif $app=="Radarr" and (.movie.title // "")!="" then .movie.title+(if (.movie.year // 0)>0 then " ("+(.movie.year|tostring)+")" else "" end)
+         else (.title // "Unknown") end),(.title // "Unknown"),(.status // "unknown"),(.trackedDownloadStatus // "unknown"),(.trackedDownloadState // "unknown"),(.added // ""),
+        ((.status // ""|ascii_downcase|IN("downloading","queued","paused")) and
+         (.trackedDownloadStatus // ""|ascii_downcase)=="ok" and
+         (.trackedDownloadState // ""|ascii_downcase|IN("downloading","queued","paused")) and
+         (.errorMessage==null or .errorMessage=="") and (.statusMessages==null or (.statusMessages|type)=="array" and (.statusMessages|length)==0))]}' "$2" >"$3"
+}
+
+queue_cached_classification() {
+    local fingerprint file value
+    fingerprint=$(printf '%s\0' "$1" "$2" "$3" "$4" | sha256sum | cut -d ' ' -f1) || return 1
+    file="$TMP_DIR/queue-classification-$fingerprint"
+    if [[ -f "$file" ]];then cat "$file";return 0;fi
+    value=$(classify_issue "$1" "$2" "$3" "$4") || return 1
+    [[ ! "$value" =~ ^[A-Z0-9_]+$ ]] || printf '%s\n' "$value" >"$file"
+    printf '%s\n' "$value"
+}
+
+queue_cached_normalization() {
+    local fingerprint file value
+    fingerprint=$(printf '%s\0' "$1" "$2" "$3" "$4" | sha256sum | cut -d ' ' -f1) || return 1
+    file="$TMP_DIR/queue-normalization-$fingerprint"
+    if [[ -f "$file" ]];then cat "$file";return 0;fi
+    value=$(normalize_arr_message "$(arr_pattern_raw_message "$1" "$2" "$3" "$4")") || return 1
+    printf '%s\n' "$value" >"$file" || return 1
+    printf '%s\n' "$value"
+}
+# END MEDIA HEALTH QUEUE INDEX
+
 process_queue() {
 
     local app="$1"
@@ -9063,6 +9143,8 @@ process_queue() {
         return
     fi
 
+    local rows="${TMP_DIR}/${app,,}-queue-rows.jsonl"
+    prepare_arr_queue_rows "$app" "$queue_file" "$rows" || return 1
     while IFS= read -r item; do
 
         [ -n "$item" ] || continue
@@ -9090,25 +9172,14 @@ process_queue() {
         local analysis_file
         local queue_issue_eligible
 
-        id=$(echo "$item" | jq -r '.id // ""')
-        download_id=$(echo "$item" | jq -r '.downloadId // ""')
-
-        media_name=$(friendly_media_name "$app" "$item")
-        release=$(release_name "$item")
-
-        status=$(echo "$item" | jq -r '.status // "unknown"')
-
-        tracked_status=$(
-            echo "$item" |
-            jq -r '.trackedDownloadStatus // "unknown"'
-        )
-
-        tracked_state=$(
-            echo "$item" |
-            jq -r '.trackedDownloadState // "unknown"'
-        )
-
-        added=$(echo "$item" | jq -r '.added // ""')
+        local -a queue_fields=()
+        mapfile -d '' -t queue_fields < <(jq -j '._monitorFields[]|tostring,"\u0000"' <<<"$item")
+        [[ ${#queue_fields[@]} == 9 ]] || return 1
+        id=${queue_fields[0]};download_id=${queue_fields[1]};media_name=${queue_fields[2]};release=${queue_fields[3]}
+        status=${queue_fields[4]};tracked_status=${queue_fields[5]};tracked_state=${queue_fields[6]};added=${queue_fields[7]}
+        # Only exact known, message-free healthy states take this path. Unknown
+        # statuses, warnings, errors and every native reason still use the classifier.
+        [[ ${queue_fields[8]} != true ]] || continue
 
         age=$(age_hours "$added")
 
@@ -9137,19 +9208,18 @@ process_queue() {
             continue
         fi
 
-        queue_issue_eligible=$(jq -r '.eligible | tostring' "$analysis_file")
-        message=$(jq -r '.allMessage // ""' "$analysis_file")
-        signature_message=$(jq -r '.signatureMessage // ""' "$analysis_file")
-        reason_detail=$(jq -r '.reasonDetail // ""' "$analysis_file")
-
-        if [ "$queue_issue_eligible" = true ]; then
-            classification=$(jq -r '.primaryClassification' "$analysis_file")
-            severity=$(jq -r '.primarySeverity' "$analysis_file")
-            reason=$(jq -r '.primaryReason' "$analysis_file")
+        local -a analysis_fields=()
+        mapfile -d '' -t analysis_fields < <(jq -j '[.eligible,.allMessage,.signatureMessage,.reasonDetail,
+          .primaryClassification,.primarySeverity,.primaryReason,.primaryAnyClassification,.primaryAnySeverity,
+          any(.reasons[]?;.classification|startswith("CF_REJECT")),any(.reasons[]?;.classification=="UPGRADE_REJECT"),
+          any(.reasons[]?;.classification=="TBA_METADATA"),any(.reasons[]?;.classification=="UNMATCHED_MEDIA"),
+          any(.reasons[]?;.classification=="NO_IMPORTABLE_FILES"),any(.reasons[]?;.classification=="ARR_IMPORT_STALLED")]|.[]|tostring,"\u0000"' "$analysis_file")
+        [[ ${#analysis_fields[@]} == 15 ]] || return 1
+        queue_issue_eligible=${analysis_fields[0]};message=${analysis_fields[1]};signature_message=${analysis_fields[2]};reason_detail=${analysis_fields[3]}
+        if [[ "$queue_issue_eligible" == true ]];then
+            classification=${analysis_fields[4]};severity=${analysis_fields[5]};reason=${analysis_fields[6]}
         else
-            classification=$(jq -r '.primaryAnyClassification' "$analysis_file")
-            severity=$(jq -r '.primaryAnySeverity' "$analysis_file")
-            reason=$(classification_reason "$classification" "$age")
+            classification=${analysis_fields[7]};severity=${analysis_fields[8]};reason=$(classification_reason "$classification" "$age")
         fi
 
         #######################################################################
@@ -9298,47 +9368,12 @@ process_queue() {
                 ;;
         esac
 
-        if jq -e \
-            'any(.reasons[]?; .classification | startswith("CF_REJECT"))' \
-            "$analysis_file" >/dev/null 2>&1
-        then
-            ((CF_REJECT_COUNT++)) || true
-        fi
-
-        if jq -e \
-            'any(.reasons[]?; .classification == "UPGRADE_REJECT")' \
-            "$analysis_file" >/dev/null 2>&1
-        then
-            ((UPGRADE_REJECT_COUNT++)) || true
-        fi
-
-        if jq -e \
-            'any(.reasons[]?; .classification == "TBA_METADATA")' \
-            "$analysis_file" >/dev/null 2>&1
-        then
-            ((TBA_COUNT++)) || true
-        fi
-
-        if jq -e \
-            'any(.reasons[]?; .classification == "UNMATCHED_MEDIA")' \
-            "$analysis_file" >/dev/null 2>&1
-        then
-            ((UNMATCHED_COUNT++)) || true
-        fi
-
-        if jq -e \
-            'any(.reasons[]?; .classification == "NO_IMPORTABLE_FILES")' \
-            "$analysis_file" >/dev/null 2>&1
-        then
-            ((NO_IMPORT_COUNT++)) || true
-        fi
-
-        if jq -e \
-            'any(.reasons[]?; .classification == "ARR_IMPORT_STALLED")' \
-            "$analysis_file" >/dev/null 2>&1
-        then
-            ((STALL_COUNT++)) || true
-        fi
+        [[ ${analysis_fields[9]} != true ]] || ((CF_REJECT_COUNT++)) || true
+        [[ ${analysis_fields[10]} != true ]] || ((UPGRADE_REJECT_COUNT++)) || true
+        [[ ${analysis_fields[11]} != true ]] || ((TBA_COUNT++)) || true
+        [[ ${analysis_fields[12]} != true ]] || ((UNMATCHED_COUNT++)) || true
+        [[ ${analysis_fields[13]} != true ]] || ((NO_IMPORT_COUNT++)) || true
+        [[ ${analysis_fields[14]} != true ]] || ((STALL_COUNT++)) || true
 
         #######################################################################
         # SAB CORRELATION
@@ -9381,10 +9416,7 @@ process_queue() {
         [ "$sab_status" != "Unknown" ] &&
             debug_log "SAB status: $sab_status"
 
-        if jq -e \
-            'any(.reasons[]?; .classification | startswith("CF_REJECT"))' \
-            "$analysis_file" >/dev/null 2>&1
-        then
+        if [[ ${analysis_fields[9]} == true ]];then
             log_cf_details "$message"
         fi
 
@@ -9504,7 +9536,7 @@ process_queue() {
             debug_log "Notification suppressed: issue already reported"
         fi
 
-    done < <(jq -c '.records[]?' "$queue_file")
+    done <"$rows"
 }
 
 ###############################################################################
@@ -13218,7 +13250,7 @@ update_download_ledger_state() {
         --slurpfile observations "$DOWNLOAD_LEDGER_OBSERVATIONS_FILE" \
         --argjson enrollmentCutoff "$((START_TIME - DOWNLOAD_LEDGER_DISCOVERY_HOURS * 3600))" \
         --argjson enrollmentNow "$START_TIME" \
-        '
+        "$(identity_overlay_jq)"'
         def epoch_max($first; $second):
             [($first // 0), ($second // 0)] | max;
 
@@ -13389,6 +13421,7 @@ update_download_ledger_state() {
               else .
               end
         )
+        | identity_overlay($observations)
         ' "$STATE_FILE" >"$tmp" || return 1
 
     save_state "$tmp"
@@ -14687,7 +14720,7 @@ review_print_status() {
         {key:$entry.key,id:$id,ackId:.value.ackId,app:.value.app,title:.value.title,classification:.value.classification,severity:.value.severity,
          targets:($d.targets // {}|length),
          lastWork:([$d.arrGrabbedAt,$d.sabQueuedAt,$d.arrQueueLastSeen,$d.sabQueueLastSeen,$d.firstSeen]|map(. // 0)|max),
-         reason:($s.monitor.policyHolds[($entry.key|split(":")|last)].reason // $d.targetSatisfactionLastReason // $d.reconciliationLastReason // .value.message),
+         reason:($s.monitor.policyHolds[($entry.key|split(":")|last)].reason // $s.monitor.identityReview[$id].reason // $d.targetSatisfactionLastReason // $d.reconciliationLastReason // .value.message),
          checkAt:($s.monitor.policyHolds[($entry.key|split(":")|last)].checkedAt // $d.targetSatisfactionCheckedAt // $d.reconciliationLastCheckedAt // 0)}] as $rows|
       ($rows|sort_by([.app,.title,.classification])|group_by([.app,.title,.classification])) as $groups|
       "MEDIA HEALTH REVIEW (saved state; no APIs or changes)\nReview/error groups: "+([$groups[]|select(any(.[];.severity=="WARNING" or .severity=="ERROR"))]|length|tostring)+
@@ -14701,7 +14734,7 @@ review_print_status() {
            elif .classification=="DOWNLOAD_FLOW_REVIEW_REQUIRED" then
             "\n  Next action: recheck exact files against minimum accepted policy; two positive scans close only this obsolete attempt, leaving upgrades monitored."
            elif .classification=="CF_REJECT_LOWER_SCORE" then
-            "\n  Next action: guarded redundant-download disposal in the next eligible two-hour action window; preserve library media."
+            "\n  Next action: guarded redundant-download disposal in the next eligible four-hour action window; preserve library media."
            else "" end)]|join("\n"))),
       "\nArchival retains UNKNOWN outcomes. File records are API evidence, not physical integrity verification. No acknowledgement or dismissal was performed."' "$file"
 }
@@ -14757,6 +14790,188 @@ media_queue_disposition_url() {
 }
 # END EMBEDDED MEDIA HEALTH REVIEW
 
+# BEGIN MEDIA HEALTH IDENTITY REPAIR
+# shellcheck shell=bash
+# Repair monitoring identities only from complete, exact native grab evidence.
+# No Arr/SAB mutations, title guesses, tag edits or library file access.
+identity_validation_jq() {
+    cat <<'IDENTITY_VALIDATION_JQ'
+def identity_extensions_valid:
+  def pos:type=="number" and .>0 and floor==.;
+  (.monitor.identityCorrections==null or ((.monitor.identityCorrections|type)=="object" and
+    all(.monitor.identityCorrections|to_entries[]; .key as $id|.value|
+      (.history|type)=="array" and (.history|length)<=4 and .latest.id==$id and (.latest.appliedAt|pos) and
+      (.latest.parentId|pos) and (.latest.parentExternalId|pos) and (.latest.app=="Sonarr" or .latest.app=="Radarr") and
+      .latest as $p|(.latest.targets|type)=="object" and (.latest.targets|length)>0 and (.latest.targets|length)<=40 and
+      all(.latest.targets|to_entries[];.key==.value.key and
+        (if $p.app=="Sonarr" then .value.type=="episode" and (.value.episodeId|pos) and .value.seriesId==$p.parentId and (.value.seasonNumber|type)=="number" and .value.seasonNumber>=0 and
+            (.value.seasonNumber|floor)==.value.seasonNumber and (.value.episodeNumber|pos)
+         else .value.type=="movie" and .value.movieId==$p.parentId end) and
+        (.value.preFileKnown|type)=="boolean" and (.value.preFileId|type)=="number" and .value.preFileId>=0 and (.value.preFileId|floor)==.value.preFileId))));
+IDENTITY_VALIDATION_JQ
+}
+
+identity_overlay_jq() {
+    cat <<'IDENTITY_OVERLAY_JQ'
+def identity_overlay($observations):
+  reduce ((.monitor.identityCorrections // {})|to_entries[]) as $c (. ;
+    .downloadLedger[$c.key] as $d | $c.value.latest as $p |
+    if $d==null or $p==null then . else
+      if $p.app!=$d.app or ($p.targets|type)!="object" or ($p.targets|length)==0 or ($p.parentExternalId // 0)<=0
+      then error("Invalid authoritative identity correction") else . end |
+      def allowed($t): $p.targets[$t.key]!=null and $p.targets[$t.key].type==$t.type and
+        (if $t.type=="episode" then $p.targets[$t.key].seriesId==$t.seriesId and $p.targets[$t.key].episodeId==$t.episodeId
+         else $p.targets[$t.key].movieId==$t.movieId end);
+      [$d.targets[]|select(allowed(.)|not)] as $extra |
+      if ($extra|length)==0 then .
+      elif any($observations[];.id==$c.key and (.kind=="arrQueue" or .kind=="arrGrabbed") and
+           .observedAt>$p.appliedAt and (.identity.key // "")!="" and (allowed(.identity)|not)) then
+        .monitor.identityReview[$c.key]={status:"conflict",checkedAt:0,reason:"Fresh native target evidence conflicts with the last authoritative mapping; automatic actions remain held",runs:0}
+      else
+        .downloadLedger[$c.key].targets|=with_entries(select(allowed(.value)))
+      end
+    end);
+IDENTITY_OVERLAY_JQ
+}
+
+identity_review_note() {
+    local id="$1" status="$2" reason="$3" tmp="$TMP_DIR/identity-review-note.json"
+    jq --arg id "$id" --arg status "$status" --arg reason "$reason" --argjson now "$START_TIME" '
+      .monitor.identityReview //= {} | .monitor.identityReview[$id]=((.monitor.identityReview[$id] // {})+
+        {status:$status,reason:$reason,checkedAt:$now})' "$STATE_FILE" >"$tmp" && save_state "$tmp"
+}
+
+identity_repair_snapshot() {
+    local app="$1" id="$2" output="$3" root key parent kind owner_kind target row
+    local record="$TMP_DIR/identity-original.json" history="$TMP_DIR/identity-native-history.json" owner="$TMP_DIR/identity-owner.json"
+    local object="$TMP_DIR/identity-object.json" targets="$TMP_DIR/identity-targets.jsonl"
+    IDENTITY_REPAIR_REASON='Exact identity proof is incomplete; no mapping was rewritten'
+    IDENTITY_REPAIR_STATUS=review
+    [[ "$id" =~ ^[a-z0-9-]+$ ]] || return 1
+    jq -e --arg id "$id" --arg app "$app" '.downloadLedger[$id]|select(.app==$app and .flowEnrolled==true and
+      ([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.historicalArchivedAt]|map(. // 0)|max)==0 and
+      (.targets|type)=="object" and (.targets|length)>0 and (.targets|length)<=40)' "$STATE_FILE" >"$record" || return 1
+    # An existing action journal is immutable evidence; never retarget it.
+    if [[ -f "${AUTOMATION_STATE_FILE:-}" ]];then
+      automation_document_valid "$AUTOMATION_STATE_FILE" actions && jq -e --arg id "$id" 'all(.actions[];(.downloadId // "")!=$id)' "$AUTOMATION_STATE_FILE" >/dev/null || return 1
+    fi
+    if [[ -e "${POLICY_STATE_FILE:-}" ]];then
+      policy_validate_journal "$POLICY_STATE_FILE" && jq -e --arg id "$id" '.actions[$id]==null' "$POLICY_STATE_FILE" >/dev/null || return 1
+    fi
+    if [[ -e "${PACK_STATE_FILE:-}" ]];then
+      pack_document_valid "$PACK_STATE_FILE" && jq -e --arg id "$id" '.jobs[$id]==null or (.jobs[$id]|(.status=="observing" or .status=="blocked") and (.queueIntentAt // 0)==0 and .disposalPlan==null)' "$PACK_STATE_FILE" >/dev/null || return 1
+    fi
+    IDENTITY_REPAIR_REASON='Native exact download history could not be obtained; identity assessment will retry'
+    IDENTITY_REPAIR_STATUS=waiting
+    fetch_arr_history_by_download_id "$app" "$id" "$history" || return 1
+    IDENTITY_REPAIR_REASON='Native grab history is incomplete, mixed, terminal or ambiguous; no target can be discarded safely'
+    IDENTITY_REPAIR_STATUS=review
+    jq -e --arg app "$app" --arg id "$id" '
+      def pos:type=="number" and .>0 and floor==.;
+      (.records|type)=="array" and .totalRecords==(.records|length) and (.records|length)>0 and (.records|length)<=100 and
+      all(.records[];(.downloadId // ""|ascii_downcase)==$id and .eventType=="grabbed" and (.sourceTitle|type)=="string" and
+        (.sourceTitle|length)>0 and (.quality.quality.id|pos) and
+        (if $app=="Sonarr" then (.seriesId|pos) and (.episodeId|pos) else (.movieId|pos) end)) and
+      ([.records[]|{sourceTitle,quality}]|unique|length)==1 and
+      (if $app=="Sonarr" then ([.records[].seriesId]|unique|length)==1 and ([.records[].episodeId]|unique|length)<=40
+       else ([.records[].movieId]|unique|length)==1 end)' "$history" >/dev/null || return 1
+    IFS=$'\t' read -r root key < <(arr_reconciliation_connection "$app")
+    if [[ "$app" == Sonarr ]];then kind=episode;owner_kind=series;else kind=movie;owner_kind=movie;fi
+    parent=$(jq -r --arg app "$app" '.records[0]|if $app=="Sonarr" then .seriesId else .movieId end' "$history")
+    api_get "$root/$owner_kind/$parent" "$key" "$owner" || { IDENTITY_REPAIR_STATUS=waiting;return 1; }
+    jq -e --arg app "$app" --argjson parent "$parent" --slurpfile history "$history" '
+      def pos:type=="number" and .>0 and floor==.;
+      . as $owner|.id==$parent and (if $app=="Sonarr" then (.tvdbId|pos) else (.tmdbId|pos) end) and
+      all($history[0].records[];if $app=="Sonarr" then (.series.tvdbId==null or .series.tvdbId==$owner.tvdbId)
+        else (.movie.tmdbId==null or .movie.tmdbId==$owner.tmdbId) end)' "$owner" >/dev/null || return 1
+    local external;external=$(jq -r --arg app "$app" 'if $app=="Sonarr" then .tvdbId else .tmdbId end' "$owner")
+    IDENTITY_REPAIR_REASON='Previously verified provider identity differs; numeric IDs cannot be silently reused'
+    jq -e --arg id "$id" --argjson external "$external" '.monitor.identityCorrections[$id].latest as $old|
+      $old==null or $old.parentExternalId==$external' "$STATE_FILE" >/dev/null || return 1
+    : >"$targets"
+    while read -r target;do
+      runtime_budget_allows_optional_phase exact-identity-repair || { IDENTITY_REPAIR_STATUS=waiting;return 1; }
+      if [[ -n "${IDENTITY_REPAIR_DEADLINE:-}" ]] && (( $(date +%s)>=IDENTITY_REPAIR_DEADLINE ));then
+        IDENTITY_REPAIR_REASON='Bounded identity-proof time ended; existing targets preserved until a later scan'
+        IDENTITY_REPAIR_STATUS=waiting;return 1
+      fi
+      IDENTITY_REPAIR_REASON='Exact native target, parent, season or episode numbering did not validate'
+      api_get "$root/$kind/$target" "$key" "$object" || { IDENTITY_REPAIR_STATUS=waiting;return 1; }
+      jq -e --arg app "$app" --argjson id "$target" --argjson parent "$parent" --slurpfile history "$history" '
+        . as $target|.id==$id and (if $app=="Sonarr" then .seriesId==$parent and
+          (.seasonNumber|type)=="number" and .seasonNumber>=0 and (.seasonNumber|floor)==.seasonNumber and
+          (.episodeNumber|type)=="number" and .episodeNumber>0 and (.episodeNumber|floor)==.episodeNumber and
+          all($history[0].records[]|select(.episodeId==$id);(.episode.seasonNumber==null or .episode.seasonNumber==$target.seasonNumber) and
+             (.episode.episodeNumber==null or .episode.episodeNumber==$target.episodeNumber)) else .id==$parent end)' "$object" >/dev/null || return 1
+      jq -c --arg app "$app" --argjson parent "$parent" --slurpfile old "$record" '
+        ((if $app=="Sonarr" then "episode:" else "movie:" end)+(.id|tostring)) as $key |
+        ($old[0].targets[$key] // {}) as $prior |
+        {key:$key,value:{type:(if $app=="Sonarr" then "episode" else "movie" end),key:$key,
+         seriesId:(if $app=="Sonarr" then $parent else null end),episodeId:(if $app=="Sonarr" then .id else null end),
+         movieId:(if $app=="Radarr" then .id else null end),seasonNumber:.seasonNumber,episodeNumber:.episodeNumber,
+         preFileKnown:($prior.preFileKnown // false),preFileId:($prior.preFileId // 0)}}' "$object" >>"$targets" || return 1
+    done < <(jq -r --arg app "$app" '[.records[]|if $app=="Sonarr" then .episodeId else .movieId end]|unique[]' "$history")
+    IDENTITY_REPAIR_REASON='A live exact-download queue row conflicts with authoritative grab history'
+    local queue="$SONARR_QUEUE";[[ "$app" != Radarr ]] || queue="$RADARR_QUEUE"
+    jq -e --arg id "$id" --arg app "$app" --argjson parent "$parent" --slurpfile targets "$targets" '
+      all(.records[]|select((.downloadId // ""|ascii_downcase)==$id);. as $q|
+        if $app=="Sonarr" then .seriesId==$parent and
+          ((.episodeId // 0)>0 or (.episodeIds // []|length)>0) and
+          all(([.episodeId // empty]+[.episodeIds[]?]|map(select(.>0))|unique)[];. as $e|any($targets[];.value.episodeId==$e))
+        else .movieId==$parent end)' "$queue" >/dev/null || return 1
+    jq -n --arg app "$app" --arg id "$id" --argjson parent "$parent" --argjson external "$external" \
+      --slurpfile owner "$owner" --slurpfile history "$history" --slurpfile targets "$targets" '
+      {app:$app,id:$id,parentId:$parent,parentExternalId:$external,title:$owner[0].title,
+       grabEvidence:([$history[0].records[]|{sourceTitle,quality}]|unique),targets:($targets|from_entries)}' >"$output"
+}
+
+process_download_identity_repairs() {
+    automation_api_ready || return 0
+    local rows="$TMP_DIR/identity-review-candidates.jsonl" id app plan="$TMP_DIR/identity-proof.json" fp count=0 tmp="$TMP_DIR/identity-progress.json"
+    local IDENTITY_REPAIR_DEADLINE=$(( $(date +%s)+15 ))
+    jq -c --argjson now "$START_TIME" '. as $s|[.downloadLedger[]?|select(.flowEnrolled==true and
+      ([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.historicalArchivedAt]|map(. // 0)|max)==0)|
+      select((.app=="Sonarr" and ([.targets[]?|.seriesId]|unique|length)>1) or
+        (.app=="Radarr" and (.targets|length)>1) or $s.monitor.identityReview[.id].status=="conflict")|
+      {id,app,checked:($s.monitor.identityReview[.id].checkedAt // 0),
+       priority:(if $s.monitor.identityReview[.id].status=="observing" and $now-($s.monitor.identityReview[.id].checkedAt // 0)<1800 then 0 else 1 end)}]|
+      sort_by(.priority,.checked,.id)|.[:2][]' "$STATE_FILE" >"$rows" || return 1
+    while IFS=$'\t' read -r id app;do
+      [[ -n "$id" ]] || continue
+      runtime_budget_allows_optional_phase exact-identity-review || break
+      (( $(date +%s)<IDENTITY_REPAIR_DEADLINE )) || break
+      count=$((count+1))
+      if ! identity_repair_snapshot "$app" "$id" "$plan";then
+        identity_review_note "$id" "$IDENTITY_REPAIR_STATUS" "$IDENTITY_REPAIR_REASON" || return 1
+        continue
+      fi
+      fp=$(jq -Sc . "$plan"|sha256sum|cut -d ' ' -f1)
+      jq --arg id "$id" --arg fp "$fp" --argjson now "$START_TIME" '
+        .monitor.identityReview[$id] as $old |
+        .monitor.identityReview[$id]={status:"observing",fingerprint:$fp,reason:"Unambiguous native grab/target/provider identity verified; second independent scan required",checkedAt:$now,
+          firstAt:(if $old.fingerprint==$fp and $now-($old.checkedAt // 0)<=1800 then $old.firstAt else $now end),
+          runs:(if $old.fingerprint==$fp and $now-($old.checkedAt // 0)<=1800 then ($old.runs // 0)+(if $now>$old.checkedAt then 1 else 0 end) else 1 end)}' "$STATE_FILE" >"$tmp" && save_state "$tmp" || return 1
+      jq -e --arg id "$id" --argjson now "$START_TIME" '.monitor.identityReview[$id]|.runs>=2 and $now-.firstAt>=240' "$STATE_FILE" >/dev/null || continue
+      jq --arg id "$id" --argjson now "$START_TIME" --slurpfile p "$plan" '
+        .downloadLedger[$id].targets as $before |
+        (.monitor.identityCorrections[$id].history // []) as $history |
+        .monitor.identityCorrections[$id]={latest:($p[0]+{appliedAt:$now}),history:($history+[{at:$now,beforeTargets:$before,targets:$p[0].targets,fingerprint:.monitor.identityReview[$id].fingerprint}]|.[-4:])} |
+        .downloadLedger[$id].targets=$p[0].targets |
+        .downloadLedger[$id].reconciliationCandidateRuns=0 | .downloadLedger[$id].reconciliationCandidateFingerprint="" |
+        .downloadLedger[$id].reconciliationLastCheckedAt=0 | .downloadLedger[$id].reconciliationLastAttemptAt=0 |
+        .monitor.identityReview[$id].status="corrected" | .monitor.identityReview[$id].reason="Monitoring target mapping repaired from two exact native-history/provider proofs; previous targets retained in audit"' \
+        "$STATE_FILE" >"$tmp" && save_state "$tmp" || return 1
+      local title;title=$(jq -r .title "$plan")
+      automation_event "identity:$app:$id:$fp" "$app" "$title" \
+        "Download ID: $id. Action: corrected the monitor's exact target mapping from complete native grab history and current provider/episode IDs on two scans. Previous targets retained in identityCorrections audit; no application, tag, monitoring or media changes. Import/reconciliation still requires its own fresh safeguards." || return 1
+    done < <(jq -r '[.id,.app]|@tsv' "$rows")
+    jq --argjson now "$START_TIME" --argjson count "$count" '. as $s|
+      .monitor.identityReview|=(. // {}|with_entries(select(.key as $id|$s.downloadLedger[$id]!=null)))|
+      .monitor.identityCorrections|=(. // {}|with_entries(select(.key as $id|$s.downloadLedger[$id]!=null)))|
+      .monitor.workProgress.identityReview={observedAt:$now,checked:$count}' "$STATE_FILE" >"$tmp" && save_state "$tmp"
+}
+# END MEDIA HEALTH IDENTITY REPAIR
+
 perform_download_ledger_reconciliation() {
 
     [ "$DOWNLOAD_LEDGER_RECONCILE_ENABLED" = true ] || return 0
@@ -14779,6 +14994,7 @@ perform_download_ledger_reconciliation() {
         --argjson notReachedMinutes "$DOWNLOAD_LEDGER_GRAB_TO_SAB_WARN_MINUTES" \
         --argjson retryMinutes "$DOWNLOAD_LEDGER_RECONCILE_RETRY_MINUTES" \
         --argjson maximum "$DOWNLOAD_LEDGER_RECONCILE_MAX_RECORDS" \
+        --argjson spread "$MONITOR_EXPECTED_INTERVAL_MINUTES" \
         '
         def exactkey:
           if .type=="episode" and (.seriesId // 0)>0 and (.episodeId // 0)>0 then
@@ -14808,7 +15024,7 @@ perform_download_ledger_reconciliation() {
                 or (.value.reconciliationLastAttemptAt // 0) <= 0
                 or .value.reconciliationLastScanOk == false
                 or (.value.reconciliationLastCheckedAt // 0) <= 0
-                or (($now - (.value.reconciliationLastCheckedAt // 0)) / 60) >= $retryMinutes
+                or (($now - (.value.reconciliationLastCheckedAt // 0)) / 60) >= ($retryMinutes + ((.key|explode|add // 0) % (if $spread>0 then $spread else 1 end)))
               )
             | (
                 if (.value.sabCompletedAt // 0) > 0
@@ -15259,6 +15475,7 @@ process_exact_download_ledger() {
     fi
 
     apply_policy_ledger_dispositions || return 1
+    process_download_identity_repairs || return 1
     local reconciliation_rc=0
     perform_download_ledger_reconciliation || reconciliation_rc=$?
     case "$reconciliation_rc" in
@@ -17224,11 +17441,72 @@ automation_missing_searches() {
 # Recover dropped SAB imports through the existing Auto-command journal only.
 # Library files are never scanned on the host, moved, deleted or force-imported.
 missed_import_note() {
-    local id="$1" pending="$2" reason="$3" tmp="$TMP_DIR/missed-note.json"
-    jq --arg id "$id" --argjson pending "$pending" --arg reason "$reason" --argjson now "$START_TIME" '
-      .monitor.missedImports //= {} | .monitor.missedImports[$id]={pending:$pending,reason:$reason,checkedAt:$now} |
+    local id="$1" pending="$2" reason="$3" status="${4:-}" code="${5:-assessment}" owners="${6:-}" tmp="$TMP_DIR/missed-note.json"
+    [[ -n "$status" ]] || { status=review;[[ "$pending" != true ]] || status=waiting; }
+    [[ -n "$owners" ]] || owners='[]'
+    jq --arg id "$id" --argjson pending "$pending" --arg reason "$reason" --arg status "$status" --arg code "$code" \
+      --argjson owners "$owners" --argjson now "$START_TIME" '
+      .monitor.missedImports //= {} | .monitor.missedImports[$id]={pending:$pending,status:$status,reasonCode:$code,reason:$reason,owners:$owners,checkedAt:$now} |
       .monitor.missedImports|=with_entries(select(.value.checkedAt>=$now-30*86400))' "$STATE_FILE" >"$tmp" && save_state "$tmp"
 }
+
+missed_import_publish_progress() {
+    local rows="$1" assessed="$2" open="$3" preparation="$4" progress="$TMP_DIR/missed-assessment-progress.json"
+    jq --slurpfile rows "$rows" --argjson now "$START_TIME" --argjson assessed "$assessed" --argjson open "$open" --argjson prep "$preparation" '
+      .monitor.workProgress.missedImportAssessment={observedAt:$now,assessed:$assessed,admissionOpen:$open,preparationOpen:$prep,
+        ownedWaiting:([$rows[]|select(.status=="waiting")]|length),ownershipReview:([$rows[]|select(.status=="review")]|length),
+        unowned:([$rows[]|select(.status=="ready")]|length)}' "$STATE_FILE" >"$progress" && save_state "$progress"
+}
+
+missed_import_preparation_open() {
+    jq -e --argjson now "$START_TIME" --argjson lead "$((MONITOR_EXPECTED_INTERVAL_MINUTES*180))" '
+      .monitor.sabSchedule | .valid==true and .observedAt<=$now and .observedAt>=$now-1200 and
+      (.mode=="continuous" or (.nextResumeAt>$now and .nextResumeAt-$now<=$lead))' "$STATE_FILE" >/dev/null
+}
+
+missed_import_assessment_time() {
+    [[ -z "${MISSED_IMPORT_ASSESS_DEADLINE:-}" ]] || (( $(date +%s)<MISSED_IMPORT_ASSESS_DEADLINE )) || {
+        MISSED_IMPORT_NOTE_PENDING=true;MISSED_IMPORT_REASON_CODE=assessment_deferred
+        MISSED_IMPORT_REASON='Bounded recovery-assessment time ended; partial checks authorize no import. A later scheduled assessment retries'
+        return 1
+    }
+}
+
+missed_import_preflight() {
+    local index="$1" output="$2"
+    jq -c --slurpfile i "$index" --slurpfile actions "$AUTOMATION_STATE_FILE" --argjson maxAttempts "$AUTOMATION_IMPORT_RETRY_MAX_ATTEMPTS" --argjson now "$START_TIME" --arg tv "${SAB_TV_CATEGORY,,}" --arg movie "${SAB_MOVIE_CATEGORY,,}" \
+      "$(media_ownership_jq)"'
+      . as $state | .downloadLedger[]?|. as $d|
+      select(.app=="Sonarr" or .app=="Radarr")|
+      select(.flowEnrolled==true and (.sabCompletedAt // 0)>0 and $now-.sabCompletedAt>=21600 and
+        ([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.historicalArchivedAt]|map(. // 0)|max)==0)|
+      select((.targets|type)=="object" and (.targets|length)>0 and (.targets|length)<=40 and
+        all(.targets[];(.preFileKnown!=true or (.preFileId // 0)==0)) and
+        (if .app=="Sonarr" then all(.targets[];.type=="episode") and ([.targets[].seriesId]|unique|length)==1
+         else (.targets|length)==1 and all(.targets[];.type=="movie") end))|
+      media_ownership(.app;.id;.;$i[0];(if .app=="Sonarr" then $tv else $movie end)) as $owner |
+      [$actions[0].actions[]|select(.app==$d.app and .kind=="import-retry" and .downloadId==$d.id)] as $attempts |
+      (if $owner.status!="ready" then $owner
+       elif ($attempts|length)>=$maxAttempts then {status:"review",reasonCode:"retries_exhausted",owners:[],
+         reason:"Native Auto import attempts exhausted; payload preserved. Review the import/source blocker; no further retry or replacement search authorized"}
+       elif ($attempts|length)>0 and $now-([$attempts[].startedAt]|max)<14400 then {status:"waiting",reasonCode:"retry_spacing",owners:[],
+         reason:"Native Auto import requested; exact file verification continues. Four-hour retry spacing remains in force"}
+       else $owner end) + {id:$d.id,app:$d.app}' \
+      "$STATE_FILE" >"$output"
+}
+
+missed_import_publish_owner_notes() {
+    local rows="$1" tmp="$TMP_DIR/missed-owner-notes.json"
+    jq --slurpfile rows "$rows" --argjson now "$START_TIME" '
+      .monitor.missedImports //= {} |
+      reduce ($rows[]|select(.status!="ready")) as $r (. ;
+        .monitor.missedImports[$r.id] as $old |
+        if $old.reasonCode==$r.reasonCode and $old.owners==$r.owners and $now-($old.checkedAt // 0)<900 then . else
+          .monitor.missedImports[$r.id]={pending:($r.status=="waiting"),status:$r.status,reasonCode:$r.reasonCode,
+            reason:$r.reason,owners:$r.owners,checkedAt:$now} end) |
+      .monitor.missedImports|=with_entries(select(.value.checkedAt>=$now-30*86400))' "$STATE_FILE" >"$tmp" && save_state "$tmp"
+}
+
 missed_import_folder() {
     local storage="$1" root="$2" input="$TMP_DIR/missed-path.json"
     jq -nc --arg storage "$storage" --arg root "$root" '{storage:$storage,root:$root}' >"$input" || return 1
@@ -17251,6 +17529,7 @@ missed_import_snapshot() {
     local owner="$TMP_DIR/missed-owner.json" object="$TMP_DIR/missed-object.json" prior="$TMP_DIR/missed-prior.json"
     local profiles="$TMP_DIR/missed-profiles.json" formats="$TMP_DIR/missed-formats.json" profile="$TMP_DIR/missed-profile.json"
     local source="$TMP_DIR/missed-source.json" preview="$TMP_DIR/missed-preview.json" targets="$TMP_DIR/missed-targets.jsonl" row
+    MISSED_IMPORT_NOTE_PENDING=false;MISSED_IMPORT_REASON_CODE=eligibility;MISSED_IMPORT_OWNERS='[]'
     MISSED_IMPORT_REASON='Complete collector and exact unresolved download identity required'
     automation_api_ready || return 1
     [[ "$id" =~ ^[a-z0-9-]+$ ]] || return 1
@@ -17320,7 +17599,7 @@ missed_import_snapshot() {
     jq -e --arg app "$app" --arg signature "$signature" --argjson now "$START_TIME" '.profiles[$app]|.signature==$signature and .holdUntil<=$now and $now-.checkedAt<=5400' "$AUTOMATION_STATE_FILE" >/dev/null || return 1
     : >"$targets"
     while IFS= read -r row;do
-      runtime_budget_allows_optional_phase missed-import-proof || return 1
+      runtime_budget_allows_optional_phase missed-import-proof && missed_import_assessment_time || return 1
       target=$(jq -r '.episodeId // .movieId' <<<"$row")
       [[ "$target" =~ ^[1-9][0-9]*$ ]] || return 1
       MISSED_IMPORT_REASON='Every exact target must still be missing and monitored; prior imports/deletions are protected'
@@ -17336,13 +17615,17 @@ missed_import_snapshot() {
     MISSED_IMPORT_REASON='A current Arr/SAB job may own one of these targets; no competing import allowed'
     local sq="$TMP_DIR/missed-sonarr-queue.json" rq="$TMP_DIR/missed-radarr-queue.json" bq="$TMP_DIR/missed-sab-queue.json"
     fetch_arr_queue Sonarr "$SONARR_API_ROOT" "$SONARR_API_KEY" "$sq" && fetch_arr_queue Radarr "$RADARR_API_ROOT" "$RADARR_API_KEY" "$rq" && fetch_sab_queue "$bq" || return 1
-    jq -se --arg id "$id" --arg app "$app" --argjson parent "$parent" --slurpfile t "$targets" '
-      all(.[].records[];(.downloadId // ""|ascii_downcase)!=$id) and
-      (if $app=="Sonarr" then all(.[0].records[]|select(.seriesId==$parent); . as $q|
-        ((.episodeId // 0)>0 or (.episodeIds // []|length)>0) and all($t[];. as $e|$q.episodeId!=$e.episodeId and (($q.episodeIds // [])|index($e.episodeId))==null))
-       else all(.[1].records[];.movieId!=$parent) end)' "$sq" "$rq" >/dev/null || return 1
-    jq -e --arg id "$id" --arg cat "${category,,}" --slurpfile s "$sq" --slurpfile r "$rq" '[$s[0].records[], $r[0].records[]|.downloadId // ""|ascii_downcase] as $known|
-      all(.queue.slots[];(.nzo_id|ascii_downcase)!=$id and (if (.cat // .category // ""|ascii_downcase)==$cat then (.nzo_id|ascii_downcase) as $job|($known|index($job))!=null else true end))' "$bq" >/dev/null || return 1
+    local index="$TMP_DIR/missed-fresh-index.json" ownership="$TMP_DIR/missed-fresh-ownership.json"
+    prepare_media_queue_index "$index" "$sq" "$rq" "$bq" || return 1
+    missed_import_ownership "$app" "$id" "$ledger" "$index" "$ownership" || return 1
+    if [[ "$(jq -r .status "$ownership")" != ready ]];then
+        MISSED_IMPORT_REASON=$(jq -r .reason "$ownership")
+        MISSED_IMPORT_REASON_CODE=$(jq -r .reasonCode "$ownership")
+        MISSED_IMPORT_OWNERS=$(jq -c .owners "$ownership")
+        [[ "$(jq -r .status "$ownership")" != waiting ]] || MISSED_IMPORT_NOTE_PENDING=true
+        return 1
+    fi
+    missed_import_assessment_time || return 1
     MISSED_IMPORT_REASON='Complete stable source inventory and rejection-free native preview are required'
     pack_source_inventory "$folder" "$base" "$source" || return 1
     query=$(jq -nr --arg folder "$folder" --arg id "$id" '"folder="+($folder|@uri)+"&downloadId="+($id|@uri)+"&filterExistingFiles=false"')
@@ -17375,13 +17658,29 @@ missed_import_command_guard() {
     jq -e '.missedImport.schema==1 and .kind=="import-retry" and .parentId==.missedImport.parentId and .app==.missedImport.app and
       .command=={name:(if .app=="Sonarr" then "DownloadedEpisodesScan" else "DownloadedMoviesScan" end),path:.missedImport.folder,downloadClientId:.downloadId,importMode:"Auto"} and
       .missedImport.downloadId==.downloadId' "$candidate" >/dev/null || return 1
-    START_TIME=$(date +%s) automation_window_open || return 1
+    if ! START_TIME=$(date +%s) automation_window_open;then
+        MISSED_IMPORT_NOTE_PENDING=true;MISSED_IMPORT_REASON_CODE=admission_window
+        MISSED_IMPORT_REASON='Native SAB admission window is closed; existing source proof is preserved for revalidation'
+        return 1
+    fi
     expected=$(jq -Sc .missedImport "$candidate"|sha256sum|cut -d ' ' -f1) || return 1
     jq -e --arg id "missed:$app:$id" --arg fp "$expected" --argjson now "$START_TIME" '.observations[$id]|.fingerprint==$fp and .runs>=2 and .lastAt<=$now and $now-.firstAt>=240 and $now-.lastAt<=1200' "$AUTOMATION_STATE_FILE" >/dev/null || return 1
     MISSED_IMPORT_REFRESH_SAB=true missed_import_snapshot "$app" "$id" "$fresh" || return 1
     actual=$(jq -Sc . "$fresh"|sha256sum|cut -d ' ' -f1)
     MISSED_IMPORT_REASON='Source, native preview, identity or profile changed before dispatch; payload preserved'
-    [[ "$expected" == "$actual" ]] && START_TIME=$(date +%s) automation_window_open
+    if ! jq -e --slurpfile old "$candidate" '.parentId==$old[0].missedImport.parentId and .parentExternalId==$old[0].missedImport.parentExternalId' "$fresh" >/dev/null;then
+        MISSED_IMPORT_REASON_CODE=provider_changed;return 1
+    fi
+    if [[ "$expected" != "$actual" ]];then
+        MISSED_IMPORT_NOTE_PENDING=true;MISSED_IMPORT_REASON_CODE=evidence_changed
+        return 1
+    fi
+    if ! START_TIME=$(date +%s) automation_window_open;then
+        MISSED_IMPORT_NOTE_PENDING=true;MISSED_IMPORT_REASON_CODE=admission_window
+        MISSED_IMPORT_REASON='Native SAB admission window closed during fresh checks; no import was submitted'
+        return 1
+    fi
+    return 0
 }
 missed_import_followup() {
     local action="$1" action_key="$2" record="$TMP_DIR/missed-followup-record.json" previous="${DOWNLOAD_LEDGER_RECONCILIATION_RESULTS_FILE:-}" result="$TMP_DIR/missed-followup-result.jsonl" fp runs files
@@ -17425,19 +17724,56 @@ missed_import_followup() {
     fi
 }
 automation_missed_import_retries() {
-    [[ "$AUTOMATION_MISSED_IMPORT_ENABLED" == true ]] && automation_window_open || return 0
+    [[ "$AUTOMATION_MISSED_IMPORT_ENABLED" == true ]] && automation_api_ready || return 0
     local row app id count last plan="$TMP_DIR/missed-plan.json" candidate="$TMP_DIR/missed-candidate.json" fp target
+    local index="${MEDIA_QUEUE_INDEX:-$TMP_DIR/native-queue-index.json}" preflight="$TMP_DIR/missed-preflight.jsonl" admission_open=false preparation_open=false pending status assessed=0
+    local MISSED_IMPORT_ASSESS_DEADLINE="${MISSED_IMPORT_ASSESS_DEADLINE:-}"
+    # Assessment runs outside mutation windows. Rebuild only from fresh complete
+    # native collections if the main collector has not already made its index.
+    if [[ ! -s "$index" ]];then
+        prepare_media_queue_index "$index" "$SONARR_QUEUE" "$RADARR_QUEUE" "$SAB_QUEUE" || return 1
+    fi
+    missed_import_preflight "$index" "$preflight" || return 1
+    missed_import_publish_owner_notes "$preflight" || return 1
+    automation_window_open && admission_open=true
+    if [[ "$admission_open" == true ]] || missed_import_preparation_open;then preparation_open=true;fi
+    if [[ "$preparation_open" != true ]];then
+        local waiting="$TMP_DIR/missed-preparation-wait.json"
+        jq --slurpfile rows "$preflight" --argjson now "$START_TIME" '
+          reduce ($rows[]|select(.status=="ready")) as $r (. ;
+            .monitor.missedImports[$r.id] as $old |
+            if $old==null or $old.reasonCode=="target_owned" or ($old.reasonCode=="preparation_window" and $now-$old.checkedAt>=900) then
+              .monitor.missedImports[$r.id]={pending:true,status:"waiting",reasonCode:"preparation_window",owners:[],checkedAt:$now,
+                reason:"Exact targets have no current queue owner; bounded source preparation is scheduled before the next verified native SAB window"}
+            else . end)' "$STATE_FILE" >"$waiting" && save_state "$waiting" || return 1
+        missed_import_publish_progress "$preflight" 0 "$admission_open" false || return 1
+        return 0
+    fi
+    MISSED_IMPORT_ASSESS_DEADLINE=$(( $(date +%s)+30 ))
     while IFS= read -r row;do
-      runtime_budget_allows_optional_phase missed-import-recovery && automation_action_budget || return 0
+      if ! runtime_budget_allows_optional_phase missed-import-assessment || ! missed_import_assessment_time;then break;fi
+      assessed=$((assessed+1))
       app=$(jq -r .app <<<"$row");id=$(jq -r .id <<<"$row")
       count=$(jq --arg id "$id" --arg app "$app" '[.actions[]|select(.app==$app and .kind=="import-retry" and .downloadId==$id)]|length' "$AUTOMATION_STATE_FILE")
       last=$(jq --arg id "$id" --arg app "$app" '[.actions[]|select(.app==$app and .kind=="import-retry" and .downloadId==$id)|.startedAt]|max // 0' "$AUTOMATION_STATE_FILE")
-      if ((count>=AUTOMATION_IMPORT_RETRY_MAX_ATTEMPTS));then missed_import_note "$id" false 'Three native Auto import attempts exhausted; payload preserved. Review the import/source blocker; no further retry or replacement search authorized';continue;fi
-      if ((START_TIME-last<14400));then missed_import_note "$id" true 'Native Auto import requested; exact file verification continues. Four-hour retry spacing remains in force';continue;fi
-      if ! missed_import_snapshot "$app" "$id" "$plan";then missed_import_note "$id" false "$MISSED_IMPORT_REASON" || return 1;continue;fi
+      if ((count>=AUTOMATION_IMPORT_RETRY_MAX_ATTEMPTS));then missed_import_note "$id" false 'Three native Auto import attempts exhausted; payload preserved. Review the import/source blocker; no further retry or replacement search authorized' review retries_exhausted;continue;fi
+      if ((count>0 && START_TIME-last<14400));then missed_import_note "$id" true 'Native Auto import requested; exact file verification continues. Four-hour retry spacing remains in force' waiting retry_spacing;continue;fi
+      if ! missed_import_snapshot "$app" "$id" "$plan";then
+        status=review;[[ "${MISSED_IMPORT_NOTE_PENDING:-false}" != true ]] || status=waiting
+        missed_import_note "$id" "${MISSED_IMPORT_NOTE_PENDING:-false}" "$MISSED_IMPORT_REASON" "$status" "${MISSED_IMPORT_REASON_CODE:-eligibility}" "${MISSED_IMPORT_OWNERS:-[]}" || return 1
+        continue
+      fi
       fp=$(jq -Sc . "$plan"|sha256sum|cut -d ' ' -f1)
-      missed_import_note "$id" true 'Exact missed-import checks passed; awaiting two stable observations in the native SAB action window' || return 1
-      automation_observe_candidate "missed:$app:$id" "$fp" || continue
+      if ! automation_observe_candidate "missed:$app:$id" "$fp";then
+        missed_import_note "$id" true 'Exact missed-import checks passed; awaiting a second stable observation. No forced import or acknowledgement is required' observing stable_proof || return 1
+        continue
+      fi
+      # Only the existing submission path can admit a command; it independently
+      # checks the current clock/window, source, identity, maintenance and budget.
+      if [[ "$admission_open" != true || "${AUTOMATION_CONTROLS_OK:-false}" != true ]] || ! automation_action_budget;then
+        missed_import_note "$id" true 'Two exact source/target observations passed; awaiting the approved native SAB window, controls and shared action budget. Fresh dispatch checks remain mandatory' ready_waiting_window admission || return 1
+        continue
+      fi
       target=$(jq -r '[.targets[]|.episodeId // .movieId]|min' "$plan")
       jq --argjson target "$target" '. as $p|{key:($p.app+":missed-import:"+$p.downloadId),app,kind:"import-retry",downloadId,
         mediaKind:(if .app=="Sonarr" then "episode" else "movie" end),targetId:$target,parentId,title,
@@ -17446,22 +17782,29 @@ automation_missed_import_retries() {
         command:{name:(if .app=="Sonarr" then "DownloadedEpisodesScan" else "DownloadedMoviesScan" end),path:.folder,downloadClientId:.downloadId,importMode:"Auto"}}' "$plan" >"$candidate" || return 1
       local root key;IFS=$'\t' read -r root key < <(arr_reconciliation_connection "$app")
       if automation_submit_command "$candidate" "$root" "$key";then
-        missed_import_note "$id" true 'Guarded Auto import admitted or locally deferred by the shared action budget; awaiting verified file records, not assuming command success' || return 1
+        missed_import_note "$id" true 'Guarded Auto import admitted or locally deferred by the shared action budget; awaiting verified file records, not assuming command success' waiting import_followup || return 1
         if [[ "$app" == Sonarr && -f "${PACK_STATE_FILE:-}" ]] && jq -e --arg id "$id" '.jobs[$id]!=null' "$PACK_STATE_FILE" >/dev/null &&
           jq -e --arg id "$id" 'any(.actions[];.downloadId==$id and .missedImport!=null and (.status=="accepted" or .status=="completed"))' "$AUTOMATION_STATE_FILE" >/dev/null;then
           pack_update '.jobs[$id].missedImportDelegated=true|.jobs[$id].reason="Guarded missed-import Auto recovery owns follow-up; no queue disposition or payload disposal authorized"' --arg id "$id" || return 1
         fi
-      else missed_import_note "$id" false 'Final identity/source/maintenance/command check refused or request outcome is unverified; payload preserved' || return 1;fi
-    done < <(jq -c --slurpfile a "$AUTOMATION_STATE_FILE" --argjson now "$START_TIME" --argjson max "$AUTOMATION_MISSED_IMPORT_MAX_CHECKS" '
-      . as $state | [.downloadLedger[]?|select(.app=="Sonarr" or .app=="Radarr")|
-      select((.targets|type)=="object" and (.targets|length)>0 and (.targets|length)<=40 and
-        all(.targets[];(.preFileKnown!=true or (.preFileId // 0)==0)) and
-        (if .app=="Sonarr" then all(.targets[];.type=="episode") and ([.targets[].seriesId]|unique|length)==1
-         else (.targets|length)==1 and all(.targets[];.type=="movie") end))|
-      select(.flowEnrolled==true and (.sabCompletedAt // 0)>0 and $now-.sabCompletedAt>=21600 and
-      ([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.historicalArchivedAt]|map(. // 0)|max)==0)|
-      {id,app,priority:(if ($a[0].observations["missed:"+.app+":"+.id].runs // 0)==1 and $now-($a[0].observations["missed:"+.app+":"+.id].lastAt // 0)<1800 then 0 else 1 end),
-       checked:($state.monitor.missedImports[.id].checkedAt // 0)}] | sort_by(.priority,.checked,.id)|.[:$max][]' "$STATE_FILE")
+      else
+        status=review;pending=false
+        if [[ "${MISSED_IMPORT_NOTE_PENDING:-false}" == true ]];then status=waiting;pending=true;fi
+        if [[ "$pending" == true ]];then
+            missed_import_note "$id" true "$MISSED_IMPORT_REASON" "$status" "${MISSED_IMPORT_REASON_CODE:-final_guard}" || return 1
+        else missed_import_note "$id" false 'Final identity/source/maintenance/command check refused or request outcome is unverified; payload preserved' review final_guard || return 1;fi
+      fi
+    done < <(jq -sc --slurpfile a "$AUTOMATION_STATE_FILE" --slurpfile s "$STATE_FILE" --argjson now "$START_TIME" \
+        --argjson max "$AUTOMATION_MISSED_IMPORT_MAX_CHECKS" --argjson window "$admission_open" \
+        --argjson interval "$((MONITOR_EXPECTED_INTERVAL_MINUTES*180))" '
+      [.[]|select(.status=="ready")|. as $r|
+       ($a[0].observations["missed:"+.app+":"+.id] // {}) as $o|
+       ($s[0].monitor.missedImports[.id].checkedAt // 0) as $checked|
+       (($o.runs // 0)==1 and $now-($o.lastAt // 0)<1800) as $confirm|
+       select($window or $confirm or $s[0].monitor.missedImports[.id].reasonCode=="preparation_window" or $now-$checked>=$interval)|
+       .+{priority:(if $window and ($o.runs // 0)>=2 and $now-($o.lastAt // 0)<=1200 then 0 elif $confirm then 1 else 2 end),checked:$checked}]
+       |sort_by(.priority,.checked,.id)|.[:$max][]' "$preflight")
+    missed_import_publish_progress "$preflight" "$assessed" "$admission_open" true
 }
 # END MISSED IMPORT RECOVERY
 
@@ -17572,6 +17915,59 @@ automation_reconcile_commands() {
     done < <(jq -c '[.actions|to_entries[]|select((.value.status=="intent" or .value.status=="accepted") and .value.outcome!="import_verified")]|sort_by(.value.commandCheckedAt // 0)|.[:4][]' "$AUTOMATION_STATE_FILE")
 }
 
+# BEGIN MEDIA HEALTH SEARCH OUTCOMES
+# shellcheck shell=bash
+# Search command completion and acquisition/import proof are separate outcomes.
+automation_report_signature_jq() {
+    cat <<'ACTION_SIGNATURE_JQ'
+def auto_signature:
+  "action:submitted:"+(.outcome // "pending")+
+  (if .kind=="missing-search" then ":"+(.acquisitionState // "unassessed") else "" end);
+ACTION_SIGNATURE_JQ
+}
+automation_refresh_search_outcomes() {
+    local index="${MEDIA_QUEUE_INDEX:-$TMP_DIR/native-queue-index.json}"
+    [[ -s "$index" ]] || return 0
+    automation_state_update '
+      .actions|=with_entries(
+        if .value.kind!="missing-search" then . else
+          .value as $a |
+          ($a.app+":"+($a.parentId|tostring)+":"+($a.targetId|tostring)) as $key |
+          ([($i[0].targets[$key][]?|.downloadId)|select(length>0)]|unique) as $owners |
+          (if $a.outcome=="import_verified" then "import_verified"
+           elif $a.status=="intent" then "command_unverified"
+           elif $a.status=="failed" then "command_failed"
+           elif $a.status!="completed" then "command_running"
+           elif ($a.proofRuns // 0)>0 then "verifying_import"
+           elif ($owners|length)>0 then "download_tracked"
+           elif $now-$a.startedAt>=30*86400 then "observation_ended_unverified"
+           else "search_completed_waiting_acquisition" end) as $stage |
+          if $a.acquisitionState==$stage and ($a.acquisitionDownloadIds // [])==$owners then . else
+            .value.acquisitionState=$stage|.value.acquisitionDownloadIds=$owners|.value.acquisitionCheckedAt=$now
+          end
+        end)' --slurpfile i "$index" --argjson now "$START_TIME"
+}
+automation_search_detail() {
+    local file="$1"
+    jq -r '
+      (.acquisitionState // (if .status=="completed" then "search_completed_waiting_acquisition" else "command_running" end)) as $stage |
+      "Acquisition status: "+(if $stage=="import_verified" then "Import verified" elif $stage=="verifying_import" then "File confirmation pending"
+        elif $stage=="download_tracked" then "Download tracked" elif $stage=="observation_ended_unverified" then "Follow-up ended; import unverified"
+        else "Search completed; acquisition pending" end)+"\nFinding: "+
+      (if .outcome=="import_verified" then "Exact-target import verified on two scans."
+       elif $stage=="verifying_import" then "A matching file record is present; the second import confirmation is pending."
+       elif $stage=="download_tracked" then "The search command completed and a native download now covers the exact target."
+       elif $stage=="observation_ended_unverified" then "Search completed; 30-day command follow-up ended without a verified import."
+       else "The native search completed; no matching download or verified import has been observed yet." end)+
+      "\nAction taken: "+(if .outcome=="import_verified" then "Recorded the verified file outcome; no search replay or library deletion."
+        else "Submitted the bounded exact-target search and verified native command completion. Existing media, monitoring and profiles were preserved; no forced import or library deletion." end)+
+      "\nRecommended next step: "+(if .outcome=="import_verified" then "No further action for this verified outcome."
+        elif $stage=="download_tracked" then "Allow the tracked Arr/SAB job to complete. Its own import/policy faults remain monitored."
+        elif $stage=="verifying_import" then "Automatic exact-file verification continues; no manual acknowledgement is required."
+        else "Arr retains acquisition ownership. The scheduled missing-media policy rechecks eligibility; command completion alone does not prove a download or import." end)' "$file"
+}
+# END MEDIA HEALTH SEARCH OUTCOMES
+
 automation_report() {
     local issue action id app title detail status signature sent record file
     while IFS= read -r issue; do
@@ -17619,6 +18015,10 @@ automation_report() {
                 detail+=$'\n'"Missed-import recovery verified: every $(jq '.missedImport.targets|length' "$file") exact target(s) has a fresh valid Arr file record on two scans. Import initiator is not attributed; native command history is retained."
             else detail+=$'\n'"Eventual exact-target import verified on two scans; Arr file ID $(jq -r '.verifiedFileId' "$file"). No command was replayed to infer this result.";fi
         fi
+        if [[ "$(jq -r '.kind' "$file")" == missing-search && "$status" == completed ]];then
+            detail="$(automation_search_detail "$file")"$'\n'"Reference: native $(jq -r .command.name "$file") command $(jq -r '.commandId // "unverified"' "$file")."
+            if [[ -n "$(jq -r '.nativeMessage // ""' "$file")" ]];then detail+=$'\n'"Native result: $(jq -r .nativeMessage "$file")";fi
+        fi
         # Once retries are exhausted, one current per-download assessment
         # replaces the stale individual failure cards. Import proof takes
         # precedence over an older command failure, without rewriting history.
@@ -17631,13 +18031,13 @@ automation_report() {
             record_normalized_issue "AUTO:ACTION:$id" "$app" "$title" ARR_AUTOMATION_UNCERTAIN WARNING intent \
               'Command outcome is unverified; no automatic replay allowed' 0 "$detail Request may have succeeded before a timeout; new automated mutations are held pending verification."
         else
-            signature="action:submitted:$(jq -r '.outcome // "pending"' "$file")"
+            signature=$(jq -r "$(automation_report_signature_jq)"' auto_signature' "$file")
             sent=$(jq -r --arg id "$id" '.monitor.automationNotifications[$id] // ""' "$STATE_FILE")
             local action_event=progress
             [[ "$(jq -r '.outcome // "pending"' "$file")" != import_verified ]] || action_event=completed
             [ "$sent" = "$signature" ] || queue_group_notification "AUTO:EVENT:$id" "$signature" "$app" "$title" ARR_AUTOMATION INFO 0 "$detail" "$action_event"
         fi
-    done < <(jq -c --slurpfile state "$STATE_FILE" '.actions|to_entries[]|select(.value.status=="intent" or .value.status=="failed" or ($state[0].monitor.automationNotifications[.key] // "")!=("action:submitted:"+(.value.outcome // "pending")))' "$AUTOMATION_STATE_FILE")
+    done < <(jq -c --slurpfile state "$STATE_FILE" "$(automation_report_signature_jq)"' .actions|to_entries[]|select(.value.status=="intent" or .value.status=="failed" or ($state[0].monitor.automationNotifications[.key] // "")!=(.value|auto_signature))' "$AUTOMATION_STATE_FILE")
 }
 
 # No mutation is authorized by retry exhaustion. Fresh queue evidence is
@@ -18018,11 +18418,12 @@ process_arr_automation() {
     if automation_api_ready; then
         automation_reconcile_commands || return 1
         automation_followup_imports || return 1
+        automation_refresh_search_outcomes || return 1
+        [[ "$ARR_AUTOMATION_ENABLED" != true ]] || automation_missed_import_retries || return 1
         automation_retry_exhaustion || { automation_preserve_retry_exhaustion;return 1; }
     else automation_preserve_retry_exhaustion;fi
     if [ "$ARR_AUTOMATION_ENABLED" = true ] && [ "$AUTOMATION_CONTROLS_OK" = true ] && automation_window_open; then
         automation_import_retries || true
-        automation_missed_import_retries || true
         automation_missing_searches || true
     fi
     automation_report
@@ -19320,6 +19721,17 @@ fi
 
 prepare_arr_download_indexes || log "WARNING: Exact download index unavailable; direct queue lookups retained"
 end_monitor_phase "service-collection"
+MEDIA_QUEUE_INDEX="$TMP_DIR/native-queue-index.json"
+if [[ "$SONARR_QUEUE_OK" == true && "$RADARR_QUEUE_OK" == true && "$SAB_QUEUE_OK" == true ]];then
+    if ! prepare_media_queue_index "$MEDIA_QUEUE_INDEX" "$SONARR_QUEUE" "$RADARR_QUEUE" "$SAB_QUEUE";then
+        rm -f "$MEDIA_QUEUE_INDEX"
+        record_normalized_issue 'Monitor:queue-identity-index' Monitor 'Native queue identity index unavailable' ARR_AUTOMATION_STATE WARNING unavailable \
+          'Native queue target indexing failed; recovery assessment and new commands remain guarded' 0 \
+          'Review the native queue response/contract. Prior journals and payloads are preserved; no identity or source was guessed.'
+    fi
+else mark_seen 'Monitor:queue-identity-index'
+fi
+
 if [[ "$SAB_ENABLED" == true ]];then
     monitor_sab_schedule || log "WARNING: Dynamic SAB schedule evidence unavailable; new corrective actions remain held"
 fi

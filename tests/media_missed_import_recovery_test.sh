@@ -10,6 +10,7 @@ SONARR_API_ROOT=http://sonarr/api/v5;RADARR_API_ROOT=http://radarr/api/v3
 SONARR_API_KEY=test;RADARR_API_KEY=test;SAB_HISTORY=$f/sab;SAB_QUEUE=$f/bq
 AUTOMATION_SONARR_COMPLETE_ROOT=/downloads;AUTOMATION_RADARR_COMPLETE_ROOT=/downloads
 SAB_TV_CATEGORY=tv;SAB_MOVIE_CATEGORY=movies;START_TIME=100000
+SONARR_QUEUE=$f/sq;RADARR_QUEUE=$f/rq;AUTOMATION_CONTROLS_OK=true
 AUTOMATION_MISSED_IMPORT_MAX_CHECKS=2;POLICY_STATE_FILE=$f/policy;PACK_STATE_FILE=$f/pack
 log(){ :; };runtime_budget_allows_optional_phase(){ return 0; };automation_api_ready(){ return 0; }
 media_control_tags_allow(){ [[ ${protected:-false} != true ]]; };media_recovery_app_held(){ [[ ${held:-false} == true ]]; }

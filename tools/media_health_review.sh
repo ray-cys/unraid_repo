@@ -182,7 +182,7 @@ review_print_status() {
         {key:$entry.key,id:$id,ackId:.value.ackId,app:.value.app,title:.value.title,classification:.value.classification,severity:.value.severity,
          targets:($d.targets // {}|length),
          lastWork:([$d.arrGrabbedAt,$d.sabQueuedAt,$d.arrQueueLastSeen,$d.sabQueueLastSeen,$d.firstSeen]|map(. // 0)|max),
-         reason:($s.monitor.policyHolds[($entry.key|split(":")|last)].reason // $d.targetSatisfactionLastReason // $d.reconciliationLastReason // .value.message),
+         reason:($s.monitor.policyHolds[($entry.key|split(":")|last)].reason // $s.monitor.identityReview[$id].reason // $d.targetSatisfactionLastReason // $d.reconciliationLastReason // .value.message),
          checkAt:($s.monitor.policyHolds[($entry.key|split(":")|last)].checkedAt // $d.targetSatisfactionCheckedAt // $d.reconciliationLastCheckedAt // 0)}] as $rows|
       ($rows|sort_by([.app,.title,.classification])|group_by([.app,.title,.classification])) as $groups|
       "MEDIA HEALTH REVIEW (saved state; no APIs or changes)\nReview/error groups: "+([$groups[]|select(any(.[];.severity=="WARNING" or .severity=="ERROR"))]|length|tostring)+

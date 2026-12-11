@@ -2,11 +2,72 @@
 # Recover dropped SAB imports through the existing Auto-command journal only.
 # Library files are never scanned on the host, moved, deleted or force-imported.
 missed_import_note() {
-    local id="$1" pending="$2" reason="$3" tmp="$TMP_DIR/missed-note.json"
-    jq --arg id "$id" --argjson pending "$pending" --arg reason "$reason" --argjson now "$START_TIME" '
-      .monitor.missedImports //= {} | .monitor.missedImports[$id]={pending:$pending,reason:$reason,checkedAt:$now} |
+    local id="$1" pending="$2" reason="$3" status="${4:-}" code="${5:-assessment}" owners="${6:-}" tmp="$TMP_DIR/missed-note.json"
+    [[ -n "$status" ]] || { status=review;[[ "$pending" != true ]] || status=waiting; }
+    [[ -n "$owners" ]] || owners='[]'
+    jq --arg id "$id" --argjson pending "$pending" --arg reason "$reason" --arg status "$status" --arg code "$code" \
+      --argjson owners "$owners" --argjson now "$START_TIME" '
+      .monitor.missedImports //= {} | .monitor.missedImports[$id]={pending:$pending,status:$status,reasonCode:$code,reason:$reason,owners:$owners,checkedAt:$now} |
       .monitor.missedImports|=with_entries(select(.value.checkedAt>=$now-30*86400))' "$STATE_FILE" >"$tmp" && save_state "$tmp"
 }
+
+missed_import_publish_progress() {
+    local rows="$1" assessed="$2" open="$3" preparation="$4" progress="$TMP_DIR/missed-assessment-progress.json"
+    jq --slurpfile rows "$rows" --argjson now "$START_TIME" --argjson assessed "$assessed" --argjson open "$open" --argjson prep "$preparation" '
+      .monitor.workProgress.missedImportAssessment={observedAt:$now,assessed:$assessed,admissionOpen:$open,preparationOpen:$prep,
+        ownedWaiting:([$rows[]|select(.status=="waiting")]|length),ownershipReview:([$rows[]|select(.status=="review")]|length),
+        unowned:([$rows[]|select(.status=="ready")]|length)}' "$STATE_FILE" >"$progress" && save_state "$progress"
+}
+
+missed_import_preparation_open() {
+    jq -e --argjson now "$START_TIME" --argjson lead "$((MONITOR_EXPECTED_INTERVAL_MINUTES*180))" '
+      .monitor.sabSchedule | .valid==true and .observedAt<=$now and .observedAt>=$now-1200 and
+      (.mode=="continuous" or (.nextResumeAt>$now and .nextResumeAt-$now<=$lead))' "$STATE_FILE" >/dev/null
+}
+
+missed_import_assessment_time() {
+    [[ -z "${MISSED_IMPORT_ASSESS_DEADLINE:-}" ]] || (( $(date +%s)<MISSED_IMPORT_ASSESS_DEADLINE )) || {
+        MISSED_IMPORT_NOTE_PENDING=true;MISSED_IMPORT_REASON_CODE=assessment_deferred
+        MISSED_IMPORT_REASON='Bounded recovery-assessment time ended; partial checks authorize no import. A later scheduled assessment retries'
+        return 1
+    }
+}
+
+missed_import_preflight() {
+    local index="$1" output="$2"
+    jq -c --slurpfile i "$index" --slurpfile actions "$AUTOMATION_STATE_FILE" --argjson maxAttempts "$AUTOMATION_IMPORT_RETRY_MAX_ATTEMPTS" --argjson now "$START_TIME" --arg tv "${SAB_TV_CATEGORY,,}" --arg movie "${SAB_MOVIE_CATEGORY,,}" \
+      "$(media_ownership_jq)"'
+      . as $state | .downloadLedger[]?|. as $d|
+      select(.app=="Sonarr" or .app=="Radarr")|
+      select(.flowEnrolled==true and (.sabCompletedAt // 0)>0 and $now-.sabCompletedAt>=21600 and
+        ([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.historicalArchivedAt]|map(. // 0)|max)==0)|
+      select((.targets|type)=="object" and (.targets|length)>0 and (.targets|length)<=40 and
+        all(.targets[];(.preFileKnown!=true or (.preFileId // 0)==0)) and
+        (if .app=="Sonarr" then all(.targets[];.type=="episode") and ([.targets[].seriesId]|unique|length)==1
+         else (.targets|length)==1 and all(.targets[];.type=="movie") end))|
+      media_ownership(.app;.id;.;$i[0];(if .app=="Sonarr" then $tv else $movie end)) as $owner |
+      [$actions[0].actions[]|select(.app==$d.app and .kind=="import-retry" and .downloadId==$d.id)] as $attempts |
+      (if $owner.status!="ready" then $owner
+       elif ($attempts|length)>=$maxAttempts then {status:"review",reasonCode:"retries_exhausted",owners:[],
+         reason:"Native Auto import attempts exhausted; payload preserved. Review the import/source blocker; no further retry or replacement search authorized"}
+       elif ($attempts|length)>0 and $now-([$attempts[].startedAt]|max)<14400 then {status:"waiting",reasonCode:"retry_spacing",owners:[],
+         reason:"Native Auto import requested; exact file verification continues. Four-hour retry spacing remains in force"}
+       else $owner end) + {id:$d.id,app:$d.app}' \
+      "$STATE_FILE" >"$output"
+}
+
+missed_import_publish_owner_notes() {
+    local rows="$1" tmp="$TMP_DIR/missed-owner-notes.json"
+    jq --slurpfile rows "$rows" --argjson now "$START_TIME" '
+      .monitor.missedImports //= {} |
+      reduce ($rows[]|select(.status!="ready")) as $r (. ;
+        .monitor.missedImports[$r.id] as $old |
+        if $old.reasonCode==$r.reasonCode and $old.owners==$r.owners and $now-($old.checkedAt // 0)<900 then . else
+          .monitor.missedImports[$r.id]={pending:($r.status=="waiting"),status:$r.status,reasonCode:$r.reasonCode,
+            reason:$r.reason,owners:$r.owners,checkedAt:$now} end) |
+      .monitor.missedImports|=with_entries(select(.value.checkedAt>=$now-30*86400))' "$STATE_FILE" >"$tmp" && save_state "$tmp"
+}
+
 missed_import_folder() {
     local storage="$1" root="$2" input="$TMP_DIR/missed-path.json"
     jq -nc --arg storage "$storage" --arg root "$root" '{storage:$storage,root:$root}' >"$input" || return 1
@@ -29,6 +90,7 @@ missed_import_snapshot() {
     local owner="$TMP_DIR/missed-owner.json" object="$TMP_DIR/missed-object.json" prior="$TMP_DIR/missed-prior.json"
     local profiles="$TMP_DIR/missed-profiles.json" formats="$TMP_DIR/missed-formats.json" profile="$TMP_DIR/missed-profile.json"
     local source="$TMP_DIR/missed-source.json" preview="$TMP_DIR/missed-preview.json" targets="$TMP_DIR/missed-targets.jsonl" row
+    MISSED_IMPORT_NOTE_PENDING=false;MISSED_IMPORT_REASON_CODE=eligibility;MISSED_IMPORT_OWNERS='[]'
     MISSED_IMPORT_REASON='Complete collector and exact unresolved download identity required'
     automation_api_ready || return 1
     [[ "$id" =~ ^[a-z0-9-]+$ ]] || return 1
@@ -98,7 +160,7 @@ missed_import_snapshot() {
     jq -e --arg app "$app" --arg signature "$signature" --argjson now "$START_TIME" '.profiles[$app]|.signature==$signature and .holdUntil<=$now and $now-.checkedAt<=5400' "$AUTOMATION_STATE_FILE" >/dev/null || return 1
     : >"$targets"
     while IFS= read -r row;do
-      runtime_budget_allows_optional_phase missed-import-proof || return 1
+      runtime_budget_allows_optional_phase missed-import-proof && missed_import_assessment_time || return 1
       target=$(jq -r '.episodeId // .movieId' <<<"$row")
       [[ "$target" =~ ^[1-9][0-9]*$ ]] || return 1
       MISSED_IMPORT_REASON='Every exact target must still be missing and monitored; prior imports/deletions are protected'
@@ -114,13 +176,17 @@ missed_import_snapshot() {
     MISSED_IMPORT_REASON='A current Arr/SAB job may own one of these targets; no competing import allowed'
     local sq="$TMP_DIR/missed-sonarr-queue.json" rq="$TMP_DIR/missed-radarr-queue.json" bq="$TMP_DIR/missed-sab-queue.json"
     fetch_arr_queue Sonarr "$SONARR_API_ROOT" "$SONARR_API_KEY" "$sq" && fetch_arr_queue Radarr "$RADARR_API_ROOT" "$RADARR_API_KEY" "$rq" && fetch_sab_queue "$bq" || return 1
-    jq -se --arg id "$id" --arg app "$app" --argjson parent "$parent" --slurpfile t "$targets" '
-      all(.[].records[];(.downloadId // ""|ascii_downcase)!=$id) and
-      (if $app=="Sonarr" then all(.[0].records[]|select(.seriesId==$parent); . as $q|
-        ((.episodeId // 0)>0 or (.episodeIds // []|length)>0) and all($t[];. as $e|$q.episodeId!=$e.episodeId and (($q.episodeIds // [])|index($e.episodeId))==null))
-       else all(.[1].records[];.movieId!=$parent) end)' "$sq" "$rq" >/dev/null || return 1
-    jq -e --arg id "$id" --arg cat "${category,,}" --slurpfile s "$sq" --slurpfile r "$rq" '[$s[0].records[], $r[0].records[]|.downloadId // ""|ascii_downcase] as $known|
-      all(.queue.slots[];(.nzo_id|ascii_downcase)!=$id and (if (.cat // .category // ""|ascii_downcase)==$cat then (.nzo_id|ascii_downcase) as $job|($known|index($job))!=null else true end))' "$bq" >/dev/null || return 1
+    local index="$TMP_DIR/missed-fresh-index.json" ownership="$TMP_DIR/missed-fresh-ownership.json"
+    prepare_media_queue_index "$index" "$sq" "$rq" "$bq" || return 1
+    missed_import_ownership "$app" "$id" "$ledger" "$index" "$ownership" || return 1
+    if [[ "$(jq -r .status "$ownership")" != ready ]];then
+        MISSED_IMPORT_REASON=$(jq -r .reason "$ownership")
+        MISSED_IMPORT_REASON_CODE=$(jq -r .reasonCode "$ownership")
+        MISSED_IMPORT_OWNERS=$(jq -c .owners "$ownership")
+        [[ "$(jq -r .status "$ownership")" != waiting ]] || MISSED_IMPORT_NOTE_PENDING=true
+        return 1
+    fi
+    missed_import_assessment_time || return 1
     MISSED_IMPORT_REASON='Complete stable source inventory and rejection-free native preview are required'
     pack_source_inventory "$folder" "$base" "$source" || return 1
     query=$(jq -nr --arg folder "$folder" --arg id "$id" '"folder="+($folder|@uri)+"&downloadId="+($id|@uri)+"&filterExistingFiles=false"')
@@ -153,13 +219,29 @@ missed_import_command_guard() {
     jq -e '.missedImport.schema==1 and .kind=="import-retry" and .parentId==.missedImport.parentId and .app==.missedImport.app and
       .command=={name:(if .app=="Sonarr" then "DownloadedEpisodesScan" else "DownloadedMoviesScan" end),path:.missedImport.folder,downloadClientId:.downloadId,importMode:"Auto"} and
       .missedImport.downloadId==.downloadId' "$candidate" >/dev/null || return 1
-    START_TIME=$(date +%s) automation_window_open || return 1
+    if ! START_TIME=$(date +%s) automation_window_open;then
+        MISSED_IMPORT_NOTE_PENDING=true;MISSED_IMPORT_REASON_CODE=admission_window
+        MISSED_IMPORT_REASON='Native SAB admission window is closed; existing source proof is preserved for revalidation'
+        return 1
+    fi
     expected=$(jq -Sc .missedImport "$candidate"|sha256sum|cut -d ' ' -f1) || return 1
     jq -e --arg id "missed:$app:$id" --arg fp "$expected" --argjson now "$START_TIME" '.observations[$id]|.fingerprint==$fp and .runs>=2 and .lastAt<=$now and $now-.firstAt>=240 and $now-.lastAt<=1200' "$AUTOMATION_STATE_FILE" >/dev/null || return 1
     MISSED_IMPORT_REFRESH_SAB=true missed_import_snapshot "$app" "$id" "$fresh" || return 1
     actual=$(jq -Sc . "$fresh"|sha256sum|cut -d ' ' -f1)
     MISSED_IMPORT_REASON='Source, native preview, identity or profile changed before dispatch; payload preserved'
-    [[ "$expected" == "$actual" ]] && START_TIME=$(date +%s) automation_window_open
+    if ! jq -e --slurpfile old "$candidate" '.parentId==$old[0].missedImport.parentId and .parentExternalId==$old[0].missedImport.parentExternalId' "$fresh" >/dev/null;then
+        MISSED_IMPORT_REASON_CODE=provider_changed;return 1
+    fi
+    if [[ "$expected" != "$actual" ]];then
+        MISSED_IMPORT_NOTE_PENDING=true;MISSED_IMPORT_REASON_CODE=evidence_changed
+        return 1
+    fi
+    if ! START_TIME=$(date +%s) automation_window_open;then
+        MISSED_IMPORT_NOTE_PENDING=true;MISSED_IMPORT_REASON_CODE=admission_window
+        MISSED_IMPORT_REASON='Native SAB admission window closed during fresh checks; no import was submitted'
+        return 1
+    fi
+    return 0
 }
 missed_import_followup() {
     local action="$1" action_key="$2" record="$TMP_DIR/missed-followup-record.json" previous="${DOWNLOAD_LEDGER_RECONCILIATION_RESULTS_FILE:-}" result="$TMP_DIR/missed-followup-result.jsonl" fp runs files
@@ -203,19 +285,56 @@ missed_import_followup() {
     fi
 }
 automation_missed_import_retries() {
-    [[ "$AUTOMATION_MISSED_IMPORT_ENABLED" == true ]] && automation_window_open || return 0
+    [[ "$AUTOMATION_MISSED_IMPORT_ENABLED" == true ]] && automation_api_ready || return 0
     local row app id count last plan="$TMP_DIR/missed-plan.json" candidate="$TMP_DIR/missed-candidate.json" fp target
+    local index="${MEDIA_QUEUE_INDEX:-$TMP_DIR/native-queue-index.json}" preflight="$TMP_DIR/missed-preflight.jsonl" admission_open=false preparation_open=false pending status assessed=0
+    local MISSED_IMPORT_ASSESS_DEADLINE="${MISSED_IMPORT_ASSESS_DEADLINE:-}"
+    # Assessment runs outside mutation windows. Rebuild only from fresh complete
+    # native collections if the main collector has not already made its index.
+    if [[ ! -s "$index" ]];then
+        prepare_media_queue_index "$index" "$SONARR_QUEUE" "$RADARR_QUEUE" "$SAB_QUEUE" || return 1
+    fi
+    missed_import_preflight "$index" "$preflight" || return 1
+    missed_import_publish_owner_notes "$preflight" || return 1
+    automation_window_open && admission_open=true
+    if [[ "$admission_open" == true ]] || missed_import_preparation_open;then preparation_open=true;fi
+    if [[ "$preparation_open" != true ]];then
+        local waiting="$TMP_DIR/missed-preparation-wait.json"
+        jq --slurpfile rows "$preflight" --argjson now "$START_TIME" '
+          reduce ($rows[]|select(.status=="ready")) as $r (. ;
+            .monitor.missedImports[$r.id] as $old |
+            if $old==null or $old.reasonCode=="target_owned" or ($old.reasonCode=="preparation_window" and $now-$old.checkedAt>=900) then
+              .monitor.missedImports[$r.id]={pending:true,status:"waiting",reasonCode:"preparation_window",owners:[],checkedAt:$now,
+                reason:"Exact targets have no current queue owner; bounded source preparation is scheduled before the next verified native SAB window"}
+            else . end)' "$STATE_FILE" >"$waiting" && save_state "$waiting" || return 1
+        missed_import_publish_progress "$preflight" 0 "$admission_open" false || return 1
+        return 0
+    fi
+    MISSED_IMPORT_ASSESS_DEADLINE=$(( $(date +%s)+30 ))
     while IFS= read -r row;do
-      runtime_budget_allows_optional_phase missed-import-recovery && automation_action_budget || return 0
+      if ! runtime_budget_allows_optional_phase missed-import-assessment || ! missed_import_assessment_time;then break;fi
+      assessed=$((assessed+1))
       app=$(jq -r .app <<<"$row");id=$(jq -r .id <<<"$row")
       count=$(jq --arg id "$id" --arg app "$app" '[.actions[]|select(.app==$app and .kind=="import-retry" and .downloadId==$id)]|length' "$AUTOMATION_STATE_FILE")
       last=$(jq --arg id "$id" --arg app "$app" '[.actions[]|select(.app==$app and .kind=="import-retry" and .downloadId==$id)|.startedAt]|max // 0' "$AUTOMATION_STATE_FILE")
-      if ((count>=AUTOMATION_IMPORT_RETRY_MAX_ATTEMPTS));then missed_import_note "$id" false 'Three native Auto import attempts exhausted; payload preserved. Review the import/source blocker; no further retry or replacement search authorized';continue;fi
-      if ((START_TIME-last<14400));then missed_import_note "$id" true 'Native Auto import requested; exact file verification continues. Four-hour retry spacing remains in force';continue;fi
-      if ! missed_import_snapshot "$app" "$id" "$plan";then missed_import_note "$id" false "$MISSED_IMPORT_REASON" || return 1;continue;fi
+      if ((count>=AUTOMATION_IMPORT_RETRY_MAX_ATTEMPTS));then missed_import_note "$id" false 'Three native Auto import attempts exhausted; payload preserved. Review the import/source blocker; no further retry or replacement search authorized' review retries_exhausted;continue;fi
+      if ((count>0 && START_TIME-last<14400));then missed_import_note "$id" true 'Native Auto import requested; exact file verification continues. Four-hour retry spacing remains in force' waiting retry_spacing;continue;fi
+      if ! missed_import_snapshot "$app" "$id" "$plan";then
+        status=review;[[ "${MISSED_IMPORT_NOTE_PENDING:-false}" != true ]] || status=waiting
+        missed_import_note "$id" "${MISSED_IMPORT_NOTE_PENDING:-false}" "$MISSED_IMPORT_REASON" "$status" "${MISSED_IMPORT_REASON_CODE:-eligibility}" "${MISSED_IMPORT_OWNERS:-[]}" || return 1
+        continue
+      fi
       fp=$(jq -Sc . "$plan"|sha256sum|cut -d ' ' -f1)
-      missed_import_note "$id" true 'Exact missed-import checks passed; awaiting two stable observations in the native SAB action window' || return 1
-      automation_observe_candidate "missed:$app:$id" "$fp" || continue
+      if ! automation_observe_candidate "missed:$app:$id" "$fp";then
+        missed_import_note "$id" true 'Exact missed-import checks passed; awaiting a second stable observation. No forced import or acknowledgement is required' observing stable_proof || return 1
+        continue
+      fi
+      # Only the existing submission path can admit a command; it independently
+      # checks the current clock/window, source, identity, maintenance and budget.
+      if [[ "$admission_open" != true || "${AUTOMATION_CONTROLS_OK:-false}" != true ]] || ! automation_action_budget;then
+        missed_import_note "$id" true 'Two exact source/target observations passed; awaiting the approved native SAB window, controls and shared action budget. Fresh dispatch checks remain mandatory' ready_waiting_window admission || return 1
+        continue
+      fi
       target=$(jq -r '[.targets[]|.episodeId // .movieId]|min' "$plan")
       jq --argjson target "$target" '. as $p|{key:($p.app+":missed-import:"+$p.downloadId),app,kind:"import-retry",downloadId,
         mediaKind:(if .app=="Sonarr" then "episode" else "movie" end),targetId:$target,parentId,title,
@@ -224,20 +343,27 @@ automation_missed_import_retries() {
         command:{name:(if .app=="Sonarr" then "DownloadedEpisodesScan" else "DownloadedMoviesScan" end),path:.folder,downloadClientId:.downloadId,importMode:"Auto"}}' "$plan" >"$candidate" || return 1
       local root key;IFS=$'\t' read -r root key < <(arr_reconciliation_connection "$app")
       if automation_submit_command "$candidate" "$root" "$key";then
-        missed_import_note "$id" true 'Guarded Auto import admitted or locally deferred by the shared action budget; awaiting verified file records, not assuming command success' || return 1
+        missed_import_note "$id" true 'Guarded Auto import admitted or locally deferred by the shared action budget; awaiting verified file records, not assuming command success' waiting import_followup || return 1
         if [[ "$app" == Sonarr && -f "${PACK_STATE_FILE:-}" ]] && jq -e --arg id "$id" '.jobs[$id]!=null' "$PACK_STATE_FILE" >/dev/null &&
           jq -e --arg id "$id" 'any(.actions[];.downloadId==$id and .missedImport!=null and (.status=="accepted" or .status=="completed"))' "$AUTOMATION_STATE_FILE" >/dev/null;then
           pack_update '.jobs[$id].missedImportDelegated=true|.jobs[$id].reason="Guarded missed-import Auto recovery owns follow-up; no queue disposition or payload disposal authorized"' --arg id "$id" || return 1
         fi
-      else missed_import_note "$id" false 'Final identity/source/maintenance/command check refused or request outcome is unverified; payload preserved' || return 1;fi
-    done < <(jq -c --slurpfile a "$AUTOMATION_STATE_FILE" --argjson now "$START_TIME" --argjson max "$AUTOMATION_MISSED_IMPORT_MAX_CHECKS" '
-      . as $state | [.downloadLedger[]?|select(.app=="Sonarr" or .app=="Radarr")|
-      select((.targets|type)=="object" and (.targets|length)>0 and (.targets|length)<=40 and
-        all(.targets[];(.preFileKnown!=true or (.preFileId // 0)==0)) and
-        (if .app=="Sonarr" then all(.targets[];.type=="episode") and ([.targets[].seriesId]|unique|length)==1
-         else (.targets|length)==1 and all(.targets[];.type=="movie") end))|
-      select(.flowEnrolled==true and (.sabCompletedAt // 0)>0 and $now-.sabCompletedAt>=21600 and
-      ([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.historicalArchivedAt]|map(. // 0)|max)==0)|
-      {id,app,priority:(if ($a[0].observations["missed:"+.app+":"+.id].runs // 0)==1 and $now-($a[0].observations["missed:"+.app+":"+.id].lastAt // 0)<1800 then 0 else 1 end),
-       checked:($state.monitor.missedImports[.id].checkedAt // 0)}] | sort_by(.priority,.checked,.id)|.[:$max][]' "$STATE_FILE")
+      else
+        status=review;pending=false
+        if [[ "${MISSED_IMPORT_NOTE_PENDING:-false}" == true ]];then status=waiting;pending=true;fi
+        if [[ "$pending" == true ]];then
+            missed_import_note "$id" true "$MISSED_IMPORT_REASON" "$status" "${MISSED_IMPORT_REASON_CODE:-final_guard}" || return 1
+        else missed_import_note "$id" false 'Final identity/source/maintenance/command check refused or request outcome is unverified; payload preserved' review final_guard || return 1;fi
+      fi
+    done < <(jq -sc --slurpfile a "$AUTOMATION_STATE_FILE" --slurpfile s "$STATE_FILE" --argjson now "$START_TIME" \
+        --argjson max "$AUTOMATION_MISSED_IMPORT_MAX_CHECKS" --argjson window "$admission_open" \
+        --argjson interval "$((MONITOR_EXPECTED_INTERVAL_MINUTES*180))" '
+      [.[]|select(.status=="ready")|. as $r|
+       ($a[0].observations["missed:"+.app+":"+.id] // {}) as $o|
+       ($s[0].monitor.missedImports[.id].checkedAt // 0) as $checked|
+       (($o.runs // 0)==1 and $now-($o.lastAt // 0)<1800) as $confirm|
+       select($window or $confirm or $s[0].monitor.missedImports[.id].reasonCode=="preparation_window" or $now-$checked>=$interval)|
+       .+{priority:(if $window and ($o.runs // 0)>=2 and $now-($o.lastAt // 0)<=1200 then 0 elif $confirm then 1 else 2 end),checked:$checked}]
+       |sort_by(.priority,.checked,.id)|.[:$max][]' "$preflight")
+    missed_import_publish_progress "$preflight" "$assessed" "$admission_open" true
 }

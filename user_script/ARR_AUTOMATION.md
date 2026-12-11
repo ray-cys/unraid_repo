@@ -57,12 +57,14 @@ quarantine because SAB has no native recycle bin.
 Ordinary SAB leftovers need at least 24 hours completed age and 24-hour path
 stability before eligibility, followed by seven days in quarantine. Verified
 policy rejections have a separate six-hour eligibility grace. Abandoned working
-folders retain the 48-hour/two-observation safeguards. Metadata sidecars retain
-seven full days from their quarantine run timestamp, with recent-change protection.
+folders retain the 48-hour/two-observation safeguards. Metadata sidecars move to
+the shared native Arr recycle bin with collision and
+current-library safeguards. Sonarr/Radarr own their configured retention; the
+monitor does not independently purge these sidecars.
 A folder name or elapsed age alone never authorizes disposal.
 
 Whole-item retirement holds eligible unmonitored, fully deleted Arr records for
-30 days. Partial season removal does not retire a surviving series. Exact native
+seven days. Partial season removal does not retire a surviving series. Exact native
 read-back verifies lifecycle tags and preserves unrelated tags; removal requests
 library-file deletion disabled and an import-list exclusion. See the retirement
 guide for scope and limits.
@@ -99,4 +101,58 @@ Exact reconciliation receives at most half of the optional time still available 
 
 Historical ledger review/reconciliation excludes download IDs freshly observed in either native queue. Those jobs remain covered by live queue monitoring; old completion timestamps cannot turn an actively downloading/requeued job into a missed import. Cosmetic display-title/release-name changes do not invalidate the historical-notice cache; exact IDs, targets, outcomes, collector health, source status and recovery proof still do.
 
-A completed download whose exact target evidence contains multiple Sonarr series IDs is explicitly reported as an identity-review blocker, rather than promising an automatic import that cannot pass the existing safeguards. It does not guess by title, drop targets or force an import.
+## Recovery preparation and exact ownership
+
+A fresh, RAM-only queue index identifies native download IDs and exact episode/movie
+owners once per invocation. A target already covered by another tracked job is
+**waiting for that job**, not a manual-recovery failure. It does not consume one
+of the two expensive missed-import assessments. Unknown pack scope, conflicting
+application ownership and unmapped same-category SAB jobs retain explicit holds.
+Every command guard refreshes the queues again before submission.
+
+Read-only source preparation starts within three expected monitor intervals of
+the next verified SAB resume window (normally 15 minutes), and during admission.
+At most two eligible unowned jobs receive expensive assessment per invocation,
+with a 30-second soft envelope checked between operations. Separate stable
+observations remain necessary; a closed window retains ready proof for a later
+scan. Actual submissions still require the ten-minute native admission window,
+all current source/identity checks and the existing shared limits of two actions
+per invocation and four per day. No scheduler, forced import, or filesystem
+shortcut was added. Individual API calls retain their own bounded timeouts.
+
+Conflicting monitoring identities may be repaired only after two independent,
+matching API proofs at least four minutes apart. Complete exact-download grab
+history must identify one native parent and consistent provider/target IDs;
+terminal/mixed history, active action journals and conflicting live queue scope
+hold correction. Existing pre-download file baselines are preserved, unknown
+baselines stay unknown, and the last four corrections retain original targets.
+Previously reviewed stale history cannot reintroduce discarded mappings; genuinely
+new native conflicts are retained for fresh review. This updates monitoring state,
+never Sonarr/Radarr library records. `--review` explains pending/conflicting proof.
+
+Existing state records contain the evidence:
+
+- `monitor.workProgress.missedImportAssessment`: assessed, waiting-owner,
+  unowned and review counts, with preparation/admission status.
+- `monitor.identityReview` / `monitor.identityCorrections`: pending proof,
+  bounded correction history and original targets.
+- `automation-actions.json` search `acquisitionState`: native command state,
+  completed search awaiting acquisition, tracked download, file confirmation
+  pending, verified import, or follow-up ended without verified import.
+
+A completed search does not prove acquisition or import. Search progress uses the
+same grouped outbox and emits changes rather than repeating an unchanged state.
+An ended follow-up is not a recovery. Native queue/policy faults remain separately
+monitored. The existing import-attempt limits, six-hour initial grace, four-hour
+retry spacing and two-scan file verification remain in force.
+
+## Queue-processing cost
+
+Known, message-free healthy native queue states bypass issue classification.
+Unknown states and every warning/error still pass through all reason rules. One
+projection replaces repeated field extraction; exact-input classifier and
+normalization results are reused only within the current invocation. Severity and
+age thresholds are still evaluated for each row. Negative historical API retries
+are staggered by at most one expected cadence; new native imports and positive
+confirmation checks are not delayed. RAM indexes and caches confer no mutation
+permission and are removed with the invocation's temporary workspace.
