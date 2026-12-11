@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.45.3"
+readonly SCRIPT_VERSION="3.45.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -14851,10 +14851,17 @@ perform_download_ledger_reconciliation() {
         | .[].record
         ' "$STATE_FILE" >"$candidates_file" || return 1
 
-    local deferred=false processed=0 selected
+    local deferred=false processed=0 selected slice_started=$SECONDS slice_seconds remaining_seconds
+    remaining_seconds=$((MONITOR_RUNTIME_BUDGET_SECONDS-MONITOR_RUNTIME_RESERVE_SECONDS-($(date +%s)-START_TIME)))
+    # Share optional time with issue review instead of consuming its entire
+    # allowance. Once stable rows are cached, both phases normally finish early.
+    slice_seconds=$((remaining_seconds/2))
+    ((slice_seconds<=60)) || slice_seconds=60
+    ((slice_seconds>=1)) || slice_seconds=1
     selected=$(wc -l <"$candidates_file")
     while IFS= read -r record; do
         [[ -n "$record" ]] || continue
+        if ((processed>0 && SECONDS-slice_started>=slice_seconds));then deferred=true;break;fi
         if ! runtime_budget_allows_optional_phase "exact-reconciliation-batch";then deferred=true;break;fi
         download_id=$(jq -r '.id' <<<"$record")
         app=$(jq -r '.app // ""' <<<"$record")
@@ -14892,11 +14899,11 @@ perform_download_ledger_reconciliation() {
         processed=$((processed+1))
     done <"$candidates_file"
     local progress="$TMP_DIR/reconciliation-progress.json"
-    jq --argjson now "$START_TIME" --argjson selected "$selected" --argjson processed "$processed" --argjson deferred "$deferred" \
-       '.monitor.workProgress.reconciliation={observedAt:$now,selected:$selected,checked:$processed,deferred:$deferred}' \
+    jq --argjson now "$START_TIME" --argjson selected "$selected" --argjson processed "$processed" --argjson deferred "$deferred" --argjson seconds "$slice_seconds" \
+       '.monitor.workProgress.reconciliation={observedAt:$now,selected:$selected,checked:$processed,deferred:$deferred,sliceSeconds:$seconds}' \
        "$STATE_FILE" >"$progress" && save_state "$progress" || return 1
     queue_download_reconciliation_notifications || return 1
-    log "Exact reconciliation slice: checked=$processed selected=$selected deferred=$deferred; completed candidate results checkpointed"
+    log "Exact reconciliation slice: checked=$processed selected=$selected deferred=$deferred slice-limit=${slice_seconds}s; completed candidate results checkpointed"
     [[ "$deferred" != true ]] || return 75
     return 0
 }
