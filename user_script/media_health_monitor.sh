@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.45.0"
+readonly SCRIPT_VERSION="3.45.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -14826,7 +14826,7 @@ perform_download_ledger_reconciliation() {
                 )
             )
             | {
-                confirmRank:(if (.value.reconciliationCandidateRuns // 0)>0 then 0 else 1 end),
+                confirmRank:(if (.value.reconciliationCandidateRuns // 0)>0 and .value.reconciliationLastScanOk==true then 0 else 1 end),
                 lastAttempt:(.value.reconciliationLastAttemptAt // 0),
                 activeRank: (
                     if ($issues["FLOW:DOWNLOAD:" + .key].active // false)
@@ -14963,7 +14963,10 @@ apply_policy_ledger_dispositions() {
 # never a failed ledger or evidence that unseen issues have recovered.
 save_download_ledger_issue_cursor() {
     local cursor="$1" checked="${2:-0}" selected="${3:-0}" complete="${4:-true}" tmp="${TMP_DIR}/state.ledger-issue-cursor.json"
-    jq --arg cursor "$cursor" --argjson checked "$checked" --argjson selected "$selected" --argjson complete "$complete" --argjson now "$START_TIME" '
+    jq --arg cursor "$cursor" --argjson checked "$checked" --argjson selected "$selected" --argjson complete "$complete" --argjson now "$START_TIME" --slurpfile checkedRows "${TMP_DIR}/ledger-issue-checked.jsonl" '
+        .monitor.ledgerIssueChecks //= {} |
+        reduce $checkedRows[] as $row (.;.monitor.ledgerIssueChecks[$row.id]={revision:$row.revision,nextAt:$row.nextAt}) |
+        . as $state | .monitor.ledgerIssueChecks|=with_entries(select(.key as $id|$state.downloadLedger[$id]!=null)) |
         if $complete or $cursor!="" then .monitor.downloadLedgerIssueCursor=$cursor else . end |
         (.monitor.workProgress.ledgerIssues.completedAt // 0) as $previous |
         .monitor.workProgress.ledgerIssues={observedAt:$now,checked:$checked,selected:$selected,deferred:($complete|not),
@@ -14980,14 +14983,25 @@ process_download_ledger_issues() {
 
     now=$(date +%s)
 
-    jq -c \
-        '(.monitor.downloadLedgerIssueCursor // "") as $cursor
-          | [.downloadLedger // {} | to_entries[]? | .value
-          | select(.flowEnrolled == true)
-          | select((.historicalArchivedAt // 0)<=0)
-          | select(([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.sabFailedAt] | map(. // 0) | max) <= 0)]
-          | sort_by(.id) | (map(select(.id > $cursor)) + map(select(.id <= $cursor)))[]' \
-        "$STATE_FILE" >"$records_file" || return 1
+    : >"${TMP_DIR}/ledger-issue-checked.jsonl"
+    local health_signature="${SONARR_AUDIT_OK}:${SONARR_QUEUE_OK}:${RADARR_AUDIT_OK}:${RADARR_QUEUE_OK}:${SAB_HISTORY_OK}:${SAB_QUEUE_OK}"
+    # Only repeated historical issue presentation is coalesced. Fresh queue,
+    # health, reconciliation and mutation checks are never served from this cache.
+    jq -c --argjson now "$START_TIME" --arg health "$health_signature" '
+        . as $state | (.monitor.downloadLedgerIssueCursor // "") as $cursor |
+        [.downloadLedger // {}|to_entries[]?|.value|
+          select(.flowEnrolled==true and (.historicalArchivedAt // 0)<=0)|
+          select(([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.sabFailedAt]|map(. // 0)|max)<=0)|
+          . as $r | . + {_issueRevision:[$health,.app,.title,.release,.arrGrabbedAt,.sabQueuedAt,.sabQueueLastSeen,.sabCompletedAt,.sabFailedAt,
+            .arrQueueStatus,.sabStatus,.reconciliationCandidateRuns,.reconciliationLastCheckedAt,.reconciliationLastReason,.targets,
+            $state.monitor.missedImports[$r.id]]} |
+          . + {_cachedSkip:(($state.monitor.ledgerIssueChecks[$r.id].nextAt // 0)>$now and
+             $state.monitor.ledgerIssueChecks[$r.id].revision==._issueRevision)}]
+        | sort_by(.id)|(map(select(.id>$cursor))+map(select(.id<=$cursor)))[]' \
+        "$STATE_FILE" >"$records_file.all" || return 1
+    # Cached unresolved conditions remain seen; caching cannot resolve them.
+    jq -r 'select(._cachedSkip==true)|"FLOW:DOWNLOAD:"+.id' "$records_file.all" >>"$SEEN_ISSUES_FILE" || return 1
+    jq -c 'select(._cachedSkip!=true)' "$records_file.all" >"$records_file" || return 1
 
     total=$(wc -l <"$records_file")
     while IFS= read -r record; do
@@ -15001,6 +15015,8 @@ process_download_ledger_issues() {
         record_id=$(jq -er '.id|select(type=="string" and length>0)' <<<"$record") || return 1
         last_evaluated="$record_id"
         evaluated=$((evaluated+1))
+        jq -c --argjson next "$((START_TIME+MONITOR_EXPECTED_INTERVAL_MINUTES*180))" \
+          '{id,revision:._issueRevision,nextAt:$next}' <<<"$record" >>"${TMP_DIR}/ledger-issue-checked.jsonl" || return 1
 
         local download_id
         local app
