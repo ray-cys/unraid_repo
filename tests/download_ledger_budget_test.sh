@@ -30,6 +30,16 @@ jq '.monitor.downloadLedgerIssueCursor="b"' "$STATE_FILE" >"$f/new";mv "$f/new" 
 START_TIME=$((START_TIME+MONITOR_EXPECTED_INTERVAL_MINUTES*180+1))
 checks=0;limit=0;rc=0;process_download_ledger_issues || rc=$?
 [[ $rc == 75 ]];jq -e '.monitor.downloadLedgerIssueCursor=="b"' "$STATE_FILE" >/dev/null
+# Fresh SAB/Arr queue observations belong to live queue monitoring, not the
+# historical missed-import/vanished workflow. Cosmetic title changes do not
+# invalidate a stable historical evaluation.
+START_TIME=$((START_TIME+300));checks=0;limit=20
+jq --argjson now "$START_TIME" '.downloadLedger.a.title="Friendly title"|.downloadLedger.a.sabQueueLastSeen=$now|.downloadLedger.b.arrQueueLastSeen=$now' "$STATE_FILE" >"$f/new";mv "$f/new" "$STATE_FILE"
+: >"$f/visited";process_download_ledger_issues
+[[ $(cat "$f/visited") == c ]]
+jq '.downloadLedger.c.title="Updated display title"' "$STATE_FILE" >"$f/new";mv "$f/new" "$STATE_FILE"
+: >"$f/visited";checks=0;process_download_ledger_issues
+[[ ! -s "$f/visited" ]]
 # Empty ledgers complete normally without requiring a preexisting cache object.
 printf '{"monitor":{},"downloadLedger":{}}' >"$STATE_FILE"
 process_download_ledger_issues

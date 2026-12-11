@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.45.4"
+readonly SCRIPT_VERSION="3.45.5"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -14787,6 +14787,7 @@ perform_download_ledger_reconciliation() {
             // {}
             | to_entries[]?
             | select((.value.flowEnrolled // false) == true)
+            | select((.value.sabQueueLastSeen // 0)<$now and (.value.arrQueueLastSeen // 0)<$now)
             | select((.value.arrImportedAt // 0) <= 0)
             | select((.value.historicalArchivedAt // 0) <= 0)
             | select((.value.arrFailedAt // 0) <= 0)
@@ -15006,12 +15007,13 @@ process_download_ledger_issues() {
         . as $state | (.monitor.downloadLedgerIssueCursor // "") as $cursor |
         [.downloadLedger // {}|to_entries[]?|.value|
           select(.flowEnrolled==true and (.historicalArchivedAt // 0)<=0)|
+          select((.sabQueueLastSeen // 0)<$now and (.arrQueueLastSeen // 0)<$now)|
           select(([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.sabFailedAt]|map(. // 0)|max)<=0)|
           . as $r | . + {_issueRevision:[$health,.app,.title,.release,.arrGrabbedAt,.sabQueuedAt,.sabQueueLastSeen,.sabCompletedAt,.sabFailedAt,
             .arrQueueStatus,.sabStatus,.reconciliationCandidateRuns,.reconciliationLastCheckedAt,.reconciliationLastReason,.targets,
             $state.monitor.missedImports[$r.id]]} |
           . + {_cachedSkip:(($state.monitor.ledgerIssueChecks[$r.id].nextAt // 0)>$now and
-             $state.monitor.ledgerIssueChecks[$r.id].revision==._issueRevision)}]
+             ($state.monitor.ledgerIssueChecks[$r.id].revision|.[2]=null|.[3]=null)==(._issueRevision|.[2]=null|.[3]=null))}]
         | sort_by(.id)|(map(select(.id>$cursor))+map(select(.id<=$cursor)))[]' \
         "$STATE_FILE" >"$records_file.all" || return 1
     # Cached unresolved conditions remain seen; caching cannot resolve them.
