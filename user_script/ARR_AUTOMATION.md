@@ -98,3 +98,5 @@ Final pipeline totals are derived from all retained active issue records after l
 Exact reconciliation receives at most half of the optional time still available (capped at 60 seconds). Completed candidates are retained; the remaining time is reserved for issue-review progress. This prevents a large API reconciliation batch from starving the historical-review cache. The overall runtime reserve and native action/identity safeguards are unchanged.
 
 Historical ledger review/reconciliation excludes download IDs freshly observed in either native queue. Those jobs remain covered by live queue monitoring; old completion timestamps cannot turn an actively downloading/requeued job into a missed import. Cosmetic display-title/release-name changes do not invalidate the historical-notice cache; exact IDs, targets, outcomes, collector health, source status and recovery proof still do.
+
+A completed download whose exact target evidence contains multiple Sonarr series IDs is explicitly reported as an identity-review blocker, rather than promising an automatic import that cannot pass the existing safeguards. It does not guess by title, drop targets or force an import.

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.45.5"
+readonly SCRIPT_VERSION="3.45.6"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -7969,6 +7969,11 @@ monitor_reporting_context() {
           finding:"Completed download has no verified import.",action:((if $m.pending then "Recovery pending: " else "Recovery held: " end)+$m.reason+". Payload preserved; no forced import or library deletion."),
           next:(if $m.pending then "Automatic recovery/verification continues within existing windows and retry budgets. No acknowledgement is required."
                 else "Review the specific identity, policy, monitoring, source or retry blocker above; automatic import remains guarded." end)}
+      elif .classification=="DOWNLOAD_FLOW_IMPORT_MISSING" and $ledger.app=="Sonarr" and
+        ([$ledger.targets[]?|select(.type=="episode")|.seriesId|select(type=="number" and .>0)]|unique|length)>1 then
+        .reporting={status:"review",outcome:"Exact series identity requires review",finding:"This download has conflicting Sonarr series IDs in its saved/native target evidence.",
+          action:"Automatic import is held; the script will not choose a series by title or overwrite existing media.",
+          next:"Review the download grab/import mapping in Sonarr. Reconciliation retries exact evidence; a file in a different series cannot close this issue."}
       elif $recoveryEnabled==true and .classification=="DOWNLOAD_FLOW_IMPORT_MISSING" and $ledger.flowEnrolled==true and
         ([$ledger.arrImportedAt,$ledger.arrFailedAt,$ledger.arrIgnoredAt,$ledger.arrReconciledAt,$ledger.manuallyDismissedAt]|map(. // 0)|max)==0 then
         .reporting={status:"pending",outcome:"Awaiting automatic recovery assessment",finding:"Completed download has no verified import yet.",
