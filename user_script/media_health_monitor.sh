@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.44.1"
+readonly SCRIPT_VERSION="3.44.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -14938,25 +14938,44 @@ apply_policy_ledger_dispositions() {
 
 }
 
+# Persist only the last evaluated record. A runtime deferral is partial coverage,
+# never a failed ledger or evidence that unseen issues have recovered.
+save_download_ledger_issue_cursor() {
+    local cursor="$1" tmp="${TMP_DIR}/state.ledger-issue-cursor.json"
+    jq --arg cursor "$cursor" '.monitor.downloadLedgerIssueCursor=$cursor' \
+        "$STATE_FILE" >"$tmp" && save_state "$tmp"
+}
+
 process_download_ledger_issues() {
 
 
     local now
     local records_file="${TMP_DIR}/download-ledger-records.jsonl"
+    local last_evaluated="" record_id
 
     now=$(date +%s)
 
     jq -c \
-        '.downloadLedger // {} | to_entries[]? | .value
+        '(.monitor.downloadLedgerIssueCursor // "") as $cursor
+          | [.downloadLedger // {} | to_entries[]? | .value
           | select(.flowEnrolled == true)
           | select((.historicalArchivedAt // 0)<=0)
-          | select(([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.sabFailedAt] | map(. // 0) | max) <= 0)' \
+          | select(([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.sabFailedAt] | map(. // 0) | max) <= 0)]
+          | sort_by(.id) | (map(select(.id > $cursor)) + map(select(.id <= $cursor)))[]' \
         "$STATE_FILE" >"$records_file" || return 1
 
     while IFS= read -r record; do
 
         [ -n "$record" ] || continue
-        runtime_budget_allows_optional_phase "download-ledger-batch" || return 1
+        if ! runtime_budget_allows_optional_phase "download-ledger-batch";then
+            # Keep the previous cursor if no record could be evaluated this run.
+            if [[ -n "$last_evaluated" ]];then
+                save_download_ledger_issue_cursor "$last_evaluated" || return 1
+            fi
+            return 75
+        fi
+        record_id=$(jq -er '.id|select(type=="string" and length>0)' <<<"$record") || return 1
+        last_evaluated="$record_id"
 
         local download_id
         local app
@@ -15121,11 +15140,13 @@ process_download_ledger_issues() {
             0 \
             0 \
             "download-ledger" \
-            "$classification"
+            "$classification" || return 1
 
         ((DOWNLOAD_LEDGER_ISSUE_COUNT++)) || true
 
     done <"$records_file"
+    save_download_ledger_issue_cursor "" || return 1
+    return 0
 }
 
 process_exact_download_ledger() {
@@ -15196,10 +15217,19 @@ process_exact_download_ledger() {
     if ! process_historical_review_archive;then
         log 'WARNING: Historical review archival deferred; existing evidence retained'
     fi
-    if ! process_download_ledger_issues; then
-        log "ERROR: Unable to evaluate exact download workflow ledger"
-        return 1
-    fi
+    local ledger_issue_rc=0
+    process_download_ledger_issues || ledger_issue_rc=$?
+    case "$ledger_issue_rc" in
+        0) ;;
+        75)
+            log "INFO: Download workflow review deferred at runtime budget; saved position retained for next scan; unseen issues remain unresolved"
+            return 0
+            ;;
+        *)
+            log "ERROR: Unable to evaluate exact download workflow ledger (exit=${ledger_issue_rc}); existing evidence retained"
+            return 1
+            ;;
+    esac
 
     DOWNLOAD_LEDGER_SCAN_OK=true
     return 0

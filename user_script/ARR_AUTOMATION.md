@@ -82,3 +82,5 @@ payload from automatic re-quarantine.
 - [Retirement](../docs/media-cleanup-retirement.md)
 - [Quarantine/file disposition](../docs/media-cleanup-outcomes.md)
 - [State and recovery files](../docs/state-file-layout.md)
+
+Download-ledger issue evaluation resumes after its last evaluated ID when the runtime budget expires. This is deferred coverage, not a ledger failure or proof of recovery; unvisited issues remain protected. Actual JSON/state/notification failures remain errors. The saved position is internal state and requires no manual acknowledgement.
