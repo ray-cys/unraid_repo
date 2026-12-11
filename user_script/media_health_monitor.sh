@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.45.2"
+readonly SCRIPT_VERSION="3.45.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -15361,6 +15361,21 @@ process_sab_activity_audit() {
 # This does NOT claim one-to-one verification between SAB jobs and Arr files.
 ###############################################################################
 
+# Totals must describe retained active evidence, not just the slice visited
+# this run. Deferred or cached observations cannot silently improve health.
+refresh_active_issue_totals() {
+    local counts
+    counts=$(jq -r --argjson now "$START_TIME" '
+      [.issues[]?|select(.active==true)] as $active |
+      [($active|length),
+       ([$active[]|select(.severity=="INFO")]|length),
+       ([$active[]|select(.severity=="WARNING")]|length),
+       ([$active[]|select(.severity=="ERROR")]|length),
+       ([$active[]|select(.severity=="ERROR" and (.classification|test("^(ARR_DOWNLOAD_FAILED_HISTORY|SAB_DOWNLOAD_FAILED_.*|SAB_ERROR|SAB_WARNING)$")))]|length),
+       ([$active[]|select((.lastSeen // 0)<$now)]|length)]|@tsv' "$STATE_FILE") || return 1
+    IFS=$'\t' read -r TOTAL_ISSUES INFO_COUNT WARNING_COUNT ERROR_COUNT EVENT_ONLY_ERROR_COUNT RETAINED_UNCHECKED_ISSUE_COUNT <<<"$counts"
+}
+
 assess_pipeline_health() {
 
     if [ "$PIPELINE_HEALTH_ENABLED" != true ]; then
@@ -15437,7 +15452,10 @@ assess_pipeline_health() {
     if (( PIPELINE_LIVE_ERROR_COUNT > 0 )); then
 
         PIPELINE_STATUS="DEGRADED"
-        PIPELINE_REASON="${PIPELINE_LIVE_ERROR_COUNT} active live error-level issue(s) detected"
+        PIPELINE_REASON="${PIPELINE_LIVE_ERROR_COUNT} unresolved workflow error(s) retained"
+        if (( ${RETAINED_UNCHECKED_ISSUE_COUNT:-0}>0 ));then
+            PIPELINE_REASON+="; ${RETAINED_UNCHECKED_ISSUE_COUNT} active issue(s) await fresh evaluation"
+        fi
 
         return
     fi
@@ -19574,12 +19592,13 @@ prune_state
 # PIPELINE HEALTH
 ###############################################################################
 
+refresh_active_issue_totals || { log 'ERROR: Active issue totals could not be verified; current evidence preserved';exit 3; }
 assess_pipeline_health
 
 # Presentation separates retained historical evidence from current workflow errors.
 # Historical records keep their IDs/lifecycle and are not silently resolved here.
 health_presentation=$(mktemp "$STATE_DIR/.health-presentation.XXXXXX") || exit 3
-jq -n --arg status "$PIPELINE_STATUS" --arg reason "$PIPELINE_REASON" --argjson at "$(date +%s)" --argjson live "$PIPELINE_LIVE_ERROR_COUNT" --argjson history "$EVENT_ONLY_ERROR_COUNT" --argjson warnings "$WARNING_COUNT" '{schema:1,epoch:$at,status:$status,reason:$reason,currentWorkflowErrors:$live,historicalEventErrors:$history,warningsAndReview:$warnings,scope:"Historical events remain review evidence; currentWorkflowErrors excludes event-only errors"}' >"$health_presentation" && mv "$health_presentation" "$STATE_DIR/receipts/health-presentation.json" || exit 3
+jq -n --arg status "$PIPELINE_STATUS" --arg reason "$PIPELINE_REASON" --argjson at "$(date +%s)" --argjson live "$PIPELINE_LIVE_ERROR_COUNT" --argjson history "$EVENT_ONLY_ERROR_COUNT" --argjson warnings "$WARNING_COUNT" --argjson carried "${RETAINED_UNCHECKED_ISSUE_COUNT:-0}" '{schema:1,epoch:$at,status:$status,reason:$reason,currentWorkflowErrors:$live,historicalEventErrors:$history,warningsAndReview:$warnings,retainedAwaitingFreshEvaluation:$carried,scope:"Unresolved workflow errors include carried evidence; historical event-only errors are separate. Deferred/cached work is not recovery."}' >"$health_presentation" && mv "$health_presentation" "$STATE_DIR/receipts/health-presentation.json" || exit 3
 if [[ -s "$ARR_BACKUP_DEFERRED_AT" ]];then
     deferred_since=$(cat "$ARR_BACKUP_DEFERRED_AT")
     if [[ "$deferred_since" =~ ^[0-9]+$ ]];then

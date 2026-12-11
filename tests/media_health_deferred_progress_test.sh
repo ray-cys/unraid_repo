@@ -54,4 +54,8 @@ jq --argjson now "$START_TIME" '.downloadLedger.a.targets={x:{type:"episode",ser
 rc=0;perform_download_ledger_reconciliation || rc=$?
 [[ $(cat "$f/checked") == a ]]
 jq -e '(.downloadLedger.a.arrReconciledAt // 0)==0 and .downloadLedger.a.reconciliationLastScanOk==false' "$STATE_FILE" >/dev/null
+# A partial scan cannot omit retained errors from health totals.
+jq --argjson now "$START_TIME" '.issues={old:{active:true,severity:"ERROR",classification:"DOWNLOAD_FLOW_IMPORT_MISSING",lastSeen:($now-300)},event:{active:true,severity:"ERROR",classification:"ARR_DOWNLOAD_FAILED_HISTORY",lastSeen:$now},cleared:{active:false,severity:"ERROR",classification:"DOWNLOAD_FLOW_IMPORT_MISSING"}}' "$STATE_FILE" >"$f/new";mv "$f/new" "$STATE_FILE"
+refresh_active_issue_totals
+[[ $TOTAL_ISSUES == 2 && $ERROR_COUNT == 2 && $EVENT_ONLY_ERROR_COUNT == 1 && $RETAINED_UNCHECKED_ISSUE_COUNT == 1 ]]
 printf 'Deferred proof checkpointing, separate-scan confirmations, later-candidate completion and failed-API fairness passed\n'
