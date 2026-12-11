@@ -30,6 +30,10 @@ jq '.monitor.downloadLedgerIssueCursor="b"' "$STATE_FILE" >"$f/new";mv "$f/new" 
 START_TIME=$((START_TIME+MONITOR_EXPECTED_INTERVAL_MINUTES*180+1))
 checks=0;limit=0;rc=0;process_download_ledger_issues || rc=$?
 [[ $rc == 75 ]];jq -e '.monitor.downloadLedgerIssueCursor=="b"' "$STATE_FILE" >/dev/null
+# Empty ledgers complete normally without requiring a preexisting cache object.
+printf '{"monitor":{},"downloadLedger":{}}' >"$STATE_FILE"
+process_download_ledger_issues
+jq -e '.monitor.workProgress.ledgerIssues.checked==0 and .monitor.workProgress.ledgerIssues.deferred==false' "$STATE_FILE" >/dev/null
 # Actual invalid evidence remains a failure, not a successful/deferred scan.
 printf 'invalid json' >"$STATE_FILE"
 rc=0;process_download_ledger_issues 2>"$f/error" || rc=$?

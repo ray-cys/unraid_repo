@@ -43,4 +43,15 @@ START_TIME=$((START_TIME+300));checks=0;: >"$f/checked";rc=0
 perform_download_ledger_reconciliation || rc=$?
 [[ $rc == 75 && $(cat "$f/checked") == b ]]
 jq -e '.downloadLedger.a.reconciliationLastScanOk==false and (.downloadLedger.a.arrReconciledAt // 0)==0' "$STATE_FILE" >/dev/null
+# A newly recorded native import for the same exact target wakes an older
+# attempt before its hourly retry. The receipt only prioritizes checking;
+# failed API proof still cannot reconcile it.
+START_TIME=$((START_TIME+300));checks=0;limit=1;: >"$f/checked"
+jq --argjson now "$START_TIME" '.downloadLedger.a.targets={x:{type:"episode",seriesId:7,episodeId:9}}|
+ .downloadLedger.a.reconciliationLastCheckedAt=($now-600)|.downloadLedger.a.reconciliationLastAttemptAt=($now-600)|.downloadLedger.a.reconciliationLastScanOk=true|
+ .downloadLedger.b|=del(.reconciliationLastAttemptAt,.reconciliationLastCheckedAt)|
+ .downloadLedger.c={id:"c",app:"Sonarr",flowEnrolled:true,arrImportedAt:($now-1),targets:{x:{type:"episode",seriesId:7,episodeId:9}}}' "$STATE_FILE" >"$f/new";mv "$f/new" "$STATE_FILE"
+rc=0;perform_download_ledger_reconciliation || rc=$?
+[[ $(cat "$f/checked") == a ]]
+jq -e '(.downloadLedger.a.arrReconciledAt // 0)==0 and .downloadLedger.a.reconciliationLastScanOk==false' "$STATE_FILE" >/dev/null
 printf 'Deferred proof checkpointing, separate-scan confirmations, later-candidate completion and failed-API fairness passed\n'

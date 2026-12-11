@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.45.1"
+readonly SCRIPT_VERSION="3.45.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -14775,8 +14775,13 @@ perform_download_ledger_reconciliation() {
         --argjson retryMinutes "$DOWNLOAD_LEDGER_RECONCILE_RETRY_MINUTES" \
         --argjson maximum "$DOWNLOAD_LEDGER_RECONCILE_MAX_RECORDS" \
         '
-        .issues as $issues
-        |
+        def exactkey:
+          if .type=="episode" and (.seriesId // 0)>0 and (.episodeId // 0)>0 then
+            "Sonarr:"+(.seriesId|tostring)+":"+(.episodeId|tostring)
+          elif .type=="movie" and (.movieId // 0)>0 then "Radarr:"+(.movieId|tostring) else empty end;
+        .issues as $issues |
+        (reduce (.downloadLedger[]?|select((.arrImportedAt // 0)>0)|. as $d|.targets[]?|exactkey as $key|{key:$key,at:$d.arrImportedAt}) as $import
+          ({};.[$import.key]=([(.[$import.key] // 0),$import.at]|max))) as $latestImports |
         [
             .downloadLedger
             // {}
@@ -14789,8 +14794,10 @@ perform_download_ledger_reconciliation() {
             | select((.value.sabFailedAt // 0) <= 0)
             | select((.value.arrReconciledAt // 0) <= 0)
             | select((.value.manuallyDismissedAt // 0) <= 0)
+            | .value as $old |
+              (any(.value.targets[]?;exactkey as $key|($latestImports[$key] // 0)>($old.reconciliationLastCheckedAt // 0))) as $importChanged
             | select(
-                (.value.reconciliationCandidateRuns // 0) > 0
+                $importChanged or (.value.reconciliationCandidateRuns // 0) > 0
                 or ((.value.reconciliationPolicyRevision // 0)<3 and $issues["FLOW:DOWNLOAD:"+.key].classification=="DOWNLOAD_FLOW_REVIEW_REQUIRED")
                 or (.value.reconciliationLastAttemptAt // 0) <= 0
                 or .value.reconciliationLastScanOk == false
@@ -14826,6 +14833,7 @@ perform_download_ledger_reconciliation() {
                 )
             )
             | {
+                importRank:(if $importChanged and .value.reconciliationLastScanOk!=false then 0 else 1 end),
                 confirmRank:(if (.value.reconciliationCandidateRuns // 0)>0 and .value.reconciliationLastScanOk==true then 0 else 1 end),
                 lastAttempt:(.value.reconciliationLastAttemptAt // 0),
                 activeRank: (
@@ -14838,7 +14846,7 @@ perform_download_ledger_reconciliation() {
                 record: .value
             }
         ]
-        | sort_by(.confirmRank, .lastAttempt, .activeRank, .candidateEpoch)
+        | sort_by(.confirmRank, .importRank, .lastAttempt, .activeRank, .candidateEpoch)
         | .[:$maximum]
         | .[].record
         ' "$STATE_FILE" >"$candidates_file" || return 1
