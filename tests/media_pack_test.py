@@ -181,10 +181,11 @@ printf 'Complete native mapping, partial/unknown pack protection, exact disposit
 set -euo pipefail
 source "$2/sab-library.sh";trap - EXIT INT TERM HUP
 TMP_DIR="$2";LOG_DIR="$2";DRY_RUN=false;RUN_ID=fixture
+MC_ROOT="$2/cleanup";mkdir -p "$MC_ROOT/receipts/sab"
 MEDIA_PACK_STATE_FILE="$2/consumer-state";SAB_HISTORY_FILE="$2/consumer-history";SAB_TV_DIR_REAL="$2/complete";SAB_CONTAINER_COMPLETE_ROOT="$2/complete"
 SONARR_URL=http://sonarr;SONARR_API_KEY=fixture;MEDIA_INTEGRITY_RECOVERY_FILE="$2/recovery.json"
 QUARANTINED=0;BYTES_QUARANTINED=0;MAX_QUARANTINES_PER_RUN=1;QUARANTINE_DETAILS=()
-rm -f "$2/pack-cleanup.json"
+rm -f "$MC_ROOT/receipts/sab/pack-cleanup.json"
 jq --slurpfile inv "$2/consumer-inventory" '.source=$inv[0]|.files|=map(. as $f|.identity=([$inv[0].files[]|select(.relative==$f.relative)][0].identity))' "$2/plan" >"$2/consumer-plan"
 fp=$(jq -Sc . "$2/consumer-plan"|sha256sum|cut -d ' ' -f1)
 jq -n --arg fp "$fp" --slurpfile p "$2/consumer-plan" '{schema:1,jobs:{exact:{app:"Sonarr",downloadId:"exact",createdAt:2000000000,status:"queue_verified",planFingerprint:$fp,disposalPlan:$p[0]}}}' >"$MEDIA_PACK_STATE_FILE"
@@ -202,19 +203,19 @@ quarantine_payload(){
  mv "$6" "$LAST_QUARANTINE_DESTINATION";printf '%s\n' "$6" >>"$TMP_DIR/moves"
 }
 # A manual restore on a later file holds the entire job, including earlier files.
-jq --arg fp "$fp" '{schema:1,jobs:{exact:{createdAt:2000000000,planFingerprint:$fp,files:{"Show.S01E02.mkv":{status:"manual_restore"}}}}}' <<< '{}' >"$2/pack-cleanup.json"
-process_pack_cleanup;[[ ! -f "$2/moves" ]];rm "$2/pack-cleanup.json"
+jq --arg fp "$fp" '{schema:1,jobs:{exact:{createdAt:2000000000,planFingerprint:$fp,files:{"Show.S01E02.mkv":{status:"manual_restore"}}}}}' <<< '{}' >"$MC_ROOT/receipts/sab/pack-cleanup.json"
+process_pack_cleanup;[[ ! -f "$2/moves" ]];rm "$MC_ROOT/receipts/sab/pack-cleanup.json"
 active=true;process_pack_cleanup;[[ ! -f "$2/moves" ]];active=false
 # An unexpected file invalidates full inventory even when all planned media are unchanged.
 printf other >"$2/complete/Show.S01/unaccounted.mkv"
 process_pack_cleanup;[[ ! -f "$2/moves" ]];rm "$2/complete/Show.S01/unaccounted.mkv"
 process_pack_cleanup
 [[ $(wc -l <"$2/moves") == 1 ]];[[ -f "$2/complete/Show.S01/poster.jpg" ]]
-jq -e '[.jobs.exact.files[]|select(.status=="quarantined")]|length==1' "$2/pack-cleanup.json" >/dev/null
+jq -e '[.jobs.exact.files[]|select(.status=="quarantined")]|length==1' "$MC_ROOT/receipts/sab/pack-cleanup.json" >/dev/null
 QUARANTINED=0
 process_pack_cleanup
 [[ $(wc -l <"$2/moves") == 2 ]];[[ -f "$2/complete/Show.S01/poster.jpg" ]]
-jq -e 'all(.jobs.exact.files[];.status=="quarantined")' "$2/pack-cleanup.json" >/dev/null
+jq -e 'all(.jobs.exact.files[];.status=="quarantined")' "$MC_ROOT/receipts/sab/pack-cleanup.json" >/dev/null
 printf 'Pack cleanup: whole-job manual-restore hold, active queue protection, unknown-entry veto, per-file cap/resume and retained metadata passed\n'
 '''
  consumer='repo="'+str(R)+'"\n'+consumer

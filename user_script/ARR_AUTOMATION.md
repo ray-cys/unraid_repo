@@ -9,14 +9,26 @@ GitHub and must not be scheduled alongside `media_cleanup`.
 
 The health monitor polls Sonarr, Radarr and SABnzbd, retains exact download/native
 media identities, and classifies every reason before considering an action.
-Guarded transient import scans use native Auto import decisions, not forced
-imports. Missing-media searches protect the pre-existing ambiguous backlog,
+Guarded transient and missed-import scans use native Auto import decisions,
+not forced imports. Completed SAB jobs missing from Arr queues can be recovered
+only when exact grab/ledger IDs agree, every target remains monitored/missing,
+all source videos map in a rejection-free preview, and no competing job or
+prior deletion/import is present. Two stable observations precede dispatch;
+three total import attempts per exact download, six-hour completion grace and
+four-hour retry spacing remain. Single episodes, entirely missing packs and
+movies are supported; ambiguous or partially imported packs are preserved. Missing-media searches protect the pre-existing ambiguous backlog,
 intentional deletion evidence, monitoring and configured protection tags.
 
-New actions follow the ten-minute windows at 00:00, 04:00, 08:00, 12:00, 16:00
-and 20:00 Singapore time. Monitoring and read-only reconciliation continue
-outside them. Shared budgets, profile-change holds and unknown-action journals
+New actions follow ten-minute admission windows derived from the current
+verified native SAB post-processing schedule. Monitoring and read-only
+reconciliation continue outside those windows; no extra scheduler is installed. Shared budgets, profile-change holds and unknown-action journals
 can further defer work. A completed command alone is not an import receipt.
+All missed-import targets need fresh valid file records after the request on two
+separated scans. Import initiator is left unproven unless native receipts prove
+it. Progress and verified outcomes use the existing grouped notification outbox.
+`--automation-status` shows saved attempts and missed-import blockers. Recovery
+reads only isolated completed-download folders through SAB for source proof;
+it does not scan library directories on Hubble or authorize payload disposal.
 
 ## Cleanup and retirement
 

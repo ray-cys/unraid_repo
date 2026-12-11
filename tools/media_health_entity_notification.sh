@@ -53,7 +53,7 @@ monitor_entity_text() {
         def line($prefix): [$text|split("\n")[]|select(startswith($prefix))|ltrimstr($prefix)]|first // "";
         ($r.event // "new") as $event | ($r|mh_status) as $status |
         {status:$status,app:$r.media.app,label:$r.media.label,scope:$r.media.scope,reference:($r.ackId // ""),
-         outcome:(if $r.reporting.status=="pending" then "Awaiting automatic archival checks" elif $r.classification=="DOWNLOAD_FLOW_RECONCILED_FILE" and $event=="reconciled" then "Library file record verified in Arr"
+         outcome:(if $r.reporting.status=="pending" then ($r.reporting.outcome // "Awaiting automatic archival checks") elif $r.classification=="DOWNLOAD_FLOW_RECONCILED_FILE" and $event=="reconciled" then "Library file record verified in Arr"
            elif $r.classification=="DOWNLOAD_FLOW_RECONCILED_TARGET_SATISFIED" and $event=="reconciled" then "Library target satisfied"
            elif ($event|IN("dismissed","batch-dismissed")) then "Reporting dismissed; recovery unverified"
            elif $event=="resolved" and ($r.classification // ""|test("API_UNAVAILABLE|API_UNREACHABLE|SERVICE_")) then "Service condition cleared"

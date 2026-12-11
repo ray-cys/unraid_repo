@@ -255,6 +255,7 @@ pack_reconcile_native_import() {
 pack_report() {
     local id job signature sent detail status event=progress commands="$TMP_DIR/pack-report-commands.json"
     while IFS= read -r job;do
+      if jq -e '.value.missedImportDelegated==true' <<<"$job" >/dev/null;then continue;fi
       id=$(jq -r .key <<<"$job");jq --arg id "$id" '[.actions[]?|select(.packId==$id)]|group_by([.kind,.targetId])|map(sort_by(.startedAt)|last|{kind,targetId,status,commandId,nativeMessage})' "$AUTOMATION_STATE_FILE" >"$commands" || return 1;status=$(jq -r .value.status <<<"$job")
       signature=$(jq -Sc --slurpfile commands "$commands" '.value|{status,reason,proofs:((.proofs // {})|with_entries(.value|={fileId,verified})),cleanup:((.cleanup.files // {})|with_entries(.value|={status,reason,identity})),commands:$commands[0]}' <<<"$job"|sha256sum|cut -d ' ' -f1)
       sent=$(jq -r --arg id "$id" '.monitor.packNotifications[$id] // ""' "$STATE_FILE")
@@ -287,6 +288,8 @@ process_media_packs() {
     done < <(jq -r '.jobs|to_entries[]|select(.value.status=="blocked" or .value.status=="observing")|.key' "$PACK_STATE_FILE")
     pack_update '.jobs|=with_entries(select(.value.status!="resolved" or .value.createdAt>=$since))' --argjson since "$((START_TIME-90*86400))" || return 1
     [[ "$SONARR_QUEUE_OK" == true && "$RADARR_QUEUE_OK" == true && "$SAB_HISTORY_OK" == true && "$SAB_QUEUE_OK" == true ]] || { preserve_pack_issues;return 0; }
+    # A reappearing native queue restores normal pack ownership and reporting.
+    pack_update '.jobs|=with_entries(.key as $id|if .value.missedImportDelegated==true and any($queue[0].records[];(.downloadId // ""|ascii_downcase)==$id) then del(.value.missedImportDelegated) else . end)' --slurpfile queue "$SONARR_QUEUE" || return 1
     local id plan="$TMP_DIR/pack-plan.json" fp previous at runs status n=0
     # Reconcile without replay before considering any new pack action.
     while read -r id;do runtime_budget_allows_optional_phase pack-queue-followup || break;pack_verify_queue_removal "$id" || true;done < <(jq -r '.jobs|to_entries[]|select(.value.status=="queue_intent")|.key' "$PACK_STATE_FILE")

@@ -342,7 +342,11 @@ during a verified appdata backup and its two-minute recovery grace. Existing
 issues remain intact; explicit review CLI commands remain available.
 
 Normal `us media_health_monitor` polls Arr/SAB, reconciles evidence and runs
-configured guarded automation in its permitted action windows.
+configured guarded automation in its permitted action windows. Missed SAB imports
+use the same command journal and limits, including complete exact-target/preview
+proof and two stable observations. `--automation-status` includes their saved
+checks, blockers, target counts and verified file IDs; no new CLI or scheduler
+is required. See [Arr automation](../user_script/ARR_AUTOMATION.md).
 
 | Command after `us media_health_monitor` | Purpose |
 | --- | --- |

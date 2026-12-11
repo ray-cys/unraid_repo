@@ -11,7 +11,7 @@ Markdown pages on GitHub.
 | Document | Description |
 | --- | --- |
 | [Per-script reference map](script-reference-map.md) | Direct workflow, CLI, settings, source and specialist-guide links for each script. |
-| [Settings reference](user-script-settings.md) | Explanations of 134 important controls, their effects, override rules and safety implications. |
+| [Settings reference](user-script-settings.md) | Explanations of important controls, their effects, override rules and safety implications. |
 | [Operational guide for all 19 scripts](user-scripts-guide.md) | Purpose, workflow, dependencies, limitations and reporting responsibilities for each installed script. |
 | [CLI reference](user-scripts-cli.md) | Supported commands and their effects, including previews, saved-status reads and guarded recovery operations. |
 | [Maintenance policies and work tracking](hubble-automation-backlog.md) | Current schedules, retention, budgets and post-release production-validation rules. |

@@ -247,13 +247,16 @@ Enabled SAB scheduler entries provide the current post-processing cadence and co
 
 | Setting | Meaning and implications |
 | --- | --- |
-| `ARR_AUTOMATION_ENABLED` | Enable bounded transient-import retry/missing-search workflows; read-only monitoring and recovery evidence are separate. |
+| `ARR_AUTOMATION_ENABLED` | Enable bounded transient/missed-import retry and missing-search workflows; read-only monitoring and recovery evidence are separate. |
 | `POLICY_AUTOMATION_ENABLED` | Enable exact proven rejection/redundancy handling; never means every lower-score download is disposable. |
 | `AUTOMATION_BATCH_WINDOW_MINUTES` | Ten minutes: :05 inclusive to :15 exclusive. Delegated integrity grabs close at :12 to reserve three minutes for in-flight work. Retry spacing, eligibility grace and action limits are unchanged. |
 | `POLICY_MAX_ACTIONS_PER_RUN` | Default two new policy workflows in one invocation, also subject to shared media budgets. |
 | `POLICY_MAX_ACTIONS_PER_DAY` | Default four new workflows per rolling day; limits are ceilings, not targets. |
 | `POLICY_CLEANUP_EXPECTED_HOURS` | Expected cleanup handoff age; current source 48 hours, not the obsolete 14-day source wait. |
 | `REMINDERS_ENABLED` | Current source false: unchanged backlog belongs in the weekly stack report; new/changed incidents and actions remain immediate. |
+| `AUTOMATION_MISSED_IMPORT_ENABLED` | Default true. Enable guarded native Auto scans for completed SAB jobs missing from Arr queues; all exact targets must remain missing and monitored, with a clean native preview. |
+| `AUTOMATION_MISSED_IMPORT_MAX_CHECKS` | Default 2 candidate checks per invocation. Rotation avoids starving a backlog; first stable observations are prioritized for confirmation. Shared action limits still apply. |
+| `AUTOMATION_IMPORT_RETRY_MAX_ATTEMPTS` | Three attempts per exact download across transient, pack and missed-import workflows. Missed recovery retains six-hour initial grace, four-hour retry spacing and dynamic SAB admission windows; it never bypasses policy or forces import. |
 | `HISTORICAL_REVIEW_ARCHIVE_DAYS` | Twenty-day inactivity threshold for narrowly qualified identity-free UNKNOWN history; not a blanket dismissal of known unmet targets. |
 
 ## media_integrity_audit
