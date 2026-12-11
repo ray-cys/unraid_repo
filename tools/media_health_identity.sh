@@ -6,10 +6,10 @@ identity_validation_jq() {
 def identity_extensions_valid:
   def pos:type=="number" and .>0 and floor==.;
   (.monitor.identityCorrections==null or ((.monitor.identityCorrections|type)=="object" and
-    all(.monitor.identityCorrections|to_entries[]; .key as $id|.value|
+    all(.monitor.identityCorrections|to_entries[]; .key as $id|.value|.latest as $p|
       (.history|type)=="array" and (.history|length)<=4 and .latest.id==$id and (.latest.appliedAt|pos) and
       (.latest.parentId|pos) and (.latest.parentExternalId|pos) and (.latest.app=="Sonarr" or .latest.app=="Radarr") and
-      .latest as $p|(.latest.targets|type)=="object" and (.latest.targets|length)>0 and (.latest.targets|length)<=40 and
+      (.latest.targets|type)=="object" and (.latest.targets|length)>0 and (.latest.targets|length)<=40 and
       all(.latest.targets|to_entries[];.key==.value.key and
         (if $p.app=="Sonarr" then .value.type=="episode" and (.value.episodeId|pos) and .value.seriesId==$p.parentId and (.value.seasonNumber|type)=="number" and .value.seasonNumber>=0 and
             (.value.seasonNumber|floor)==.value.seasonNumber and (.value.episodeNumber|pos)
