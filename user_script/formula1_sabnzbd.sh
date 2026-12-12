@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
 # Release scope: SABnzbd integration.
-readonly SCRIPT_VERSION="1.1.0"
+readonly SCRIPT_VERSION="1.1.1"
 if [[ "${1:-}" == --version && $# == 1 ]]; then
   printf 'formula1_sabnzbd.sh %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -62,9 +62,9 @@ SIZE_UPGRADE_PERCENT="${F1_SIZE_UPGRADE_PERCENT:-10}"
 CLEANUP_RETRIES="${F1_CLEANUP_RETRIES:-3}"
 CLEANUP_RETRY_SECONDS="${F1_CLEANUP_RETRY_SECONDS:-1}"
 
-# auto uses FFmpeg if available. required preserves the job on tool failure;
-# basic uses the size and signature checks alone. Set F1_FFMPEG/F1_FFPROBE to
-# override the installed binaries. Each sample decodes up to three seconds.
+# auto uses existing FFmpeg tools on PATH. required preserves the job on tool
+# failure; basic uses the size and signature checks alone. F1_FFMPEG/F1_FFPROBE
+# can point to existing binaries. Each sample decodes up to three seconds.
 MEDIA_CHECK_MODE="${F1_MEDIA_CHECK:-auto}"
 FFMPEG="${F1_FFMPEG:-}"
 FFPROBE="${F1_FFPROBE:-}"
@@ -329,16 +329,10 @@ resolve_media_tools() {
   MEDIA_CHECK_RESULT="size and signature"
   [[ "$MEDIA_CHECK_MODE" == basic ]] && return 0
 
-  if [[ -z "$FFMPEG" && -x /config/formula1-tools/ffmpeg ]]; then
-    FFMPEG=/config/formula1-tools/ffmpeg
-  fi
-  if [[ -z "$FFPROBE" && -x /config/formula1-tools/ffprobe ]]; then
-    FFPROBE=/config/formula1-tools/ffprobe
-  fi
   FFMPEG="${FFMPEG:-$(command -v ffmpeg || true)}"
   FFPROBE="${FFPROBE:-$(command -v ffprobe || true)}"
   if [[ -z "$FFMPEG" || -z "$FFPROBE" ]] || ! command -v timeout >/dev/null; then
-    if [[ "$MEDIA_CHECK_MODE" == required || -n "${F1_FFMPEG:-}${F1_FFPROBE:-}" || -d /config/formula1-tools ]]; then
+    if [[ "$MEDIA_CHECK_MODE" == required || -n "${F1_FFMPEG:-}${F1_FFPROBE:-}" ]]; then
       fail_preserving_source "Media validation requires ffmpeg, ffprobe, and timeout"
     fi
     printf '[Formula 1] FFmpeg unavailable. Using size and signature checks.\n'

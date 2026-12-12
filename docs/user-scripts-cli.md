@@ -62,11 +62,13 @@ versions can pass the original arguments. With neither, the script skips the
 run. `F1_SAB_JOB_PARENT` defaults to `<completed root>/formula1` and must be a
 dedicated category directory containing individual job folders.
 
-`F1_MEDIA_CHECK=auto` uses FFmpeg and FFprobe when available and reports when
-it uses size and signature checks alone. `required` preserves a job when the
-tools cannot run. `basic` explicitly uses only size and signature checks.
-`F1_FFMPEG` and `F1_FFPROBE` override the binary paths. Hubble uses the
-local FFmpeg bundle in SABnzbd's persistent `/config/formula1-tools` directory.
+`F1_MEDIA_CHECK=auto` uses existing FFmpeg and FFprobe commands on PATH and
+reports when it uses size and signature checks alone. `required` preserves a
+job when the tools cannot run. `basic` explicitly uses only size and signature
+checks. `F1_FFMPEG` and `F1_FFPROBE` can point to existing tools. The script
+does not install or provision tools. Hubble's SABnzbd currently uses the basic
+checks. The separate [media integrity audit](media-integrity-audit.md) uses
+Bazarr's existing tools to check files already in the Formula 1 library.
 
 With FFmpeg, the script decodes samples of the primary video and audio before
 publishing. Failed or inconclusive incoming files remain in the job folder.
