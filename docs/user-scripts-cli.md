@@ -693,3 +693,15 @@ refuses execution when a queue, journal, signature or source inventory changed.
 This is administrative closure, not proof of import or cleanup. Existing media,
 application monitoring and SAB history are unchanged. New download IDs remain
 monitored; source changes reopen their specific notices.
+
+### Media-health deployment validation
+
+```bash
+/bin/bash /boot/config/plugins/user.scripts/scripts/media_health_monitor/script --validate-connections
+```
+
+Read-only: rejects missing/placeholder private settings, discovers supported Arr
+API routes and checks authenticated native Arr status/SAB queue responses.
+Uses temporary private caches only. Does not update monitor state, notify, import,
+search, modify settings or change containers. Nonzero exit means deployment must
+not proceed; normal maintenance can legitimately make validation unavailable.

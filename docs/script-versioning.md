@@ -44,3 +44,20 @@ and its generator maintain the shared operational summaries. The live Unraid UI
 `description` is separately user-owned and must not be regenerated during routine
 code/documentation work. Documentation-only edits do not change the deployed
 script release unless its code or header is also edited.
+
+## Reviewed media deployment
+
+For `media_health_monitor`, `media_cleanup` and `media_stack_report`, stage
+`tools/deploy_reviewed_script.sh` beside `tools/prepare_live_script.php` on Hubble
+and supply the script name, public source path and full reviewed Git commit.
+The deployer checks the existing registry checksum, preserves each allowlisted
+private assignment by occurrence, and keeps the live description byte for byte.
+New/removed private assignments stop deployment for review. Private values never
+appear in deployment output or GitHub. The public-source and private-live code
+hashes are recorded separately.
+
+Media-health deployment requires fresh authenticated Sonarr, Radarr and SAB
+checks before and after the atomic install. Failed post-install validation
+restores the previous script without updating its deployment record. A process
+exit alone is not successful service validation. Existing run/state locks remain
+in force; no application, Docker or schedule change is performed.

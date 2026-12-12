@@ -416,3 +416,25 @@ new confirmed service/control-plane failures remain eligible promptly. Failed
 submissions retry no sooner than one hour. Existing scans/recovery still run
 on the configured User Scripts schedule. Email body limits now move overflow
 into the latest text attachment instead of creating continuation emails.
+
+### Media-health bounded progress
+
+`SAB_FILESYSTEM_BATCH_ITEMS=20` and `SAB_FILESYSTEM_BATCH_SECONDS=15` remain the
+baseline sequential slice. With complete healthy queue/history coverage and at
+least 90 seconds of spare runtime, a slice may grow up to
+`SAB_FILESYSTEM_MAX_BATCH_ITEMS=60` and
+`SAB_FILESYSTEM_MAX_BATCH_SECONDS=30`. Existing source/mount guards and the total
+runtime reserve still apply. Saved progress distinguishes checked/remaining
+entries and provides a conditional rate-based estimate; a skip is not proof of
+source absence or cleanup. No additional scheduler or parallel filesystem scans.
+
+Recurring conflicts between exact native Sonarr series IDs are grouped across
+multiple recent attempts. The monitor never installs a release restriction or
+moves/reassigns downloads on title similarity. Local historical SAB wrong-key
+warnings require a matching failed-auth time window and two later authenticated
+scans before monitor closure; native warning history is preserved. New warnings
+and other clients remain eligible for reporting.
+
+Weekly automation metrics remain owned by `media_stack_report`: verified
+resolution samples/median, separate administrative closures, and at most three
+current blocker categories. Incomplete/unknown outcomes are not recoveries.

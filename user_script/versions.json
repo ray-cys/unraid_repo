@@ -50,8 +50,8 @@
       "sha256": "aab87168f85c9f83ff9d028c90ce8076ec08f475c8ea92bcf18f0a476b10e1bb"
     },
     "media_health_monitor": {
-      "version": "3.49.2",
-      "sha256": "5d3eb05ceff9213f209721df3a1be2f07ee3d2a7ba47151218d273f7912526e6"
+      "version": "3.50.0",
+      "sha256": "df923e5b969f3b1de49d69aea984456a0ed775eb71af7d65d71bc365a2f4dd99"
     },
     "media_integrity_audit": {
       "version": "4.7.0",
@@ -62,8 +62,8 @@
       "sha256": "9fca10c78be9e434665a39249c6891a38c7a8fc87c5a2e14ed4af62a75080a66"
     },
     "media_stack_report": {
-      "version": "3.27.1",
-      "sha256": "3d81773573b5e7a48277baf34596cd0a7d100c146186986c2f425448c27489ea"
+      "version": "3.28.0",
+      "sha256": "e3cc809919b4c7f0f51c36d45c80bdf4ba00e35fe8251b5a96c540d9a6cdbdbc"
     },
     "media_torrent_management": {
       "version": "3.13.0",

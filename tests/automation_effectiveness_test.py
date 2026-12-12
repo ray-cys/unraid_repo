@@ -12,3 +12,10 @@ r='\n'.join(m.automation_effectiveness(base,now,now-604800));assert '1 repeatedl
 base['operationalWork']['observedAt']=now+300
 assert 'unavailable/stale' in '\n'.join(m.automation_effectiveness(base,now,now-604800))
 print('Exact reconciliation counts, administrative closures, stale/future evidence and genuine missed work passed')
+base['mediaProducers']['health']['issues'] += [
+ {'active':False,'resolvedAt':now-10,'firstSeen':now-130,'resolutionKind':'automatic'},
+ {'active':True,'classification':'IDENTITY_CONFLICT','severity':'WARNING'},
+ {'active':True,'classification':'IDENTITY_CONFLICT','severity':'WARNING'}]
+r='\n'.join(m.automation_effectiveness(base,now,now-604800))
+assert 'median 2 min (1 recorded samples)' in r and 'identity conflict: 2' in r and 'administrative closures: 1' in r
+print('Verified resolution median, administrative separation and compact top blocker groups passed')

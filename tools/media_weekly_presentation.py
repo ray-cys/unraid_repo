@@ -5,6 +5,7 @@ def automation_effectiveness(data, now, cutoff):
     def epoch(v):return isinstance(v,(int,float)) and not isinstance(v,bool) and 0<v<=now
     health=obj(obj(data.get('mediaProducers')).get('health'))
     issues=seq(health.get('issues'))
+    if not issues: issues=seq(obj(health.get('snapshot')).get('issues'))
     automatic=[r for r in issues if isinstance(r,dict) and r.get('active') is False and epoch(r.get('resolvedAt')) and r['resolvedAt']>=cutoff and r.get('resolutionKind') in ('automatic','auto_reconciled','reconciled','import_verified','cleanup_verified')]
     reconciled=seq(health.get('reconciledThisWeek'))
     exact_reconciled={(r.get('app'),r.get('id'),r.get('arrReconciledAt')) for r in reconciled if isinstance(r,dict) and epoch(r.get('arrReconciledAt')) and r['arrReconciledAt']>=cutoff}
@@ -16,6 +17,14 @@ def automation_effectiveness(data, now, cutoff):
     stalled=[r for r in rows if r.get('pending') is True and r.get('scheduled') is True and not r.get('sourceUnverified') and r.get('missedEligibleOpportunities',0)>=2]
     oldest=min((r for r in stalled if epoch(r.get('blockedSince'))),key=lambda r:r['blockedSince'],default=None)
     lines=['AUTOMATION EFFECTIVENESS',f'Exact download reconciliations this week: {len(exact_reconciled)}; explicitly automatic issue closures: {len(automatic)} (overlap possible; not added).']
+    import statistics
+    administrative=[r for r in issues if isinstance(r,dict) and r.get('active') is False and epoch(r.get('resolvedAt')) and r['resolvedAt']>=cutoff and any(x in str(r.get('resolutionKind','')).lower() for x in ('manual','operator','dismiss','archiv'))]
+    durations=[r['resolvedAt']-r['firstSeen'] for r in automatic if epoch(r.get('firstSeen')) and r['resolvedAt']>=r['firstSeen']]
+    median=(f"{statistics.median(durations)/60:.0f} min ({len(durations)} recorded samples)" if durations else 'not established from verified records')
+    lines.append(f'Verified automatic resolution time: median {median}; user/administrative closures: {len(administrative)} (not automatic recoveries).')
+    from collections import Counter
+    blockers=Counter(str(r.get('classification','Unknown')).replace('_',' ').lower() for r in issues if isinstance(r,dict) and r.get('active') is True and r.get('severity') in ('WARNING','ERROR') and r.get('stage')!='awaiting-archival')
+    if blockers: lines.append('Top current blocker groups: '+ '; '.join(f'{k}: {v}' for k,v in blockers.most_common(3))+'. Exact items/actions remain in their owner groups.')
     if fresh:
         lines.append(f'Pending workflows: {len(progressing)} without repeated eligible misses; {len(stalled)} repeatedly deferred despite eligible opportunities.')
         if oldest:
