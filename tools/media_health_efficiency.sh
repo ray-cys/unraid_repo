@@ -120,7 +120,14 @@ monitor_record_sab_auth() {
           .monitor.sabAuthRecovery.failedFrom=(if .monitor.sabAuthRecovery.failedUntil==$i.lastSeen then [.monitor.sabAuthRecovery.failedFrom // $from,$from]|min else $from end)|.monitor.sabAuthRecovery.failedUntil=$i.lastSeen
         else . end|
         .monitor.sabAuthRecovery.healthyScans=([((.monitor.sabAuthRecovery.healthyScans // 0)+1),2]|min)|.monitor.sabAuthRecovery.healthyAt=$now
-      else .monitor.sabAuthRecovery.healthyScans=0 end' "$STATE_FILE" >"$next" && save_state "$next"
+      else
+        .monitor.sabAuthRecovery.healthyScans=0|
+        if $i.active==true and $i.classification=="SERVICE_API_AUTHENTICATION" and ($i.firstSeen // 0)>0 then
+          .monitor.sabAuthRecovery.failedFrom=(if .monitor.sabAuthRecovery.incidentFirstSeen==$i.firstSeen then [.monitor.sabAuthRecovery.failedFrom // $now,$now]|min else $now end)|
+          .monitor.sabAuthRecovery.failedUntil=([$now,$i.lastSeen // 0]|max)|
+          .monitor.sabAuthRecovery.incidentFirstSeen=$i.firstSeen
+        else . end
+      end' "$STATE_FILE" >"$next" && save_state "$next"
 }
 
 # Aggregate recurring exact native parent conflicts. Detection never changes

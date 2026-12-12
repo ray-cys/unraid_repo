@@ -52,3 +52,14 @@ jq '.downloadLedger.job.reconciliationFingerprint="new-proof"' "$STATE_FILE" >"$
 queue_download_reconciliation_notifications
 [[ $(wc -l <"$f/new-notice") -eq 1 ]]
 printf 'Durable-notice fast path preserves unaccepted delivery and queues changed proof passed\n'
+# The warning may precede the final classified error: retain the real failing
+# run start immediately, instead of estimating it later from an error timestamp.
+START_TIME=1000;SAB_API_OK=false
+printf '{"issues":{"SABnzbd:service-api":{"active":true,"classification":"SERVICE_API_AUTHENTICATION","firstSeen":1015,"lastSeen":1020}},"monitor":{}}' >"$STATE_FILE"
+save_state(){ mv "$1" "$STATE_FILE"; }
+monitor_record_sab_auth
+jq -e '.monitor.sabAuthRecovery.failedFrom==1000 and .monitor.sabAuthRecovery.failedUntil==1020 and .monitor.sabAuthRecovery.healthyScans==0' "$STATE_FILE" >/dev/null
+START_TIME=1300;SAB_API_OK=true;monitor_record_sab_auth
+START_TIME=1600;monitor_record_sab_auth
+jq -e '.monitor.sabAuthRecovery.failedFrom==1000 and .monitor.sabAuthRecovery.healthyScans==2' "$STATE_FILE" >/dev/null
+printf 'Exact failed-run boundary survives later authenticated checks passed\n'

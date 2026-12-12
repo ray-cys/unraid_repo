@@ -425,8 +425,7 @@ least 90 seconds of spare runtime, a slice may grow up to
 `SAB_FILESYSTEM_MAX_BATCH_ITEMS=60` and
 `SAB_FILESYSTEM_MAX_BATCH_SECONDS=30`. Existing source/mount guards and the total
 runtime reserve still apply. Saved progress distinguishes checked/remaining
-entries and provides a conditional rate-based estimate; a skip is not proof of
-source absence or cleanup. No additional scheduler or parallel filesystem scans.
+entries and completed passes; a skip is not proof of source absence or cleanup. No additional scheduler or parallel filesystem scans.
 
 Recurring conflicts between exact native Sonarr series IDs are grouped across
 multiple recent attempts. The monitor never installs a release restriction or
