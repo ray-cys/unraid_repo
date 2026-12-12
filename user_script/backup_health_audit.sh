@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.28.2"
+readonly SCRIPT_VERSION="1.28.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1270,7 +1270,19 @@ audit_media_postcopy_outcome() {
     start=$(jq -er '.startedAt|select(type=="number" and .>0)' "$record") || return 1
     end=$(jq -er '.lastCompletedAt|select(type=="number" and .>0)' "$record") || return 1
     jq -e '.executionStatus=="FAILED" and .lastExitCode==1' "$record" >/dev/null || return 1
-    if jq -e --slurpfile copy "$success" --argjson now "$NOW" --argjson start "$start" --argjson end "$end" '.mediaRestore as $m|$copy[0].schema==2 and $copy[0].status=="OK" and $copy[0].name=="backup_media_remote" and .name=="backup_media_remote" and .copy=="OK" and .verification=="rsync_transfer_verified" and $copy[0].startedAt>=$start-2 and $copy[0].startedAt<=$start+2 and $copy[0].epoch>=$start-2 and $copy[0].epoch<=$end+5 and $copy[0].copy=="OK" and $copy[0].verification=="rsync_transfer_verified" and ($copy[0].jobs|length)>0 and all($copy[0].jobs[];.exitCode==0) and ($m.sourceRunId|type)=="string" and ($m.sourceRunId|length)>0 and $m.status=="OK" and $m.resolvedPreviousUnverified==true and $m.opportunistic==true and $m.epoch<=$now and $m.epoch>=$copy[0].epoch and $m.sourceRunId==$copy[0].runId and $m.policySha256==$copy[0].policySha256' "$native" >/dev/null;then
+    # Both pending and subsequently resolved samples must refer to this exact
+    # verified copy. Validate that shared proof once; never borrow an older run.
+    jq -e --argjson start "$start" --argjson end "$end" '
+      .schema==2 and .name=="backup_media_remote" and .status=="OK" and .copy=="OK" and .verification=="rsync_transfer_verified" and
+      (.epoch|type=="number") and .epoch>=$start-2 and .epoch<=$end+5 and
+      (.startedAt|type=="number") and .startedAt>=$start-2 and .startedAt<=$start+2 and
+      (.jobs|type=="array" and length>0 and all(.[];.exitCode==0))' "$success" >/dev/null || return 1
+    if jq -e --slurpfile copy "$success" --argjson now "$NOW" '
+      .mediaRestore as $m|.name=="backup_media_remote" and .copy=="OK" and .verification=="rsync_transfer_verified" and
+      ($m.sourceRunId|type)=="string" and ($m.sourceRunId|length)>0 and
+      $m.status=="OK" and $m.resolvedPreviousUnverified==true and $m.opportunistic==true and
+      $m.epoch<=$now and $m.epoch>=$copy[0].epoch and
+      $m.sourceRunId==$copy[0].runId and $m.policySha256==$copy[0].policySha256' "$native" >/dev/null;then
         # stdout is reserved for an unresolved finding. Empty success tells
         # the caller that this exact copy's later restore sample is verified.
         return 0
@@ -1279,11 +1291,6 @@ audit_media_postcopy_outcome() {
       .name=="backup_media_remote" and .status=="WARNING" and .copy=="OK" and .verification=="rsync_transfer_verified" and
       (.phase|IN("notification","completed")) and (.epoch|type=="number") and .epoch>=$start-2 and .epoch<=$end+5 and
       (.mediaRestore.status|IN("FAILED","UNVERIFIED"))' "$native" >/dev/null || return 1
-    jq -e --argjson start "$start" --argjson end "$end" '
-      .schema==2 and .name=="backup_media_remote" and .status=="OK" and .copy=="OK" and .verification=="rsync_transfer_verified" and
-      (.epoch|type=="number") and .epoch>=$start-2 and .epoch<=$end+5 and
-      (.startedAt|type=="number") and .startedAt>=$start-2 and .startedAt<=$start+2 and
-      (.jobs|type=="array" and length>0 and all(.[];.exitCode==0))' "$success" >/dev/null || return 1
     restore=$(jq -r .mediaRestore.status "$native")
     if [[ "$restore" == FAILED ]];then
         result='Backup copied and transfer-verified; restore sample failed. Next: inspect the restore-sample result before relying on sampled recovery.'

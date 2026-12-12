@@ -10,8 +10,8 @@
       "sha256": "c2b40404c3d2eddd84e7cd3a24be789c6fb646b24f47981183b4cef844ebb837"
     },
     "backup_health_audit": {
-      "version": "1.28.2",
-      "sha256": "49634a370308ba7e5acfd354cc7f1ad4c22eed69916c7b8693dd835924f940f8"
+      "version": "1.28.3",
+      "sha256": "bc9cab12fa8b452781a82dcdc9610391da4cff35592d121ab834de5dd8a839a4"
     },
     "backup_media_remote": {
       "version": "2.20.1",
@@ -50,8 +50,8 @@
       "sha256": "aab87168f85c9f83ff9d028c90ce8076ec08f475c8ea92bcf18f0a476b10e1bb"
     },
     "media_health_monitor": {
-      "version": "3.49.1",
-      "sha256": "8ae63b5b2c38c5c285cf6808cf196f930e4bffb238a62d792692136bf6cdaaf6"
+      "version": "3.49.2",
+      "sha256": "5d3eb05ceff9213f209721df3a1be2f07ee3d2a7ba47151218d273f7912526e6"
     },
     "media_integrity_audit": {
       "version": "4.7.0",

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.49.1"
+readonly SCRIPT_VERSION="3.49.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -183,30 +183,6 @@ pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INF
 
 pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"' <<<"${1:-}" 2>/dev/null) || detail='Path discovery unavailable';if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line WARNING discovery "Path discovery deferred: $detail; no guessed mapping will be used" >&2;else printf 'Path discovery deferred: %s; no guessed mapping will be used.\n' "$detail" >&2;fi; }
 # END SHARED PATH DISCOVERY
-# BEGIN AUTOMATION EVIDENCE
-# shellcheck shell=bash
-ae_document_valid() {
-    local file="$1" kind="${2:-document}" size
-    [[ -f "$file" && ! -L "$file" ]] || return 1
-    size=$(stat -c %s "$file") || return 1
-    ((size>0 && size<=67108864)) || return 1
-    jq -e --arg kind "$kind" '
-      type=="object" and
-      all(to_entries[]|select(.key|IN("schema","version","epoch","startedAt","finishedAt","completedAt","observedAt"));
-        .value==null or ((.value|type)=="number" and (.value|isfinite) and .value>=0)) and
-      (if $kind=="arr-state" then all(to_entries[]|select(.key|IN("episodes","movies","seriesRetirements","movieRetirements","sidecarManifests","seriesActions","seasonActions"));(.value|type)=="object") else true end) and
-      (if .deferral==null then true else .deferral.schema==1 and (.deferral.code|type)=="string" and (.deferral.eligible|type)=="boolean" end)
-    ' "$file" >/dev/null 2>&1
-}
-
-ae_checkpoint_guard() {
-    local temporary="$1" destination="$2" kind=document
-    [[ "$destination" == *.json ]] || return 0
-    [[ ! -L "$destination" && ! -L "${destination%/*}" ]] || return 1
-    case "${destination##*/}" in sonarr-state.json|radarr-state.json) kind=arr-state;;esac
-    ae_document_valid "$temporary" "$kind" || { printf 'State publication held: invalid staged %s; committed state retained.\n' "${destination##*/}" >&2;return 1; }
-}
-# END AUTOMATION EVIDENCE
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Monitor Arr/SAB health and automate proven download-workflow recovery.
 # WORKFLOW: Collect native health, queues and history; prepare bounded recovery proofs before
@@ -1613,7 +1589,6 @@ URGENT_NOTIFICATION_REPEAT_HOURS=6
 # Email bodies are bounded; the full consolidated delivery goes in the latest
 # text attachment. A large batch never creates a burst of continuation emails.
 GROUP_NOTIFICATION_MAX_BYTES=24000
-GROUP_NOTIFICATION_ITEM_MAX_CHARS=4000
 
 # ---------------------------------------------------------------------------
 # Notification lifecycle
@@ -2245,14 +2220,8 @@ persistent_log() {
 
 prune_persistent_logs_by_age() {
 
-    local find_mtime
-
     [ -d "$STATE_DIR" ] || return 0
     [[ "$LOG_RETENTION_DAYS" =~ ^[0-9]+$ ]] || return 0
-    # find rounds file ages down to complete 24-hour periods. Subtract one so
-    # a setting of 30 removes backups once they have reached 30 days old.
-    find_mtime=$((LOG_RETENTION_DAYS - 1))
-
     local backup suffix bytes
     for backup in "$LOG_FILE".[0-9]*; do
         [[ -f "$backup" ]] || continue
@@ -2272,7 +2241,7 @@ rotate_persistent_log() {
     size=$(stat -c '%s' "$LOG_FILE") || return 1
     max_bytes=$((LOG_MAX_SIZE_MB*1024*1024))
     [[ "$force" == true ]] || ((size>=max_bytes)) || return 0
-    # Legacy oversized generations cannot be retained beyond the new cap.
+    # Discard an inherited oversized log without creating an oversized archive.
     if ((size>max_bytes)); then
         : >"$LOG_FILE" || return 1
         debug_log "Discarded inherited oversized active log ($size bytes)"
@@ -4065,14 +4034,6 @@ friendly_media_name() {
     fi
 }
 
-release_name() {
-
-    local item="$1"
-
-    echo "$item" |
-        jq -r '.title // "Unknown"'
-}
-
 ###############################################################################
 # CUSTOM FORMAT PARSING
 ###############################################################################
@@ -5844,20 +5805,6 @@ issue_ack_id() {
     printf '%s' "$1" |
         sha256sum |
         awk '{print substr($1, 1, 12)}'
-}
-
-issue_is_flapping() {
-
-    local issue_key="$1"
-    local now="${2:-$(date +%s)}"
-
-    [ "$FLAP_DETECTION_ENABLED" = true ] || return 1
-
-    jq -e \
-        --arg key "$issue_key" \
-        --argjson now "$now" \
-        '(.issues[$key].flappingUntil // 0) > $now' \
-        "$STATE_FILE" >/dev/null 2>&1
 }
 
 ###############################################################################
@@ -17202,7 +17149,7 @@ automation_last_moment_guard() {
 automation_followup_imports() {
     local record action="$TMP_DIR/automation-followup-action.json" id app root key kind target parent current="$TMP_DIR/automation-followup-object.json"
     local file_id media="$TMP_DIR/automation-followup-file.json" owner="$TMP_DIR/automation-followup-parent.json" profile="$TMP_DIR/automation-followup-profile.json"
-    local file_epoch proof="$TMP_DIR/automation-followup-proof.json" fingerprint runs parent_kind external profile_id
+    local file_epoch fingerprint runs parent_kind external profile_id
     while IFS= read -r record; do
         runtime_budget_allows_optional_phase automation-import-followup || return 0
         id=$(jq -r '.key' <<<"$record"); printf '%s' "$record" | jq '.value' >"$action"
@@ -17294,8 +17241,8 @@ automation_api_ready() {
 }
 
 automation_profile_audit() {
-    local app="$1" root key previous checked profiles="$TMP_DIR/automation-profiles.json" formats="$TMP_DIR/automation-formats.json"
-    local summary="$TMP_DIR/automation-profile-summary.json" signature old_signature old_count issues hold=0
+    local app="$1" root key checked profiles="$TMP_DIR/automation-profiles.json" formats="$TMP_DIR/automation-formats.json"
+    local summary="$TMP_DIR/automation-profile-summary.json" signature old_signature hold=0
     IFS=$'\t' read -r root key < <(arr_reconciliation_connection "$app")
     checked=$(jq -r --arg app "$app" '.profiles[$app].checkedAt // 0' "$AUTOMATION_STATE_FILE")
     if ((START_TIME-checked<AUTOMATION_PROFILE_POLL_MINUTES*60)) && ! automation_window_open; then return 0; fi
@@ -17445,7 +17392,7 @@ automation_submit_command() {
 automation_build_missing_candidate() {
     local app="$1" target="$2" parent="$3" kind="$4" root="$5" key="$6" output="$7"
     local object="$TMP_DIR/automation-target.json" owner="$TMP_DIR/automation-parent.json" history="$TMP_DIR/automation-target-history.json"
-    local queue parent_kind=movie id_filter history_filter="$TMP_DIR/automation-protected.json"
+    local queue parent_kind=movie id_filter
     [[ "$target" =~ ^[1-9][0-9]*$ && "$parent" =~ ^[1-9][0-9]*$ ]] || return 1
     if [ "$kind" = episode ]; then queue="$SONARR_QUEUE"; parent_kind=series; id_filter="episodeId=$target"
     else queue="$RADARR_QUEUE"; id_filter="movieIds=$target"; fi

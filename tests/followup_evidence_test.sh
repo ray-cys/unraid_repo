@@ -52,7 +52,8 @@ printf 'Durable success preserved across failed attempts; partial transfers cann
 printf 'Backend readiness, authentication/configuration distinction and failed-backend classification passed\n'
 (
  source "$repo/user_script/backup_health_audit.sh"
- STATE_DIR="$tmp/audit";STATUS_DIR="$tmp/status";mkdir -p "$STATE_DIR" "$STATUS_DIR"
+ STATE_DIR="$tmp/audit";STATUS_DIR="$tmp/status";mkdir -p "$STATE_DIR/receipts" "$STATUS_DIR"
+ RAMLOG_CHECKPOINT_LOCK="$tmp/checkpoint.lock"
  RAMLOG_ARCHIVE_ROOT="$tmp/archives";mkdir -p "$RAMLOG_ARCHIVE_ROOT/ramlogs_fixture"
  printf ramlog_archive >"$RAMLOG_ARCHIVE_ROOT/ramlogs_fixture/.owner"
  printf compressed-fixture >"$RAMLOG_ARCHIVE_ROOT/ramlogs_fixture/payload.tar.gz"
@@ -60,9 +61,9 @@ printf 'Backend readiness, authentication/configuration distinction and failed-b
  jq -n --arg boot "$boot" '{schema:1,bootId:$boot}' >"$RAMLOG_ARCHIVE_ROOT/ramlogs_fixture/manifest.json"
  hash=$(sha256sum "$RAMLOG_ARCHIVE_ROOT/ramlogs_fixture/manifest.json"|cut -d ' ' -f1)
  bytes=$(stat -c %s "$RAMLOG_ARCHIVE_ROOT/ramlogs_fixture/payload.tar.gz")
- jq -n --arg boot "$boot" --arg path "$RAMLOG_ARCHIVE_ROOT/ramlogs_fixture" --arg hash "$hash" --argjson bytes "$bytes" --argjson now "$NOW" '{checkpoint:{bootId:$boot,path:$path,manifestSha256:$hash,payloadBytes:$bytes,checkedAt:$now}}' >"$STATUS_DIR/ram_logs_watchdog.json"
+ jq -n --arg boot "$boot" --arg path "$RAMLOG_ARCHIVE_ROOT/ramlogs_fixture" --arg hash "$hash" --argjson bytes "$bytes" --argjson now "$NOW" '{checkpoint:{schema:1,bootId:$boot,path:$path,manifestSha256:$hash,payloadBytes:$bytes,checkedAt:$now}}' >"$STATUS_DIR/ram_logs_watchdog.json"
  jq -n --arg boot "$boot" --argjson now "$NOW" '{schema:1,bootId:$boot,lastSuccessfulScanAt:$now}' >"$STATUS_DIR/host_health_watchdog.json"
- AUDIT_CATALOG_FILE="$tmp/audit-catalog";printf '{"valid":true,"jobs":{}}' >"$AUDIT_CATALOG_FILE"
+ AUDIT_CATALOG_FILE="$tmp/audit-catalog";printf '{"valid":true,"jobs":[]}' >"$AUDIT_CATALOG_FILE"
  USR_OPS_DELIVERY_ROOT="$tmp/outbox";USR_OPS_DELIVERY_RAM_ROOT="$tmp/ram-outbox";MEDIA_HEALTH_STATE_DIR="$tmp/media"
  audit_script_active(){ return 0; }
  usr_scripts_due_window(){ jq -nc --argjson cutoff "$((NOW-900))" '{cutoff:$cutoff}'; }
@@ -70,24 +71,15 @@ printf 'Backend readiness, authentication/configuration distinction and failed-b
  FINDINGS=();audit_script_executions;[[ ${#FINDINGS[@]} == 0 ]]
  # An unchanged archive remains fresh after a successful metadata read-back.
  jq '.checkpoint.checkedAt-=7200' "$STATUS_DIR/ram_logs_watchdog.json" >"$tmp/next";mv "$tmp/next" "$STATUS_DIR/ram_logs_watchdog.json"
- FINDINGS=();audit_script_executions;[[ ${FINDINGS[*]} == *'checkpoint is stale'* ]]
+ FINDINGS=();audit_script_executions;[[ ${FINDINGS[*]} == *'checkpoint overdue'* ]]
  jq --argjson now "$NOW" '.checkpoint.checkedAt=$now' "$STATUS_DIR/ram_logs_watchdog.json" >"$tmp/next";mv "$tmp/next" "$STATUS_DIR/ram_logs_watchdog.json"
  printf changed >>"$RAMLOG_ARCHIVE_ROOT/ramlogs_fixture/payload.tar.gz"
- FINDINGS=();audit_script_executions;[[ ${FINDINGS[*]} == *'read-back does not match'* ]]
+ FINDINGS=();audit_script_executions;[[ ${FINDINGS[*]} == *'payload size mismatch'* ]]
  jq '.lastSuccessfulScanAt-=7200' "$STATUS_DIR/host_health_watchdog.json" >"$tmp/next";mv "$tmp/next" "$STATUS_DIR/host_health_watchdog.json"
  FINDINGS=();audit_script_executions;[[ ${FINDINGS[*]} == *'no recent successful scan'* ]]
  audit_script_active(){ return 1; }
  FINDINGS=();audit_script_executions;[[ ${#FINDINGS[@]} == 0 ]]
 )
 printf 'Independent stale/changed-checkpoint and successful-scan freshness; retired monitors excluded\n'
-(
- eval "$(sed -n '/^notification_record_text() {/,/^}/p' "$repo/user_script/media_health_monitor.sh")"
- GROUP_NOTIFICATION_ITEM_MAX_CHARS=4096
- rendered=$(notification_record_text '{"source":"SABnzbd","title":"Recorded failure","classification":"SAB_ERROR","severity":"ERROR","age":48,"ackId":"fixture","detail":"Original native event"}')
- [[ "$rendered" == *'recorded application event'* && "$rendered" == *'Tracked issue age: 48h'* && "$rendered" == *'Reference: fixture'* && "$rendered" == *'Original native event'* ]]
- rendered=$(notification_record_text '{"classification":"DOWNLOAD_FLOW_REVIEW_REQUIRED","severity":"WARNING"}')
- [[ "$rendered" == *'historical outcome remains unverified'* ]]
- rendered=$(notification_record_text '{"classification":"ARR_API_UNREACHABLE","severity":"ERROR"}')
- [[ "$rendered" != *'recorded application event'* ]]
-)
-printf 'Historical notification labels preserve original evidence and distinguish current failures\n'
+# Notification wording and its reporting-context dependencies are covered by
+# media_health_concise_notification_test.sh and media_health_outcome_report_test.sh.
