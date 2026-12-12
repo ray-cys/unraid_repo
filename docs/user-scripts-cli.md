@@ -57,26 +57,26 @@ as the category's post-processing script. Its release is listed under
 `integrations` in the version inventory. On Hubble, run
 `docker exec sabnzbd /config/scripts/formula1_sabnzbd.sh --version` to check it.
 
-SABnzbd 5.2 provides the job through `SAB_*` environment variables. Older
-versions can pass the original arguments. With neither, the script skips the
-run. `F1_SAB_JOB_PARENT` defaults to `<completed root>/formula1` and must be a
-dedicated category directory containing individual job folders.
+The script requires the SABnzbd 5.2+ `SAB_*` environment. A call without job
+context skips safely. `F1_SAB_JOB_PARENT` defaults to
+`<completed root>/formula1` and must contain individual job folders.
 
-`F1_MEDIA_CHECK=auto` uses existing FFmpeg and FFprobe commands on PATH and
-reports when it uses size and signature checks alone. `required` preserves a
-job when the tools cannot run. `basic` explicitly uses only size and signature
-checks. `F1_FFMPEG` and `F1_FFPROBE` can point to existing tools. The script
-does not install or provision tools. Hubble's SABnzbd currently uses the basic
-checks. The separate [media integrity audit](media-integrity-audit.md) uses
-Bazarr's existing tools to check files already in the Formula 1 library.
+Validation requires FFprobe and FFmpeg. Hubble uses the approved standalone
+bundle in SABnzbd's persistent `/config/formula1-tools`. With no bundle
+directory, the script looks for existing tools on PATH. `F1_FFMPEG` and
+`F1_FFPROBE` can override the paths with absolute executable paths. The script
+never installs tools. The bundle's host mount survives container replacement.
 
-With FFmpeg, the script decodes samples of the primary video and audio before
-publishing. Failed or inconclusive incoming files remain in the job folder.
-A later successful download can replace an existing file that fails validation
-even when the incoming release ranks lower. Healthy files still follow the
-regular upgrade policy. The hourly RSS feed controls which releases arrive.
-The script does not retry RSS entries, search indexers or transcode the library.
-Sample decoding cannot guarantee Plex Direct Play or catch damage between samples.
+FFprobe inspects the primary streams and flags protected video or audio before
+FFmpeg sample-decodes them. Tool outages, inconclusive checks, and bad downloads
+leave the job available for review. A validated release can replace a confirmed
+bad copy even at the same byte size or a lower rank. Healthy copies still follow
+the regular upgrade policy. Distinct replacements arrive through the hourly RSS
+feed or a manually submitted job in the same category.
+
+Sample decoding cannot establish client-specific Plex Direct Play or detect all
+damage between samples. The separate [media integrity audit](media-integrity-audit.md)
+uses Bazarr's existing tools for deeper checks of the Formula 1 library.
 
 ## 1. backup_boot_disk
 

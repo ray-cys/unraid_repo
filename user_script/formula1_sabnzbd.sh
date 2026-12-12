@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
 # Release scope: SABnzbd integration.
-readonly SCRIPT_VERSION="1.1.1"
+readonly SCRIPT_VERSION="2.0.0"
 if [[ "${1:-}" == --version && $# == 1 ]]; then
   printf 'formula1_sabnzbd.sh %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -13,23 +13,8 @@ umask 002
 
 # Formula 1 SABnzbd post-processing script.
 #
-# SABnzbd 3.0-5.1 post-processing arguments:
-#   $1 complete directory   $2 original NZB name   $3 clean job name
-#   $4 legacy placeholder  $5 category             $6 newsgroup
-#   $7 post-processing status (0 = success)        $8 failure URL
-#
-# SABnzbd 5.2+ no longer supplies command-line arguments. The equivalent
-# SAB_COMPLETE_DIR, SAB_FINAL_NAME, SAB_CAT, and SAB_PP_STATUS environment
-# variables are detected automatically below.
-#
-#  NZB RSS Feed Keywords: formula1 "year"
-#  Sabnzbd RSS Filters:
-#  0 : Requires : MWR
-#  1 : Reject : re: proper|notebook|multi
-#  2 : Requires : re: F1TV|F1LIVE
-#  3 : Requires : re: re: FP1|FP2|FP3|Sprint|Qualifying|Race|Pre|Post|Warm-Up|Conference|Morning|Afternoon|Post-Testing|Round00|Wrap-Up
-#  4 : Reject : re: 720p|2160p|SKY
-#  5 : Accept : *
+# Requires the SABnzbd 5.2+ post-processing environment and FFmpeg tools.
+# See docs/user-scripts-cli.md for configuration and operational behavior.
 
 # ---------------------------------------------------------------------------
 # User configuration
@@ -62,12 +47,11 @@ SIZE_UPGRADE_PERCENT="${F1_SIZE_UPGRADE_PERCENT:-10}"
 CLEANUP_RETRIES="${F1_CLEANUP_RETRIES:-3}"
 CLEANUP_RETRY_SECONDS="${F1_CLEANUP_RETRY_SECONDS:-1}"
 
-# auto uses existing FFmpeg tools on PATH. required preserves the job on tool
-# failure; basic uses the size and signature checks alone. F1_FFMPEG/F1_FFPROBE
-# can point to existing binaries. Each sample decodes up to three seconds.
-MEDIA_CHECK_MODE="${F1_MEDIA_CHECK:-auto}"
+# Use the persistent tool bundle when present, or existing tools on PATH.
+# Absolute executable paths can be supplied via F1_FFMPEG and F1_FFPROBE.
 FFMPEG="${F1_FFMPEG:-}"
 FFPROBE="${F1_FFPROBE:-}"
+MEDIA_TOOLS_DIR=/config/formula1-tools
 MEDIA_TIMEOUT=60
 
 # ---------------------------------------------------------------------------
@@ -131,7 +115,6 @@ KOMETA_LABEL["Post-Race.Press.Conference"]="Post-Race Press Conference"
 # ---------------------------------------------------------------------------
 
 JOB_NAME="unknown"
-INVOCATION_MODE="unknown"
 FINAL_REPORTED=0
 STAGED_FILE=""
 STAGE_DIR=""
@@ -285,7 +268,7 @@ state_value_for() {
 
 write_state() {
   local state_file="$1" target="$2" feed="$3" quality="$4"
-  local quality_rank="$5" codec_hint="$6" size="$7"
+  local quality_rank="$5" size="$6"
   local temporary file_id
 
   file_id=$(stat -c '%d:%i:%s:%y:%z' -- "$target") || return 1
@@ -296,7 +279,6 @@ write_state() {
     printf 'feed=%s\n' "$feed"
     printf 'quality=%s\n' "$quality"
     printf 'quality_rank=%s\n' "$quality_rank"
-    printf 'codec_hint=%s\n' "$codec_hint"
     printf 'size=%s\n' "$size"
     printf 'file_id=%s\n' "$file_id"
   } > "$temporary" && chmod 0664 "$temporary" && mv -fT -- "$temporary" "$state_file"; then
@@ -326,29 +308,24 @@ container_header_valid() {
 }
 
 resolve_media_tools() {
-  MEDIA_CHECK_RESULT="size and signature"
-  [[ "$MEDIA_CHECK_MODE" == basic ]] && return 0
-
-  FFMPEG="${FFMPEG:-$(command -v ffmpeg || true)}"
-  FFPROBE="${FFPROBE:-$(command -v ffprobe || true)}"
-  if [[ -z "$FFMPEG" || -z "$FFPROBE" ]] || ! command -v timeout >/dev/null; then
-    if [[ "$MEDIA_CHECK_MODE" == required || -n "${F1_FFMPEG:-}${F1_FFPROBE:-}" ]]; then
-      fail_preserving_source "Media validation requires ffmpeg, ffprobe, and timeout"
-    fi
-    printf '[Formula 1] FFmpeg unavailable. Using size and signature checks.\n'
-    return 0
+  if [[ -d "$MEDIA_TOOLS_DIR" ]]; then
+    FFMPEG="${FFMPEG:-$MEDIA_TOOLS_DIR/ffmpeg}"
+    FFPROBE="${FFPROBE:-$MEDIA_TOOLS_DIR/ffprobe}"
+  else
+    FFMPEG="${FFMPEG:-$(command -v ffmpeg || true)}"
+    FFPROBE="${FFPROBE:-$(command -v ffprobe || true)}"
   fi
-  if ! "$FFMPEG" -version >/dev/null 2>&1 || ! "$FFPROBE" -version >/dev/null 2>&1; then
-    fail_preserving_source "FFmpeg or ffprobe could not start"
+  if [[ "$FFMPEG" != /* || ! -f "$FFMPEG" || ! -x "$FFMPEG" || \
+    "$FFPROBE" != /* || ! -f "$FFPROBE" || ! -x "$FFPROBE" ]] || ! command -v timeout >/dev/null; then
+    fail_preserving_source "Media validation requires executable FFmpeg and FFprobe paths and the timeout command"
   fi
-  MEDIA_CHECK_RESULT="FFmpeg sampled video and audio"
 }
 
 # Returns 1 for media rejected by the tools, or 2 for an inconclusive check.
 validate_playback() {
   local file="$1" extension="$2" demuxer duration output offset result sample_index
   local -a offsets=(0)
-  [[ "$MEDIA_CHECK_RESULT" == "FFmpeg sampled video and audio" ]] || return 0
+  MEDIA_ERROR=""
 
   case "$extension" in
     mkv) demuxer=matroska ;;
@@ -356,26 +333,11 @@ validate_playback() {
     ts) demuxer=mpegts ;;
   esac
 
-  if duration=$(timeout -k 5 "$MEDIA_TIMEOUT" "$FFPROBE" -v error \
-    -protocol_whitelist file -f "$demuxer" -show_entries format=duration \
-    -of default=noprint_wrappers=1:nokey=1 -i "$file" 2>&1); then
-    if [[ "$duration" =~ ^[0-9]{1,8}([.][0-9]+)?$ ]]; then
-      duration="${duration%%.*}"
-      duration=$((10#$duration))
-      if (( duration >= 30 )); then
-        offsets+=("$((duration / 2))" "$((duration * 9 / 10))" \
-          "$((duration * 3 / 4))" "$((duration * 3 / 5))")
-      fi
-    elif [[ "$duration" != N/A ]]; then
-      MEDIA_ERROR="Could not read the media duration. ${duration%%$'\n'*}"
-      classify_media_tool_failure 1 "$duration"
-      return $?
-    fi
-  else
-    result=$?
-    MEDIA_ERROR="ffprobe: ${duration%%$'\n'*}"
-    classify_media_tool_failure "$result" "$duration"
-    return $?
+  probe_media "$file" "$demuxer" || return $?
+  duration="$MEDIA_DURATION"
+  if (( duration >= 30 )); then
+    offsets+=("$((duration / 2))" "$((duration * 9 / 10))" \
+      "$((duration * 3 / 4))" "$((duration * 3 / 5))")
   fi
 
   for sample_index in "${!offsets[@]}"; do
@@ -408,12 +370,88 @@ validate_playback() {
   return 0
 }
 
+# Inspect the same primary streams selected for sample decoding. Keep the
+# format diagnostics separate from the codec verdict, even when FFprobe
+# prints a diagnostic and returns success.
+probe_media() {
+  local file="$1" demuxer="$2" output result line field codec tag kind attached
+  local diagnostic="" duration="" video_found=0 audio_found=0
+  local -a fields
+  MEDIA_VIDEO_CODEC=""
+  MEDIA_AUDIO_CODEC=""
+  MEDIA_DURATION=0
+  if output=$(timeout -k 5 "$MEDIA_TIMEOUT" "$FFPROBE" -v error \
+    -protocol_whitelist file -f "$demuxer" \
+    -show_entries 'format=duration:stream=codec_type,codec_name,codec_tag_string:stream_disposition=attached_pic' \
+    -of compact=p=1:nk=0 -i "$file" 2>&1); then
+    while IFS= read -r line; do
+      case "$line" in
+        stream\|*)
+          codec="" tag="" kind="" attached=0
+          IFS='|' read -r -a fields <<< "$line"
+          for field in "${fields[@]}"; do
+            case "$field" in
+              codec_name=*) codec="${field#*=}" ;;
+              codec_tag_string=*) tag="${field#*=}" ;;
+              codec_type=*) kind="${field#*=}" ;;
+              disposition:attached_pic=*) attached="${field#*=}" ;;
+            esac
+          done
+          if [[ "$kind" == video && "$attached" == 0 && "$video_found" == 0 ]]; then
+            video_found=1
+            MEDIA_VIDEO_CODEC="$codec"
+          elif [[ "$kind" == audio && "$audio_found" == 0 ]]; then
+            audio_found=1
+            MEDIA_AUDIO_CODEC="$codec"
+          else
+            continue
+          fi
+          if [[ "$tag" == encv || "$tag" == enca ]]; then
+            MEDIA_ERROR="ffprobe: protected $kind track ($tag)"
+            return 1
+          fi
+          ;;
+        format\|duration=*) duration="${line#format|duration=}" ;;
+        program\|*|program|"") ;;
+        *) diagnostic="${diagnostic:-$line}" ;;
+      esac
+    done <<< "$output"
+  else
+    result=$?
+    MEDIA_ERROR="ffprobe: ${output%%$'\n'*}"
+    classify_media_tool_failure "$result" "$output"
+    return $?
+  fi
+  if [[ -n "$diagnostic" ]]; then
+    MEDIA_ERROR="ffprobe: $diagnostic"
+    classify_media_tool_failure 1 "$output"
+    return $?
+  fi
+  if (( video_found == 0 || audio_found == 0 )); then
+    MEDIA_ERROR="ffprobe: missing primary video or audio stream"
+    return 1
+  fi
+  if [[ -z "$MEDIA_VIDEO_CODEC" || "$MEDIA_VIDEO_CODEC" == unknown || \
+    -z "$MEDIA_AUDIO_CODEC" || "$MEDIA_AUDIO_CODEC" == unknown ]]; then
+    MEDIA_ERROR="ffprobe: could not identify the primary video or audio codec"
+    return 2
+  fi
+  if [[ "$duration" =~ ^[0-9]{1,8}([.][0-9]+)?$ ]]; then
+    MEDIA_DURATION=$((10#${duration%%.*}))
+  elif [[ "$duration" != N/A ]]; then
+    MEDIA_ERROR="ffprobe: unexpected duration output"
+    return 2
+  fi
+  return 0
+}
+
 classify_media_tool_failure() {
   local result="$1" output="${2,,}"
   if (( (result >= 124 && result <= 127) || result == 137 || result == 143 )) || \
     [[ "$output" == *"input/output error"* || \
     "$output" == *"permission denied"* || "$output" == *"no such file"* || \
     "$output" == *"unrecognized option"* || "$output" == *"error loading shared"* || \
+    "$output" == *"error relocating"* || "$output" == *"cannot allocate memory"* || \
     "$output" == *"decoder"*"not found"* ]]; then
     return 2
   fi
@@ -443,20 +481,6 @@ quality_rank_for() {
   esac
 }
 
-codec_hint_for() {
-  local value="$1"
-  value="${value^^}"
-  if [[ "$value" =~ (^|[._[:space:]-])(HEVC|H[._-]?265|X265)([._[:space:]-]|$) ]]; then
-    printf 'HEVC'
-  elif [[ "$value" =~ (^|[._[:space:]-])(AVC|H[._-]?264|X264)([._[:space:]-]|$) ]]; then
-    printf 'AVC'
-  elif [[ "$value" =~ (^|[._[:space:]-])AV1([._[:space:]-]|$) ]]; then
-    printf 'AV1'
-  else
-    printf 'unknown'
-  fi
-}
-
 acquire_target_lock() {
   local requested="$1"
   # All processes must lock the same inode. Leave the empty lock file in place.
@@ -465,9 +489,8 @@ acquire_target_lock() {
   flock -n -x "$TARGET_LOCK_FD"
 }
 
-# Returns 0 when the incoming release is a policy-approved upgrade. Resolution
-# and codec values are release-name hints; SABnzbd status and container headers
-# provide the dependency-free integrity boundary.
+# Returns 0 when a validated incoming release is a policy-approved upgrade.
+# Resolution and feed preferences continue to use the existing release policy.
 incoming_is_upgrade() {
   local incoming_feed="$1" existing_feed="$2"
   local incoming_rank="$3" incoming_size="$4"
@@ -494,47 +517,26 @@ incoming_is_upgrade() {
 # Load and validate the SABnzbd invocation before examining or deleting anything
 # ---------------------------------------------------------------------------
 
-if (( $# >= 7 )); then
-  # SABnzbd 3.0-5.1 compatibility. These releases also provide environment
-  # variables, but the documented positional values take precedence.
-  SRC_DIR="$1"
-  JOB_NAME="${3:-${SAB_FINAL_NAME:-unknown}}"
-  CATEGORY="$5"
-  POSTPROC_STATUS="$7"
-  INVOCATION_MODE="arguments"
-elif (( $# > 0 )); then
-  JOB_NAME="${3:-${SAB_FINAL_NAME:-unknown}}"
-  finish "Failed" "Expected at least 7 SABnzbd arguments; received $#"
-  exit 1
-elif [[ -n "${SAB_COMPLETE_DIR:-}" || \
-  -n "${SAB_FINAL_NAME:-}" || \
-  -n "${SAB_PP_STATUS:-}" || \
-  -n "${SAB_SCRIPT:-}" ]]; then
-  # SABnzbd 5.2+ compatibility. Command-line arguments were removed and the
-  # complete post-processing context is supplied through SAB_* variables.
-  JOB_NAME="${SAB_FINAL_NAME:-unknown}"
-  MISSING_CONTEXT=""
-  [[ -n "${SAB_COMPLETE_DIR:-}" ]] || MISSING_CONTEXT="SAB_COMPLETE_DIR"
-  if [[ -z "${SAB_FINAL_NAME:-}" ]]; then
-    MISSING_CONTEXT+="${MISSING_CONTEXT:+, }SAB_FINAL_NAME"
-  fi
-  if [[ -z "${SAB_PP_STATUS:-}" ]]; then
-    MISSING_CONTEXT+="${MISSING_CONTEXT:+, }SAB_PP_STATUS"
-  fi
-  if [[ -n "$MISSING_CONTEXT" ]]; then
-    finish "Failed" "Incomplete SABnzbd environment; missing: $MISSING_CONTEXT"
-    exit 1
-  fi
-
-  SRC_DIR="$SAB_COMPLETE_DIR"
-  CATEGORY="${SAB_CAT:-}"
-  POSTPROC_STATUS="$SAB_PP_STATUS"
-  INVOCATION_MODE="environment"
-else
+if (( $# > 0 )); then
+  fail_preserving_source "This release requires SABnzbd 5.2+ post-processing environment variables"
+fi
+if [[ -z "${SAB_COMPLETE_DIR:-}${SAB_FINAL_NAME:-}${SAB_PP_STATUS:-}${SAB_CAT:-}${SAB_SCRIPT:-}" ]]; then
   finish "Skipped" \
     "No SABnzbd post-processing context supplied; run this script through a SABnzbd category"
   exit 0
 fi
+JOB_NAME="${SAB_FINAL_NAME:-unknown}"
+MISSING_CONTEXT=()
+for field in SAB_COMPLETE_DIR SAB_FINAL_NAME SAB_CAT SAB_PP_STATUS; do
+  [[ -n "${!field:-}" ]] || MISSING_CONTEXT+=("$field")
+done
+if (( ${#MISSING_CONTEXT[@]} > 0 )); then
+  missing=$(IFS=' '; printf '%s' "${MISSING_CONTEXT[*]}")
+  fail_preserving_source "Incomplete SABnzbd environment. Missing: $missing"
+fi
+SRC_DIR="$SAB_COMPLETE_DIR"
+CATEGORY="$SAB_CAT"
+POSTPROC_STATUS="$SAB_PP_STATUS"
 
 case "${NAMING_PROFILE,,}" in
   current|kometa) NAMING_PROFILE="${NAMING_PROFILE,,}" ;;
@@ -542,11 +544,6 @@ case "${NAMING_PROFILE,,}" in
     finish "Failed" "F1_NAMING_PROFILE must be current or kometa"
     exit 1
     ;;
-esac
-
-case "$MEDIA_CHECK_MODE" in
-  auto|required|basic) ;;
-  *) fail_preserving_source "F1_MEDIA_CHECK must be auto, required, or basic" ;;
 esac
 
 for numeric_setting in \
@@ -709,7 +706,6 @@ fi
 TARGET_NAME="${TARGET_STEM}.${EXTENSION}"
 TARGET="${SEASON_DIR}/${TARGET_NAME}"
 TARGET_KEY=$(state_key_for "${SEASON_DIR}/${TARGET_STEM}")
-# Use a different suffix from the directories created by the former timer lock.
 TARGET_LOCK="${STATE_DIR}/locks/${TARGET_KEY}.flock"
 STATE_FILE="${STATE_DIR}/targets/${TARGET_KEY}.state"
 
@@ -733,13 +729,17 @@ if ! container_header_valid "$SAB_FILE" "$EXTENSION"; then
   fail_preserving_source "Media container header could not be verified for the .$EXTENSION extension"
 fi
 resolve_media_tools
-if ! validate_playback "$SAB_FILE" "$EXTENSION"; then
+if validate_playback "$SAB_FILE" "$EXTENSION"; then
+  IN_STREAMS="$MEDIA_VIDEO_CODEC video, $MEDIA_AUDIO_CODEC audio"
+else
+  if (( $? == 2 )); then
+    fail_preserving_source "Incoming playback check was inconclusive. $MEDIA_ERROR"
+  fi
   fail_preserving_source "Incoming media did not pass playback validation. $MEDIA_ERROR"
 fi
 
 IN_QUALITY=$(quality_label_for "$JOB_NAME")
 IN_QUALITY_RANK=$(quality_rank_for "$IN_QUALITY")
-IN_CODEC_HINT=$(codec_hint_for "$JOB_NAME")
 
 ACTION="Imported"
 declare -a EXISTING_TARGETS=()
@@ -763,6 +763,25 @@ if (( ${#EXISTING_TARGETS[@]} == 1 )); then
     fail_preserving_source "Existing Plex media could not be read: $EXISTING_TARGET"
   fi
   EXISTING_ID=$(stat -c '%d:%i:%s:%y:%z' -- "$EXISTING_TARGET")
+  # A byte-identical match shares the incoming file's successful decode.
+  if [[ "$IN_SIZE" == "$OLD_SIZE" ]]; then
+    if cmp -s -- "$SAB_FILE" "$EXISTING_TARGET"; then
+      if [[ $(stat -c '%d:%i:%s:%y:%z' -- "$SAB_FILE") != "$INCOMING_ID" || \
+        $(stat -c '%d:%i:%s:%y:%z' -- "$EXISTING_TARGET") != "$EXISTING_ID" ]]; then
+        fail_preserving_source "Media changed during the duplicate comparison"
+      fi
+      RECORDED_ID=$(state_value_for "$STATE_FILE" file_id "")
+      if [[ "$RECORDED_ID" != "$EXISTING_ID" ]] && \
+        ! write_state "$STATE_FILE" "$EXISTING_TARGET" "$FEED" \
+          "$IN_QUALITY" "$IN_QUALITY_RANK" "$IN_SIZE"; then
+        finish "Already imported with warning" "Destination: $EXISTING_TARGET | Could not rebuild state. Source preserved for retry."
+        exit 0
+      fi
+      reject_and_remove "Byte-identical duplicate already exists at $EXISTING_TARGET"
+    elif (( $? != 1 )); then
+      fail_preserving_source "Could not compare the incoming and existing files"
+    fi
+  fi
   OLD_HEADER_STATUS=0
   container_header_valid "$EXISTING_TARGET" "$EXISTING_EXTENSION" || OLD_HEADER_STATUS=$?
   if (( OLD_HEADER_STATUS == 2 )); then
@@ -781,19 +800,6 @@ if (( ${#EXISTING_TARGETS[@]} == 1 )); then
       "$OLD_QUALITY_RANK" =~ ^[0-3]$ ]]; then
       if [[ "$RECORDED_ID" == "$EXISTING_ID" || ( -z "$RECORDED_ID" && ! "$EXISTING_TARGET" -nt "$STATE_FILE" ) ]]; then
         STATE_KNOWN=1
-      fi
-    fi
-
-    if [[ "$IN_SIZE" == "$OLD_SIZE" ]]; then
-      if cmp -s -- "$SAB_FILE" "$EXISTING_TARGET"; then
-        if (( STATE_KNOWN == 0 )) && ! write_state "$STATE_FILE" "$EXISTING_TARGET" "$FEED" \
-          "$IN_QUALITY" "$IN_QUALITY_RANK" "$IN_CODEC_HINT" "$IN_SIZE"; then
-          finish "Already imported with warning" "Destination: $EXISTING_TARGET | Could not rebuild state. Source preserved for retry."
-          exit 0
-        fi
-        reject_and_remove "Byte-identical duplicate already exists at $EXISTING_TARGET"
-      elif (( $? != 1 )); then
-        fail_preserving_source "Could not compare the incoming and existing files"
       fi
     fi
 
@@ -855,7 +861,7 @@ if [[ -n "$EXISTING_TARGET" && "$EXISTING_TARGET" != "$TARGET" ]]; then
   fi
 fi
 if ! write_state "$STATE_FILE" "$TARGET" "$FEED" "$IN_QUALITY" \
-  "$IN_QUALITY_RANK" "$IN_CODEC_HINT" "$IN_SIZE"; then
+  "$IN_QUALITY_RANK" "$IN_SIZE"; then
   finish "$ACTION with warning" "Destination: $TARGET | Could not record state. Source preserved for retry."
   exit 0
 fi
@@ -871,5 +877,5 @@ else
   fi
 fi
 finish "$ACTION" \
-  "Invocation: $INVOCATION_MODE | Profile: $NAMING_PROFILE | Feed: $FEED | Quality hint: $IN_QUALITY | Codec hint: $IN_CODEC_HINT | Destination: $TARGET | Media check: $MEDIA_CHECK_RESULT | Cleanup: $CLEANUP_DETAIL"
+  "Invocation: environment | Profile: $NAMING_PROFILE | Feed: $FEED | Quality hint: $IN_QUALITY | Streams: $IN_STREAMS | Destination: $TARGET | Media check: FFmpeg sampled video and audio | Cleanup: $CLEANUP_DETAIL"
 exit 0
