@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
 # Release scope: SABnzbd integration.
-readonly SCRIPT_VERSION="2.1.0"
+readonly SCRIPT_VERSION="2.1.1"
 if [[ "${1:-}" == --version && $# == 1 ]]; then
   printf 'formula1_sabnzbd.sh %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -358,6 +358,20 @@ write_receipt() {
     printf 'time=%s\noutcome=%s\njob=%s\n' "$(date -u +%FT%TZ)" "$outcome" "$JOB_NAME"
     printf 'reason=%s\nretain_until=%s\n' "${detail//$'\n'/ }" "${RETAIN_UNTIL:-}"
   } > "$temp" && mv -fT -- "$temp" "$RECEIPT_FILE"; then
+    return 0
+  fi
+  rm -f -- "$temp"
+  return 1
+}
+
+request_library_audit() {
+  local path="$1" identity temp
+  identity=$(TZ=UTC stat -c '%i:%s:%y:%z' -- "$path") || return 1
+  temp=$(mktemp -- "$STATE_DIR/audit/.request.XXXXXX") || return 1
+  # Different containers can mount the same share with different device IDs.
+  # The reader must check this inode/size/timestamp identity on its own path.
+  if printf 'media=%s\nidentity=%s\nrequested=%s\n' "$path" "$identity" "$(date +%s)" > "$temp" && \
+    chmod 0640 "$temp" && mv -fT -- "$temp" "$STATE_DIR/audit/$TARGET_KEY.request"; then
     return 0
   fi
   rm -f -- "$temp"
@@ -897,7 +911,7 @@ if ! command -v flock >/dev/null; then
   fail_preserving_source "flock is required to lock the Plex destination"
 fi
 mkdir -p -- "$DEST_DIR"
-mkdir -p -- "$STATE_DIR"/{locks,targets,validation,receipts,bad}
+mkdir -p -- "$STATE_DIR"/{locks,targets,validation,receipts,bad,audit}
 RECEIPT_FILE="$STATE_DIR/receipts/$(state_key_for "${SAB_NZO_ID:-$SRC_DIR}")-$SOURCE_ID.result"
 
 # Testing is intentionally outside this workflow. Round 00 jobs are rejected
@@ -1154,10 +1168,6 @@ if [[ "$STAGED_SIZE" != "$IN_SIZE" ]] || \
   finish "Failed" "Staged media changed or failed its container check; source was not published"
   exit 1
 fi
-if [[ "$IN_COVERAGE" != start-mid-late ]]; then
-  printf '[Formula 1] Library audit follow-up. Slot S%sE%s, sample coverage %s, destination %s\n' \
-    "$ROUND" "$EPISODE" "$IN_COVERAGE" "$TARGET"
-fi
 if [[ $(stat -c '%d:%i:%s:%y:%z' -- "$SAB_FILE") != "$INCOMING_ID" ]]; then
   fail_preserving_source "The source video changed during validation or staging"
 fi
@@ -1175,6 +1185,13 @@ if ! mv -fT -- "$STAGED_FILE" "$TARGET"; then
   fail_preserving_source "Could not publish media at $TARGET"
 fi
 STAGED_FILE=""
+if [[ "$IN_COVERAGE" != start-mid-late || "$ACTION" == "Replaced invalid existing media" ]]; then
+  if request_library_audit "$TARGET"; then
+    printf '[Formula 1] Library audit requested for S%sE%s, sample coverage %s.\n' "$ROUND" "$EPISODE" "$IN_COVERAGE"
+  else
+    printf '[Formula 1] Could not save library audit request. Destination: %s\n' "$TARGET"
+  fi
+fi
 # Validation belongs to the exact published file identity. Copy contents
 # passed staging checks and the input identity was unchanged through publish.
 MEDIA_DURATION="$IN_DURATION" MEDIA_VIDEO_CODEC="$IN_VIDEO_CODEC" MEDIA_AUDIO_CODEC="$IN_AUDIO_CODEC"

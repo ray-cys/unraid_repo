@@ -54,8 +54,8 @@
       "sha256": "9e7d887bc8678e61651bff7cbdc8b422d68e829acf69f4686505d03fd3e1e94a"
     },
     "media_integrity_audit": {
-      "version": "4.7.0",
-      "sha256": "e383919719d1971b87e7c304f2af6728174720fbc208492b1c416004aa6a16ed"
+      "version": "4.7.1",
+      "sha256": "be03a7589af4a2836a2e22af33f3c508cbb18d60f5a62bf6d7476d4f6bc1c9b9"
     },
     "media_plex_dbrepair": {
       "version": "3.9.0",
@@ -80,8 +80,8 @@
   },
   "integrations": {
     "formula1_sabnzbd": {
-      "version": "2.1.0",
-      "sha256": "eae875f2c5f562809a423a1192edd2669d838ee2dcdef4999eca59cfdea04290"
+      "version": "2.1.1",
+      "sha256": "676fbd5d0dbf0c4faa0fb86e0b258555c0dd4e69408770cc473988560c29c6d4"
     }
   }
 }

@@ -68,7 +68,7 @@ expect() {
   fi
   printf 'PASS %s\n' "$message"
 }
-expect 0 'formula1_sabnzbd.sh 2.1.0' "$script" --version
+expect 0 'formula1_sabnzbd.sh 2.1.1' "$script" --version
 expect 0 'Verified tools:' "$script" --verify-tools
 expect 0 'No SABnzbd post-processing context' "$script"
 expect 1 'requires SABnzbd 5.2+' "$script" test.nzb test test '' f1 '' 0
@@ -95,6 +95,10 @@ expect 1 'Previously confirmed bad payload' run_job
 new_job "${press/1080p/720p}" healthy.mkv
 expect 0 'Replaced invalid existing media' run_job
 cmp -s "$press_target" "$fixture/assets/healthy.mkv"
+audit_request=("$F1_SCRIPT_STATE_DIR"/audit/*.request)
+test -f "${audit_request[0]}"
+grep -Fx "media=$press_target" "${audit_request[0]}"
+grep -Fx "identity=$(TZ=UTC stat -c '%i:%s:%y:%z' "$press_target")" "${audit_request[0]}"
 
 new_job Formula1.2026.Round23.UAE.Post-Race.Press.Conference.F1TV.1080p-MWR healthy.mkv
 F1_NAMING_PROFILE=kometa expect 0 'Byte-identical duplicate' run_job
@@ -157,3 +161,25 @@ expect 0 'Recovered an interrupted replacement' run_job
 test ! -e "$old_file" && test -f "$new_file"
 test ! -e "$source"
 expect 0 'Receipts by outcome' "$script" --status
+
+audit_script="${F1_TEST_AUDIT_SCRIPT:-$repo/user_script/media_integrity_audit.sh}"
+if [[ -r "$audit_script" ]] && command -v jq >/dev/null; then
+  # shellcheck disable=SC1090
+  source <(sed -n '/^integrity_scope_allows()/,/^}/p; /^formula1_audit_requests()/,/^}/p' "$audit_script")
+  # shellcheck disable=SC2034
+  LIBRARY_SUBDIRS=(formula1)
+  FORMULA1_AUDIT_REQUEST_DIR="$F1_SCRIPT_STATE_DIR/audit"
+  MEDIA_HOST_ROOT="$fixture/media-root"
+  TMP_DIR="$fixture"
+  relative='formula1/F1 2026/Season 23/S23E15 - Test.mkv'
+  mkdir -p -- "$MEDIA_HOST_ROOT/${relative%/*}"
+  cp -- "$press_target" "$MEDIA_HOST_ROOT/$relative"
+  requested=$(date +%s)
+  printf '{"files":{}}\n' > "$TMP_DIR/state.json"
+  printf 'media=/data/%s\nidentity=%s\nrequested=%s\n' "$relative" \
+    "$(TZ=UTC stat -c '%i:%s:%y:%z' "$MEDIA_HOST_ROOT/$relative")" "$requested" \
+    > "$FORMULA1_AUDIT_REQUEST_DIR/exact.request"
+  formula1_audit_requests | jq -e --arg path "$relative" --argjson requested "$requested" '.=={($path):$requested}'
+  printf 'x' >> "$MEDIA_HOST_ROOT/$relative"
+  formula1_audit_requests | jq -e '.=={}'
+fi

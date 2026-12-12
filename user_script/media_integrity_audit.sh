@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.7.0"
+readonly SCRIPT_VERSION="4.7.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -734,10 +734,16 @@ usr_run_log_start() {
 # Resolve verifier and library mappings without guessing container paths.
 integrity_discover_paths() {
     md_role bazarr BAZARR_CONTAINER && md_role sabnzbd SAB_CONTAINER || return 1
-    local worker sab scope excluded
+    local worker sab scope excluded sab_data sab_config
     worker=$(pd_query map "$BAZARR_CONTAINER" "$MEDIA_CONTAINER_ROOT") || { pd_error "$worker";return 1; }
     MEDIA_HOST_ROOT=$(jq -er .hostPath <<<"$worker") || return 1
     sab=$(pd_query sab "${SAB_CONTAINER:-sabnzbd}") || { pd_error "$sab";return 1; }
+    FORMULA1_AUDIT_REQUEST_DIR=""
+    if sab_data=$(pd_query map "$SAB_CONTAINER" /data) && \
+       [[ $(jq -r .hostPath <<<"$sab_data") == "$MEDIA_HOST_ROOT" ]] && \
+       sab_config=$(pd_query map "$SAB_CONTAINER" /config); then
+        FORMULA1_AUDIT_REQUEST_DIR="$(jq -r .hostPath <<<"$sab_config")/scripts/state/formula1-sabnzbd/audit"
+    fi
     mapfile -t RECOVERY_DOWNLOAD_ROOTS < <(jq -r '.paths.download_dir.host,.paths.complete_dir.host' <<<"$sab")
     excluded=$(printf '%s\n' "${LIBRARY_EXCLUSIONS[@]}" | jq -Rsc 'split("\n")|map(select(length>0))') || return 1
     scope=$(md_query libraries "$MEDIA_HOST_ROOT" "$excluded") || { pd_error "$scope";return 1; }
@@ -2576,6 +2582,35 @@ recovery_schedule() {
     jq --argjson scope "$scope" '.paths|=map(. as $p|select(any($scope[];. as $s|$p|startswith($s+"/"))))|.evidencePaths|=map(. as $p|select(any($scope[];. as $s|$p|startswith($s+"/"))))' "$TMP_DIR/recovery-schedule.json" >"$TMP_DIR/recovery-schedule.next" && mv "$TMP_DIR/recovery-schedule.next" "$TMP_DIR/recovery-schedule.json"
 }
 
+# Requests may prioritize a read-only decode. They are neither a fault report
+# nor evidence for Arr replacement. Match the current file before admission.
+formula1_audit_requests() {
+    local queue="${FORMULA1_AUDIT_REQUEST_DIR:-}" request key value media identity requested relative file now recorded
+    local count=0
+    [[ -n "$queue" && -d "$queue" && ! -L "$queue" ]] || { printf '{}\n'; return 0; }
+    now=$(date +%s)
+    for request in "$queue"/*.request; do
+        [[ -f "$request" && ! -L "$request" ]] || continue
+        [[ $(stat -c %s -- "$request") -le 4096 ]] || continue
+        media="" identity="" requested=""
+        while IFS='=' read -r key value; do
+            case "$key" in media) media="$value";; identity) identity="$value";; requested) requested="$value";; esac
+        done < "$request"
+        [[ "$media" == /data/formula1/* && ! "$media" =~ [[:cntrl:]] && "$requested" =~ ^[0-9]{10}$ ]] || continue
+        (( requested <= now && requested >= now-2592000 )) || continue
+        relative="${media#/data/}"
+        integrity_scope_allows "$relative" || continue
+        file="$MEDIA_HOST_ROOT/$relative"
+        [[ -f "$file" && ! -L "$file" && $(realpath -e -- "$file") == "$file" ]] || continue
+        [[ -n "$identity" && $(TZ=UTC stat -c '%i:%s:%y:%z' -- "$file") == "$identity" ]] || continue
+        recorded=$(jq -r --arg path "$relative" '.files[$path].verifiedAt // 0 | floor' "$TMP_DIR/state.json") || continue
+        (( recorded < requested )) || continue
+        jq -cn --arg path "$relative" --argjson time "$requested" '{key:$path,value:$time}'
+        count=$((count+1))
+        (( count < 12 )) || break
+    done | jq -s 'from_entries'
+}
+
 recovery_resume() (
     if [[ "${ARR_MUTATION_COORDINATION_ACTIVE:-false}" != true ]];then recovery_resume_core "$@";return $?;fi
     local coordinated_app fd
@@ -3090,6 +3125,9 @@ class Audit:
         if entry.get(slot):
             self.state['resolved'].append(dict(entry.pop(slot),path=path,resolvedAt=int(time.time()),resolution=reason))
             self.dirty=True
+    def formula1_followup(self,path,entry):
+        requested=self.cfg.get('formula1Followups',{}).get(path,0)
+        return requested>0 and entry.get('verifiedAt',0)<requested
     def inventory(self):
         root=self.cfg['root'];complete=True
         if self.cfg.get('targeted'):
@@ -3816,7 +3854,7 @@ class Audit:
             self.attempt(path,entry,'deferred_recent_change')
             return
         fd=None;start=time.monotonic();outcome='interrupted_or_unverified'
-        sampling=self.cfg.get('sampling',False) and not self.cfg.get('targeted') and path not in self.cfg.get('recoveryPriority',[]) and path not in self.cfg.get('evidencePaths',[]) and not entry.get('replacementPending') and not entry.get('issue') and not entry.get('auditIssue')
+        sampling=self.cfg.get('sampling',False) and not self.cfg.get('targeted') and not self.formula1_followup(path,entry) and path not in self.cfg.get('recoveryPriority',[]) and path not in self.cfg.get('evidencePaths',[]) and not entry.get('replacementPending') and not entry.get('issue') and not entry.get('auditIssue')
         self.file_deadline=start+(self.cfg.get('sampleFileWallSeconds',90) if sampling else self.cfg['fileSliceSeconds'])
         try:
             fd=self.open_file(path,entry);self.run_paths['opened'].add(path)
@@ -3908,6 +3946,9 @@ class Audit:
                 if path in self.cfg.get('evidencePaths',[]):continue
                 f=self.state['files'][path]
                 if f.get('notBefore',0)>now:continue
+                if path in self.cfg.get('formula1Followups',{}):
+                    if self.formula1_followup(path,f):new.append(path)
+                    continue
                 if self.cfg.get('sampling') and not f.get('issue') and not f.get('auditIssue') and path not in self.cfg.get('recoveryPriority',[]) and not f.get('replacementPending'):
                     passed=(f.get('sample') or {}).get('verifiedAt',0)
                     if passed and now-passed<self.cfg['recheckDays']*86400:continue
@@ -3923,7 +3964,7 @@ class Audit:
             if not new and not old:break
             def order(path):
                 f=self.state['files'][path]
-                return (path not in self.cfg.get('recoveryPriority',[]),self.cfg.get('priorityDeadlines',{}).get(path,0),not bool(f.get('issue') or f.get('auditIssue')),not bool(f.get('offset',0)),int(f.get('lastAttemptAt',0)//3600),min(self.cfg.get('fileSliceSeconds',30),max(1,f.get('size',0)/52428800)),f.get('lastAttemptAt',0),f.get('verifiedAt',0),path)
+                return (path not in self.cfg.get('recoveryPriority',[]),self.cfg.get('priorityDeadlines',{}).get(path,0),not (self.formula1_followup(path,f) or f.get('issue') or f.get('auditIssue')),not bool(f.get('offset',0)),int(f.get('lastAttemptAt',0)//3600),min(self.cfg.get('fileSliceSeconds',30),max(1,f.get('size',0)/52428800)),f.get('lastAttemptAt',0),f.get('verifiedAt',0),path)
             new.sort(key=order);old.sort(key=order)
             lane='new' if new and (not old or spent['new']<=0.6*sum(spent.values())) else 'old'
             eligible=new if lane=='new' else old
@@ -4124,6 +4165,11 @@ main() {
         return 0
     fi
     recovery_schedule || return 1
+    if [[ "$MODE" == scan ]]; then
+        formula1_audit_requests > "$TMP_DIR/formula1-followups.json" || return 1
+    else
+        printf '{}\n' > "$TMP_DIR/formula1-followups.json"
+    fi
     if [[ "$MODE" == recover || "$MODE" == priority ]] && ! jq -e '.paths|length>0' "$TMP_DIR/recovery-schedule.json" >/dev/null;then
         write_report OK 'Bounded native recovery follow-up; no imported replacement awaiting decoder work';return $?
     fi
@@ -4144,7 +4190,7 @@ main() {
     worker_control run "$VIDEO_THREADS" || { write_report DEFERRED 'Worker control unavailable; no decoder started';return 0; }
     input="$TMP_DIR/input.json"
     if [[ -f "$RECOVERY_FILE" ]]; then cp "$RECOVERY_FILE" "$TMP_DIR/recovery-input.json";else printf '{"schema":1,"actions":{}}' >"$TMP_DIR/recovery-input.json";fi
-    jq -n --slurpfile state "$TMP_DIR/state.json" --slurpfile recovery "$TMP_DIR/recovery-input.json" --slurpfile schedule "$TMP_DIR/recovery-schedule.json" --arg root "$MEDIA_CONTAINER_ROOT" --arg hostRoot "$MEDIA_HOST_ROOT" \
+    jq -n --slurpfile state "$TMP_DIR/state.json" --slurpfile recovery "$TMP_DIR/recovery-input.json" --slurpfile schedule "$TMP_DIR/recovery-schedule.json" --slurpfile f1 "$TMP_DIR/formula1-followups.json" --arg root "$MEDIA_CONTAINER_ROOT" --arg hostRoot "$MEDIA_HOST_ROOT" \
       --argjson libraries "$libraries" --arg toolset "$toolset" --arg mode "$MODE" \
       --argjson runsPerWeek "$regular_runs" --argjson gpuEnabled "$GPU_SAMPLING_ENABLED" --argjson invocationBudget "$MAX_RUNTIME_SECONDS" --arg invocation "${OPS_RUN_ID:-${invocation_started}_$$}" --argjson invocationEpoch "$invocation_started" --arg token "$WORKER_TOKEN" --argjson sample "$SAMPLE_MEDIA_SECONDS" --argjson sampleWall "$SAMPLE_FILE_WALL_SECONDS" \
       --argjson targeted "$( [[ "$MODE" == recover || "$MODE" == priority ]] && printf true || printf false )" --argjson budget "$worker_budget" --argjson quick "$QUICK_PASS_MAX_SECONDS" --argjson threads "$VIDEO_THREADS" --argjson memory "$DECODER_MEMORY_MIB" \
@@ -4152,7 +4198,7 @@ main() {
       --argjson recheck "$RECHECK_DAYS" --argjson settle "$SETTLE_SECONDS" --argjson max "$MAX_STATE_BYTES" \
       '{state:$state[0],config:{root:$root,hostRoot:$hostRoot,libraries:$libraries,toolset:$toolset,mode:$mode,
        scopeVerified:true,runsPerWeek:$runsPerWeek,gpuEnabled:$gpuEnabled,invocationBudgetSeconds:$invocationBudget,invocationId:$invocation,invocationEpoch:$invocationEpoch,sampling:true,sampleSeconds:$sample,sampleFileWallSeconds:$sampleWall,controlToken:$token,targeted:$targeted,budgetSeconds:$budget,quickBudgetSeconds:$quick,threads:$threads,memoryMiB:$memory,segmentSeconds:$segment,segmentWallSeconds:$wall,
-       fileSliceSeconds:$slice,recheckDays:$recheck,settleSeconds:$settle,maxStateBytes:$max,recoveryPriority:$schedule[0].paths,evidencePaths:$schedule[0].evidencePaths,confirmationRanges:($schedule[0].confirmationRanges // {}),witnessOffsets:($schedule[0].witnessOffsets // {}),priorityDeadlines:($schedule[0].priorityDeadlines // {}),recheckAfter:($schedule[0].recheckAfter // {})}}' >"$input" || return 1
+       fileSliceSeconds:$slice,recheckDays:$recheck,settleSeconds:$settle,maxStateBytes:$max,formula1Followups:$f1[0],recoveryPriority:$schedule[0].paths,evidencePaths:$schedule[0].evidencePaths,confirmationRanges:($schedule[0].confirmationRanges // {}),witnessOffsets:($schedule[0].witnessOffsets // {}),priorityDeadlines:($schedule[0].priorityDeadlines // {}),recheckAfter:($schedule[0].recheckAfter // {})}}' >"$input" || return 1
     program=$(worker_program) || return 1
     mkfifo "$TMP_DIR/events" || return 1
     (

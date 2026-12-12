@@ -18,6 +18,13 @@ Scope is `movies`, `series` and `formula1` under the verified media root. Secure
 libraries, downloads/quarantine, symlinks, disk images, standalone audio and
 subtitles are outside the normal audit. Library reads can spin up array disks.
 
+The scheduled audit accepts bounded read-only follow-up requests from the
+Formula 1 SABnzbd importer. It discovers the existing SABnzbd mounts and
+matches the inode, size and timestamps before prioritizing deep verification
+of the exact current file. Changed files and requests older than 30 days are
+ignored. Requests signal missing coverage only and cannot authorize native
+recovery or library mutations.
+
 ## Normal workflow
 
 1. Validate mounts, array state, worker tools and committed state. Preserve the

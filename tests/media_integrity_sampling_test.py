@@ -42,6 +42,11 @@ with tempfile.TemporaryDirectory() as d:
  deep=copy.deepcopy(cfg);deep.update(targeted=True,recoveryPriority=['movies/a.mkv']);duration=10
  f=execute({'schema':1,'files':{}},deep)
  assert f.stats['cyclesCompleted']==1 and f.stats['sampleFilesPassed']==0
+ # Importer follow-ups use deep verification without adding an Arr recovery.
+ follow=copy.deepcopy(cfg);follow['formula1Followups']={'series/c.mkv':int(time.time())}
+ resume=execute({'schema':1,'files':{}},follow)
+ assert resume.state['files']['series/c.mkv']['verifiedAt']>0
+ assert resume.stats['cyclesCompleted']==1 and resume.stats['sampleFilesPassed']==2
  # A late sample failure must not make a successful tail recheck count as full
  # coverage. Review the failing interval then decode the missing prefix as well.
  duration=3600;seeks.clear();review=copy.deepcopy(a.state)

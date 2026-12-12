@@ -106,6 +106,8 @@ programmes remain in their existing order.
 Sample decoding cannot establish client-specific Plex Direct Play or detect all
 damage between samples. The separate [media integrity audit](media-integrity-audit.md)
 uses Bazarr's existing tools for deeper checks of the Formula 1 library.
+Replacements of invalid media and imports with incomplete sample coverage
+enqueue an identity-bound follow-up for the next scheduled audit.
 
 ## 1. backup_boot_disk
 
