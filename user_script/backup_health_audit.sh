@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.28.1"
+readonly SCRIPT_VERSION="1.28.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1270,8 +1270,9 @@ audit_media_postcopy_outcome() {
     start=$(jq -er '.startedAt|select(type=="number" and .>0)' "$record") || return 1
     end=$(jq -er '.lastCompletedAt|select(type=="number" and .>0)' "$record") || return 1
     jq -e '.executionStatus=="FAILED" and .lastExitCode==1' "$record" >/dev/null || return 1
-    if jq -e --slurpfile copy "$success" --argjson now "$NOW" '.mediaRestore as $m|$copy[0].schema==2 and $copy[0].status=="OK" and $copy[0].copy=="OK" and $copy[0].verification=="rsync_transfer_verified" and ($copy[0].jobs|length)>0 and all($copy[0].jobs[];.exitCode==0) and ($m.sourceRunId|type)=="string" and ($m.sourceRunId|length)>0 and $m.status=="OK" and $m.resolvedPreviousUnverified==true and $m.opportunistic==true and $m.epoch<=$now and $m.epoch>=$copy[0].epoch and $m.sourceRunId==$copy[0].runId and $m.policySha256==$copy[0].policySha256' "$native" >/dev/null;then
-        audit_log 'Prior unverified restore sample later passed under an owned ISS lease; original copy and execution timestamps retained'
+    if jq -e --slurpfile copy "$success" --argjson now "$NOW" --argjson start "$start" --argjson end "$end" '.mediaRestore as $m|$copy[0].schema==2 and $copy[0].status=="OK" and $copy[0].name=="backup_media_remote" and .name=="backup_media_remote" and .copy=="OK" and .verification=="rsync_transfer_verified" and $copy[0].startedAt>=$start-2 and $copy[0].startedAt<=$start+2 and $copy[0].epoch>=$start-2 and $copy[0].epoch<=$end+5 and $copy[0].copy=="OK" and $copy[0].verification=="rsync_transfer_verified" and ($copy[0].jobs|length)>0 and all($copy[0].jobs[];.exitCode==0) and ($m.sourceRunId|type)=="string" and ($m.sourceRunId|length)>0 and $m.status=="OK" and $m.resolvedPreviousUnverified==true and $m.opportunistic==true and $m.epoch<=$now and $m.epoch>=$copy[0].epoch and $m.sourceRunId==$copy[0].runId and $m.policySha256==$copy[0].policySha256' "$native" >/dev/null;then
+        # stdout is reserved for an unresolved finding. Empty success tells
+        # the caller that this exact copy's later restore sample is verified.
         return 0
     fi
     jq -e --argjson start "$start" --argjson end "$end" '
@@ -1418,7 +1419,11 @@ audit_script_executions() {
         status=$(jq -r .executionStatus "$record");epoch=$(jq -r '.lastCompletedAt // 0' "$record")
         if [[ "$status" == FAILED ]] && ! { [[ "$role" == media_cleanup ]] && audit_cleanup_repaired; };then
           if [[ "$role" == backup_media_remote ]] && native_summary=$(audit_media_postcopy_outcome "$record");then
-              execution_finding "$role" "$name: $native_summary"
+              if [[ -n "$native_summary" ]];then
+                  execution_finding "$role" "$name: $native_summary"
+              else
+                  audit_log "$name: Later restore sample verified; prior copy/execution timestamps retained"
+              fi
           else
               native_summary=$(audit_execution_outcome "$role" "$record")
               # Producer logs/receipts retain performance and worker details.

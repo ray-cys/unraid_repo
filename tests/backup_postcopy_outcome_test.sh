@@ -67,6 +67,34 @@ for mutation in '.epoch=900' '.startedAt=9990' '.jobs[0].exitCode=23' '.copy="FA
  if audit_media_postcopy_outcome "$record";then echo 'Unrelated/failed copy evidence accepted';exit 1;fi
  cp "$fixture/original" "$STATUS_DIR/backup_media_remote.last-success.json"
 done
+# A later verified restore is a resolved condition, never stdout finding text.
+jq '.+{runId:"copy-1",policySha256:"policy-1"}' "$STATUS_DIR/backup_media_remote.last-success.json" >"$fixture/next";mv "$fixture/next" "$STATUS_DIR/backup_media_remote.last-success.json"
+jq '.mediaRestore={status:"OK",epoch:2400,sourceRunId:"copy-1",policySha256:"policy-1",opportunistic:true,resolvedPreviousUnverified:true}' "$STATUS_DIR/backup_media_remote.json" >"$fixture/next";mv "$fixture/next" "$STATUS_DIR/backup_media_remote.json"
+audit_log(){ printf 'LOG: %s\n' "$*"; }
+message=$(audit_media_postcopy_outcome "$record")
+[[ -z "$message" ]]
+# Exercise the caller: resolved proof must not become a blank/log-line finding.
+STATE_DIR="$fixture/audit";mkdir -p "$STATE_DIR/receipts" "$fixture/pending"
+USR_OPS_EXECUTION_ROOT="$STATUS_DIR/execution"
+USR_OPS_DELIVERY_ROOT="$fixture/pending";USR_OPS_DELIVERY_RAM_ROOT="$fixture/pending"
+MEDIA_HEALTH_STATE_DIR="$fixture/monitor"
+jq '.schema=1' "$record" >"$USR_OPS_EXECUTION_ROOT/backup_media_remote.json"
+jq '.jobs[0].enabled=true' "$AUDIT_CATALOG_FILE" >"$fixture/next";mv "$fixture/next" "$AUDIT_CATALOG_FILE"
+usr_scripts_due_window(){ printf '{"cutoff":0,"lastDue":1000}'; }
+audit_script_active(){ return 1; }
+FINDINGS=()
+audit_script_executions >"$fixture/resolved-audit.log"
+[[ ${#FINDINGS[@]} == 0 ]]
+grep -q 'Later restore sample verified' "$fixture/resolved-audit.log"
+# Matching an older copy must not hide a newer failed invocation.
+printf '{"executionStatus":"FAILED","lastExitCode":1,"startedAt":3000,"lastCompletedAt":4000}' >"$fixture/new-execution.json"
+if audit_media_postcopy_outcome "$fixture/new-execution.json";then echo 'Older restore hid a newer failure';exit 1;fi
+for mutation in '.mediaRestore.policySha256="other"' '.mediaRestore.sourceRunId="other"' '.mediaRestore.epoch=9999' '.mediaRestore.resolvedPreviousUnverified=false';do
+ cp "$STATUS_DIR/backup_media_remote.json" "$fixture/native-original"
+ jq "$mutation" "$fixture/native-original" >"$STATUS_DIR/backup_media_remote.json"
+ if audit_media_postcopy_outcome "$record";then echo 'Unproven restore accepted';exit 1;fi
+ cp "$fixture/native-original" "$STATUS_DIR/backup_media_remote.json"
+done
 jq '.copy="FAILED"' "$STATUS_DIR/backup_media_remote.json" >"$fixture/next";mv "$fixture/next" "$STATUS_DIR/backup_media_remote.json"
 if audit_media_postcopy_outcome "$record";then echo 'Actual copy failure hidden';exit 1;fi
 AUDIT
