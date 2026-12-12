@@ -57,6 +57,12 @@ as the category's post-processing script. Its release is listed under
 `integrations` in the version inventory. On Hubble, run
 `docker exec sabnzbd /config/scripts/formula1_sabnzbd.sh --version` to check it.
 
+- `docker exec -u 99:100 sabnzbd /config/scripts/formula1_sabnzbd.sh --status`
+  reads validation tool versions and the latest durable job outcomes.
+- `docker exec -u 99:100 sabnzbd /config/scripts/formula1_sabnzbd.sh --verify-tools`
+  checks both tool commands and the approved bundle checksum manifest. Run this
+  after a SABnzbd image update. Both commands avoid downloading or importing media.
+
 The script requires the SABnzbd 5.2+ `SAB_*` environment. A call without job
 context skips safely. `F1_SAB_JOB_PARENT` defaults to
 `<completed root>/formula1` and must contain individual job folders.
@@ -71,8 +77,31 @@ FFprobe inspects the primary streams and flags protected video or audio before
 FFmpeg sample-decodes them. Tool outages, inconclusive checks, and bad downloads
 leave the job available for review. A validated release can replace a confirmed
 bad copy even at the same byte size or a lower rank. Healthy copies still follow
-the regular upgrade policy. Distinct replacements arrive through the hourly RSS
-feed or a manually submitted job in the same category.
+the upgrade policy using measured height and frame rate, then 8-bit H.264
+compatibility, feed preference, and the minimum size increase. Equal-size
+nonidentical files without an approved upgrade remain available for review.
+
+The year, round and programme slot determine matching and locking across both
+filename conventions. The existing display name is retained on replacement.
+An interrupted cross-extension replacement is recovered on the next job for
+that slot using the journal and the old and new file identities. The staged copy
+is published by rename. Existing multi-file slots that lack a recovery journal
+require review.
+
+`F1_VALIDATION_BUDGET_SECONDS` defaults to 120 seconds per job for probes and
+decodes, with individual commands capped at 30 seconds. Pass records are keyed
+by exact file identity and a tool fingerprint. Sample coverage is recorded in
+successful receipts. Confirmed bad payloads are fingerprinted when readable
+within the hash time limit, and known repeats can be held before decoding.
+Held media gets a 14-day review date and remains in the completed folder until
+reviewed. Tool outages have no automatic expiry. The script does not purge
+held jobs or the library.
+
+Distinct replacements arrive through the hourly RSS feed or a manually submitted
+job in the same category. Hubble's recovery rule for Abu Dhabi S23E15 accepts
+corrected or alternate releases for that slot before the ordinary RSS filters.
+The feed must still supply an eligible title. The blanket rules for other
+programmes remain in their existing order.
 
 Sample decoding cannot establish client-specific Plex Direct Play or detect all
 damage between samples. The separate [media integrity audit](media-integrity-audit.md)

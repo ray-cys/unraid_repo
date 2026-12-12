@@ -26,7 +26,7 @@ printf '#!/usr/bin/env bash\nif [[ "${TEST_SCAN_FAILURE:-}" == 1 ]]; then\n  %q 
 printf '#!/usr/bin/env bash\nif [[ "${TEST_STATE_FAILURE:-}" == 1 && "${!#}" == "$F1_SCRIPT_STATE_DIR"/targets/*.state ]]; then exit 1; fi\nexec %q "$@"\n' \
   "$mv_bin" > "$fixture/bin/mv"
 # shellcheck disable=SC2016
-printf '#!/usr/bin/env bash\nif [[ "${TEST_CLEANUP_FAILURE:-}" == 1 && "${!#}" == "$F1_SAB_JOB_PARENT"/* ]]; then printf "directory not empty\\n" >&2; exit 1; fi\nexec %q "$@"\n' \
+printf '#!/usr/bin/env bash\nif [[ "${TEST_CLEANUP_FAILURE:-}" == 1 && "${!#}" == "$F1_SAB_JOB_PARENT"/* ]]; then printf "directory not empty\\n" >&2; exit 1; fi\nif [[ "${TEST_REPLACEMENT_FAILURE:-}" == 1 && "${!#}" == "$F1_DEST_DIR"/*.mkv ]]; then exit 1; fi\nexec %q "$@"\n' \
   "$rm_bin" > "$fixture/bin/rm"
 cat > "$fixture/bin/protected-ffprobe" <<'PROBE'
 #!/usr/bin/env bash
@@ -68,7 +68,8 @@ expect() {
   fi
   printf 'PASS %s\n' "$message"
 }
-expect 0 'formula1_sabnzbd.sh 2.0.0' "$script" --version
+expect 0 'formula1_sabnzbd.sh 2.1.0' "$script" --version
+expect 0 'Verified tools:' "$script" --verify-tools
 expect 0 'No SABnzbd post-processing context' "$script"
 expect 1 'requires SABnzbd 5.2+' "$script" test.nzb test test '' f1 '' 0
 expect 1 'Incomplete SABnzbd environment' env SAB_SCRIPT=formula1_sabnzbd.sh "$script"
@@ -90,9 +91,21 @@ new_job "$press" bad.mkv
 expect 1 'Incoming media did not pass playback validation' run_job
 test -f "$source/bad.mkv"
 cmp -s "$press_target" "$source/bad.mkv"
+expect 1 'Previously confirmed bad payload' run_job
 new_job "${press/1080p/720p}" healthy.mkv
 expect 0 'Replaced invalid existing media' run_job
 cmp -s "$press_target" "$fixture/assets/healthy.mkv"
+
+new_job Formula1.2026.Round23.UAE.Post-Race.Press.Conference.F1TV.1080p-MWR healthy.mkv
+F1_NAMING_PROFILE=kometa expect 0 'Byte-identical duplicate' run_job
+test -f "$press_target"
+test "$(find "$F1_DEST_DIR/F1 2026/Season 23" -type f | wc -l)" -eq 1
+
+new_job Formula1.2026.Round18.United.States.Free.Practice.1.F1TV.1080p-MWR healthy.mkv
+expect 0 'S18E02 - United States Grand Prix - FP1.mkv' run_job
+new_job Formula1.2026.Round18.United.States.Race.Qualifying.F1TV.1080p-MWR healthy.mkv
+expect 1 'Unsupported or ambiguous Formula 1 session' run_job
+test -f "$source/healthy.mkv"
 
 new_job Formula1.2026.Round23.Abu.Dhabi.Post-Race.Press.Conference.F1TV.2160p-MWR healthy.mp4
 mv -- "$source/healthy.mp4" "$source/protected.mp4"
@@ -120,7 +133,7 @@ expect 0 'Byte-identical duplicate' run_job
 test ! -e "$source"
 
 new_job Formula1.2026.Round22.Las.Vegas.Race.F1TV.1080p-MWR healthy.mkv
-lock_stem="$F1_DEST_DIR/F1 2026/Season 22/S22E13 - Las Vegas Grand Prix - Race"
+lock_stem="$F1_DEST_DIR/2026/22/13"
 key=$(printf '%s' "$lock_stem" | cksum | awk '{print $1 "-" $2}')
 exec 9>>"$F1_SCRIPT_STATE_DIR/locks/$key.flock"
 flock -x -n 9
@@ -132,3 +145,15 @@ TEST_CLEANUP_FAILURE=1 PATH="$fixture/bin:$PATH" expect 0 'source cleanup is inc
 test -f "$source/healthy.mkv"
 expect 0 'Byte-identical duplicate' run_job
 test ! -e "$source"
+
+new_job Formula1.2026.Round24.Example.Race.F1LIVE.1080p-MWR healthy.mkv
+expect 0 'Outcome: Imported' run_job
+old_file="$F1_DEST_DIR/F1 2026/Season 24/S24E13 - Example Grand Prix - Race.mkv"
+new_file="${old_file%.mkv}.mp4"
+new_job Formula1.2026.Round24.Alias.Race.F1TV.1080p-MWR healthy.mp4
+TEST_REPLACEMENT_FAILURE=1 PATH="$fixture/bin:$PATH" expect 0 'Previous file or state needs recovery' run_job
+test -f "$old_file" && test -f "$new_file" && test -f "$source/healthy.mp4"
+expect 0 'Recovered an interrupted replacement' run_job
+test ! -e "$old_file" && test -f "$new_file"
+test ! -e "$source"
+expect 0 'Receipts by outcome' "$script" --status

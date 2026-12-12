@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
 # Release scope: SABnzbd integration.
-readonly SCRIPT_VERSION="2.0.0"
+readonly SCRIPT_VERSION="2.1.0"
 if [[ "${1:-}" == --version && $# == 1 ]]; then
   printf 'formula1_sabnzbd.sh %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -52,7 +52,18 @@ CLEANUP_RETRY_SECONDS="${F1_CLEANUP_RETRY_SECONDS:-1}"
 FFMPEG="${F1_FFMPEG:-}"
 FFPROBE="${F1_FFPROBE:-}"
 MEDIA_TOOLS_DIR=/config/formula1-tools
-MEDIA_TIMEOUT=60
+MEDIA_TIMEOUT=30
+VALIDATION_BUDGET="${F1_VALIDATION_BUDGET_SECONDS:-120}"
+FINGERPRINT_TIMEOUT=45
+STATUS_ONLY=false
+VERIFY_TOOLS=false
+if [[ "${1:-}" == --verify-tools && $# == 1 ]]; then
+  VERIFY_TOOLS=true
+  shift
+elif [[ "${1:-}" == --status && $# == 1 ]]; then
+  STATUS_ONLY=true
+  shift
+fi
 
 # ---------------------------------------------------------------------------
 # Session definitions
@@ -110,6 +121,16 @@ KOMETA_LABEL["Race"]="Race Session"
 KOMETA_LABEL["Post-Race.Show"]="Post-Race Analysis"
 KOMETA_LABEL["Post-Race.Press.Conference"]="Post-Race Press Conference"
 
+# Longer labels precede their constituent words during token matching.
+SESSION_NAMES=(
+  "Post-Race.Press.Conference" "Post-Qualifying.Show" "Pre-Qualifying.Show"
+  "Sprint.Qualifying" "Pre-Sprint.Show" "Post-Sprint.Show"
+  "Pre-Race.Show" "Post-Race.Show" "Weekend.Warm-Up"
+  "Free.Practice.1" "Free.Practice.2" "Free.Practice.3"
+  "Practice.1" "Practice.2" "Practice.3" "Sprint.Shootout"
+  "FP1" "FP2" "FP3" "Qualifying" "Sprint" "Race"
+)
+
 # ---------------------------------------------------------------------------
 # Logging and safety helpers
 # ---------------------------------------------------------------------------
@@ -126,6 +147,9 @@ finish() {
   local outcome="$1"
   local detail="$2"
   FINAL_REPORTED=1
+  if [[ -n "${RECEIPT_FILE:-}" ]]; then
+    write_receipt "$outcome" "$detail" || printf '[Formula 1] Could not save outcome receipt.\n'
+  fi
   printf '[Formula 1] Outcome: %s | Job: %s | %s\n' "$outcome" "$JOB_NAME" "$detail"
 }
 
@@ -226,10 +250,47 @@ normalize_words() {
   printf '%s' "$value"
 }
 
-session_pattern() {
-  local value="$1"
-  value=${value//./[._[:space:]-]+}
-  printf '%s' "$value"
+parse_session() {
+  local LC_ALL=C IFS=' '
+  local text="${1//[-._]/ }" word alias label haystack event="" tail=""
+  local index length end=0 start=-1
+  local -a words label_words
+  IFS=' ' read -r -a words <<< "$text"
+  for index in "${!words[@]}"; do
+    word="${words[index],,}"
+    case "$word" in
+      f1tv|f1live|f1kids|antp|sky|web|webrip|1080p|2160p|720p|h264|h265|x264|x265|hevc) break ;;
+      live) if (( start >= 0 )); then break; fi ;;
+    esac
+    (( index < end )) && continue
+    haystack="${words[*]:index}"
+    haystack="${haystack,,} "
+    for alias in "${SESSION_NAMES[@]}"; do
+      label="${alias//[-.]/ }"
+      [[ "$haystack" == "${label,,} "* ]] || continue
+      (( start == -1 )) || return 1
+      start="$index"
+      IFS=' ' read -r -a label_words <<< "$label"
+      length="${#label_words[@]}"
+      end=$((index + length))
+      SESSION_KEY="$alias"
+      case "$alias" in
+        *Practice.1) SESSION_KEY=FP1 ;;
+        *Practice.2) SESSION_KEY=FP2 ;;
+        *Practice.3) SESSION_KEY=FP3 ;;
+        Sprint.Shootout) SESSION_KEY=Sprint.Qualifying ;;
+      esac
+      break
+    done
+    if (( start == -1 )); then
+      event+="${event:+ }${words[index]}"
+    elif (( index >= end )); then
+      tail+="${tail:+ }${word}"
+    fi
+  done
+  (( start > 0 )) || return 1
+  [[ "$tail" =~ ^((session|proper|repack|rerip|internal|v[0-9]+)([[:space:]]|$))*$ ]] || return 1
+  EVENT_RAW="$event"
 }
 
 source_feed() {
@@ -243,6 +304,8 @@ source_feed() {
     printf '%s' "F1LIVE"
   elif [[ "$value" =~ (^|[._[:space:]-])SKY([._[:space:]-]|$) ]]; then
     printf '%s' "SKY"
+  elif [[ "$value" =~ (^|[._[:space:]-])ANTP([._[:space:]-]|$) ]]; then
+    printf '%s' "ANTP"
   else
     printf '%s' "UNKNOWN"
   fi
@@ -288,6 +351,40 @@ write_state() {
   return 1
 }
 
+write_receipt() {
+  local outcome="$1" detail="$2" temp
+  temp=$(mktemp -- "${RECEIPT_FILE}.XXXXXX") || return 1
+  if {
+    printf 'time=%s\noutcome=%s\njob=%s\n' "$(date -u +%FT%TZ)" "$outcome" "$JOB_NAME"
+    printf 'reason=%s\nretain_until=%s\n' "${detail//$'\n'/ }" "${RETAIN_UNTIL:-}"
+  } > "$temp" && mv -fT -- "$temp" "$RECEIPT_FILE"; then
+    return 0
+  fi
+  rm -f -- "$temp"
+  return 1
+}
+
+report_status() {
+  resolve_media_tools
+  printf 'Validation tools: %s\n' "$TOOL_LABEL"
+  printf 'Tool fingerprint: %s\n' "$TOOL_ID"
+  printf 'Receipts by outcome (one latest result per job):\n'
+  local path
+  local -a receipts=()
+  for path in "$STATE_DIR"/receipts/*.result; do
+    [[ -f "$path" && ! -L "$path" ]] && receipts+=("$path")
+  done
+  if (( ${#receipts[@]} == 0 )); then
+    printf 'No job receipts recorded.\n'
+    return 0
+  fi
+  awk '/^outcome=/ {count[substr($0,9)]++} END {for (key in count) print count[key], key}' "${receipts[@]}" | sort -nr
+  printf 'Held-media review dates reached: '
+  awk -v today="$(date -u +%F)" '/^retain_until=20/ && substr($0,14) <= today {count++} END{print count+0}' "${receipts[@]}"
+  printf 'Latest job receipts:\n'
+  awk -F= '/^time=/{stamp=substr($0,6)} /^outcome=/{outcome=substr($0,9)} /^job=/{job=substr($0,5)} /^reason=/{reason=substr($0,8)} /^retain_until=/{print stamp " | " outcome " | " job " | " reason (length($0)>13 ? " | Review after " substr($0,14) : "")}' "${receipts[@]}" | sort -r | sed -n '1,8p'
+}
+
 media_size() {
   local size
   size=$(stat -c '%s' -- "$1") || return 1
@@ -308,6 +405,7 @@ container_header_valid() {
 }
 
 resolve_media_tools() {
+  local encoder decoder manifest=""
   if [[ -d "$MEDIA_TOOLS_DIR" ]]; then
     FFMPEG="${FFMPEG:-$MEDIA_TOOLS_DIR/ffmpeg}"
     FFPROBE="${FFPROBE:-$MEDIA_TOOLS_DIR/ffprobe}"
@@ -319,6 +417,108 @@ resolve_media_tools() {
     "$FFPROBE" != /* || ! -f "$FFPROBE" || ! -x "$FFPROBE" ]] || ! command -v timeout >/dev/null; then
     fail_preserving_source "Media validation requires executable FFmpeg and FFprobe paths and the timeout command"
   fi
+  MEDIA_DEADLINE=$((SECONDS + VALIDATION_BUDGET))
+  encoder=$(media_command "$FFMPEG" -version 2>&1) || fail_preserving_source "FFmpeg version check failed"
+  decoder=$(media_command "$FFPROBE" -version 2>&1) || fail_preserving_source "FFprobe version check failed"
+  TOOL_LABEL="${encoder%%$'\n'*} | ${decoder%%$'\n'*}"
+  if [[ "$FFMPEG" == "$MEDIA_TOOLS_DIR/ffmpeg" && "$FFPROBE" == "$MEDIA_TOOLS_DIR/ffprobe" && -r "$MEDIA_TOOLS_DIR/manifest.sha256" ]]; then
+    manifest=$(sha256sum -- "$MEDIA_TOOLS_DIR/manifest.sha256") || return 1
+  fi
+  TOOL_ID=$(printf '%s\n' "$SCRIPT_VERSION" "$encoder" "$decoder" "$manifest" \
+    "$(file_identity "$FFMPEG")" "$(file_identity "$FFPROBE")" | sha256sum)
+  TOOL_ID="${TOOL_ID%% *}"
+}
+
+media_command() {
+  local remaining=$((MEDIA_DEADLINE - SECONDS))
+  (( remaining > 0 )) || { printf 'Validation time budget exhausted\n' >&2; return 124; }
+  if (( remaining > MEDIA_TIMEOUT )); then remaining="$MEDIA_TIMEOUT"; fi
+  timeout -k 2 "$remaining" "$@"
+}
+
+file_identity() {
+  stat -Lc '%d:%i:%s:%y:%z' -- "$1"
+}
+
+publish_identity() {
+  stat -c '%d:%i:%s:%y' -- "$1"
+}
+
+read_cached_media() {
+  local cache="$1" id duration video audio height fps depth coverage
+  [[ -f "$cache" && ! -L "$cache" ]] || return 1
+  IFS='|' read -r id duration video audio height fps depth coverage < "$cache" || return 1
+  [[ "$id" == "$CACHE_KEY" && "$duration" =~ ^[0-9]+$ && "$height" =~ ^[0-9]+$ && \
+    "$fps" =~ ^[0-9]+$ && "$depth" =~ ^[0-9]+$ && "$video" =~ ^[a-zA-Z0-9_]+$ && \
+    "$audio" =~ ^[a-zA-Z0-9_]+$ && "$coverage" =~ ^(start|start-mid|start-mid-late)$ ]] || return 1
+  MEDIA_DURATION="$duration" MEDIA_VIDEO_CODEC="$video" MEDIA_AUDIO_CODEC="$audio"
+  MEDIA_HEIGHT="$height" MEDIA_FPS="$fps" MEDIA_DEPTH="$depth" MEDIA_COVERAGE="$coverage"
+}
+
+cache_media() {
+  local file="$1" extension="$2" key temp
+  key=$(printf '%s\n' "$TOOL_ID" "$extension" "$(file_identity "$file")" | sha256sum) || return 1
+  key="${key%% *}"
+  temp=$(mktemp -- "$STATE_DIR/validation/.result.XXXXXX") || return 1
+  if printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$key" "$MEDIA_DURATION" "$MEDIA_VIDEO_CODEC" \
+    "$MEDIA_AUDIO_CODEC" "$MEDIA_HEIGHT" "$MEDIA_FPS" "$MEDIA_DEPTH" "$MEDIA_COVERAGE" > "$temp" && \
+    mv -fT -- "$temp" "$STATE_DIR/validation/$key.pass"; then
+    return 0
+  fi
+  rm -f -- "$temp"
+  return 1
+}
+
+validate_cached() {
+  local file="$1" extension="$2" initial CACHE_KEY
+  MEDIA_ERROR=""
+  initial=$(file_identity "$file") || { MEDIA_ERROR="File identity is unreadable"; return 2; }
+  CACHE_KEY=$(printf '%s\n' "$TOOL_ID" "$extension" "$initial" | sha256sum) || return 2
+  CACHE_KEY="${CACHE_KEY%% *}"
+  if read_cached_media "$STATE_DIR/validation/$CACHE_KEY.pass"; then
+    printf '[Formula 1] Reused validation for unchanged file.\n'
+  else
+    validate_playback "$file" "$extension" || return $?
+    [[ $(file_identity "$file") == "$initial" ]] || { MEDIA_ERROR="File changed during validation"; return 2; }
+    cache_media "$file" "$extension" || printf '[Formula 1] Could not save validation cache.\n'
+  fi
+  [[ $(file_identity "$file") == "$initial" ]] || { MEDIA_ERROR="File changed during validation"; return 2; }
+}
+
+bad_payload_receipt() {
+  local file="$1" detail="$2" bytes stamp checksum receipt temp
+  bytes=$(media_size "$file") || return 1
+  stamp=$(file_identity "$file") || return 1
+  checksum=$(timeout -k 2 "$FINGERPRINT_TIMEOUT" sha256sum < "$file") || return 1
+  [[ $(file_identity "$file") == "$stamp" ]] || return 1
+  checksum="${checksum%% *}"
+  receipt="$STATE_DIR/bad/$bytes/$checksum.bad"
+  RETAIN_UNTIL=$(date -u -d '+14 days' +%F)
+  if [[ -f "$receipt" && ! -L "$receipt" ]]; then
+    BAD_DETAIL="Previously confirmed bad payload (SHA-256 ${checksum:0:12}); $detail"
+    return 0
+  fi
+  temp=$(mktemp -- "$STATE_DIR/bad/.result.XXXXXX") || return 1
+  if printf 'sha256=%s\nsize=%s\ntool_id=%s\nreason=%s\n' "$checksum" "$bytes" "$TOOL_ID" "$detail" > "$temp" && \
+    mv -fT -- "$temp" "$receipt"; then
+    BAD_DETAIL="$detail (SHA-256 ${checksum:0:12})"
+    return 0
+  fi
+  rm -f -- "$temp"
+  return 1
+}
+
+known_bad_payload() {
+  local file="$1" bytes="$2" id="$3" checksum record
+  local -a prior=("$STATE_DIR/bad/$bytes/"*.bad)
+  [[ -f "${prior[0]}" ]] || return 1
+  checksum=$(media_command sha256sum < "$file") || return 1
+  [[ $(file_identity "$file") == "$id" ]] || return 1
+  record="$STATE_DIR/bad/$bytes/${checksum%% *}.bad"
+  [[ -f "$record" && ! -L "$record" ]] || return 1
+  [[ $(state_value_for "$record" tool_id "") == "$TOOL_ID" ]] || return 1
+  BAD_DETAIL=$(state_value_for "$record" reason "previously failed decoding")
+  RETAIN_UNTIL=$(date -u -d '+14 days' +%F)
 }
 
 # Returns 1 for media rejected by the tools, or 2 for an inconclusive check.
@@ -326,6 +526,7 @@ validate_playback() {
   local file="$1" extension="$2" demuxer duration output offset result sample_index
   local -a offsets=(0)
   MEDIA_ERROR=""
+  MEDIA_COVERAGE=start
 
   case "$extension" in
     mkv) demuxer=matroska ;;
@@ -342,12 +543,13 @@ validate_playback() {
 
   for sample_index in "${!offsets[@]}"; do
     offset="${offsets[$sample_index]}"
-    if output=$(timeout -k 5 "$MEDIA_TIMEOUT" "$FFMPEG" -hide_banner -nostdin \
+    if output=$(media_command "$FFMPEG" -hide_banner -nostdin \
       -v error -xerror -abort_on empty_output_stream -ss "$offset" -threads 2 \
       -protocol_whitelist file -f "$demuxer" -i "$file" \
       -map 0:V:0 -map 0:a:0 -t 3 -f null - 2>&1); then
       if [[ -z "$output" ]]; then
-        (( sample_index < 2 )) || return 0
+        if (( sample_index == 1 )); then MEDIA_COVERAGE="start-mid"; fi
+        if (( sample_index >= 2 )); then MEDIA_COVERAGE="start-mid-late"; return 0; fi
         continue
       fi
       result=1
@@ -375,31 +577,48 @@ validate_playback() {
 # prints a diagnostic and returns success.
 probe_media() {
   local file="$1" demuxer="$2" output result line field codec tag kind attached
-  local diagnostic="" duration="" video_found=0 audio_found=0
+  local diagnostic="" duration="" video_found=0 audio_found=0 height rate depth pix_fmt
   local -a fields
   MEDIA_VIDEO_CODEC=""
   MEDIA_AUDIO_CODEC=""
   MEDIA_DURATION=0
-  if output=$(timeout -k 5 "$MEDIA_TIMEOUT" "$FFPROBE" -v error \
+  MEDIA_HEIGHT=0 MEDIA_FPS=0 MEDIA_DEPTH=0
+  if output=$(media_command "$FFPROBE" -v error \
     -protocol_whitelist file -f "$demuxer" \
-    -show_entries 'format=duration:stream=codec_type,codec_name,codec_tag_string:stream_disposition=attached_pic' \
+    -show_entries 'format=duration:stream=codec_type,codec_name,codec_tag_string,height,avg_frame_rate,r_frame_rate,bits_per_raw_sample,pix_fmt:stream_disposition=attached_pic' \
     -of compact=p=1:nk=0 -i "$file" 2>&1); then
     while IFS= read -r line; do
       case "$line" in
         stream\|*)
-          codec="" tag="" kind="" attached=0
+          codec="" tag="" kind="" attached=0 height="" rate="" depth="" pix_fmt=""
           IFS='|' read -r -a fields <<< "$line"
           for field in "${fields[@]}"; do
             case "$field" in
               codec_name=*) codec="${field#*=}" ;;
               codec_tag_string=*) tag="${field#*=}" ;;
               codec_type=*) kind="${field#*=}" ;;
+              height=*) height="${field#*=}" ;;
+              r_frame_rate=*) rate="${field#*=}" ;;
+              avg_frame_rate=*) [[ "${field#*=}" == 0/0 ]] || rate="${field#*=}" ;;
+              bits_per_raw_sample=*) depth="${field#*=}" ;;
+              pix_fmt=*) pix_fmt="${field#*=}" ;;
               disposition:attached_pic=*) attached="${field#*=}" ;;
             esac
           done
           if [[ "$kind" == video && "$attached" == 0 && "$video_found" == 0 ]]; then
             video_found=1
             MEDIA_VIDEO_CODEC="$codec"
+            if [[ "$height" =~ ^[1-9][0-9]{0,4}$ ]]; then MEDIA_HEIGHT="$height"; fi
+            if [[ "$rate" =~ ^([1-9][0-9]{0,6})/([1-9][0-9]{0,6})$ ]]; then
+              MEDIA_FPS=$((1000 * BASH_REMATCH[1] / BASH_REMATCH[2]))
+            fi
+            if [[ "$depth" =~ ^(8|9|10|12|14|16)$ ]]; then
+              MEDIA_DEPTH="$depth"
+            elif [[ "$pix_fmt" =~ (9|10|12|14|16)(le|be)$ ]]; then
+              MEDIA_DEPTH="${BASH_REMATCH[1]}"
+            elif [[ "$pix_fmt" =~ ^yuvj?(420|422|444)p$ ]]; then
+              MEDIA_DEPTH=8
+            fi
           elif [[ "$kind" == audio && "$audio_found" == 0 ]]; then
             audio_found=1
             MEDIA_AUDIO_CODEC="$codec"
@@ -492,31 +711,111 @@ acquire_target_lock() {
 # Returns 0 when a validated incoming release is a policy-approved upgrade.
 # Resolution and feed preferences continue to use the existing release policy.
 incoming_is_upgrade() {
-  local incoming_feed="$1" existing_feed="$2"
-  local incoming_rank="$3" incoming_size="$4"
-  local existing_rank="$5" existing_size="$6" state_known="$7"
-
-  if (( state_known == 1 )); then
-    (( incoming_rank > existing_rank )) && return 0
-    (( incoming_rank < existing_rank )) && return 1
+  local existing_feed="$1" state_known="$2"
+  if (( IN_HEIGHT > 0 && MEDIA_HEIGHT > 0 && IN_HEIGHT != MEDIA_HEIGHT )); then
+    (( IN_HEIGHT > MEDIA_HEIGHT ))
+    return $?
   fi
 
-  if is_preferred_feed "$incoming_feed" && \
-    (( state_known == 1 )) && ! is_preferred_feed "$existing_feed"; then
-    return 0
+  if (( IN_FPS > 0 && MEDIA_FPS > 0 )); then
+    (( IN_FPS >= MEDIA_FPS - 1000 )) || return 1
+    (( IN_FPS <= MEDIA_FPS + 1000 )) || return 0
   fi
-  if (( state_known == 1 )) && is_preferred_feed "$existing_feed" && \
-    ! is_preferred_feed "$incoming_feed"; then
+  # Prefer the compatibility of an existing 8-bit AVC encode at equal
+  # resolution and rate. Higher bit depth alone is not an upgrade.
+  if [[ "$MEDIA_VIDEO_CODEC" == h264 && "$MEDIA_DEPTH" == 8 ]] && \
+    [[ "$IN_VIDEO_CODEC" != h264 || "$IN_DEPTH" != 8 ]]; then
     return 1
   fi
+  if [[ "$IN_VIDEO_CODEC" == h264 && "$IN_DEPTH" == 8 ]] && \
+    [[ "$MEDIA_VIDEO_CODEC" != h264 || "$MEDIA_DEPTH" != 8 ]]; then
+    return 0
+  fi
+  if (( state_known == 1 )); then
+    if is_preferred_feed "$FEED" && ! is_preferred_feed "$existing_feed"; then return 0; fi
+    if is_preferred_feed "$existing_feed" && ! is_preferred_feed "$FEED"; then return 1; fi
+  fi
+  (( IN_SIZE > OLD_SIZE && IN_SIZE >= OLD_SIZE * (100 + SIZE_UPGRADE_PERCENT) / 100 ))
+}
 
-  (( incoming_size >= existing_size * (100 + SIZE_UPGRADE_PERCENT) / 100 ))
+slot_media_file() {
+  local file="$1" name="${1##*/}" stem ext
+  ext="${name##*.}"
+  case "${ext,,}" in mkv|mp4|m4v|ts) ;; *) return 1 ;; esac
+  stem="${name%.*}"
+  [[ "${stem^^}" =~ ^(S${ROUND}E${EPISODE}|${ROUND}X${EPISODE})([^[:alnum:]]|$) ]]
+}
+
+record_publish() {
+  local temp new_id
+  new_id=$(publish_identity "$STAGED_FILE") || return 1
+  temp=$(mktemp -- "${JOURNAL}.XXXXXX") || return 1
+  if printf 'old=%s\nold_id=%s\nnew=%s\nnew_id=%s\nfeed=%s\nquality=%s\nrank=%s\nsize=%s\n' \
+    "${EXISTING_TARGET##*/}" "$EXISTING_ID" "${TARGET##*/}" "$new_id" \
+    "$FEED" "$IN_QUALITY" "$IN_QUALITY_RANK" "$IN_SIZE" > "$temp" && \
+    mv -fT -- "$temp" "$JOURNAL"; then
+    return 0
+  fi
+  rm -f -- "$temp"
+  return 1
+}
+
+recover_publish() {
+  local key value old="" new="" old_id="" new_id="" feed="" quality="" rank="" size=""
+  [[ -e "$JOURNAL" || -L "$JOURNAL" ]] || return 0
+  [[ -f "$JOURNAL" && ! -L "$JOURNAL" ]] || return 1
+  while IFS='=' read -r key value; do
+    case "$key" in
+      old) old="$value" ;; new) new="$value" ;;
+      old_id) old_id="$value" ;; new_id) new_id="$value" ;;
+      feed) feed="$value" ;; quality) quality="$value" ;;
+      rank) rank="$value" ;; size) size="$value" ;;
+      *) return 1 ;;
+    esac
+  done < "$JOURNAL"
+  [[ -n "$old" && -n "$new" && "$old" != "$new" && "$old" != */* && "$new" != */* && \
+    -n "$old_id" && -n "$new_id" && "$rank" =~ ^[0-3]$ && "$size" =~ ^[0-9]+$ ]] || return 1
+  slot_media_file "$old" && slot_media_file "$new" || return 1
+  old="$SEASON_DIR/$old"
+  new="$SEASON_DIR/$new"
+  [[ ! -L "$old" && ! -L "$new" ]] || return 1
+  if [[ ! -e "$new" ]]; then
+    [[ -f "$old" && $(file_identity "$old") == "$old_id" ]] || return 1
+    rm -f -- "$JOURNAL"
+    return $?
+  fi
+  [[ -f "$new" && $(publish_identity "$new") == "$new_id" ]] || return 1
+  if [[ -e "$old" ]]; then
+    [[ -f "$old" && $(file_identity "$old") == "$old_id" ]] || return 1
+    rm -f -- "$old" || return 1
+  fi
+  write_state "$STATE_FILE" "$new" "$feed" "$quality" "$rank" "$size" || return 1
+  rm -f -- "$JOURNAL" || return 1
+  printf '[Formula 1] Recovered an interrupted replacement: %s\n' "$new"
 }
 
 # ---------------------------------------------------------------------------
 # Load and validate the SABnzbd invocation before examining or deleting anything
 # ---------------------------------------------------------------------------
 
+if [[ ! "$VALIDATION_BUDGET" =~ ^[1-9][0-9]{0,2}$ ]] || (( VALIDATION_BUDGET > 300 )); then
+  fail_preserving_source "F1_VALIDATION_BUDGET_SECONDS must be between 1 and 300"
+fi
+if [[ "$STATUS_ONLY" == true ]]; then
+  report_status
+  exit 0
+fi
+if [[ "$VERIFY_TOOLS" == true ]]; then
+  resolve_media_tools
+  if [[ "$FFMPEG" == "$MEDIA_TOOLS_DIR/ffmpeg" && "$FFPROBE" == "$MEDIA_TOOLS_DIR/ffprobe" ]]; then
+    [[ -r "$MEDIA_TOOLS_DIR/manifest.sha256" ]] || fail_preserving_source "Approved bundle checksum manifest is missing"
+    if ! (cd -- "$MEDIA_TOOLS_DIR" && sha256sum --check --quiet manifest.sha256); then
+      fail_preserving_source "Approved bundle checksum verification failed"
+    fi
+  fi
+  printf 'Verified tools: %s\nTool fingerprint: %s\n' "$TOOL_LABEL" "$TOOL_ID"
+  exit 0
+fi
 if (( $# > 0 )); then
   fail_preserving_source "This release requires SABnzbd 5.2+ post-processing environment variables"
 fi
@@ -526,6 +825,7 @@ if [[ -z "${SAB_COMPLETE_DIR:-}${SAB_FINAL_NAME:-}${SAB_PP_STATUS:-}${SAB_CAT:-}
   exit 0
 fi
 JOB_NAME="${SAB_FINAL_NAME:-unknown}"
+[[ ! "$JOB_NAME" =~ [[:cntrl:]/] ]] || fail_preserving_source "Invalid job name"
 MISSING_CONTEXT=()
 for field in SAB_COMPLETE_DIR SAB_FINAL_NAME SAB_CAT SAB_PP_STATUS; do
   [[ -n "${!field:-}" ]] || MISSING_CONTEXT+=("$field")
@@ -551,7 +851,7 @@ for numeric_setting in \
   "$SIZE_UPGRADE_PERCENT" \
   "$CLEANUP_RETRIES" \
   "$CLEANUP_RETRY_SECONDS"; do
-  if [[ ! "$numeric_setting" =~ ^[0-9]+$ ]]; then
+  if [[ ! "$numeric_setting" =~ ^(0|[1-9][0-9]{0,11})$ ]]; then
     finish "Failed" "File-size and cleanup settings must be non-negative integers"
     exit 1
   fi
@@ -597,8 +897,8 @@ if ! command -v flock >/dev/null; then
   fail_preserving_source "flock is required to lock the Plex destination"
 fi
 mkdir -p -- "$DEST_DIR"
-mkdir -p -- "$STATE_DIR" "$STATE_DIR/locks" "$STATE_DIR/targets"
-chmod 0775 "$STATE_DIR" "$STATE_DIR/locks" "$STATE_DIR/targets"
+mkdir -p -- "$STATE_DIR"/{locks,targets,validation,receipts,bad}
+RECEIPT_FILE="$STATE_DIR/receipts/$(state_key_for "${SAB_NZO_ID:-$SRC_DIR}")-$SOURCE_ID.result"
 
 # Testing is intentionally outside this workflow. Round 00 jobs are rejected
 # and safely removed after the SAB source boundary has been validated.
@@ -625,7 +925,7 @@ while IFS= read -r -d '' candidate; do
 done < "$SCAN_RESULTS"
 
 if (( ${#VIDEO_FILES[@]} == 0 )); then
-  reject_and_remove "No supported primary video was found"
+  fail_preserving_source "No supported primary video was found"
 fi
 if (( ${#VIDEO_FILES[@]} > 1 )); then
   fail_preserving_source "Multiple primary videos were found; multi-file jobs are unsupported"
@@ -640,7 +940,7 @@ EXTENSION="${EXTENSION,,}"
 # ---------------------------------------------------------------------------
 
 if [[ ! "$JOB_NAME" =~ ^Formula1[._[:space:]-]+((19|20)[0-9]{2})[._[:space:]-]+Round([0-9]{1,3})[._[:space:]-]+(.+)$ ]]; then
-  reject_and_remove "Job name does not match Formula1.YEAR.RoundNN.EVENT.PROGRAM"
+  fail_preserving_source "Job name does not match Formula1.YEAR.RoundNN.EVENT.PROGRAM"
 fi
 
 YEAR="${BASH_REMATCH[1]}"
@@ -651,33 +951,19 @@ if (( ROUND_NUMBER == 0 )); then
   reject_and_remove "Pre-season testing (Round 00) is disabled"
 fi
 if (( ROUND_NUMBER < 1 || ROUND_NUMBER > 30 )); then
-  reject_and_remove "Race round is outside the supported range 1-30"
+  fail_preserving_source "Race round is outside the supported range 1-30"
 fi
 
 SESSION_KEY=""
 EVENT_RAW=""
-while IFS= read -r key; do
-  pattern=$(session_pattern "$key")
-  if [[ "$REMAINDER" =~ ^(.+)[._[:space:]-]+${pattern}([._[:space:]-]+.*)?$ ]]; then
-    SESSION_KEY="$key"
-    EVENT_RAW="${BASH_REMATCH[1]}"
-    break
-  fi
-done < <(
-  printf '%s\n' "${!EPISODE_NUMBER[@]}" |
-    awk '{print length, $0}' |
-    sort -rn |
-    cut -d' ' -f2-
-)
-
-if [[ -z "$SESSION_KEY" || -z "$EVENT_RAW" ]]; then
-  reject_and_remove "No supported Formula 1 programme could be identified"
+if ! parse_session "$REMAINDER"; then
+  fail_preserving_source "Unsupported or ambiguous Formula 1 session"
 fi
 
 EVENT=$(normalize_words "$EVENT_RAW")
 EVENT=$(printf '%s' "$EVENT" | sed -E 's/[[:space:]]+(Grand Prix|GP)$//I; s/[[:space:]]+$//')
 if [[ -z "$EVENT" ]]; then
-  reject_and_remove "Race event name is empty after normalization"
+  fail_preserving_source "Race event name is empty after normalization"
 fi
 if [[ "$EVENT" == */* || "$EVENT" =~ [[:cntrl:]] ]]; then
   fail_preserving_source "Race event name contains a path separator or control character"
@@ -693,7 +979,6 @@ if [[ $(realpath -m -- "$SEASON_DIR") != "$SEASON_DIR" ]]; then
   fail_preserving_source "The Plex season directory resolves outside its expected path: $SEASON_DIR"
 fi
 mkdir -p -- "$SEASON_DIR"
-chmod 0775 "$SHOW_DIR" "$SEASON_DIR"
 
 if [[ "$NAMING_PROFILE" == "current" ]]; then
   PROGRAM_LABEL="${CURRENT_LABEL[$SESSION_KEY]}"
@@ -705,14 +990,16 @@ fi
 
 TARGET_NAME="${TARGET_STEM}.${EXTENSION}"
 TARGET="${SEASON_DIR}/${TARGET_NAME}"
-TARGET_KEY=$(state_key_for "${SEASON_DIR}/${TARGET_STEM}")
+TARGET_KEY=$(state_key_for "${DEST_DIR}/${YEAR}/${ROUND}/${EPISODE}")
 TARGET_LOCK="${STATE_DIR}/locks/${TARGET_KEY}.flock"
 STATE_FILE="${STATE_DIR}/targets/${TARGET_KEY}.state"
+JOURNAL="${STATE_DIR}/targets/${TARGET_KEY}.publish"
 
 if ! acquire_target_lock "$TARGET_LOCK"; then
   finish "Failed" "Another job is already processing this Formula 1 episode; source preserved"
   exit 1
 fi
+recover_publish || fail_preserving_source "Interrupted publish needs review for slot S${ROUND}E${EPISODE}"
 
 # ---------------------------------------------------------------------------
 # Validate the incoming media and decide whether it may replace an existing file
@@ -729,34 +1016,53 @@ if ! container_header_valid "$SAB_FILE" "$EXTENSION"; then
   fail_preserving_source "Media container header could not be verified for the .$EXTENSION extension"
 fi
 resolve_media_tools
-if validate_playback "$SAB_FILE" "$EXTENSION"; then
+if known_bad_payload "$SAB_FILE" "$IN_SIZE" "$INCOMING_ID"; then
+  finish "Held: repeated bad media" "Previously confirmed bad payload; $BAD_DETAIL; source preserved"
+  exit 1
+fi
+if validate_cached "$SAB_FILE" "$EXTENSION"; then
   IN_STREAMS="$MEDIA_VIDEO_CODEC video, $MEDIA_AUDIO_CODEC audio"
 else
   if (( $? == 2 )); then
     fail_preserving_source "Incoming playback check was inconclusive. $MEDIA_ERROR"
   fi
-  fail_preserving_source "Incoming media did not pass playback validation. $MEDIA_ERROR"
+  BAD_DETAIL="$MEDIA_ERROR"
+  mkdir -p -- "$STATE_DIR/bad/$IN_SIZE"
+  bad_payload_receipt "$SAB_FILE" "$BAD_DETAIL" || printf '[Formula 1] Could not fingerprint the held file.\n'
+  finish "Held: invalid media" "Incoming media did not pass playback validation. $BAD_DETAIL; source preserved"
+  exit 1
 fi
+IN_VIDEO_CODEC="$MEDIA_VIDEO_CODEC"
+IN_DURATION="$MEDIA_DURATION" IN_AUDIO_CODEC="$MEDIA_AUDIO_CODEC"
+IN_HEIGHT="$MEDIA_HEIGHT" IN_FPS="$MEDIA_FPS" IN_DEPTH="$MEDIA_DEPTH" IN_COVERAGE="$MEDIA_COVERAGE"
 
 IN_QUALITY=$(quality_label_for "$JOB_NAME")
 IN_QUALITY_RANK=$(quality_rank_for "$IN_QUALITY")
 
 ACTION="Imported"
 declare -a EXISTING_TARGETS=()
-for existing_extension in mkv mp4 m4v ts; do
-  existing_candidate="${SEASON_DIR}/${TARGET_STEM}.${existing_extension}"
+for existing_candidate in "$SEASON_DIR"/*; do
+  slot_media_file "$existing_candidate" || continue
   if [[ -L "$existing_candidate" || ( -e "$existing_candidate" && ! -f "$existing_candidate" ) ]]; then
     fail_preserving_source "Unexpected file type at the Plex destination: $existing_candidate"
   fi
   [[ -e "$existing_candidate" ]] && EXISTING_TARGETS+=("$existing_candidate")
 done
 if (( ${#EXISTING_TARGETS[@]} > 1 )); then
-  fail_preserving_source "Multiple existing files claim the same Plex episode destination"
+  fail_preserving_source "Multiple existing files claim the same Plex episode destination slot"
 fi
 
 EXISTING_TARGET=""
 if (( ${#EXISTING_TARGETS[@]} == 1 )); then
   EXISTING_TARGET="${EXISTING_TARGETS[0]}"
+  [[ ! "$EXISTING_TARGET" =~ [[:cntrl:]] ]] || fail_preserving_source "Existing destination contains a control character"
+  # Retain the library's current display name across event aliases or
+  # profile changes. Only replace its extension when the format changes.
+  if [[ "${EXISTING_TARGET##*.}" == "$EXTENSION" ]]; then
+    TARGET="$EXISTING_TARGET"
+  else
+    TARGET="${EXISTING_TARGET%.*}.$EXTENSION"
+  fi
   EXISTING_EXTENSION="${EXISTING_TARGET##*.}"
   EXISTING_EXTENSION="${EXISTING_EXTENSION,,}"
   if ! OLD_SIZE=$(media_size "$EXISTING_TARGET") || [[ ! -r "$EXISTING_TARGET" ]]; then
@@ -789,25 +1095,29 @@ if (( ${#EXISTING_TARGETS[@]} == 1 )); then
   fi
   if (( OLD_SIZE < MIN_FILE_BYTES || OLD_HEADER_STATUS == 1 )); then
     ACTION="Replaced invalid existing media"
-  elif validate_playback "$EXISTING_TARGET" "$EXISTING_EXTENSION"; then
+  elif validate_cached "$EXISTING_TARGET" "$EXISTING_EXTENSION"; then
     STATE_KNOWN=0
-    OLD_FEED=$(state_value_for "$STATE_FILE" feed UNKNOWN)
-    OLD_QUALITY_RANK=$(state_value_for "$STATE_FILE" quality_rank 0)
-    RECORDED_TARGET=$(state_value_for "$STATE_FILE" target "")
-    RECORDED_SIZE=$(state_value_for "$STATE_FILE" size "")
-    RECORDED_ID=$(state_value_for "$STATE_FILE" file_id "")
+    OLD_STATE_FILE="$STATE_FILE"
+    if [[ ! -f "$OLD_STATE_FILE" ]]; then
+      OLD_STATE_FILE="$STATE_DIR/targets/$(state_key_for "${EXISTING_TARGET%.*}").state"
+    fi
+    OLD_FEED=$(state_value_for "$OLD_STATE_FILE" feed UNKNOWN)
+    OLD_QUALITY_RANK=$(state_value_for "$OLD_STATE_FILE" quality_rank 0)
+    RECORDED_TARGET=$(state_value_for "$OLD_STATE_FILE" target "")
+    RECORDED_SIZE=$(state_value_for "$OLD_STATE_FILE" size "")
+    RECORDED_ID=$(state_value_for "$OLD_STATE_FILE" file_id "")
     if [[ "$RECORDED_TARGET" == "$EXISTING_TARGET" && "$RECORDED_SIZE" == "$OLD_SIZE" && \
       "$OLD_QUALITY_RANK" =~ ^[0-3]$ ]]; then
-      if [[ "$RECORDED_ID" == "$EXISTING_ID" || ( -z "$RECORDED_ID" && ! "$EXISTING_TARGET" -nt "$STATE_FILE" ) ]]; then
+      if [[ "$RECORDED_ID" == "$EXISTING_ID" || ( -z "$RECORDED_ID" && ! "$EXISTING_TARGET" -nt "$OLD_STATE_FILE" ) ]]; then
         STATE_KNOWN=1
       fi
     fi
 
-    if incoming_is_upgrade \
-      "$FEED" "$OLD_FEED" \
-      "$IN_QUALITY_RANK" "$IN_SIZE" \
-      "$OLD_QUALITY_RANK" "$OLD_SIZE" "$STATE_KNOWN"; then
+    if incoming_is_upgrade "$OLD_FEED" "$STATE_KNOWN"; then
       ACTION="Upgraded"
+    elif (( IN_SIZE == OLD_SIZE )); then
+      finish "Held: same size, different contents" "Both files passed sampled validation. No automatic upgrade was selected; source preserved"
+      exit 1
     else
       reject_and_remove \
         "Existing destination was preserved because the incoming release is not a policy-approved upgrade"
@@ -830,6 +1140,7 @@ fi
 # A reflink is used when supported; otherwise this copies the file.
 STAGE_DIR=$(mktemp -d -- "$SEASON_DIR/.formula1-stage.XXXXXX")
 STAGED_FILE="$STAGE_DIR/media.partial"
+STAGE_STARTED="$SECONDS"
 if ! cp --reflink=auto -- "$SAB_FILE" "$STAGED_FILE" || ! chmod 0664 "$STAGED_FILE"; then
   fail_preserving_source "Could not stage the media in the Plex library"
 fi
@@ -843,24 +1154,38 @@ if [[ "$STAGED_SIZE" != "$IN_SIZE" ]] || \
   finish "Failed" "Staged media changed or failed its container check; source was not published"
   exit 1
 fi
+if [[ "$IN_COVERAGE" != start-mid-late ]]; then
+  printf '[Formula 1] Library audit follow-up. Slot S%sE%s, sample coverage %s, destination %s\n' \
+    "$ROUND" "$EPISODE" "$IN_COVERAGE" "$TARGET"
+fi
 if [[ $(stat -c '%d:%i:%s:%y:%z' -- "$SAB_FILE") != "$INCOMING_ID" ]]; then
   fail_preserving_source "The source video changed during validation or staging"
 fi
 if [[ -n "$EXISTING_TARGET" && $(stat -c '%d:%i:%s:%y:%z' -- "$EXISTING_TARGET") != "$EXISTING_ID" ]]; then
   fail_preserving_source "The existing Plex file changed during validation or staging"
 fi
+if [[ ( -z "$EXISTING_TARGET" || "$EXISTING_TARGET" != "$TARGET" ) && ( -e "$TARGET" || -L "$TARGET" ) ]]; then
+  fail_preserving_source "A destination appeared while media was being staged"
+fi
+if [[ -n "$EXISTING_TARGET" && "$EXISTING_TARGET" != "$TARGET" ]] && ! record_publish; then
+  fail_preserving_source "Could not record replacement journal"
+fi
 
 if ! mv -fT -- "$STAGED_FILE" "$TARGET"; then
   fail_preserving_source "Could not publish media at $TARGET"
 fi
 STAGED_FILE=""
+# Validation belongs to the exact published file identity. Copy contents
+# passed staging checks and the input identity was unchanged through publish.
+MEDIA_DURATION="$IN_DURATION" MEDIA_VIDEO_CODEC="$IN_VIDEO_CODEC" MEDIA_AUDIO_CODEC="$IN_AUDIO_CODEC"
+MEDIA_HEIGHT="$IN_HEIGHT" MEDIA_FPS="$IN_FPS" MEDIA_DEPTH="$IN_DEPTH" MEDIA_COVERAGE="$IN_COVERAGE"
+cache_media "$TARGET" "$EXTENSION" || printf '[Formula 1] Could not save published-file validation cache.\n'
 if [[ -n "$EXISTING_TARGET" && "$EXISTING_TARGET" != "$TARGET" ]]; then
-  if ! rm -f -- "$EXISTING_TARGET"; then
-    finish "$ACTION with warning" "Destination: $TARGET | Could not remove previous file: $EXISTING_TARGET | Source preserved."
+  if ! recover_publish; then
+    finish "$ACTION with warning" "Destination: $TARGET | Previous file or state needs recovery. Source preserved."
     exit 0
   fi
-fi
-if ! write_state "$STATE_FILE" "$TARGET" "$FEED" "$IN_QUALITY" \
+elif ! write_state "$STATE_FILE" "$TARGET" "$FEED" "$IN_QUALITY" \
   "$IN_QUALITY_RANK" "$IN_SIZE"; then
   finish "$ACTION with warning" "Destination: $TARGET | Could not record state. Source preserved for retry."
   exit 0
@@ -877,5 +1202,5 @@ else
   fi
 fi
 finish "$ACTION" \
-  "Invocation: environment | Profile: $NAMING_PROFILE | Feed: $FEED | Quality hint: $IN_QUALITY | Streams: $IN_STREAMS | Destination: $TARGET | Media check: FFmpeg sampled video and audio | Cleanup: $CLEANUP_DETAIL"
+  "Invocation: environment | Profile: $NAMING_PROFILE | Feed: $FEED | Streams: $IN_STREAMS, ${IN_HEIGHT}p $((IN_FPS / 1000)).$(printf '%03d' "$((IN_FPS % 1000))") fps, ${IN_DEPTH}-bit | Destination: $TARGET | Media check: FFmpeg sampled video and audio ($IN_COVERAGE) | Published ${IN_SIZE} bytes, staging-to-cleanup $((SECONDS - STAGE_STARTED))s | Cleanup: $CLEANUP_DETAIL"
 exit 0
