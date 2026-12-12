@@ -50,6 +50,32 @@ Existing help/version/state-only commands do not initiate discovery or mutations
 Local backup-root environment overrides remain explicit exceptions; ordinary
 backup consumers use `producer-paths.json`. No new CLI or schedule is required.
 
+## Formula 1 SABnzbd integration
+
+[formula1_sabnzbd.sh](../user_script/formula1_sabnzbd.sh) runs inside SABnzbd
+as the category's post-processing script. Its release is listed under
+`integrations` in the version inventory. On Hubble, run
+`docker exec sabnzbd /config/scripts/formula1_sabnzbd.sh --version` to check it.
+
+SABnzbd 5.2 provides the job through `SAB_*` environment variables. Older
+versions can pass the original arguments. With neither, the script skips the
+run. `F1_SAB_JOB_PARENT` defaults to `<completed root>/formula1` and must be a
+dedicated category directory containing individual job folders.
+
+`F1_MEDIA_CHECK=auto` uses FFmpeg and FFprobe when available and reports when
+it uses size and signature checks alone. `required` preserves a job when the
+tools cannot run. `basic` explicitly uses only size and signature checks.
+`F1_FFMPEG` and `F1_FFPROBE` override the binary paths. Hubble uses the
+local FFmpeg bundle in SABnzbd's persistent `/config/formula1-tools` directory.
+
+With FFmpeg, the script decodes samples of the primary video and audio before
+publishing. Failed or inconclusive incoming files remain in the job folder.
+A later successful download can replace an existing file that fails validation
+even when the incoming release ranks lower. Healthy files still follow the
+regular upgrade policy. The hourly RSS feed controls which releases arrive.
+The script does not retry RSS entries, search indexers or transcode the library.
+Sample decoding cannot guarantee Plex Direct Play or catch damage between samples.
+
 ## 1. backup_boot_disk
 
 - `us backup_boot_disk`: create and validate the configured boot-device backup,

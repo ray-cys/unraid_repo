@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Release version: bump for every deployed code change; descriptions stay user-owned.
+# Release scope: SABnzbd integration.
+readonly SCRIPT_VERSION="1.1.0"
+if [[ "${1:-}" == --version && $# == 1 ]]; then
+  printf 'formula1_sabnzbd.sh %s\n' "$SCRIPT_VERSION"
+  exit 0
+fi
+
 set -Eeuo pipefail
 IFS=$'\n\t'
 umask 002
@@ -30,9 +38,10 @@ umask 002
 PREFERRED_FEED="${F1_PREFERRED_FEED:-F1TV}"
 DEST_DIR="${F1_DEST_DIR:-/data/formula1}"
 
-# This must be the parent directory that contains SABnzbd's completed jobs.
-# A job directory must be a child of this path before this script may remove it.
+# Set the completed root and the dedicated category folder as seen by SABnzbd.
+# Keep per-job folders enabled for this category.
 SAB_COMPLETED_ROOT="${F1_SAB_COMPLETED_ROOT:-/data/net/complete}"
+SAB_JOB_PARENT="${F1_SAB_JOB_PARENT:-${SAB_COMPLETED_ROOT%/}/formula1}"
 
 # current:
 #   F1 (2026)/Season 01/
@@ -48,14 +57,18 @@ NAMING_PROFILE="${F1_NAMING_PROFILE:-current}"
 
 STATE_DIR="${F1_SCRIPT_STATE_DIR:-/config/scripts/state/formula1-sabnzbd}"
 
-# The standard SABnzbd container does not include ffprobe. Validation therefore
-# uses SABnzbd's successful post-processing status, minimum size, a container
-# signature check, and quality/codec hints present in the release name.
 MIN_FILE_BYTES="${F1_MIN_FILE_BYTES:-52428800}"
 SIZE_UPGRADE_PERCENT="${F1_SIZE_UPGRADE_PERCENT:-10}"
-LOCK_STALE_SECONDS="${F1_LOCK_STALE_SECONDS:-3600}"
 CLEANUP_RETRIES="${F1_CLEANUP_RETRIES:-3}"
 CLEANUP_RETRY_SECONDS="${F1_CLEANUP_RETRY_SECONDS:-1}"
+
+# auto uses FFmpeg if available. required preserves the job on tool failure;
+# basic uses the size and signature checks alone. Set F1_FFMPEG/F1_FFPROBE to
+# override the installed binaries. Each sample decodes up to three seconds.
+MEDIA_CHECK_MODE="${F1_MEDIA_CHECK:-auto}"
+FFMPEG="${F1_FFMPEG:-}"
+FFPROBE="${F1_FFPROBE:-}"
+MEDIA_TIMEOUT=60
 
 # ---------------------------------------------------------------------------
 # Session definitions
@@ -121,8 +134,9 @@ JOB_NAME="unknown"
 INVOCATION_MODE="unknown"
 FINAL_REPORTED=0
 STAGED_FILE=""
-ORIGINAL_FILE=""
-LOCK_DIR=""
+STAGE_DIR=""
+SCAN_RESULTS=""
+SOURCE_ID=""
 CLEANUP_ERROR=""
 
 finish() {
@@ -136,14 +150,9 @@ finish() {
 # shellcheck disable=SC2329
 on_exit() {
   local status=$?
-  if [[ -n "$STAGED_FILE" && -e "$STAGED_FILE" ]]; then
-    if [[ -n "$ORIGINAL_FILE" && -d "${ORIGINAL_FILE%/*}" && ! -e "$ORIGINAL_FILE" ]]; then
-      mv -- "$STAGED_FILE" "$ORIGINAL_FILE" || true
-    fi
-  fi
-  if [[ -n "$LOCK_DIR" && -d "$LOCK_DIR" ]]; then
-    rm -rf -- "$LOCK_DIR" || true
-  fi
+  [[ -z "$STAGED_FILE" ]] || rm -f -- "$STAGED_FILE" || true
+  [[ -z "$STAGE_DIR" ]] || rmdir -- "$STAGE_DIR" || true
+  [[ -z "$SCAN_RESULTS" ]] || rm -f -- "$SCAN_RESULTS" || true
   if (( status != 0 && FINAL_REPORTED == 0 )); then
     printf '[Formula 1] Outcome: Failed | Job: %s | Unexpected script error (exit %d)\n' \
       "$JOB_NAME" "$status"
@@ -157,32 +166,19 @@ canonical_path() {
 
 validate_removal_target() {
   local candidate="$1"
-  local candidate_real root_real dest_real
+  local candidate_real basename suffix
 
-  [[ -n "$candidate" && -d "$candidate" && ! -L "$candidate" ]] || return 1
+  [[ "$candidate" == /* && -d "$candidate" && ! -L "$candidate" ]] || return 1
   candidate_real=$(canonical_path "$candidate") || return 1
-  root_real=$(canonical_path "$SAB_COMPLETED_ROOT") || return 1
-  dest_real=$(canonical_path "$DEST_DIR") || return 1
-
-  [[ "$candidate_real" != "/" ]] || return 1
-  [[ "$root_real" != "/" ]] || return 1
-  [[ "$candidate_real" != "$root_real" ]] || return 1
-  [[ "$candidate_real" != "$dest_real" ]] || return 1
-  [[ "$candidate_real" != "$STATE_DIR" ]] || return 1
-
-  case "$candidate_real/" in
-    "$root_real"/*) ;;
-    *) return 1 ;;
-  esac
-
-  case "$dest_real/" in
-    "$candidate_real"/*) return 1 ;;
-  esac
-  case "$candidate_real/" in
-    "$dest_real"/*) return 1 ;;
-  esac
-
-  return 0
+  [[ "${candidate_real%/*}" == "$SAB_JOB_PARENT" ]] || return 1
+  basename="${candidate_real##*/}"
+  if [[ "$basename" != "$JOB_NAME" ]]; then
+    suffix="${basename#"$JOB_NAME".}"
+    [[ "$suffix" != "$basename" && "$suffix" =~ ^[0-9]+$ ]] || return 1
+  fi
+  if [[ -n "$SOURCE_ID" ]]; then
+    [[ $(stat -c '%d:%i' -- "$candidate_real") == "$SOURCE_ID" ]] || return 1
+  fi
 }
 
 remove_job_directory() {
@@ -191,22 +187,16 @@ remove_job_directory() {
 
   CLEANUP_ERROR=""
 
-  # Another process may already have removed the completed-job directory.
-  [[ ! -e "$candidate" ]] && return 0
-
-  if ! validate_removal_target "$candidate"; then
-    CLEANUP_ERROR="Safety check refused removal of source directory: $candidate"
-    return 2
-  fi
-
   # On Unraid, SABnzbd or the FUSE layer can briefly recreate an entry while
   # rm is walking the directory. Retry a small number of times instead of
   # allowing one transient 'Directory not empty' result to abort the job.
   for ((attempt = 1; attempt <= CLEANUP_RETRIES; attempt++)); do
-    if output=$(rm -rf -- "$candidate" 2>&1); then
-      return 0
+    [[ -e "$candidate" || -L "$candidate" ]] || return 0
+    if ! validate_removal_target "$candidate"; then
+      CLEANUP_ERROR="Safety check refused removal of source directory: $candidate"
+      return 2
     fi
-    if [[ ! -e "$candidate" ]]; then
+    if output=$(rm -rf --one-file-system -- "$candidate" 2>&1); then
       return 0
     fi
     CLEANUP_ERROR="${output:-rm returned a non-zero status}"
@@ -216,6 +206,11 @@ remove_job_directory() {
   done
 
   return 1
+}
+
+fail_preserving_source() {
+  finish "Failed" "$1; source preserved"
+  exit 1
 }
 
 reject_and_remove() {
@@ -284,45 +279,151 @@ state_value_for() {
     printf '%s' "$fallback"
     return
   }
-  value=$(awk -F= -v wanted="$field" '$1 == wanted {print $2; exit}' "$state_file")
+  value=$(awk -v wanted="$field=" 'index($0, wanted) == 1 {print substr($0, length(wanted) + 1); exit}' "$state_file")
   printf '%s' "${value:-$fallback}"
 }
 
 write_state() {
   local state_file="$1" target="$2" feed="$3" quality="$4"
   local quality_rank="$5" codec_hint="$6" size="$7"
-  local temporary="${state_file}.$$.tmp"
+  local temporary file_id
 
-  {
+  file_id=$(stat -c '%d:%i:%s:%y:%z' -- "$target") || return 1
+  temporary=$(mktemp -- "${state_file}.XXXXXX") || return 1
+
+  if {
     printf 'target=%s\n' "$target"
     printf 'feed=%s\n' "$feed"
     printf 'quality=%s\n' "$quality"
     printf 'quality_rank=%s\n' "$quality_rank"
     printf 'codec_hint=%s\n' "$codec_hint"
     printf 'size=%s\n' "$size"
-  } > "$temporary"
-  chmod 0664 "$temporary"
-  mv -f -- "$temporary" "$state_file"
+    printf 'file_id=%s\n' "$file_id"
+  } > "$temporary" && chmod 0664 "$temporary" && mv -fT -- "$temporary" "$state_file"; then
+    return 0
+  fi
+  rm -f -- "$temporary"
+  return 1
 }
 
 media_size() {
   local size
-  size=$(wc -c < "$1") || return 1
-  size=${size//[[:space:]]/}
+  size=$(stat -c '%s' -- "$1") || return 1
   [[ "$size" =~ ^[0-9]+$ ]] || return 1
   printf '%s' "$size"
 }
 
 container_header_valid() {
   local file="$1" extension="$2" signature
-  [[ -r "$file" ]] || return 1
-  signature=$(od -An -tx1 -N16 -- "$file" 2>/dev/null | tr -d '[:space:]') || return 1
+  [[ -r "$file" ]] || return 2
+  signature=$(od -An -tx1 -N16 -- "$file" 2>/dev/null | tr -d '[:space:]') || return 2
   case "$extension" in
     mkv) [[ "$signature" == 1a45dfa3* ]] ;;
     mp4|m4v) [[ "${signature:8:8}" == "66747970" ]] ;;
     ts) [[ "${signature:0:2}" == "47" || "${signature:8:2}" == "47" ]] ;;
     *) return 1 ;;
   esac
+}
+
+resolve_media_tools() {
+  MEDIA_CHECK_RESULT="size and signature"
+  [[ "$MEDIA_CHECK_MODE" == basic ]] && return 0
+
+  if [[ -z "$FFMPEG" && -x /config/formula1-tools/ffmpeg ]]; then
+    FFMPEG=/config/formula1-tools/ffmpeg
+  fi
+  if [[ -z "$FFPROBE" && -x /config/formula1-tools/ffprobe ]]; then
+    FFPROBE=/config/formula1-tools/ffprobe
+  fi
+  FFMPEG="${FFMPEG:-$(command -v ffmpeg || true)}"
+  FFPROBE="${FFPROBE:-$(command -v ffprobe || true)}"
+  if [[ -z "$FFMPEG" || -z "$FFPROBE" ]] || ! command -v timeout >/dev/null; then
+    if [[ "$MEDIA_CHECK_MODE" == required || -n "${F1_FFMPEG:-}${F1_FFPROBE:-}" || -d /config/formula1-tools ]]; then
+      fail_preserving_source "Media validation requires ffmpeg, ffprobe, and timeout"
+    fi
+    printf '[Formula 1] FFmpeg unavailable. Using size and signature checks.\n'
+    return 0
+  fi
+  if ! "$FFMPEG" -version >/dev/null 2>&1 || ! "$FFPROBE" -version >/dev/null 2>&1; then
+    fail_preserving_source "FFmpeg or ffprobe could not start"
+  fi
+  MEDIA_CHECK_RESULT="FFmpeg sampled video and audio"
+}
+
+# Returns 1 for media rejected by the tools, or 2 for an inconclusive check.
+validate_playback() {
+  local file="$1" extension="$2" demuxer duration output offset result sample_index
+  local -a offsets=(0)
+  [[ "$MEDIA_CHECK_RESULT" == "FFmpeg sampled video and audio" ]] || return 0
+
+  case "$extension" in
+    mkv) demuxer=matroska ;;
+    mp4|m4v) demuxer=mov ;;
+    ts) demuxer=mpegts ;;
+  esac
+
+  if duration=$(timeout -k 5 "$MEDIA_TIMEOUT" "$FFPROBE" -v error \
+    -protocol_whitelist file -f "$demuxer" -show_entries format=duration \
+    -of default=noprint_wrappers=1:nokey=1 -i "$file" 2>&1); then
+    if [[ "$duration" =~ ^[0-9]{1,8}([.][0-9]+)?$ ]]; then
+      duration="${duration%%.*}"
+      duration=$((10#$duration))
+      if (( duration >= 30 )); then
+        offsets+=("$((duration / 2))" "$((duration * 9 / 10))" \
+          "$((duration * 3 / 4))" "$((duration * 3 / 5))")
+      fi
+    elif [[ "$duration" != N/A ]]; then
+      MEDIA_ERROR="Could not read the media duration. ${duration%%$'\n'*}"
+      classify_media_tool_failure 1 "$duration"
+      return $?
+    fi
+  else
+    result=$?
+    MEDIA_ERROR="ffprobe: ${duration%%$'\n'*}"
+    classify_media_tool_failure "$result" "$duration"
+    return $?
+  fi
+
+  for sample_index in "${!offsets[@]}"; do
+    offset="${offsets[$sample_index]}"
+    if output=$(timeout -k 5 "$MEDIA_TIMEOUT" "$FFMPEG" -hide_banner -nostdin \
+      -v error -xerror -abort_on empty_output_stream -ss "$offset" -threads 2 \
+      -protocol_whitelist file -f "$demuxer" -i "$file" \
+      -map 0:V:0 -map 0:a:0 -t 3 -f null - 2>&1); then
+      if [[ -z "$output" ]]; then
+        (( sample_index < 2 )) || return 0
+        continue
+      fi
+      result=1
+    else
+      result=$?
+    fi
+    MEDIA_ERROR="ffmpeg at ${offset}s: ${output%%$'\n'*}"
+    # Container duration can extend beyond the A/V tracks. Try earlier
+    # fallback points for an empty late sample. Never treat it as corruption.
+    if (( offset > 0 )) && [[ "$output" == *"Empty output stream"* ]]; then
+      if (( sample_index >= 2 )); then continue; fi
+      return 2
+    fi
+    classify_media_tool_failure "$result" "$output"
+    return $?
+  done
+  if (( ${#offsets[@]} > 1 )); then
+    printf '[Formula 1] Late seek returned no frames. Start and midpoint checks passed.\n'
+  fi
+  return 0
+}
+
+classify_media_tool_failure() {
+  local result="$1" output="${2,,}"
+  if (( (result >= 124 && result <= 127) || result == 137 || result == 143 )) || \
+    [[ "$output" == *"input/output error"* || \
+    "$output" == *"permission denied"* || "$output" == *"no such file"* || \
+    "$output" == *"unrecognized option"* || "$output" == *"error loading shared"* || \
+    "$output" == *"decoder"*"not found"* ]]; then
+    return 2
+  fi
+  return 1
 }
 
 quality_label_for() {
@@ -363,29 +464,11 @@ codec_hint_for() {
 }
 
 acquire_target_lock() {
-  local requested="$1" owner_file now created_at age
-  owner_file="${requested}/owner"
-  now=$(date +%s)
-
-  if mkdir -- "$requested" 2>/dev/null; then
-    printf '%s\n' "$now" > "$owner_file"
-    LOCK_DIR="$requested"
-    return 0
-  fi
-
-  created_at=$(sed -n '1p' "$owner_file" 2>/dev/null || true)
-  if [[ "$created_at" =~ ^[0-9]+$ ]]; then
-    age=$((now - created_at))
-    if (( age >= LOCK_STALE_SECONDS )); then
-      rm -rf -- "$requested"
-      if mkdir -- "$requested" 2>/dev/null; then
-        printf '%s\n' "$now" > "$owner_file"
-        LOCK_DIR="$requested"
-        return 0
-      fi
-    fi
-  fi
-  return 1
+  local requested="$1"
+  # All processes must lock the same inode. Leave the empty lock file in place.
+  [[ ! -L "$requested" && ( ! -e "$requested" || -f "$requested" ) ]] || return 1
+  exec {TARGET_LOCK_FD}>>"$requested" || return 1
+  flock -n -x "$TARGET_LOCK_FD"
 }
 
 # Returns 0 when the incoming release is a policy-approved upgrade. Resolution
@@ -467,20 +550,24 @@ case "${NAMING_PROFILE,,}" in
     ;;
 esac
 
+case "$MEDIA_CHECK_MODE" in
+  auto|required|basic) ;;
+  *) fail_preserving_source "F1_MEDIA_CHECK must be auto, required, or basic" ;;
+esac
+
 for numeric_setting in \
   "$MIN_FILE_BYTES" \
   "$SIZE_UPGRADE_PERCENT" \
-  "$LOCK_STALE_SECONDS" \
   "$CLEANUP_RETRIES" \
   "$CLEANUP_RETRY_SECONDS"; do
   if [[ ! "$numeric_setting" =~ ^[0-9]+$ ]]; then
-    finish "Failed" "File-size, lock, and cleanup settings must be non-negative integers"
+    finish "Failed" "File-size and cleanup settings must be non-negative integers"
     exit 1
   fi
 done
-if (( MIN_FILE_BYTES < 1 || LOCK_STALE_SECONDS < 1 || CLEANUP_RETRIES < 1 )); then
+if (( MIN_FILE_BYTES < 1 || CLEANUP_RETRIES < 1 )); then
   finish "Failed" \
-    "Minimum file size, stale-lock time, and cleanup retries must be greater than zero"
+    "Minimum file size and cleanup retries must be greater than zero"
   exit 1
 fi
 
@@ -494,19 +581,31 @@ if [[ "$POSTPROC_STATUS" != "0" ]]; then
   exit 1
 fi
 
-if [[ ! -d "$DEST_DIR" ]]; then
-  mkdir -p -- "$DEST_DIR"
+if [[ ! -d "$SAB_COMPLETED_ROOT" || ! -d "$SAB_JOB_PARENT" ]]; then
+  fail_preserving_source "Configured SAB completed root or job parent does not exist: $SAB_JOB_PARENT"
 fi
-if [[ ! -d "$SAB_COMPLETED_ROOT" ]]; then
-  finish "Failed" "Configured SAB completed root does not exist: $SAB_COMPLETED_ROOT"
-  exit 1
+SAB_COMPLETED_ROOT=$(canonical_path "$SAB_COMPLETED_ROOT")
+SAB_JOB_PARENT=$(canonical_path "$SAB_JOB_PARENT")
+if [[ "$SAB_COMPLETED_ROOT" == / || "$SAB_JOB_PARENT" != "$SAB_COMPLETED_ROOT/"* ]]; then
+  fail_preserving_source "The job parent must be a dedicated subdirectory of the SAB completed root"
 fi
+SRC_DIR="${SRC_DIR%/}"
 if ! validate_removal_target "$SRC_DIR"; then
-  finish "Failed" "Source directory failed the removal safety boundary: $SRC_DIR"
-  exit 1
+  fail_preserving_source "Expected an individual job folder named for this job under $SAB_JOB_PARENT: $SRC_DIR"
 fi
 SRC_DIR=$(canonical_path "$SRC_DIR")
-DEST_DIR=$(canonical_path "$DEST_DIR")
+SOURCE_ID=$(stat -c '%d:%i' -- "$SRC_DIR")
+DEST_DIR=$(realpath -m -- "$DEST_DIR")
+STATE_DIR=$(realpath -m -- "$STATE_DIR")
+for protected_path in "$DEST_DIR" "$STATE_DIR"; do
+  if [[ "$protected_path/" == "$SAB_JOB_PARENT/"* || "$SAB_JOB_PARENT/" == "${protected_path%/}/"* ]]; then
+    fail_preserving_source "Output or state directory overlaps the SAB category folder: $protected_path"
+  fi
+done
+if ! command -v flock >/dev/null; then
+  fail_preserving_source "flock is required to lock the Plex destination"
+fi
+mkdir -p -- "$DEST_DIR"
 mkdir -p -- "$STATE_DIR" "$STATE_DIR/locks" "$STATE_DIR/targets"
 chmod 0775 "$STATE_DIR" "$STATE_DIR/locks" "$STATE_DIR/targets"
 
@@ -521,22 +620,24 @@ fi
 # ---------------------------------------------------------------------------
 
 declare -a VIDEO_FILES=()
+SCAN_RESULTS=$(mktemp -- "$STATE_DIR/.video-scan.XXXXXX")
+if ! find "$SRC_DIR" -xdev -type f \
+  \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.ts' \) \
+  -print0 > "$SCAN_RESULTS"; then
+  fail_preserving_source "Could not scan the completed job directory"
+fi
 while IFS= read -r -d '' candidate; do
   basename_lower="${candidate##*/}"
   basename_lower="${basename_lower,,}"
   [[ "$basename_lower" == *sample* ]] && continue
   VIDEO_FILES+=("$candidate")
-done < <(
-  find "$SRC_DIR" -xdev -type f \
-    \( -iname '*.mkv' -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.ts' \) \
-    -print0
-)
+done < "$SCAN_RESULTS"
 
 if (( ${#VIDEO_FILES[@]} == 0 )); then
   reject_and_remove "No supported primary video was found"
 fi
 if (( ${#VIDEO_FILES[@]} > 1 )); then
-  reject_and_remove "Multiple primary videos were found; multi-file jobs are unsupported"
+  fail_preserving_source "Multiple primary videos were found; multi-file jobs are unsupported"
 fi
 
 SAB_FILE="${VIDEO_FILES[0]}"
@@ -587,6 +688,9 @@ EVENT=$(printf '%s' "$EVENT" | sed -E 's/[[:space:]]+(Grand Prix|GP)$//I; s/[[:s
 if [[ -z "$EVENT" ]]; then
   reject_and_remove "Race event name is empty after normalization"
 fi
+if [[ "$EVENT" == */* || "$EVENT" =~ [[:cntrl:]] ]]; then
+  fail_preserving_source "Race event name contains a path separator or control character"
+fi
 
 ROUND=$(printf '%02d' "$ROUND_NUMBER")
 EPISODE="${EPISODE_NUMBER[$SESSION_KEY]}"
@@ -594,6 +698,9 @@ FEED=$(source_feed "$JOB_NAME")
 
 SHOW_DIR="${DEST_DIR}/F1 ${YEAR}"
 SEASON_DIR="${SHOW_DIR}/Season ${ROUND}"
+if [[ $(realpath -m -- "$SEASON_DIR") != "$SEASON_DIR" ]]; then
+  fail_preserving_source "The Plex season directory resolves outside its expected path: $SEASON_DIR"
+fi
 mkdir -p -- "$SEASON_DIR"
 chmod 0775 "$SHOW_DIR" "$SEASON_DIR"
 
@@ -608,7 +715,8 @@ fi
 TARGET_NAME="${TARGET_STEM}.${EXTENSION}"
 TARGET="${SEASON_DIR}/${TARGET_NAME}"
 TARGET_KEY=$(state_key_for "${SEASON_DIR}/${TARGET_STEM}")
-TARGET_LOCK="${STATE_DIR}/locks/${TARGET_KEY}.lock"
+# Use a different suffix from the directories created by the former timer lock.
+TARGET_LOCK="${STATE_DIR}/locks/${TARGET_KEY}.flock"
 STATE_FILE="${STATE_DIR}/targets/${TARGET_KEY}.state"
 
 if ! acquire_target_lock "$TARGET_LOCK"; then
@@ -621,13 +729,18 @@ fi
 # ---------------------------------------------------------------------------
 
 if ! IN_SIZE=$(media_size "$SAB_FILE"); then
-  reject_and_remove "Media size could not be read"
+  fail_preserving_source "Media size could not be read"
 fi
+INCOMING_ID=$(stat -c '%d:%i:%s:%y:%z' -- "$SAB_FILE")
 if (( IN_SIZE < MIN_FILE_BYTES )); then
-  reject_and_remove "Media is smaller than the configured minimum of ${MIN_FILE_BYTES} bytes"
+  fail_preserving_source "Media is smaller than the configured minimum of ${MIN_FILE_BYTES} bytes"
 fi
 if ! container_header_valid "$SAB_FILE" "$EXTENSION"; then
-  reject_and_remove "Media container header does not match the .$EXTENSION extension"
+  fail_preserving_source "Media container header could not be verified for the .$EXTENSION extension"
+fi
+resolve_media_tools
+if ! validate_playback "$SAB_FILE" "$EXTENSION"; then
+  fail_preserving_source "Incoming media did not pass playback validation. $MEDIA_ERROR"
 fi
 
 IN_QUALITY=$(quality_label_for "$JOB_NAME")
@@ -638,10 +751,13 @@ ACTION="Imported"
 declare -a EXISTING_TARGETS=()
 for existing_extension in mkv mp4 m4v ts; do
   existing_candidate="${SEASON_DIR}/${TARGET_STEM}.${existing_extension}"
+  if [[ -L "$existing_candidate" || ( -e "$existing_candidate" && ! -f "$existing_candidate" ) ]]; then
+    fail_preserving_source "Unexpected file type at the Plex destination: $existing_candidate"
+  fi
   [[ -e "$existing_candidate" ]] && EXISTING_TARGETS+=("$existing_candidate")
 done
 if (( ${#EXISTING_TARGETS[@]} > 1 )); then
-  reject_and_remove "Multiple existing files claim the same Plex episode destination"
+  fail_preserving_source "Multiple existing files claim the same Plex episode destination"
 fi
 
 EXISTING_TARGET=""
@@ -649,21 +765,42 @@ if (( ${#EXISTING_TARGETS[@]} == 1 )); then
   EXISTING_TARGET="${EXISTING_TARGETS[0]}"
   EXISTING_EXTENSION="${EXISTING_TARGET##*.}"
   EXISTING_EXTENSION="${EXISTING_EXTENSION,,}"
-  if ! OLD_SIZE=$(media_size "$EXISTING_TARGET") || \
-    (( OLD_SIZE < MIN_FILE_BYTES )) || \
-    ! container_header_valid "$EXISTING_TARGET" "$EXISTING_EXTENSION"; then
+  if ! OLD_SIZE=$(media_size "$EXISTING_TARGET") || [[ ! -r "$EXISTING_TARGET" ]]; then
+    fail_preserving_source "Existing Plex media could not be read: $EXISTING_TARGET"
+  fi
+  EXISTING_ID=$(stat -c '%d:%i:%s:%y:%z' -- "$EXISTING_TARGET")
+  OLD_HEADER_STATUS=0
+  container_header_valid "$EXISTING_TARGET" "$EXISTING_EXTENSION" || OLD_HEADER_STATUS=$?
+  if (( OLD_HEADER_STATUS == 2 )); then
+    fail_preserving_source "Existing Plex media header could not be read: $EXISTING_TARGET"
+  fi
+  if (( OLD_SIZE < MIN_FILE_BYTES || OLD_HEADER_STATUS == 1 )); then
     ACTION="Replaced invalid existing media"
-  else
+  elif validate_playback "$EXISTING_TARGET" "$EXISTING_EXTENSION"; then
+    STATE_KNOWN=0
     OLD_FEED=$(state_value_for "$STATE_FILE" feed UNKNOWN)
     OLD_QUALITY_RANK=$(state_value_for "$STATE_FILE" quality_rank 0)
-    if [[ -f "$STATE_FILE" ]]; then
-      STATE_KNOWN=1
-    else
-      STATE_KNOWN=0
+    RECORDED_TARGET=$(state_value_for "$STATE_FILE" target "")
+    RECORDED_SIZE=$(state_value_for "$STATE_FILE" size "")
+    RECORDED_ID=$(state_value_for "$STATE_FILE" file_id "")
+    if [[ "$RECORDED_TARGET" == "$EXISTING_TARGET" && "$RECORDED_SIZE" == "$OLD_SIZE" && \
+      "$OLD_QUALITY_RANK" =~ ^[0-3]$ ]]; then
+      if [[ "$RECORDED_ID" == "$EXISTING_ID" || ( -z "$RECORDED_ID" && ! "$EXISTING_TARGET" -nt "$STATE_FILE" ) ]]; then
+        STATE_KNOWN=1
+      fi
     fi
 
-    if [[ "$IN_SIZE" == "$OLD_SIZE" ]] && cmp -s -- "$SAB_FILE" "$EXISTING_TARGET"; then
-      reject_and_remove "Byte-identical duplicate already exists at $EXISTING_TARGET"
+    if [[ "$IN_SIZE" == "$OLD_SIZE" ]]; then
+      if cmp -s -- "$SAB_FILE" "$EXISTING_TARGET"; then
+        if (( STATE_KNOWN == 0 )) && ! write_state "$STATE_FILE" "$EXISTING_TARGET" "$FEED" \
+          "$IN_QUALITY" "$IN_QUALITY_RANK" "$IN_CODEC_HINT" "$IN_SIZE"; then
+          finish "Already imported with warning" "Destination: $EXISTING_TARGET | Could not rebuild state. Source preserved for retry."
+          exit 0
+        fi
+        reject_and_remove "Byte-identical duplicate already exists at $EXISTING_TARGET"
+      elif (( $? != 1 )); then
+        fail_preserving_source "Could not compare the incoming and existing files"
+      fi
     fi
 
     if incoming_is_upgrade \
@@ -675,15 +812,27 @@ if (( ${#EXISTING_TARGETS[@]} == 1 )); then
       reject_and_remove \
         "Existing destination was preserved because the incoming release is not a policy-approved upgrade"
     fi
+  else
+    if (( $? == 2 )); then
+      fail_preserving_source "Playback check was inconclusive for the existing file. $MEDIA_ERROR"
+    fi
+    FAILED_CHECK="$MEDIA_ERROR"
+    if validate_playback "$EXISTING_TARGET" "$EXISTING_EXTENSION" || (( $? == 2 )) || \
+      [[ "${FAILED_CHECK%%:*}" != "${MEDIA_ERROR%%:*}" ]]; then
+      fail_preserving_source "Could not reproduce the existing file's playback failure"
+    fi
+    printf '[Formula 1] Existing file failed playback validation. %s\n' "$MEDIA_ERROR"
+    ACTION="Replaced invalid existing media"
   fi
 fi
 
-# Move/copy to a hidden staging name in the destination directory first. Plex
-# cannot discover the incomplete name. The final rename is local and atomic.
-STAGED_FILE="${SEASON_DIR}/.${TARGET_NAME}.$$.partial"
-ORIGINAL_FILE="$SAB_FILE"
-mv -- "$SAB_FILE" "$STAGED_FILE"
-chmod 0664 "$STAGED_FILE"
+# Keep the download recoverable until the destination and state are published.
+# A reflink is used when supported; otherwise this copies the file.
+STAGE_DIR=$(mktemp -d -- "$SEASON_DIR/.formula1-stage.XXXXXX")
+STAGED_FILE="$STAGE_DIR/media.partial"
+if ! cp --reflink=auto -- "$SAB_FILE" "$STAGED_FILE" || ! chmod 0664 "$STAGED_FILE"; then
+  fail_preserving_source "Could not stage the media in the Plex library"
+fi
 
 if ! STAGED_SIZE=$(media_size "$STAGED_FILE"); then
   finish "Failed" "Staged media size could not be verified; source was not published"
@@ -694,15 +843,28 @@ if [[ "$STAGED_SIZE" != "$IN_SIZE" ]] || \
   finish "Failed" "Staged media changed or failed its container check; source was not published"
   exit 1
 fi
-
-mv -f -- "$STAGED_FILE" "$TARGET"
-STAGED_FILE=""
-chmod 0664 "$TARGET"
-if [[ -n "$EXISTING_TARGET" && "$EXISTING_TARGET" != "$TARGET" ]]; then
-  rm -f -- "$EXISTING_TARGET"
+if [[ $(stat -c '%d:%i:%s:%y:%z' -- "$SAB_FILE") != "$INCOMING_ID" ]]; then
+  fail_preserving_source "The source video changed during validation or staging"
 fi
-write_state "$STATE_FILE" "$TARGET" "$FEED" "$IN_QUALITY" \
-  "$IN_QUALITY_RANK" "$IN_CODEC_HINT" "$IN_SIZE"
+if [[ -n "$EXISTING_TARGET" && $(stat -c '%d:%i:%s:%y:%z' -- "$EXISTING_TARGET") != "$EXISTING_ID" ]]; then
+  fail_preserving_source "The existing Plex file changed during validation or staging"
+fi
+
+if ! mv -fT -- "$STAGED_FILE" "$TARGET"; then
+  fail_preserving_source "Could not publish media at $TARGET"
+fi
+STAGED_FILE=""
+if [[ -n "$EXISTING_TARGET" && "$EXISTING_TARGET" != "$TARGET" ]]; then
+  if ! rm -f -- "$EXISTING_TARGET"; then
+    finish "$ACTION with warning" "Destination: $TARGET | Could not remove previous file: $EXISTING_TARGET | Source preserved."
+    exit 0
+  fi
+fi
+if ! write_state "$STATE_FILE" "$TARGET" "$FEED" "$IN_QUALITY" \
+  "$IN_QUALITY_RANK" "$IN_CODEC_HINT" "$IN_SIZE"; then
+  finish "$ACTION with warning" "Destination: $TARGET | Could not record state. Source preserved for retry."
+  exit 0
+fi
 
 if remove_job_directory "$SRC_DIR"; then
   CLEANUP_DETAIL="Source job directory removed"
@@ -715,5 +877,5 @@ else
   fi
 fi
 finish "$ACTION" \
-  "Invocation: $INVOCATION_MODE | Profile: $NAMING_PROFILE | Feed: $FEED | Quality hint: $IN_QUALITY | Codec hint: $IN_CODEC_HINT | Destination: $TARGET | Cleanup: $CLEANUP_DETAIL"
+  "Invocation: $INVOCATION_MODE | Profile: $NAMING_PROFILE | Feed: $FEED | Quality hint: $IN_QUALITY | Codec hint: $IN_CODEC_HINT | Destination: $TARGET | Media check: $MEDIA_CHECK_RESULT | Cleanup: $CLEANUP_DETAIL"
 exit 0

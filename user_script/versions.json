@@ -77,5 +77,11 @@
       "version": "1.19.1",
       "sha256": "f521531a0a4af6aa48c4554cdb304ff5a06e9d940dabead9c21bae951c10e089"
     }
+  },
+  "integrations": {
+    "formula1_sabnzbd": {
+      "version": "1.1.0",
+      "sha256": "cca829519d73eb50b45e2ed7c8505fac858845067dd7cd49be3a86175a45bc6a"
+    }
   }
 }

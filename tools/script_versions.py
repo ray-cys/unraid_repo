@@ -10,10 +10,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "user_script/versions.json"
 MARKER = "# Release version: bump for every deployed code change; descriptions stay user-owned."
+INTEGRATION_MARKER = "# Release scope: SABnzbd integration."
 
 
 def inventory():
-    result = {}
+    result = {"scripts": {}, "integrations": {}}
     for path in sorted((ROOT / "user_script").glob("*.sh")):
         header = "\n".join(path.read_text().splitlines()[:12])
         if MARKER not in header:
@@ -21,7 +22,8 @@ def inventory():
         match = re.search(r'^(?:readonly )?(SCRIPT_VERSION|MC_VERSION|VERSION)="(\d+\.\d+\.\d+)"$', header, re.M)
         if not match:
             raise ValueError(f"Missing top-level release number: {path.name}")
-        result[path.stem] = {"version": match[2], "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        scope = "integrations" if INTEGRATION_MARKER in header else "scripts"
+        result[scope][path.stem] = {"version": match[2], "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     return result
 
 
@@ -32,14 +34,15 @@ def main():
     args = parser.parse_args()
     found = inventory()
     if args.write:
-        MANIFEST.write_text(json.dumps({"schema": 1, "scripts": found}, indent=2) + "\n")
-    saved = json.loads(MANIFEST.read_text())["scripts"]
+        MANIFEST.write_text(json.dumps({"schema": 1, **found}, indent=2) + "\n")
+    saved = json.loads(MANIFEST.read_text())
+    saved.pop("schema")
     if found != saved:
         raise ValueError("Release inventory differs from scripts; bump changed versions and regenerate with --write")
     # No external commands, host configuration or producer calls may precede --version.
     # An empty PATH catches accidental dependencies; private working/HOME dirs isolate tests.
     with tempfile.TemporaryDirectory() as temp:
-        for name, item in found.items():
+        for name, item in {**found["scripts"], **found["integrations"]}.items():
             path = ROOT / "user_script" / (name + ".sh")
             env = {"PATH": "", "HOME": temp, "TMPDIR": temp, "LC_ALL": "C"}
             run = subprocess.run([args.bash, str(path), "--version"], cwd=temp, env=env,
@@ -51,7 +54,8 @@ def main():
             print(expected.rstrip())
         if list(Path(temp).iterdir()):
             raise ValueError("Version queries created files")
-    print(f"Verified {len(found)} releases: inventory hashes, Bash syntax and side-effect-free version CLI")
+    count = sum(len(scope) for scope in found.values())
+    print(f"Verified {count} releases: inventory hashes, Bash syntax and side-effect-free version CLI")
 
 
 if __name__ == "__main__":
