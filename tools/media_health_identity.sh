@@ -68,6 +68,8 @@ identity_repair_snapshot() {
     if [[ -e "${PACK_STATE_FILE:-}" ]];then
       pack_document_valid "$PACK_STATE_FILE" && jq -e --arg id "$id" '.jobs[$id]==null or (.jobs[$id]|(.status=="observing" or .status=="blocked") and (.queueIntentAt // 0)==0 and .disposalPlan==null)' "$PACK_STATE_FILE" >/dev/null || return 1
     fi
+    IDENTITY_REPAIR_REASON='Native grab/import evidence disagrees about the series or episode identity; verify the Sonarr series match. All target evidence retained; no forced import is authorized'
+    if jq -e '.originalWarning // ""|test("Episode .*was not found in the grabbed release|series.*matched.*by ID";"i")' "$record" >/dev/null;then return 1;fi
     IDENTITY_REPAIR_REASON='Native exact download history could not be obtained; identity assessment will retry'
     IDENTITY_REPAIR_STATUS=waiting
     fetch_arr_history_by_download_id "$app" "$id" "$history" || return 1

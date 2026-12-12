@@ -16,6 +16,10 @@ printf '{"issues":{"issue":{"active":false,"lastNotifiedAt":1}},"monitor":{"noti
 save_state(){ mv -f "$1" "$STATE_FILE"; }
 commit_state_transaction(){ cp "$STATE_FILE" "$TMP_DIR/disk.json"; }
 MONITOR_OUTBOX_ACTIVE=true;SEND_NOTIFICATIONS=true
+# Transport/lease tests isolate delivery throttling, which has its own flood-policy suite.
+monitor_delivery_selection(){ cp "$1" "$2";MONITOR_DELIVERY_KIND=routine; }
+monitor_delivery_attempt(){ :; };monitor_delivery_accepted(){ :; }
+
 queue_group_notification issue resolved-signature Sonarr Title IMPORT_MISSING INFO 1 'Verified exact import; closed original warning' resolved
 # Failed delivery preserves a durable resolution even though issue is inactive.
 NOTIFY="$TMP_DIR/notify";printf '#!/bin/bash\nexit 1\n' >"$NOTIFY";chmod +x "$NOTIFY"

@@ -50,8 +50,8 @@
       "sha256": "aab87168f85c9f83ff9d028c90ce8076ec08f475c8ea92bcf18f0a476b10e1bb"
     },
     "media_health_monitor": {
-      "version": "3.47.0",
-      "sha256": "e1a4ab9f4bf30027a22abb7dd01cb25723120ed62c0020b648bbe45c424016dd"
+      "version": "3.48.0",
+      "sha256": "c9379822f40ba75d09c8da87dc4f864b669da0f10463f2fba29debdb5ecc2f64"
     },
     "media_integrity_audit": {
       "version": "4.7.0",

@@ -192,3 +192,37 @@ is saved with the transition before notification preparation. Interrupted delive
 resumes through the existing durable outbox; a failed checkpoint publishes no
 resolution notification. The journal is cleared after successful preparation.
 Already-cleared pending notices do not count as newly resolved issues on retry.
+
+## Bounded notification delivery and retained-source classification
+
+Routine download/import/policy/cleanup findings, reminders and recorded outcomes
+share one accepted consolidated email per 24 hours (`ROUTINE_NOTIFICATION_INTERVAL_HOURS`).
+The five-minute collector/recovery cadence and action safeguards are unchanged.
+Pending notifications stay in the durable outbox; inactive undelivered attention
+is removed and already-reported unchanged conditions remain deduplicated.
+Deployment seeds the first daily slot from the previous successful delivery, so
+installing the policy does not generate another immediate email burst.
+
+Confirmed error-level service/API, native health and monitor state/control-plane failures can
+bypass the routine interval. Changing timeout text is not a new incident.
+A recurrence of the same service has a six-hour urgent repeat limit
+(`URGENT_NOTIFICATION_REPEAT_HOURS`); failed/uncertain submissions back off for
+at least one hour. The accepted slot is checkpointed before acknowledgement work.
+A large delivery produces one bounded email body with remaining details in the
+latest text attachment; continuation emails are no longer used. Delivery records
+are acknowledged together only after successful submission.
+
+SAB source files remaining after import do not establish a missing import.
+An exact, non-conflicting receipt must bind the SAB UUID, name, source storage,
+completion/category and every saved native target before the monitor labels a
+retained source `SAB_IMPORTED_PAYLOAD_PENDING`. Previous two-scan exact-file proof
+has a separate `SAB_RECONCILED_SOURCE_PENDING` classification; it never proves
+that particular download imported or that a current file/disposal is safe.
+These are informational cleanup-assessment states. Complete source mapping,
+current destination proof and disposal remain owned by `media_cleanup`.
+Partial packs, changed source identity and conflicting receipts remain protected.
+
+Native grab/import series or episode disagreements are presented explicitly as
+`DOWNLOAD_FLOW_IDENTITY_REVIEW`. The monitor retains their targets and does not
+select a parent from grab history alone, force import or delete an uncertain
+payload. A reporting correction is not an import or a filesystem recovery.

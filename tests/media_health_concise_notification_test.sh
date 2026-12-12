@@ -31,10 +31,10 @@ rendered=$(notification_record_text '{"classification":"ARR_API_UNREACHABLE","se
 [[ "$rendered" != *'recorded application event'* ]]
 
 # Sending a grouped page remains one accepted delivery with one ack per record.
-mark_notified(){ printf '%s\n' "$1" >>"$fixture/acks"; };monitor_outbox_ack(){ :; }
+mark_notification_records(){ jq -r .issueKey "$1" >>"$fixture/acks"; };monitor_outbox_ack(){ :; }
 notify(){ printf '%s' "$3" >"$fixture/email"; };MONITOR_OUTBOX_ACTIVE=false
 jq -nc '{issueKey:"one",source:"Radarr",title:"Movie",classification:"CF_REJECT",severity:"INFO",detail:"Native policy hold",event:"new",signature:"a"}' >"$fixture/page"
-send_notification_page "$fixture/page" 1 1 1
+send_notification_delivery "$fixture/page" 1 1 1
 [[ $(wc -l <"$fixture/acks") -eq 1 ]]
 grep -q 'Updates in this email: 1' "$fixture/email"
 ! grep -Eq 'Info: 1|Warnings: 0|Errors: 0|Runtime:|Monitor schedule:|Workflow progress: 0' "$fixture/email"

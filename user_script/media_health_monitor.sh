@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.47.0"
+readonly SCRIPT_VERSION="3.48.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -212,7 +212,8 @@ ae_checkpoint_guard() {
 # WORKFLOW: Collect native health, queues and history; prepare bounded recovery proofs before
 #   native action windows; repair monitoring identities only from two authoritative proofs;
 #   resume missing-media catalogue pages, batch eligible lifecycle checkpoints;
-#   submit guarded Auto imports/searches and group findings, waiting states and outcomes.
+#   submit guarded Auto imports/searches; reconcile retained-source reporting from native
+#   evidence; consolidate routine mail daily with bounded urgent service/state alerts.
 # SAFETY LIMITS: Preserve uncertain or required downloads; no forced import or blind library
 #   deletion; obey action windows, budgets and native read-back.
 # COORDINATION: Hand verified payload disposition to media_cleanup; honour backups, updates and
@@ -1600,13 +1601,16 @@ NOTIFY="/usr/local/emhttp/webGui/scripts/notify"
 
 NOTIFY_ONCE=true
 
-# Maximum individual issues shown in one notification batch. Additional issues
-# are sent in subsequent numbered batches during the same run.
+# Maximum media groups shown in one email body; remaining details stay in the
+# attached consolidated text report rather than continuation emails.
 GROUP_NOTIFICATION_MAX_ITEMS=20
+# Routine workflow changes share one delivery per 24 hours; urgent service/state
+# failures bypass the cadence once per distinct incident. No extra scheduler.
+ROUTINE_NOTIFICATION_INTERVAL_HOURS=24
+URGENT_NOTIFICATION_REPEAT_HOURS=6
 
-# Oversized batches are split into multiple notifications. Individual details
-# are shortened only at the notification boundary; issue classification and
-# lifecycle state remain unchanged.
+# Email bodies are bounded; the full consolidated delivery goes in the latest
+# text attachment. A large batch never creates a burst of continuation emails.
 GROUP_NOTIFICATION_MAX_BYTES=24000
 GROUP_NOTIFICATION_ITEM_MAX_CHARS=4000
 
@@ -1614,7 +1618,7 @@ GROUP_NOTIFICATION_ITEM_MAX_CHARS=4000
 # Notification lifecycle
 # ---------------------------------------------------------------------------
 
-# New or materially changed issues still notify immediately. Unchanged active
+# New or changed routine issues queue for the consolidated daily delivery. Unchanged active
 # errors/warnings remain visible in state and the consolidated weekly report.
 # Resolution reporting is unchanged.
 REMINDERS_ENABLED=false
@@ -2515,7 +2519,9 @@ monitor_outbox_enqueue() {
         .monitor.notification.outbox |= with_entries(select(.value.issueKey!=$e.issueKey or
           (.value.event!="new" and .value.event!="reminder") or .key==$id))
       else . end |
-      .monitor.notification.outbox[$id] //= ($e+{outboxId:$id,queuedAt:$now})' "$STATE_FILE" >"$tmp" && save_state "$tmp"
+      .monitor.notification.outbox[$id] //= ($e+{outboxId:$id,queuedAt:$now})' "$STATE_FILE" >"$tmp" || return 1
+    if cmp -s "$tmp" "$STATE_FILE";then rm -f -- "$tmp";return 0;fi
+    save_state "$tmp"
 }
 
 monitor_outbox_load() {
@@ -2631,9 +2637,14 @@ notify() {
     if [[ "$NOTIFY" == /usr/local/emhttp/webGui/scripts/notify || "$NOTIFY" == /usr/local/emhttp/plugins/dynamix/scripts/notify ]];then
     # This delivery owns current actions. Other active findings are a grouped
     # index, not a second copy of entries already identified in the delivery.
-    { printf 'MEDIA HEALTH REPORT\n\nCURRENT DELIVERY\n%s\n\nOTHER ACTIVE FINDINGS\n' "$message";
-      jq -r --arg delivered "$message" '
+    local delivered_keys="${MONITOR_DELIVERED_KEYS_FILE:-}"
+    if [[ ! -s "$delivered_keys" ]];then delivered_keys="$TMP_DIR/notification-empty-keys.json";printf '[]' >"$delivered_keys";fi
+    { printf 'MEDIA HEALTH REPORT\n\nCURRENT DELIVERY\n';
+      if [[ -s "${MONITOR_FULL_DELIVERY_REPORT:-}" ]];then cat "$MONITOR_FULL_DELIVERY_REPORT";else printf '%s\n' "$message";fi
+      printf '\nOTHER ACTIVE FINDINGS\n';
+      jq -r --arg delivered "$message" --slurpfile deliveredKeys "$delivered_keys" '
         [.issues//{}|to_entries[]|. as $entry|.value|select(.active==true)|
+         select(($deliveredKeys[0]|index($entry.key))==null)|
          select((.ackId//"")=="" or ($delivered|contains($entry.value.ackId)|not))] |
         group_by([.app//.application//.source//"Monitor",.classification//"UNKNOWN",.severity//"UNKNOWN",.normalizedMessage//.message//""]) |
         if length==0 then "No additional active finding records outside this delivery." else .[] |
@@ -6080,10 +6091,13 @@ reminder_policy_for_classification() {
         ARR_DOWNLOAD_FAILED_HISTORY|\
         ARR_API_VERSION_CHANGED|\
         SAB_DOWNLOAD_FAILED_*|\
+        SAB_IMPORTED_PAYLOAD_PENDING|\
+        SAB_RECONCILED_SOURCE_PENDING|\
         SAB_ERROR|\
         SAB_WARNING|\
         MONITOR_SCHEDULE_MISSED|\
         DOWNLOAD_FLOW_REVIEW_REQUIRED|\
+        DOWNLOAD_FLOW_IDENTITY_REVIEW|\
         DOWNLOAD_FLOW_RECONCILED_*)
             mode="once"
             interval_hours=0
@@ -6276,24 +6290,10 @@ should_notify() {
     return 1
 }
 
-mark_notified() {
-
-    local issue_key="$1"
-    local signature="$2"
-    local event="${3:-new}"
-
-    local tmp
-    local now
-
-    tmp="$TMP_DIR/state.notified.json"
-    now=$(date +%s)
-
-    jq \
-        --arg key "$issue_key" \
-        --arg signature "$signature" \
-        --arg event "$event" \
-        --argjson now "$now" \
-        '
+mark_notification_records() {
+    local records="$1" tmp="$TMP_DIR/state.notified.json"
+    jq --slurpfile records "$records" --argjson now "$(date +%s)" '
+      reduce $records[] as $r (.;$r.issueKey as $key|$r.signature as $signature|($r.event // "new") as $event|
         if $event == "batch-dismissed" and ($key | startswith("FLOW:BATCH-DISMISS:"))
         then
             ($key | ltrimstr("FLOW:BATCH-DISMISS:")) as $batchId
@@ -6347,7 +6347,7 @@ mark_notified() {
             .monitor.packNotifications[($key|ltrimstr("PACK:ACTION:"))]=$signature
         elif ($key|startswith("POLICY:ACTION:")) then
             .monitor.policyNotifications[($key|ltrimstr("POLICY:ACTION:"))]=$signature
-        elif .issues[$key] then
+        elif .issues[$key] and ($signature==.issues[$key].signature or ($event=="resolved" and .issues[$key].active!=true)) then
             .issues[$key].notifiedSignature = $signature
             |
             .issues[$key].lastNotifiedAt = $now
@@ -6370,10 +6370,7 @@ mark_notified() {
         else
             .
         end
-        ' \
-        "$STATE_FILE" >"$tmp" || return 1
-
-    save_state "$tmp"
+      )' "$STATE_FILE" >"$tmp" && save_state "$tmp"
 }
 
 ###############################################################################
@@ -7975,7 +7972,8 @@ notification_record_text() {
        elif $class=="ARR_AUTOMATION" and ($detail|contains("Acquisition status:")) then (firstline("^Finding: ")|sub("^Finding: ";""))
        elif $class|IN("DOWNLOAD_FLOW_IMPORT_MISSING","DOWNLOAD_FLOW_SAB_VANISHED","DOWNLOAD_FLOW_NOT_REACHED_SAB","DOWNLOAD_FLOW_REVIEW_REQUIRED") then
          (firstline("^Finding: ")|sub("^Finding: ";"")) as $flow |
-         (if $flow!="" then $flow elif $class=="DOWNLOAD_FLOW_IMPORT_MISSING" then "SAB completed this attempt; no matching import or failure is recorded." else $class end)+
+         (if $flow!="" then $flow elif $class=="DOWNLOAD_FLOW_IDENTITY_REVIEW" then "Verify the series/episode match in Sonarr. The grabbed release and native import target disagree; do not force an import or delete the payload."
+       elif $class=="DOWNLOAD_FLOW_IMPORT_MISSING" then "SAB completed this attempt; no matching import or failure is recorded." else $class end)+
          (if $class=="DOWNLOAD_FLOW_IMPORT_MISSING" and ($detail|contains("Automatic handling: A newer exact-target attempt")|not) then
            " "+(firstline("^Reconciliation: ")|sub("^Reconciliation: ";"")) else "" end)
        elif $class|startswith("SAB_STALLED_") then
@@ -8044,43 +8042,93 @@ notification_text_bytes() {
     printf '%s' "$1" | wc -c | tr -d ' '
 }
 
-send_notification_page() {
-    local page_file="$1" page_number="$2" page_total="$3"
-    local page_items importance description warning_new error_new reminders
+# BEGIN MEDIA HEALTH DELIVERY POLICY
+# shellcheck shell=bash
+# Normal workflow changes accumulate for one accepted email per 24 hours.
+# Confirmed service/control-plane errors bypass the cadence once per incident, with a six-hour same-service recurrence limit.
+monitor_delivery_urgent_jq() {
+    cat <<'URGENT_JQ'
+def urgent_key: if .classification=="ARR_HEALTH_ERROR" then (.source // "Monitor")+":native-health:"+(.title // "unknown") else .issueKey end;
+def urgent:
+  .severity=="ERROR" and (.event // "new")!="reminder" and
+  ((.classification // "")|test("^(SERVICE_API_UNAVAILABLE|ARR_HEALTH_ERROR|MONITOR_STATE_INVALID|MONITOR_EXECUTION_FAILED|MONITOR_SCAN_FAILURE|ARR_AUTOMATION_STATE|ARR_POLICY_AUTOMATION|IMPORT_RECEIPT_STATE)$"));
+URGENT_JQ
+}
+monitor_delivery_selection() {
+    local input="$1" output="$2" now="$3" tmp="$TMP_DIR/state.delivery-policy.json"
+    MONITOR_DELIVERY_KIND=routine
+    [[ "${MONITOR_OUTBOX_ACTIVE:-false}" == true ]] || { cp "$input" "$output";return; }
+    jq '.monitor.notification.delivery //= {schema:1,lastRoutineAcceptedAt:(.monitor.notification.lastSuccessAt // 0),lastRoutineAttemptAt:0,lastUrgentAcceptedAt:0,lastUrgentAttemptAt:0,urgentSignatures:{}}' "$STATE_FILE" >"$tmp" && save_state "$tmp" || return 1
+    jq -e '.monitor.notification.delivery|.schema==1 and all(.lastRoutineAcceptedAt,.lastRoutineAttemptAt,.lastUrgentAcceptedAt,.lastUrgentAttemptAt;type=="number" and .>=0) and (.urgentSignatures|type)=="object"' "$STATE_FILE" >/dev/null || return 1
+    if jq -e --argjson now "$now" --argjson hours "$ROUTINE_NOTIFICATION_INTERVAL_HOURS" '.monitor.notification.delivery|$now>=.lastRoutineAcceptedAt+$hours*3600 and $now>=.lastRoutineAttemptAt+3600' "$STATE_FILE" >/dev/null;then
+      cp "$input" "$output";return
+    fi
+    MONITOR_DELIVERY_KIND=urgent
+    jq -c --slurpfile state "$STATE_FILE" --argjson now "$now" --argjson repeatHours "$URGENT_NOTIFICATION_REPEAT_HOURS" "$(monitor_delivery_urgent_jq)"'select(urgent)|. as $r|($state[0].monitor.notification.delivery.urgentSignatures[urgent_key]) as $old|
+      select($old==null or (($state[0].issues[$r.issueKey].firstSeen // .queuedAt // 0)>($old.firstSeen // 0) and $now>=$old.at+$repeatHours*3600))' "$input" >"$output" || return 1
+    if ! jq -e --argjson now "$now" '.monitor.notification.delivery|$now>=.lastUrgentAttemptAt+3600 or .lastUrgentAttemptAt<=.lastUrgentAcceptedAt' "$STATE_FILE" >/dev/null;then : >"$output";fi
+}
+monitor_delivery_attempt() {
+    [[ "${MONITOR_OUTBOX_ACTIVE:-false}" == true ]] || return 0
+    local tmp="$TMP_DIR/state.delivery-attempt.json"
+    jq --arg kind "$MONITOR_DELIVERY_KIND" --argjson now "$(date +%s)" '.monitor.notification.delivery[if $kind=="routine" then "lastRoutineAttemptAt" else "lastUrgentAttemptAt" end]=$now' "$STATE_FILE" >"$tmp" && save_state "$tmp" && commit_state_transaction notification-delivery-attempt
+}
+monitor_delivery_accepted() {
+    [[ "${MONITOR_OUTBOX_ACTIVE:-false}" == true ]] || return 0
+    local page="$1" tmp="$TMP_DIR/state.delivery-accepted.json"
+    jq --slurpfile page "$page" --arg kind "$MONITOR_DELIVERY_KIND" --argjson now "$(date +%s)" "$(monitor_delivery_urgent_jq)"'
+      .monitor.notification.delivery[if $kind=="routine" then "lastRoutineAcceptedAt" else "lastUrgentAcceptedAt" end]=$now |
+      reduce ($page[]|select(urgent)) as $r (.;.monitor.notification.delivery.urgentSignatures[($r|urgent_key)]={signature:$r.signature,at:$now,firstSeen:(.issues[$r.issueKey].firstSeen // $r.queuedAt // $now)}) |
+      .monitor.notification.delivery.urgentSignatures|=with_entries(select(.value.at>=$now-7*86400))' "$STATE_FILE" >"$tmp" && save_state "$tmp" && commit_state_transaction notification-delivery-accepted
+}
+# END MEDIA HEALTH DELIVERY POLICY
+
+send_notification_delivery() {
+    local delivery_file="$1"
+    local delivery_items importance description warning_new error_new reminders
     local pending outcomes body="" record entry
     # Summary/severity use the same latest-outcome reducer as the displayed body.
     # Raw page records remain unchanged for durable per-record acknowledgement.
-    IFS=$'\t' read -r page_items warning_new error_new pending outcomes reminders < <(
+    IFS=$'\t' read -r delivery_items warning_new error_new pending outcomes reminders < <(
       jq -sr "$(monitor_notice_jq)"'
         mh_final | [length,
           ([.[]|select(mh_status=="review" and .severity!="ERROR")]|length),
           ([.[]|select(mh_status=="review" and .severity=="ERROR")]|length),
           ([.[]|select(mh_status=="pending")]|length),
           ([.[]|select(mh_status=="outcome")]|length),
-          ([.[]|select(.event=="reminder" and mh_status!="outcome")]|length)]|@tsv' "$page_file")
+          ([.[]|select(.event=="reminder" and mh_status!="outcome")]|length)]|@tsv' "$delivery_file")
     importance=normal
     (( warning_new==0 )) || importance=warning
     (( error_new==0 )) || importance=alert
-    description="Media Health: ${page_items} update(s)"
+    description="Media Health: ${delivery_items} update(s)"
     (( warning_new+error_new==0 )) || description="Media Health: $((warning_new+error_new)) need attention"
-    if (( page_total>1 ));then description+=" — Part ${page_number}/${page_total}";fi
-    body="Updates in this email: ${page_items}"$'\n'
+    body="Updates in this email: ${delivery_items}"$'\n'
     (( warning_new+error_new==0 )) || body+="Needs attention: $((warning_new+error_new))"$'\n'
     (( pending==0 )) || body+="Pending checks/actions: ${pending}"$'\n'
     (( outcomes==0 )) || body+="Outcomes reported: ${outcomes}"$'\n'
     (( reminders==0 )) || body+="Reminders: ${reminders}"$'\n'
-    if (( page_total>1 ));then body+="Part: ${page_number}/${page_total}"$'\n';fi
 
     body+=$'\n'
 
     # One media heading across classifications/outcomes; native delivery records
     # remain independent, including different downloads for the same episode.
-    local group_file="${TMP_DIR}/notification-groups.jsonl" group
-    monitor_entity_groups "$page_file" >"$group_file" || return 1
+    local group_file="${TMP_DIR}/notification-groups.jsonl" group shown=0 groups=0 body_bytes=0
+    local MONITOR_FULL_DELIVERY_REPORT="$TMP_DIR/notification-full-delivery.txt"
+    local MONITOR_DELIVERED_KEYS_FILE="$TMP_DIR/notification-delivered-keys.json"
+    jq -s '[.[].issueKey]' "$delivery_file" >"$MONITOR_DELIVERED_KEYS_FILE" || return 1
+    printf '%s\n' "$body" >"$MONITOR_FULL_DELIVERY_REPORT"
+    monitor_entity_groups "$delivery_file" >"$group_file" || return 1
     while IFS= read -r group;do
         entry=$(monitor_entity_text "$group") || return 1
-        body+="$entry"$'\n\n'
+        groups=$((groups+1))
+        printf '%s\n\n' "$entry" >>"$MONITOR_FULL_DELIVERY_REPORT"
+        local bytes;bytes=$(notification_text_bytes "$entry")
+        if ((shown<GROUP_NOTIFICATION_MAX_ITEMS && body_bytes+bytes<GROUP_NOTIFICATION_MAX_BYTES-2048));then
+          body+="$entry"$'\n\n';shown=$((shown+1));body_bytes=$((body_bytes+bytes))
+        fi
     done <"$group_file"
+    if ((shown<groups));then body+="Additional $((groups-shown)) media group(s): see attached report."$'\n';fi
+    body+="Routine changes are consolidated; monitoring and guarded recovery continue every five minutes."$'\n'
 
     if [[ "${MONITOR_OUTBOX_ACTIVE:-false}" == true ]];then
       if ! jq -e '.monitor.operationalSummary.collectionComplete==true' "$STATE_FILE" >/dev/null;then
@@ -8099,141 +8147,34 @@ send_notification_page() {
         return "$notify_rc"
     fi
 
-    # Only records actually included in this successfully delivered page are
-    # marked delivered. Later or failed pages remain eligible on the next run.
-    while IFS= read -r record; do
+    # Persist the accepted delivery slot before acknowledgements. A failed ACK
+    # cannot turn an accepted email into another email five minutes later.
+    monitor_delivery_accepted "$delivery_file" || return 1
+    mark_notification_records "$delivery_file" || return 1
 
-        [ -n "$record" ] || continue
-
-        local issue_key
-        local signature
-        local event
-
-        issue_key=$(jq -r '.issueKey' <<<"$record")
-        signature=$(jq -r '.signature' <<<"$record")
-        event=$(jq -r '.event // "new"' <<<"$record")
-
-        if ! mark_notified "$issue_key" "$signature" "$event"; then
-            log "WARNING: Failed to mark issue notified: $issue_key"
-            return 1
-        fi
-
-    done <"$page_file"
-
-    monitor_outbox_ack "$page_file" || return 1
-    log "Grouped notification batch ${page_number}/${page_total} accepted and acknowledged"
-    log "Issues included in batch: $page_items"
+    monitor_outbox_ack "$delivery_file" || return 1
+    log "Consolidated notification accepted and acknowledged"
+    log "Issues included in batch: $delivery_items"
 
     return 0
 }
 
 send_grouped_notification() {
     monitor_outbox_load || return 1
-    [ -f "$NOTIFICATION_BATCH" ] || return 0
-    [ -s "$NOTIFICATION_BATCH" ] || return 0
-    prepare_monitor_reporting_snapshot || return 1
-
-    local total
-    local sorted_file
-    local page_file
-    local page_total
-    local page_number
-    local current_items=0
-    local current_bytes=1024
-    local record
-    local entry
-    local entry_bytes
-    local page_rc
-    local -a page_files=()
-
-    total=$(wc -l <"$NOTIFICATION_BATCH" | tr -d ' ')
-
-    (( total > 0 )) || return 0
-
-    sorted_file="${TMP_DIR}/notification_batch.sorted.jsonl"
-
-    local raw_groups="$TMP_DIR/media-groups.raw" group row chunk candidate text limit=$((GROUP_NOTIFICATION_MAX_BYTES-1536))
-    monitor_entity_groups "$NOTIFICATION_BATCH" >"$raw_groups" || return 1
-    : >"$sorted_file"
-    while IFS= read -r group;do
-        text=$(monitor_entity_text "$group") || return 1
-        if (( $(notification_text_bytes "$text")<=limit ));then
-            printf '%s\n' "$group" >>"$sorted_file"
-            continue
-        fi
-        # Only exceptionally large media groups need continuation pages. All
-        # constituent records stay queued/ACKed independently, with no truncation.
-        chunk='[]'
-        while IFS= read -r row;do
-            candidate=$(jq -c --argjson rows "$row" '.+$rows' <<<"$chunk") || return 1
-            text=$(monitor_entity_text "$candidate") || return 1
-            if [[ "$chunk" != '[]' ]] && (( $(notification_text_bytes "$text")>limit ));then
-                printf '%s\n' "$chunk" >>"$sorted_file"
-                chunk="$row"
-            else chunk="$candidate";fi
-        done < <(jq -c "$(monitor_notice_jq) group_by(.issueKey // .signature)|sort_by(mh_priority)|.[]" <<<"$group")
-        [[ "$chunk" == '[]' ]] || printf '%s\n' "$chunk" >>"$sorted_file"
-    done <"$raw_groups"
-
-    page_file=$(mktemp "${TMP_DIR}/notification-page.XXXXXX") || return 1
-    : >"$page_file"
-
-    while IFS= read -r record; do
-
-        [ -n "$record" ] || continue
-
-        entry=$(monitor_entity_text "$record") || return 1
-        entry_bytes=$(( $(notification_text_bytes "$entry") + 512 ))
-
-        if (( current_items > 0 )) &&
-           { (( current_items >= GROUP_NOTIFICATION_MAX_ITEMS )) ||
-             (( current_bytes + entry_bytes > GROUP_NOTIFICATION_MAX_BYTES )); }
-        then
-            page_files+=("$page_file")
-            page_file=$(mktemp "${TMP_DIR}/notification-page.XXXXXX") || return 1
-            : >"$page_file"
-            current_items=0
-            current_bytes=1024
-        fi
-
-        jq -c '.[]' <<<"$record" >>"$page_file" || return 1
-        ((current_items++)) || true
-        current_bytes=$((current_bytes + entry_bytes + 2))
-
-    done <"$sorted_file"
-
-    if (( current_items > 0 )); then
-        page_files+=("$page_file")
+    [[ -s "$NOTIFICATION_BATCH" ]] || return 0
+    local selected="$TMP_DIR/notification-selected.jsonl" now
+    now=$(date +%s)
+    monitor_delivery_selection "$NOTIFICATION_BATCH" "$selected" "$now" || return 1
+    if [[ ! -s "$selected" ]];then
+      log 'Routine notification delivery deferred to its daily slot; durable findings/actions retained, monitoring continues'
+      return 0
     fi
-
-    page_total=${#page_files[@]}
-    page_number=0
-
-    for page_file in "${page_files[@]}"; do
-
-        ((page_number++)) || true
-
-        send_notification_page \
-            "$page_file" \
-            "$page_number" \
-            "$page_total" \
-            "$total"
-        page_rc=$?
-
-        if (( page_rc == 2 )); then
-            log "Grouped notifications disabled"
-            log "New issues that would be grouped: $total"
-            return 0
-        fi
-
-        if (( page_rc != 0 )); then
-            log "ERROR: Grouped notification batch ${page_number}/${page_total} failed"
-            log "Failed and unsent batches will remain eligible"
-            return 1
-        fi
-    done
-
-    return 0
+    prepare_monitor_reporting_snapshot || return 1
+    monitor_delivery_attempt || return 1
+    local rc=0
+    send_notification_delivery "$selected" || rc=$?
+    if ((rc==2));then log 'Grouped notifications disabled; queued records retained';return 0;fi
+    ((rc==0)) || { log 'Grouped delivery failed; durable batch retained with bounded retry';return "$rc"; }
 }
 
 ###############################################################################
@@ -11496,6 +11437,93 @@ mark_sab_filesystem_checked() {
     printf 'SAB:%s\nSABnzbd:policy-cleanup:%s\n' "$1" "${1,,}" >>"${TMP_DIR}/sab-filesystem-checked-keys"
 }
 
+# BEGIN MEDIA HEALTH IMPORTED PAYLOADS
+# shellcheck shell=bash
+# Import receipts change reporting only. They confer no cleanup/import authority.
+imported_payload_message() { printf '%s' 'Exact native import recorded; retained download source awaits guarded media_cleanup assessment'; }
+reconciled_source_message() { printf '%s' 'Earlier exact-target file verification is recorded on two scans; retained source still requires guarded cleanup assessment. This does not prove this download imported'; }
+prepare_imported_payload_index() {
+    IMPORTED_PAYLOAD_INDEX="$TMP_DIR/imported-payload-index.json"
+    printf '{}' >"$IMPORTED_PAYLOAD_INDEX"
+    [[ "$SAB_HISTORY_OK" == true && "$SONARR_QUEUE_OK" == true && "$RADARR_QUEUE_OK" == true ]] || return 0
+    local receipts="$STATE_DIR/receipts/import-receipts.json"
+    [[ -f "$receipts" && ! -L "$receipts" ]] && arr_import_receipt_document_valid "$receipts" || return 0
+    prepare_sab_history_index || return 1
+    jq -n --argjson now "$START_TIME" --slurpfile history "$TMP_DIR/sab-normalized-history.json" --slurpfile state "$STATE_FILE" --slurpfile receipts "$receipts" '
+      def pos:type=="number" and .>0 and floor==.;
+      reduce ($history[0][]|select((.status // ""|ascii_downcase)=="completed")) as $job ({};
+        ($job.nzo_id // ""|ascii_downcase) as $id | $state[0].downloadLedger[$id] as $d |
+        $receipts[0].receipts[$d.app+":"+$id] as $r |
+        if $id!="" and $d!=null and $r!=null and $r.conflict==false and $r.downloadId==$id and
+          $r.sab.nzo_id==$job.nzo_id and $r.sab.name==($job.name // $job.nzb_name) and $r.sab.storage==$job.storage and
+          (($r.sab.completed|tonumber?) // 0)>0 and (($r.sab.completed|tonumber?) // 0)==(($job.completed|tonumber?) // 0) and
+          ($r.sab.category // ""|ascii_downcase)==($job.category // $job.cat // ""|ascii_downcase) and
+          ($d.targets|type)=="object" and ($d.targets|length)>0 and
+          (if $d.app=="Sonarr" then ([ $d.targets[].seriesId ]|unique|length)==1 else ($d.targets|length)==1 end) and
+          all($d.targets[];. as $target|any($r.targets[];
+            (.parentExternalId|pos) and (.importedAt|pos) and .importedAt<=$now and
+            (if $d.app=="Sonarr" then .kind=="episode" and .targetId==$target.episodeId and .parentId==$target.seriesId and
+              (.seasonNumber==$target.seasonNumber or $target.seasonNumber==null) and (.episodeNumber==$target.episodeNumber or $target.episodeNumber==null)
+             else .kind=="movie" and .targetId==$target.movieId and .parentId==$target.movieId end)))
+        then .[$id]={app:$d.app,importedAt:$r.lastImportAt,targets:($d.targets|length),proof:"exact-native-import-receipt"} else . end)' >"$IMPORTED_PAYLOAD_INDEX.next" && mv "$IMPORTED_PAYLOAD_INDEX.next" "$IMPORTED_PAYLOAD_INDEX" || return 1
+    # Historical target-file proof is a separate outcome, never an import receipt
+    # or present-day library/disposal proof. Conflicting native receipts still hold.
+    jq --argjson now "$START_TIME" --arg tv "${SAB_TV_CATEGORY,,}" --arg movie "${SAB_MOVIE_CATEGORY,,}" --slurpfile history "$TMP_DIR/sab-normalized-history.json" --slurpfile state "$STATE_FILE" --slurpfile receipts "$receipts" '
+      reduce ($history[0][]|select((.status // ""|ascii_downcase)=="completed")) as $job (. ;
+        ($job.nzo_id // ""|ascii_downcase) as $id | $state[0].downloadLedger[$id] as $d |
+        if .[$id]==null and $d!=null and $receipts[0].receipts[$d.app+":"+$id]==null and
+          (if $d.app=="Sonarr" then ($job.category // $job.cat // ""|ascii_downcase)==$tv else ($job.category // $job.cat // ""|ascii_downcase)==$movie end) and
+          $d.release==($job.name // $job.nzb_name) and ($job.storage|type)=="string" and ($job.storage|startswith("/")) and
+          ($d.sabCompletedAt // 0)>0 and $d.sabCompletedAt==(($job.completed|tonumber?) // 0) and
+          $d.reconciliationKind=="verified-arr-file-record" and $d.reconciliationCandidateRuns>=2 and $d.reconciliationLastScanOk==true and
+          ($d.reconciliationCandidateFingerprint // ""|test("^[a-f0-9]{64}$")) and $d.arrReconciledAt>=$d.sabCompletedAt and $d.arrReconciledAt<=$now and
+          ($d.targets|type)=="object" and ($d.targets|length)>0 and
+          (if $d.app=="Sonarr" then all($d.targets[];.type=="episode" and .seriesId>0 and .episodeId>0) and ([ $d.targets[].seriesId ]|unique|length)==1
+           elif $d.app=="Radarr" then ($d.targets|length)==1 and all($d.targets[];.type=="movie" and .movieId>0) else false end)
+        then .[$id]={app:$d.app,verifiedAt:$d.arrReconciledAt,ledgerTargets:($d.targets|length),proof:"previous-two-scan-file-record"} else . end)' "$IMPORTED_PAYLOAD_INDEX" >"$IMPORTED_PAYLOAD_INDEX.next" && mv "$IMPORTED_PAYLOAD_INDEX.next" "$IMPORTED_PAYLOAD_INDEX"
+}
+reconcile_imported_payload_alerts() {
+    [[ -s "${IMPORTED_PAYLOAD_INDEX:-}" ]] || return 0
+    local rows="$TMP_DIR/imported-payload-corrections.jsonl" tmp="$TMP_DIR/state.imported-payloads.json" id sig message
+    message=$(imported_payload_message)
+    : >"$rows"
+    local row classification
+    while IFS= read -r row;do
+        IFS=$'\t' read -r id classification < <(jq -r '[.id,.classification]|@tsv' <<<"$row")
+        message=$(imported_payload_message);[[ "$classification" != SAB_RECONCILED_SOURCE_PENDING ]] || message=$(reconciled_source_message)
+        sig=$(issue_signature SABnzbd "$id" "$classification" INFO waiting "$message") || return 1
+        jq -nc --arg id "$id" --arg signature "$sig" --arg classification "$classification" --arg message "$message" \
+          '{id:$id,key:("SAB:"+$id),signature:$signature,classification:$classification,message:$message}' >>"$rows" || return 1
+    done < <(jq -c --slurpfile proof "$IMPORTED_PAYLOAD_INDEX" '.issues|to_entries[]|select(.value.active==true and .value.classification=="SAB_STRANDED_MEDIA")|.key|select(startswith("SAB:"))|ltrimstr("SAB:")|select($proof[0][.]!=null)|{id:.,classification:(if $proof[0][.].proof=="exact-native-import-receipt" then "SAB_IMPORTED_PAYLOAD_PENDING" else "SAB_RECONCILED_SOURCE_PENDING" end)}' "$STATE_FILE")
+    [[ -s "$rows" ]] || return 0
+    jq --slurpfile rows "$rows" --arg message "$message" --argjson now "$START_TIME" '
+      reduce $rows[] as $r (.;.issues[$r.key] += {signature:$r.signature,classification:$r.classification,severity:"INFO",stage:"waiting",message:$r.message,reminderCount:0} |
+        .monitor.notification.outbox|=(. // {}|with_entries(select(.value.issueKey!=$r.key or (.value.event!="new" and .value.event!="reminder"))))) |
+      .monitor.importedPayloadCorrections={observedAt:$now,count:($rows|length),nativeImportReceipts:([$rows[]|select(.classification=="SAB_IMPORTED_PAYLOAD_PENDING")]|length),previousFileProof:([$rows[]|select(.classification=="SAB_RECONCILED_SOURCE_PENDING")]|length),sampleIds:[$rows[0:8][].id],reason:"Native import receipts or previous two-scan target-file evidence replace the false missing-import claim; source disposition remains independently guarded"}' "$STATE_FILE" >"$tmp" && save_state "$tmp" || return 1
+    local count;count=$(wc -l <"$rows")
+    log "Corrected $count imported-payload alert(s) from exact native receipts; no media moved/deleted or imports forced"
+    queue_group_notification 'Monitor:imported-payload-classification' "imported-payloads:$START_TIME" Monitor 'Imported downloads reconciled' IMPORTED_PAYLOAD_CLASSIFICATION INFO 0 \
+      "Finding: $count retained downloads already have native import or prior verified target-file evidence. Action taken: reclassified false missing-import/stranded alerts as pending guarded cleanup. The report distinguishes actual import receipts from earlier target-file verification; current library files and source disposal require their own checks. No files were moved/deleted and no import was forced." progress
+}
+
+reconcile_identity_alert_presentation() {
+    local rows="$TMP_DIR/identity-alert-presentations.jsonl" id sig tmp="$TMP_DIR/state.identity-alerts.json" message
+    message='Native grab/import evidence disagrees about series or episode identity; verify the Sonarr match. Automatic import remains guarded; payload and library media preserved'
+    : >"$rows"
+    while read -r id;do
+      sig=$(issue_signature Sonarr "FLOW:DOWNLOAD:$id" DOWNLOAD_FLOW_IDENTITY_REVIEW WARNING review DOWNLOAD_FLOW_IDENTITY_REVIEW) || return 1
+      jq -nc --arg id "$id" --arg sig "$sig" '{key:("FLOW:DOWNLOAD:"+$id),signature:$sig}' >>"$rows" || return 1
+    done < <(jq -r '. as $state|.issues|to_entries[]|select(.value.active==true and .value.classification=="DOWNLOAD_FLOW_IMPORT_MISSING")|
+      .key|select(startswith("FLOW:DOWNLOAD:"))|ltrimstr("FLOW:DOWNLOAD:")|. as $id|
+      select($state.downloadLedger[$id].app=="Sonarr" and ($state.downloadLedger[$id].originalWarning // ""|test("Episode .*was not found in the grabbed release|series.*matched.*by ID";"i")))' "$STATE_FILE")
+    [[ -s "$rows" ]] || return 0
+    jq --slurpfile rows "$rows" --arg message "$message" --argjson now "$START_TIME" '
+      reduce $rows[] as $r (.;.issues[$r.key] += {signature:$r.signature,classification:"DOWNLOAD_FLOW_IDENTITY_REVIEW",severity:"WARNING",stage:"review",message:$message,normalizedMessage:"DOWNLOAD_FLOW_IDENTITY_REVIEW",reminderCount:0} |
+        .monitor.notification.outbox|=(. // {}|with_entries(select(.value.issueKey!=$r.key or (.value.event!="new" and .value.event!="reminder"))))) |
+      .monitor.identityAlertCorrections={observedAt:$now,count:($rows|length),reason:"Native matching conflict presented explicitly; no import, media deletion or resolution inferred"}' "$STATE_FILE" >"$tmp" && save_state "$tmp"
+}
+# END MEDIA HEALTH IMPORTED PAYLOADS
+
 process_sab_orphans() {
 
     [ "$SAB_ENABLED" = true ] || return
@@ -11740,6 +11768,13 @@ process_sab_orphans() {
 
         classification=$(classify_sab_leftover "$stats")
         reason=$(sab_leftover_reason "$classification")
+        if [[ "$classification" == SAB_STRANDED_MEDIA && -s "${IMPORTED_PAYLOAD_INDEX:-}" ]] &&
+          jq -e --arg id "${nzo_id,,}" '.[$id]!=null' "$IMPORTED_PAYLOAD_INDEX" >/dev/null;then
+            classification=SAB_IMPORTED_PAYLOAD_PENDING;reason=$(imported_payload_message)
+            if jq -e --arg id "${nzo_id,,}" '.[$id].proof=="previous-two-scan-file-record"' "$IMPORTED_PAYLOAD_INDEX" >/dev/null;then
+              classification=SAB_RECONCILED_SOURCE_PENDING;reason=$(reconciled_source_message)
+            fi
+        fi
 
         #######################################################################
         # LOW-PRIORITY RESIDUE
@@ -11797,7 +11832,9 @@ process_sab_orphans() {
 
         warn_after=$(sab_warning_threshold "$classification")
 
-        if (( age >= SAB_ORPHAN_ESCALATE_HOURS )); then
+        if [[ "$classification" == SAB_IMPORTED_PAYLOAD_PENDING || "$classification" == SAB_RECONCILED_SOURCE_PENDING ]];then
+            severity=INFO;stage=waiting
+        elif (( age >= SAB_ORPHAN_ESCALATE_HOURS )); then
 
             severity="WARNING"
             stage="escalated"
@@ -11808,7 +11845,7 @@ process_sab_orphans() {
             stage="warning"
         fi
 
-        ((SAB_STRANDED_COUNT++)) || true
+        if [[ "$classification" != SAB_IMPORTED_PAYLOAD_PENDING && "$classification" != SAB_RECONCILED_SOURCE_PENDING ]];then ((SAB_STRANDED_COUNT++)) || true;fi
 
         case "$classification" in
 
@@ -11933,9 +11970,9 @@ process_sab_orphans() {
         # CANDIDATE = LOG ONLY
         #######################################################################
 
-        if [ "$stage" = "candidate" ]; then
+        if [[ "$stage" == candidate || "$classification" == SAB_IMPORTED_PAYLOAD_PENDING || "$classification" == SAB_RECONCILED_SOURCE_PENDING ]]; then
 
-            debug_log "Candidate only: $classification notification threshold is ${warn_after}h"
+            debug_log "Candidate/pending cleanup only: $classification notification threshold is ${warn_after}h"
 
             continue
         fi
@@ -14850,6 +14887,8 @@ identity_repair_snapshot() {
     if [[ -e "${PACK_STATE_FILE:-}" ]];then
       pack_document_valid "$PACK_STATE_FILE" && jq -e --arg id "$id" '.jobs[$id]==null or (.jobs[$id]|(.status=="observing" or .status=="blocked") and (.queueIntentAt // 0)==0 and .disposalPlan==null)' "$PACK_STATE_FILE" >/dev/null || return 1
     fi
+    IDENTITY_REPAIR_REASON='Native grab/import evidence disagrees about the series or episode identity; verify the Sonarr series match. All target evidence retained; no forced import is authorized'
+    if jq -e '.originalWarning // ""|test("Episode .*was not found in the grabbed release|series.*matched.*by ID";"i")' "$record" >/dev/null;then return 1;fi
     IDENTITY_REPAIR_REASON='Native exact download history could not be obtained; identity assessment will retry'
     IDENTITY_REPAIR_STATUS=waiting
     fetch_arr_history_by_download_id "$app" "$id" "$history" || return 1
@@ -15368,13 +15407,17 @@ process_download_ledger_issues() {
             message="Historical download outcome is unverified; absent from current Arr/SAB queues and available SAB history. Import or cancellation is not confirmed"
         fi
 
+        if [[ "$classification" == DOWNLOAD_FLOW_IMPORT_MISSING ]] && jq -e '.originalWarning // ""|test("Episode .*was not found in the grabbed release|series.*matched.*by ID";"i")' <<<"$record" >/dev/null;then
+            classification=DOWNLOAD_FLOW_IDENTITY_REVIEW;severity=WARNING;stage=review
+            message='Native grab/import evidence disagrees about series or episode identity; verify the Sonarr match. Automatic import remains guarded; payload and library media preserved'
+        fi
         if download_ledger_target_retry_active "$app" "$record";then
             severity=INFO;stage=waiting
             message="A newer download is active for every exact target; the earlier attempt remains unverified"
         fi
         local missed_note
         missed_note=$(jq -r --arg id "$download_id" --argjson now "$START_TIME" '.monitor.missedImports[$id]|select(.pending==true and .checkedAt>0 and .checkedAt<=$now and .checkedAt>=$now-21600)|.reason' "$STATE_FILE")
-        if [[ "$stage" != waiting && -n "$missed_note" ]];then
+        if [[ "$stage" != waiting && "$classification" != DOWNLOAD_FLOW_IDENTITY_REVIEW && -n "$missed_note" ]];then
             severity=INFO;stage=waiting;message="Native missed-import recovery: $missed_note"
         fi
         detail="Finding: ${message}"$'\n'
@@ -19969,6 +20012,9 @@ if runtime_budget_allows_optional_phase "import-receipts"; then
     end_monitor_phase "import-receipts"
 fi
 
+prepare_imported_payload_index || log 'WARNING: Native imported-payload index unavailable; uncertain payload alerts retained'
+reconcile_identity_alert_presentation || log 'WARNING: Native identity conflict presentation deferred; original evidence retained'
+reconcile_imported_payload_alerts || log 'WARNING: Imported-payload classification checkpoint deferred; prior evidence retained'
 SAB_FILESYSTEM_SLICE_ATTEMPTED=false
 # Use the existing five-minute invocations; no added scheduler. Alternate due
 # slices to prevent a large exact-ledger backlog starving completed-source checks.

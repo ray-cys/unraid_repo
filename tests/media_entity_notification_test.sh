@@ -17,20 +17,20 @@ text=$(monitor_entity_text "$(cat "$f/groups")")
 jq -c '.issueKey="Sonarr:other"' < <(head -n1 "$f/page") >>"$f/page"
 [[ $(monitor_entity_groups "$f/page"|wc -l) -eq 2 ]]
 # Every original delivery record still gets its own acknowledgement.
-mark_notified(){ printf '%s\n' "$1" >>"$f/acks"; };monitor_outbox_ack(){ :; }
+mark_notification_records(){ jq -r .issueKey "$1" >>"$f/acks"; };monitor_outbox_ack(){ :; }
 notify(){ printf '%s' "$3" >"$f/email"; };MONITOR_OUTBOX_ACTIVE=false
-send_notification_page "$f/page" 1 1 3
+send_notification_delivery "$f/page" 1 1 3
 [[ $(wc -l <"$f/acks") -eq 3 ]]
 rm "$f/acks";notify(){ return 1; }
-if send_notification_page "$f/page" 1 1 3;then exit 1;fi
+if send_notification_delivery "$f/page" 1 1 3;then exit 1;fi
 [[ ! -e "$f/acks" ]]
 printf 'One native media entry, mixed outcomes, exact-ID separation and unchanged per-record delivery/failure ACKs passed\n'
-# Oversized media groups continue across bounded pages without losing any record.
+# Oversized media groups use a bounded body and one full attached report.
 jq -n '{downloadLedger:(reduce range(0;6) as $i ({};.[("batch-"+($i|tostring))]={targets:{episode:{seriesId:42}}}))}' >"$STATE_FILE"
 jq -nc 'range(0;6)|{issueKey:("Sonarr:batch-"+tostring),source:"Sonarr",title:"Trinity (2026) - S01E01",classification:"IMPORT_BLOCKED",event:"new",severity:"WARNING",signature:tostring,ackId:("ref-"+tostring),queuedAt:.,detail:((tostring)+" "+([range(0;90)|"evidence"]|join(" ")))}' >"$f/large"
 NOTIFICATION_BATCH=$f/large;GROUP_NOTIFICATION_MAX_BYTES=2500;GROUP_NOTIFICATION_MAX_ITEMS=10
 monitor_outbox_load(){ :; };notify(){ printf '%s\n' accepted >>"$f/deliveries"; }
-mark_notified(){ printf '%s\n' "$1" >>"$f/acks"; }
+mark_notification_records(){ jq -r .issueKey "$1" >>"$f/acks"; }
 send_grouped_notification
-[[ $(wc -l <"$f/acks") -eq 6 && $(wc -l <"$f/deliveries") -gt 1 ]]
-printf 'Oversized groups use continuation pages; all six original records retain successful per-page ACKs\n'
+[[ $(wc -l <"$f/acks") -eq 6 && $(wc -l <"$f/deliveries") -eq 1 ]]
+printf 'Oversized groups use one bounded email plus a full report; all six original records retain delivery ACKs\n'

@@ -51,4 +51,8 @@ jq '.records+=[(.records[0]+{seriesId:8,episodeId:99})]|.totalRecords=2' "$f/his
 if identity_repair_snapshot Sonarr job "$f/plan";then exit 1;fi
 cp "$f/good" "$f/history";jq '.tvdbId=701' "$f/owner" >"$f/new";mv "$f/new" "$f/owner"
 if identity_repair_snapshot Sonarr job "$f/plan";then exit 1;fi
+# A grab/import disagreement is not repaired by choosing the grab parent alone.
+jq '.downloadLedger.job.originalWarning="Episode 1x01 was not found in the grabbed release"' "$STATE_FILE" >"$f/blocked";mv "$f/blocked" "$STATE_FILE"
+if identity_repair_snapshot Sonarr job "$f/plan";then exit 1;fi
+[[ "$IDENTITY_REPAIR_STATUS" == review && "$IDENTITY_REPAIR_REASON" == *disagrees* ]]
 printf 'Authoritative two-scan identity repair, preserved pre-file/audit evidence, stale replay protection and mixed/provider conflict holds passed\n'

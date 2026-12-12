@@ -406,3 +406,13 @@ The email separates **Needs your attention**, **Automation in progress** and **C
 - Only moving-phase torrent checkpoints with a bounded saved source manifest
   can resume automatically. Routing and fresh qBittorrent state must still match.
   Missing prior transfers are not reconstructed as verified movement totals.
+
+### Media health delivery cadence
+
+`ROUTINE_NOTIFICATION_INTERVAL_HOURS=24` limits accepted routine change/outcome
+emails across the entire monitor, independently of per-issue reminder limits.
+`URGENT_NOTIFICATION_REPEAT_HOURS=6` limits same-service urgent recurrences;
+new confirmed service/control-plane failures remain eligible promptly. Failed
+submissions retry no sooner than one hour. Existing scans/recovery still run
+on the configured User Scripts schedule. Email body limits now move overflow
+into the latest text attachment instead of creating continuation emails.
