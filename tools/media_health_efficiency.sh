@@ -116,7 +116,8 @@ monitor_record_sab_auth() {
       .monitor.sabAuthRecovery //= {}|
       if $ok then
         if $i.classification=="SERVICE_API_AUTHENTICATION" and ($i.firstSeen // 0)>0 and ($i.lastSeen // 0)>0 then
-          .monitor.sabAuthRecovery.failedFrom=$i.firstSeen|.monitor.sabAuthRecovery.failedUntil=$i.lastSeen
+          ([.monitor.recentRuns[]?|select(.startedAt<=$i.firstSeen and .completedAt>=$i.firstSeen and .completedAt-.startedAt<=600)|.startedAt]|min // $i.firstSeen) as $from|
+          .monitor.sabAuthRecovery.failedFrom=(if .monitor.sabAuthRecovery.failedUntil==$i.lastSeen then [.monitor.sabAuthRecovery.failedFrom // $from,$from]|min else $from end)|.monitor.sabAuthRecovery.failedUntil=$i.lastSeen
         else . end|
         .monitor.sabAuthRecovery.healthyScans=([((.monitor.sabAuthRecovery.healthyScans // 0)+1),2]|min)|.monitor.sabAuthRecovery.healthyAt=$now
       else .monitor.sabAuthRecovery.healthyScans=0 end' "$STATE_FILE" >"$next" && save_state "$next"

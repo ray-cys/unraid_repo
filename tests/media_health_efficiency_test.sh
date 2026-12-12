@@ -40,3 +40,15 @@ monitor_identity_collisions;[[ ! -e "$f/collisions" ]]
 jq 'del(.downloadLedger.b.manuallyDismissedAt)' "$STATE_FILE" >"$f/next";mv "$f/next" "$STATE_FILE"
 monitor_identity_collisions;[[ $(wc -l <"$f/collisions") -eq 1 ]]
 printf 'Recurring collisions group unresolved exact native IDs and exclude closed attempts passed\n'
+# A retained reconciliation notice is not formatted again or marked delivered.
+SEND_RESOLUTION_NOTIFICATIONS=true;START_TIME=1000
+sig=$(issue_signature Sonarr FLOW:RECONCILIATION:job DOWNLOAD_FLOW_RECONCILED INFO reconciled old-proof)
+jq -n --arg sig "$sig" '{downloadLedger:{job:{id:"job",app:"Sonarr",arrReconciledAt:900,reconciliationNotifiedAt:0,reconciliationFingerprint:"old-proof",reconciliationClassification:"DOWNLOAD_FLOW_RECONCILED",reconciliationSeverity:"INFO"}},monitor:{notification:{outbox:{retained:{issueKey:"FLOW:RECONCILIATION:job",signature:$sig,event:"reconciled"}}}}}' >"$STATE_FILE"
+queue_group_notification(){ printf '%s\n' "$1" >>"$f/new-notice"; }
+queue_download_reconciliation_notifications
+[[ ! -e "$f/new-notice" ]]
+jq -e '.downloadLedger.job.reconciliationNotifiedAt==0' "$STATE_FILE" >/dev/null
+jq '.downloadLedger.job.reconciliationFingerprint="new-proof"' "$STATE_FILE" >"$f/next";mv "$f/next" "$STATE_FILE"
+queue_download_reconciliation_notifications
+[[ $(wc -l <"$f/new-notice") -eq 1 ]]
+printf 'Durable-notice fast path preserves unaccepted delivery and queues changed proof passed\n'

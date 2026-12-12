@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.50.1"
+readonly SCRIPT_VERSION="3.50.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -9753,8 +9753,10 @@ process_sab_warnings() {
         issue_hash=$(stable_issue_hash "${warning_type}|${warning_origin}|${warning_text}")
 
         local recovery_reason='exact native job registration after warning; orphan no longer listed'
+        local recovery_title='SAB orphan recovery verified' recovery_class=SAB_STATE_RECOVERED
         if monitor_sab_auth_recovered "$warning_text" "$warning_epoch";then
             recovery_reason='matching local-client authentication incident ended; two later authenticated SAB scans verified recovery; native warning history retained'
+            recovery_title='SAB authentication recovery verified';recovery_class=SAB_AUTH_RECOVERED
         elif sab_load_warning_cleanup_verified "$warning_text" "$warning_epoch";then
             recovery_reason='exact mapped source was quarantined after this warning; durable source-absence receipt and current SAB queues/orphans rechecked'
         elif sab_load_warning_recovered "$warning_text" "$warning_epoch";then :
@@ -9762,8 +9764,8 @@ process_sab_warnings() {
         if [[ -n "$recovery_reason" ]];then
             local warning_key="SABnzbd:warning:${issue_hash}"
             if jq -e --arg key "$warning_key" '.issues[$key].active==true' "$STATE_FILE" >/dev/null; then
-                log "SAB loader warning recovered; Ack ID: $(issue_ack_id "$warning_key"); reason=$recovery_reason. Original: $warning_text"
-                queue_group_notification "$warning_key" "recovered:$issue_hash" SABnzbd 'SAB orphan recovery verified' SAB_STATE_RECOVERED INFO 0 \
+                log "SAB native warning recovered; Ack ID: $(issue_ack_id "$warning_key"); reason=$recovery_reason. Original: $warning_text"
+                queue_group_notification "$warning_key" "recovered:$issue_hash" SABnzbd "$recovery_title" "$recovery_class" INFO 0 \
                     "Recovery evidence: $recovery_reason. No warning-history deletion or media mutation was performed by the monitor. Download/import completion remains independently monitored. Original warning: $warning_text" reconciled
             fi
             continue
@@ -14351,7 +14353,7 @@ queue_download_reconciliation_notifications() {
     local records_file="${TMP_DIR}/download-reconciled-records.jsonl"
 
     jq -c '
-        .downloadLedger
+        . as $state | .downloadLedger
         // {}
         | to_entries[]?
         | .value
@@ -14360,6 +14362,7 @@ queue_download_reconciliation_notifications() {
             (.reconciliationNotifiedAt // 0)
             < (.arrReconciledAt // 0)
         )
+        | . as $r | . + {_queuedSignatures:[$state.monitor.notification.outbox[]?|select(.issueKey==("FLOW:RECONCILIATION:"+$r.id) and .event=="reconciled")|.signature]}
         ' "$STATE_FILE" >"$records_file" || return 1
 
     while IFS= read -r record; do
@@ -14383,12 +14386,16 @@ queue_download_reconciliation_notifications() {
         local signature
         local detail
 
-        download_id=$(jq -r '.id' <<<"$record")
-        app=$(jq -r '.app // "Arr"' <<<"$record")
+        local fingerprint queued_signatures
+        IFS=$'\t' read -r download_id app classification severity fingerprint queued_signatures < <(jq -r '[.id,(.app // "Arr"),(.reconciliationClassification // "DOWNLOAD_FLOW_RECONCILED"),(.reconciliationSeverity // "INFO"),("_"+(.reconciliationFingerprint // "")),("_"+(._queuedSignatures|join(" ")))]|@tsv' <<<"$record")
+        fingerprint=${fingerprint#_};queued_signatures=${queued_signatures#_}
+        issue_key="FLOW:RECONCILIATION:${download_id}"
+        signature=$(issue_signature "$app" "$issue_key" "$classification" "$severity" reconciled "$fingerprint")
+        # Delivery acknowledgement remains separate. Only skip rebuilding a
+        # byte-for-byte-equivalent incident already retained in the durable outbox.
+        [[ " $queued_signatures " != *" $signature "* ]] || continue
         title=$(jq -r '.title // .release // "Unknown download"' <<<"$record")
         release=$(jq -r '.release // "Unknown release"' <<<"$record")
-        classification=$(jq -r '.reconciliationClassification // "DOWNLOAD_FLOW_RECONCILED"' <<<"$record")
-        severity=$(jq -r '.reconciliationSeverity // "INFO"' <<<"$record")
         kind=$(jq -r '.reconciliationKind // "unknown"' <<<"$record")
         evidence=$(jq -r '.reconciliationEvidence // ""' <<<"$record")
         reconciliation_detail=$(jq -r '.reconciliationDetail // ""' <<<"$record")
@@ -14399,7 +14406,6 @@ queue_download_reconciliation_notifications() {
             --arg key "FLOW:DOWNLOAD:${download_id}" \
             '.issues[$key].classification // "DOWNLOAD_FLOW_UNKNOWN"' \
             "$STATE_FILE")
-        issue_key="FLOW:RECONCILIATION:${download_id}"
 
         detail="Download ID: ${download_id}"$'\n'
         detail+="Release: ${release}"$'\n'
@@ -14418,13 +14424,6 @@ queue_download_reconciliation_notifications() {
         detail+=$'\n'
         detail+="Confirmation scans: ${DOWNLOAD_LEDGER_RECONCILE_CONFIRM_RUNS}"
 
-        signature=$(issue_signature \
-            "$app" \
-            "$issue_key" \
-            "$classification" \
-            "$severity" \
-            "reconciled" \
-            "$(jq -r '.reconciliationFingerprint // ""' <<<"$record")")
 
         queue_group_notification \
             "$issue_key" \
@@ -19346,7 +19345,8 @@ monitor_record_sab_auth() {
       .monitor.sabAuthRecovery //= {}|
       if $ok then
         if $i.classification=="SERVICE_API_AUTHENTICATION" and ($i.firstSeen // 0)>0 and ($i.lastSeen // 0)>0 then
-          .monitor.sabAuthRecovery.failedFrom=$i.firstSeen|.monitor.sabAuthRecovery.failedUntil=$i.lastSeen
+          ([.monitor.recentRuns[]?|select(.startedAt<=$i.firstSeen and .completedAt>=$i.firstSeen and .completedAt-.startedAt<=600)|.startedAt]|min // $i.firstSeen) as $from|
+          .monitor.sabAuthRecovery.failedFrom=(if .monitor.sabAuthRecovery.failedUntil==$i.lastSeen then [.monitor.sabAuthRecovery.failedFrom // $from,$from]|min else $from end)|.monitor.sabAuthRecovery.failedUntil=$i.lastSeen
         else . end|
         .monitor.sabAuthRecovery.healthyScans=([((.monitor.sabAuthRecovery.healthyScans // 0)+1),2]|min)|.monitor.sabAuthRecovery.healthyAt=$now
       else .monitor.sabAuthRecovery.healthyScans=0 end' "$STATE_FILE" >"$next" && save_state "$next"
