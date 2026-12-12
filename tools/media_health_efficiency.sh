@@ -136,3 +136,16 @@ monitor_identity_collisions() {
         record_normalized_issue "Monitor:series-collision:$key" Monitor 'Recurring series identity mismatch' ARR_RECURRING_IDENTITY_CONFLICT WARNING review "$message" 0 "$detail" 2 0 0
     done < <(jq -c '.[]' "$rows")
 }
+
+monitor_ledger_step() {
+    local name="$1" start end rc=0;shift
+    start=$(date +%s%N)
+    "$@" || rc=$?
+    end=$(date +%s%N)
+    jq -nc --arg name "$name" --argjson ms "$(((end-start)/1000000))" --argjson rc "$rc" '{name:$name,milliseconds:$ms,exit:$rc}' >>"$TMP_DIR/ledger-step-timings.jsonl" || return 1
+    return "$rc"
+}
+monitor_ledger_timing_checkpoint() {
+    local next="$TMP_DIR/ledger-timings-state.json"
+    jq --slurpfile steps "$TMP_DIR/ledger-step-timings.jsonl" --argjson now "$START_TIME" '.monitor.workProgress.ledgerTimings={observedAt:$now,steps:$steps,scope:"Measured wall time; includes native reads and local state work. No inferred per-request or media I/O timing."}' "$STATE_FILE" >"$next" && save_state "$next"
+}

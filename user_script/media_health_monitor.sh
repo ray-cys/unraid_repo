@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.50.0"
+readonly SCRIPT_VERSION="3.50.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -15504,6 +15504,7 @@ process_download_ledger_issues() {
 process_exact_download_ledger() {
 
     DOWNLOAD_LEDGER_SCAN_OK=false
+    : >"$TMP_DIR/ledger-step-timings.jsonl"
 
     [ "$DOWNLOAD_LEDGER_ENABLED" = true ] || return 0
     [ "$ACTIVITY_AUDIT_ENABLED" = true ] || return 0
@@ -15511,29 +15512,29 @@ process_exact_download_ledger() {
     : >"$DOWNLOAD_LEDGER_OBSERVATIONS_FILE"
     : >"${TMP_DIR}/arr-ledger-cursors.jsonl"
 
-    if ! prepare_download_ledger_enrollment_cache; then
+    if ! monitor_ledger_step enrollment prepare_download_ledger_enrollment_cache; then
         log "ERROR: Unable to prepare exact download workflow enrollment cache"
         return 1
     fi
 
     if [ "$SONARR_AUDIT_OK" = true ]; then
-        collect_arr_download_ledger \
+        monitor_ledger_step sonarr-history-queue collect_arr_download_ledger \
             "Sonarr" \
             "${SONARR_LEDGER_HISTORY:-$SONARR_AUDIT_HISTORY}" \
             "$SONARR_QUEUE"
     fi
 
     if [ "$RADARR_AUDIT_OK" = true ]; then
-        collect_arr_download_ledger \
+        monitor_ledger_step radarr-history-queue collect_arr_download_ledger \
             "Radarr" \
             "${RADARR_LEDGER_HISTORY:-$RADARR_AUDIT_HISTORY}" \
             "$RADARR_QUEUE"
     fi
 
     SAB_LEDGER_NEW_SIGNATURE=""
-    collect_sab_download_ledger || return 1
+    monitor_ledger_step sab-history-queue collect_sab_download_ledger || return 1
 
-    if ! update_download_ledger_state; then
+    if ! monitor_ledger_step observation-merge update_download_ledger_state; then
         log "ERROR: Unable to update exact download workflow ledger"
         return 1
     fi
@@ -15545,12 +15546,12 @@ process_exact_download_ledger() {
           if $signature!="" then .monitor.sabLedgerCacheSignature=$signature|.monitor.sabLedgerLastReplayAt=$now else . end' "$STATE_FILE" >"$cursor_tmp" && save_state "$cursor_tmp" || return 1
     fi
 
-    apply_policy_ledger_dispositions || return 1
+    monitor_ledger_step policy-dispositions apply_policy_ledger_dispositions || return 1
     monitor_ledger_pending_index || return 1
-    process_download_identity_repairs || return 1
+    monitor_ledger_step identity-repair process_download_identity_repairs || return 1
     monitor_identity_collisions || return 1
     local reconciliation_rc=0
-    perform_download_ledger_reconciliation || reconciliation_rc=$?
+    monitor_ledger_step exact-reconciliation perform_download_ledger_reconciliation || reconciliation_rc=$?
     case "$reconciliation_rc" in
         0) ;;
         75) log "INFO: Exact reconciliation partially completed; remaining candidates resume by least-recent attempt";;
@@ -15567,11 +15568,11 @@ process_exact_download_ledger() {
         return 1
     fi
 
-    if ! process_historical_review_archive;then
+    if ! monitor_ledger_step historical-review process_historical_review_archive;then
         log 'WARNING: Historical review archival deferred; existing evidence retained'
     fi
     local ledger_issue_rc=0
-    process_download_ledger_issues || ledger_issue_rc=$?
+    monitor_ledger_step issue-evaluation process_download_ledger_issues || ledger_issue_rc=$?
     case "$ledger_issue_rc" in
         0) ;;
         75)
@@ -15584,6 +15585,7 @@ process_exact_download_ledger() {
             ;;
     esac
 
+    monitor_ledger_timing_checkpoint || return 1
     [[ "$reconciliation_rc" != 0 ]] || DOWNLOAD_LEDGER_SCAN_OK=true
     return 0
 }
@@ -19363,6 +19365,19 @@ monitor_identity_collisions() {
         message=$(jq -r '(.attempts|tostring)+" unresolved downloads have conflicting native series IDs "+(.parents|map(tostring)|join(", "))' <<<"$row")
         record_normalized_issue "Monitor:series-collision:$key" Monitor 'Recurring series identity mismatch' ARR_RECURRING_IDENTITY_CONFLICT WARNING review "$message" 0 "$detail" 2 0 0
     done < <(jq -c '.[]' "$rows")
+}
+
+monitor_ledger_step() {
+    local name="$1" start end rc=0;shift
+    start=$(date +%s%N)
+    "$@" || rc=$?
+    end=$(date +%s%N)
+    jq -nc --arg name "$name" --argjson ms "$(((end-start)/1000000))" --argjson rc "$rc" '{name:$name,milliseconds:$ms,exit:$rc}' >>"$TMP_DIR/ledger-step-timings.jsonl" || return 1
+    return "$rc"
+}
+monitor_ledger_timing_checkpoint() {
+    local next="$TMP_DIR/ledger-timings-state.json"
+    jq --slurpfile steps "$TMP_DIR/ledger-step-timings.jsonl" --argjson now "$START_TIME" '.monitor.workProgress.ledgerTimings={observedAt:$now,steps:$steps,scope:"Measured wall time; includes native reads and local state work. No inferred per-request or media I/O timing."}' "$STATE_FILE" >"$next" && save_state "$next"
 }
 # END MEDIA HEALTH EFFICIENCY
 
