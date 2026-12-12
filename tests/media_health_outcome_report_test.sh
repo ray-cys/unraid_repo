@@ -44,3 +44,13 @@ rm "$f/acks";notify(){ return 1; }
 if send_notification_delivery "$f/page" 1 1 2;then exit 1;fi
 [[ ! -e "$f/acks" ]]
 printf 'Latest outcome counts/severity, exact fallback identities, urgency, automatic waits, truthful API proof and failed-send retention passed\n'
+
+# Correction notices distinguish a recorded import from earlier file proof,
+# including an undelivered notice created before the wording refinement.
+notify(){ printf '%s\n' "$1" >"$f/importance";printf '%s' "$3" >"$f/mail"; }
+jq -nc '{issueKey:"Monitor:imported-payload-classification",source:"Monitor",title:"Imported downloads reconciled",event:"progress",classification:"IMPORTED_PAYLOAD_CLASSIFICATION",severity:"INFO",signature:"correction",detail:"Finding: 305 retained downloads have native import or prior verified target-file evidence. Action taken: classified source assessment; no media changed."}' >"$f/correction"
+send_notification_delivery "$f/correction"
+grep -q 'Retained download alerts reconciled' "$f/mail"
+grep -q 'Native import and earlier file verification remain separate outcomes' "$f/mail"
+! grep -q 'No corrective action is recorded' "$f/mail"
+printf 'Retained-source correction wording and legacy queued-notice presentation passed\n'

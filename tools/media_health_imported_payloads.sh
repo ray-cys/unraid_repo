@@ -61,9 +61,9 @@ reconcile_imported_payload_alerts() {
         .monitor.notification.outbox|=(. // {}|with_entries(select(.value.issueKey!=$r.key or (.value.event!="new" and .value.event!="reminder"))))) |
       .monitor.importedPayloadCorrections={observedAt:$now,count:($rows|length),nativeImportReceipts:([$rows[]|select(.classification=="SAB_IMPORTED_PAYLOAD_PENDING")]|length),previousFileProof:([$rows[]|select(.classification=="SAB_RECONCILED_SOURCE_PENDING")]|length),sampleIds:[$rows[0:8][].id],reason:"Native import receipts or previous two-scan target-file evidence replace the false missing-import claim; source disposition remains independently guarded"}' "$STATE_FILE" >"$tmp" && save_state "$tmp" || return 1
     local count;count=$(wc -l <"$rows")
-    log "Corrected $count imported-payload alert(s) from exact native receipts; no media moved/deleted or imports forced"
-    queue_group_notification 'Monitor:imported-payload-classification' "imported-payloads:$START_TIME" Monitor 'Imported downloads reconciled' IMPORTED_PAYLOAD_CLASSIFICATION INFO 0 \
-      "Finding: $count retained downloads already have native import or prior verified target-file evidence. Action taken: reclassified false missing-import/stranded alerts as pending guarded cleanup. The report distinguishes actual import receipts from earlier target-file verification; current library files and source disposal require their own checks. No files were moved/deleted and no import was forced." progress
+    log "Corrected $count retained-source alert(s) using native import/previous file evidence; no media moved/deleted or imports forced"
+    queue_group_notification 'Monitor:imported-payload-classification' "imported-payloads:$START_TIME" Monitor 'Retained download alerts reconciled' IMPORTED_PAYLOAD_CLASSIFICATION INFO 0 \
+      "Finding: $count retained downloads have native import or earlier target-file evidence."$'\n'"Action taken: Reclassified misleading stranded/missing-import alerts as pending guarded source assessment. Actual import receipts and earlier file verification remain separate outcomes. No files were moved/deleted and no import was forced."$'\n'"Recommended next step: media_cleanup owns current destination/source checks and any verified disposal; review only its specific blockers." progress
 }
 
 reconcile_identity_alert_presentation() {
