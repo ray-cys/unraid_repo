@@ -28,6 +28,14 @@ if settle_reviewed_notices --execute --manifest "$manifest" --confirm-count 3 --
 touch -d '2020-01-01' "$f/downloads/episode.mkv";settle_reviewed_notices
 settle_reviewed_notices --execute --manifest "$manifest" --confirm-count 3 --reason 'User verified settled'
 jq -e '.issues["SAB:source"].active==false and .issues["FLOW:DOWNLOAD:old"].active==false and .issues["Sonarr:service-api"].active==true and .downloadLedger.old.manuallyDismissedAt>0 and (.downloadLedger.old.arrImportedAt // 0)==0 and .monitor.notification.outbox.old==null and .monitor.notification.outbox.service!=null' "$STATE_FILE" >/dev/null
+# Reporting must never count administrative closure as a native recovery.
+jq -e '.issues["SAB:source"].resolutionKind=="manual-dismissal" and .issues["FLOW:DOWNLOAD:old"].resolutionReason=="User verified settled"' "$STATE_FILE" >/dev/null
+# Repair only this feature's older closed record when its reporting fields are absent.
+jq 'del(.issues["SAB:source"].resolutionKind)' "$STATE_FILE" >"$f/old-schema";mv "$f/old-schema" "$STATE_FILE"
+queue_group_notification(){ printf '%s\n' "$1" >>"$f/summaries"; }
+queue_reviewed_settlement_events
+jq -e '.issues["SAB:source"].resolutionKind=="manual-dismissal" and .issues["Sonarr:service-api"].active==true' "$STATE_FILE" >/dev/null
+[[ $(wc -l <"$f/summaries") == 1 ]]
 item=$(jq -c '.history.slots[0]' "$SAB_HISTORY");stats=$(analyze_sab_path "$f/downloads")
 reviewed_source_matches source "$item" "$stats"
 reviewed_history_matches Sonarr:history:failure "$(printf '%064d' 0|tr 0 c)"

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.49.0"
+readonly SCRIPT_VERSION="3.49.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -6605,7 +6605,7 @@ settle_reviewed_notices() {
     jq --slurpfile rows "$rows" --arg batch "$batch" --arg reason "$reason" --arg audit "$audit" --argjson now "$START_TIME" '
       reduce $rows[] as $r (.;
         .monitor.reviewedNotices[$r.key]=$r+{reviewedAt:$now,batchId:$batch,reopenedAt:0} |
-        .issues[$r.key] += {active:false,resolvedAt:$now,administrativelyClosedAt:$now,administrativeOutcome:"user-verified; original import outcome not inferred",administrativeReason:$reason,acknowledgedSignature:"",acknowledgedAt:0} |
+        .issues[$r.key] += {active:false,resolvedAt:$now,administrativelyClosedAt:$now,administrativeOutcome:"user-verified; original import outcome not inferred",administrativeReason:$reason,resolutionKind:"manual-dismissal",resolutionReason:$reason,manuallyDismissedAt:$now,manualDismissalReason:$reason,acknowledgedSignature:"",acknowledgedAt:0} |
         if $r.id!="" and .downloadLedger[$r.id]!=null then
           .downloadLedger[$r.id] += {manuallyDismissedAt:$now,manualDismissalReason:$reason,manualDismissalAckId:$r.ackId,manualDismissalNotifiedAt:$now,manualDismissalBatchId:$batch} else . end |
         .monitor.notification.outbox|=(. // {}|with_entries(select(.value.issueKey!=$r.key))) |
@@ -6619,7 +6619,19 @@ settle_reviewed_notices() {
     printf 'Administratively closed %s user-verified notices. Audit: %s\nNo import, cancellation or source disposal was inferred; no native applications/media were changed.\n' "$count" "$audit"
 }
 queue_reviewed_settlement_events() {
-    local row id count reason
+    local row id count reason tmp="$TMP_DIR/state.reviewed-outcomes.json"
+    # Weekly consumers use the shared resolution fields to distinguish operator
+    # closure from proven native recovery. Normalize only our own closed records.
+    jq '.monitor.reviewedNotices // {}|keys' "$STATE_FILE" >"$TMP_DIR/reviewed-outcome-keys.json" || return 1
+    jq --slurpfile keys "$TMP_DIR/reviewed-outcome-keys.json" '
+      reduce $keys[0][] as $key (.;
+        if .issues[$key].active==false and (.issues[$key].administrativelyClosedAt // 0)>0 then
+          .issues[$key].resolutionKind="manual-dismissal" |
+          .issues[$key].resolutionReason=.issues[$key].administrativeReason |
+          .issues[$key].manuallyDismissedAt=.issues[$key].administrativelyClosedAt |
+          .issues[$key].manualDismissalReason=.issues[$key].administrativeReason
+        else . end)' "$STATE_FILE" >"$tmp" || return 1
+    if ! cmp -s "$tmp" "$STATE_FILE";then save_state "$tmp" || return 1;else rm -f -- "$tmp";fi
     while IFS= read -r row;do
       IFS=$'\t' read -r id count < <(jq -r '[.key,.value.count]|@tsv' <<<"$row")
       reason=$(jq -r .value.reason <<<"$row")
