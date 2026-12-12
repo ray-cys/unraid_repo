@@ -226,3 +226,22 @@ Native grab/import series or episode disagreements are presented explicitly as
 `DOWNLOAD_FLOW_IDENTITY_REVIEW`. The monitor retains their targets and does not
 select a parent from grab history alone, force import or delete an uncertain
 payload. A reporting correction is not an import or a filesystem recovery.
+
+## Reviewed historical notices
+
+`--settle-reviewed` provides a preview and exact-count execution for historical
+notices the operator has already verified. Active queue jobs, uncertain dispatched
+actions, current service faults and health alerts cannot be selected. Execution
+rechecks the complete selection and records administrative closure, not a native
+import, cancellation or source disposal. One grouped confirmation uses the existing
+daily delivery gate. The latest preview is replaced; the last four detailed audit
+receipts are retained, alongside lightweight active source baselines.
+
+Completed SAB paths use current Docker mapping and exact native storage paths,
+including duplicate-number suffixes. Similar release names are never substituted.
+A reviewed source baseline binds the exact SAB ID/native metadata and a sorted
+file-path/size/modification-time inventory, without reading media contents.
+Unchanged old sources remain closed; new IDs or changed native/source metadata
+return to ordinary monitoring. Old historical failure signatures stay closed;
+changed signatures remain reportable. Already settled download attempts are not
+retried or searched. Native health/service alerts are unaffected.

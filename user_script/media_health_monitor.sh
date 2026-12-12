@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.48.1"
+readonly SCRIPT_VERSION="3.49.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -213,7 +213,8 @@ ae_checkpoint_guard() {
 #   native action windows; repair monitoring identities only from two authoritative proofs;
 #   resume missing-media catalogue pages, batch eligible lifecycle checkpoints;
 #   submit guarded Auto imports/searches; reconcile retained-source reporting from native
-#   evidence; consolidate routine mail daily with bounded urgent service/state alerts.
+#   evidence; consolidate routine mail daily with bounded urgent service/state alerts;
+#   retain exact baselines for user-reviewed historical notices without inferring import.
 # SAFETY LIMITS: Preserve uncertain or required downloads; no forced import or blind library
 #   deletion; obey action windows, budgets and native read-back.
 # COORDINATION: Hand verified payload disposition to media_cleanup; honour backups, updates and
@@ -6294,7 +6295,9 @@ mark_notification_records() {
     local records="$1" tmp="$TMP_DIR/state.notified.json"
     jq --slurpfile records "$records" --argjson now "$(date +%s)" '
       reduce $records[] as $r (.;$r.issueKey as $key|$r.signature as $signature|($r.event // "new") as $event|
-        if $event == "batch-dismissed" and ($key | startswith("FLOW:BATCH-DISMISS:"))
+        if ($key|startswith("REVIEWED:SETTLEMENT:")) then
+            .monitor.reviewedSettlementBatches[($key|ltrimstr("REVIEWED:SETTLEMENT:"))].notifiedAt=$now
+        elif $event == "batch-dismissed" and ($key | startswith("FLOW:BATCH-DISMISS:"))
         then
             ($key | ltrimstr("FLOW:BATCH-DISMISS:")) as $batchId
             |
@@ -6474,6 +6477,157 @@ LIFECYCLE_VALIDATION_JQ
 ###############################################################################
 # OPERATOR ACKNOWLEDGEMENT AND DOWNLOAD DISMISSAL
 ###############################################################################
+
+# BEGIN MEDIA HEALTH REVIEWED SETTLEMENT
+# shellcheck shell=bash
+# User-confirmed administrative settlement is not an import/disposal receipt.
+# Stable native identity + source inventory prevent age-only repeat alerts;
+# new jobs or changed metadata/inventory re-enter ordinary monitoring.
+reviewed_native_fingerprint() {
+    jq -Sc '{id:(.nzo_id // ""|ascii_downcase),name:(.name // .nzb_name),storage,completed:(.completed|tonumber),category:(.category // .cat|ascii_downcase),status:(.status|ascii_downcase)}' "$1" | sha256sum | cut -d ' ' -f1
+}
+reviewed_source_matches() {
+    local id="${1,,}" item="$2" stats="$3" baseline="$TMP_DIR/reviewed-source-baseline.json" native="$TMP_DIR/reviewed-source-native.json" fingerprint inventory tmp="$TMP_DIR/state.reviewed-source-change.json"
+    REVIEWED_SOURCE_CHANGED=false
+    jq --arg key "SAB:$id" '.monitor.reviewedNotices[$key] // null' "$STATE_FILE" >"$baseline" || return 1
+    jq -e '.kind=="sab-source" and (.reopenedAt // 0)==0' "$baseline" >/dev/null || return 1
+    printf '%s' "$item" >"$native";fingerprint=$(reviewed_native_fingerprint "$native") || return 1
+    inventory=$(jq -er '.inventoryFingerprint|select(test("^[a-f0-9]{64}$"))' <<<"$stats") || return 1
+    if jq -e --arg native "$fingerprint" --arg inventory "$inventory" '.nativeFingerprint==$native and .inventoryFingerprint==$inventory' "$baseline" >/dev/null;then return 0;fi
+    REVIEWED_SOURCE_CHANGED=true
+    jq --arg key "SAB:$id" --argjson now "$START_TIME" '.monitor.reviewedNotices[$key].reopenedAt=$now | .monitor.reviewedNotices[$key].reopenReason="Native source identity or file inventory changed after user review"' "$STATE_FILE" >"$tmp" && save_state "$tmp" || return 1
+    return 1
+}
+reviewed_history_matches() {
+    local key="$1" signature="$2"
+    jq -e --arg key "$key" --arg signature "$signature" '.monitor.reviewedNotices[$key]|.kind=="history" and .signature==$signature' "$STATE_FILE" >/dev/null
+}
+settlement_collect_native() {
+    local app base key contract="$TMP_DIR/settlement-contract.json"
+    SONARR_QUEUE="$TMP_DIR/settlement-sonarr.json";RADARR_QUEUE="$TMP_DIR/settlement-radarr.json";SAB_QUEUE="$TMP_DIR/settlement-sab-queue.json";SAB_HISTORY="$TMP_DIR/settlement-sab-history.json"
+    for app in Sonarr Radarr;do
+      if [[ "$app" == Sonarr ]];then base=$SONARR_URL;key=$SONARR_API_KEY;else base=$RADARR_URL;key=$RADARR_API_KEY;fi
+      arr_contract_cached "$app" "$base" "$key" "$TMP_DIR" "$contract" || return 1
+      if [[ "$app" == Sonarr ]];then SONARR_API_ROOT=$(jq -er .root "$contract");fetch_arr_queue "$app" "$SONARR_API_ROOT" "$key" "$SONARR_QUEUE" || return 1
+      else RADARR_API_ROOT=$(jq -er .root "$contract");fetch_arr_queue "$app" "$RADARR_API_ROOT" "$key" "$RADARR_QUEUE" || return 1;fi
+    done
+    fetch_sab_queue "$SAB_QUEUE" && fetch_sab_history "$SAB_HISTORY" || return 1
+    monitor_discover_paths || return 1
+    mountpoint -q "$SAB_REQUIRED_MOUNT" || return 1
+}
+settlement_record() {
+    local key="$1" output="$2" stats="$TMP_DIR/settlement-source-stats.json" issue="$TMP_DIR/settlement-issue.json" job="$TMP_DIR/settlement-job.json" id kind native inventory='absent' path root ledger
+    jq --arg key "$key" '.issues[$key]' "$STATE_FILE" >"$issue" || return 1
+    jq -e --argjson cutoff "${REVIEWED_SETTLEMENT_CUTOFF:-$START_TIME}" --arg key "$key" '.active==true and (.firstSeen // 0)<=$cutoff and (
+      (($key|startswith("FLOW:DOWNLOAD:")) and (.classification|test("^DOWNLOAD_FLOW_(IMPORT_MISSING|IDENTITY_REVIEW|REVIEW_REQUIRED|SAB_VANISHED|NOT_REACHED_SAB)$"))) or
+      (($key|startswith("SAB:")) and (.classification|test("^SAB_(STRANDED_(MEDIA|ARCHIVE|OTHER)|IMPORTED_PAYLOAD_PENDING|RECONCILED_SOURCE_PENDING)$"))) or
+      .classification=="ARR_DOWNLOAD_FAILED_HISTORY")' "$issue" >/dev/null || return 1
+    id=${key#FLOW:DOWNLOAD:};kind=flow
+    if [[ "$key" == SAB:* ]];then id=${key#SAB:};kind=sab-source
+    elif [[ "$key" != FLOW:DOWNLOAD:* ]];then kind=history;id='';fi
+    if [[ -n "$id" ]];then
+      id=${id,,};[[ "$id" =~ ^[a-z0-9-]+$ ]] || return 1
+      jq -en --arg id "$id" --slurpfile s "$SONARR_QUEUE" --slurpfile r "$RADARR_QUEUE" --slurpfile b "$SAB_QUEUE" '
+        all($s[0].records[], $r[0].records[];(.downloadId // ""|ascii_downcase)!=$id) and all($b[0].queue.slots[];(.nzo_id // ""|ascii_downcase)!=$id)' >/dev/null || return 1
+      # Uncertain or active command journals remain immutable and ineligible.
+      local actions="$STATE_DIR/state/automation-actions.json" policy="$STATE_DIR/state/policy-actions.json" packs="$STATE_DIR/state/pack-actions.json"
+      if [[ -f "$actions" ]];then automation_document_valid "$actions" actions && jq -e --arg id "$id" 'all(.actions[];(.downloadId // "")!=$id or .outcome=="import_verified" or .status=="failed")' "$actions" >/dev/null || return 1;fi
+      if [[ -f "$policy" ]];then policy_validate_journal "$policy" && jq -e --arg id "$id" '.actions[$id]==null or .actions[$id].status=="done"' "$policy" >/dev/null || return 1;fi
+      if [[ -f "$packs" ]];then pack_document_valid "$packs" && jq -e --arg id "$id" '.jobs[$id]==null or (.jobs[$id].queueIntentAt // 0)==0 or .jobs[$id].status=="resolved"' "$packs" >/dev/null || return 1;fi
+    fi
+    if [[ "$kind" == sab-source ]];then
+      jq --arg id "$id" '[.history.slots[]|select((.nzo_id // ""|ascii_downcase)==$id)]|select(length==1)|.[0]|select((.status|ascii_downcase)=="completed")' "$SAB_HISTORY" >"$job" || return 1
+      [[ -s "$job" ]] || return 1
+      root=$(sab_category_root "$(jq -r '.category // .cat // ""' "$job")");[[ -n "$root" ]] || return 1
+      path=$(resolve_sab_path "$(cat "$job")" "$root") || return 1
+      if [[ -e "$path" ]];then
+        analyze_sab_path "$path" >"$stats" || return 1
+        jq -e --argjson cutoff "${REVIEWED_SETTLEMENT_CUTOFF:-$START_TIME}" '.latestFileModifiedAt<=$cutoff' "$stats" >/dev/null || return 1
+        inventory=$(jq -er '.inventoryFingerprint|select(test("^[a-f0-9]{64}$"))' "$stats") || return 1
+      fi
+      native=$(reviewed_native_fingerprint "$job") || return 1
+    elif [[ "$kind" == flow ]];then
+      jq -e --arg id "$id" '.downloadLedger[$id]!=null' "$STATE_FILE" >/dev/null || return 1
+      native=$(jq -Sc --arg id "$id" '.downloadLedger[$id]|select(.!=null)|{id,app,release,sabCompletedAt,targets}' "$STATE_FILE"|sha256sum|cut -d ' ' -f1) || return 1
+    else native=$(jq -r .signature "$issue");fi
+    jq -nc --arg key "$key" --arg id "$id" --arg kind "$kind" --arg native "$native" --arg inventory "$inventory" --slurpfile issue "$issue" '
+      {key:$key,id:$id,kind:$kind,signature:$issue[0].signature,ackId:$issue[0].ackId,classification:$issue[0].classification,
+       title:$issue[0].title,nativeFingerprint:$native,inventoryFingerprint:$inventory}' >"$output"
+}
+settle_reviewed_notices() {
+    local execute=false manifest='' count='' reason='' arg output="$STATE_DIR/reports/reviewed-settlement-preview.json" rows="$TMP_DIR/settlement-rows.jsonl" skipped="$TMP_DIR/settlement-skipped.jsonl" key row="$TMP_DIR/settlement-row.json" tmp="$TMP_DIR/state.reviewed-settlement.json" batch audit
+    REVIEWED_SETTLEMENT_EXECUTED=false
+    local REVIEWED_SETTLEMENT_CUTOFF=$START_TIME
+    while (($#));do
+      case "$1" in
+        --execute) execute=true;shift;;
+        --manifest|--confirm-count|--reason|--before-epoch)
+          arg=$1;[[ -n "${2:-}" ]] || return 2
+          case "$arg" in --manifest) manifest=$2;;--confirm-count) count=$2;;--reason) reason=$2;;--before-epoch) REVIEWED_SETTLEMENT_CUTOFF=$2;;esac;shift 2;;
+        *) printf 'Unknown reviewed-settlement option: %s\n' "$1" >&2;return 2;;
+      esac
+    done
+    [[ "$REVIEWED_SETTLEMENT_CUTOFF" =~ ^[1-9][0-9]*$ ]] && ((REVIEWED_SETTLEMENT_CUTOFF<=START_TIME)) || return 2
+    if [[ "$execute" == true ]];then
+      [[ "$manifest" == "$output" && -f "$manifest" && ! -L "$manifest" && "$count" =~ ^[1-9][0-9]*$ && -n "$reason" ]] || { printf 'Execution requires the saved preview manifest, its exact positive count and a reason\n' >&2;return 2; }
+      jq -e --argjson now "$START_TIME" --argjson count "$count" '.schema==1 and .kind=="user-reviewed-notices" and .previewAt<=$now and .previewAt>=$now-3600 and (.scopeCutoff|type)=="number" and .scopeCutoff<=.previewAt and (.records|length)==$count and ([.records[].key]|unique|length)==$count' "$manifest" >/dev/null || return 2
+      REVIEWED_SETTLEMENT_CUTOFF=$(jq -er .scopeCutoff "$manifest")
+      cp "$manifest" "$TMP_DIR/settlement-reviewed.json";manifest="$TMP_DIR/settlement-reviewed.json"
+    fi
+    settlement_collect_native || { printf 'Settlement deferred: complete native queues/history and source mapping are required\n' >&2;return 3; }
+    : >"$rows";: >"$skipped"
+    local keys="$TMP_DIR/settlement-keys"
+    if [[ "$execute" == true ]];then jq -r '.records[].key' "$manifest" >"$keys"
+    else
+      jq -r '.issues|to_entries[]|select(.value.active==true)|select(
+        ((.key|startswith("FLOW:DOWNLOAD:")) and (.value.classification|test("^DOWNLOAD_FLOW_(IMPORT_MISSING|IDENTITY_REVIEW|REVIEW_REQUIRED|SAB_VANISHED|NOT_REACHED_SAB)$"))) or
+        ((.key|startswith("SAB:")) and (.value.classification|test("^SAB_(STRANDED_(MEDIA|ARCHIVE|OTHER)|IMPORTED_PAYLOAD_PENDING|RECONCILED_SOURCE_PENDING)$"))) or
+        .value.classification=="ARR_DOWNLOAD_FAILED_HISTORY")|.key' "$STATE_FILE" >"$keys" || return 1
+    fi
+    while IFS= read -r key;do
+      if settlement_record "$key" "$row";then cat "$row" >>"$rows"
+      else
+        if [[ "$execute" == true ]];then printf 'Reviewed selection changed or is now protected: %s\n' "$key" >&2;return 3;fi
+        jq -nc --arg key "$key" '{key:$key,reason:"Current native job, unresolved journal or exact source mapping/inventory could not be safely excluded"}' >>"$skipped"
+      fi
+    done <"$keys"
+    if [[ "$execute" != true ]];then
+      mkdir -p "$STATE_DIR/reports"
+      jq -sn --slurpfile records "$rows" --slurpfile skipped "$skipped" --argjson at "$START_TIME" --argjson cutoff "$REVIEWED_SETTLEMENT_CUTOFF" '{schema:1,kind:"user-reviewed-notices",previewAt:$at,scopeCutoff:$cutoff,records:$records,skipped:$skipped}' >"$output.next" && mv "$output.next" "$output" || return 1
+      jq -r --arg path "$output" '"Reviewable notices: "+(.records|length|tostring)+"; protected/skipped: "+(.skipped|length|tostring)+"\nPreview manifest: "+$path' "$output"
+      return 0
+    fi
+    jq -se --slurpfile old "$manifest" '(sort_by(.key))==($old[0].records|sort_by(.key))' "$rows" >/dev/null || { printf 'Reviewed signatures, native identity or source inventory changed; create a fresh preview\n' >&2;return 3; }
+    batch="reviewed-${START_TIME}-$$";audit="$STATE_DIR/receipts/reviewed-settlements/$batch.json"
+    mkdir -p "${audit%/*}"
+    jq --arg batch "$batch" --arg reason "$reason" --argjson now "$START_TIME" --slurpfile state "$STATE_FILE" '
+      .+{batchId:$batch,reviewedAt:$now,reason:$reason,outcome:"administratively-closed-user-verified",nativeMutations:false,previousIssues:(reduce .records[] as $r ({};.[$r.key]=$state[0].issues[$r.key]))}' "$manifest" >"$audit.next" && mv "$audit.next" "$audit" || return 1
+    jq --slurpfile rows "$rows" --arg batch "$batch" --arg reason "$reason" --arg audit "$audit" --argjson now "$START_TIME" '
+      reduce $rows[] as $r (.;
+        .monitor.reviewedNotices[$r.key]=$r+{reviewedAt:$now,batchId:$batch,reopenedAt:0} |
+        .issues[$r.key] += {active:false,resolvedAt:$now,administrativelyClosedAt:$now,administrativeOutcome:"user-verified; original import outcome not inferred",administrativeReason:$reason,acknowledgedSignature:"",acknowledgedAt:0} |
+        if $r.id!="" and .downloadLedger[$r.id]!=null then
+          .downloadLedger[$r.id] += {manuallyDismissedAt:$now,manualDismissalReason:$reason,manualDismissalAckId:$r.ackId,manualDismissalNotifiedAt:$now,manualDismissalBatchId:$batch} else . end |
+        .monitor.notification.outbox|=(. // {}|with_entries(select(.value.issueKey!=$r.key))) |
+        del(.monitor.pendingResolutions[$r.key])) |
+      .monitor.reviewedSettlementBatches[$batch]={reviewedAt:$now,count:($rows|length),reason:$reason,audit:$audit,notifiedAt:0,outcome:"administratively-closed-user-verified"}' "$STATE_FILE" >"$tmp" && save_state "$tmp" || return 1
+    REVIEWED_SETTLEMENT_EXECUTED=true
+    local -a audits=()
+    mapfile -t audits < <(find "${audit%/*}" -maxdepth 1 -type f -name 'reviewed-*.json' | LC_ALL=C sort -r)
+    local old
+    for old in "${audits[@]:4}";do rm -f -- "$old";done
+    printf 'Administratively closed %s user-verified notices. Audit: %s\nNo import, cancellation or source disposal was inferred; no native applications/media were changed.\n' "$count" "$audit"
+}
+queue_reviewed_settlement_events() {
+    local row id count reason
+    while IFS= read -r row;do
+      IFS=$'\t' read -r id count < <(jq -r '[.key,.value.count]|@tsv' <<<"$row")
+      reason=$(jq -r .value.reason <<<"$row")
+      queue_group_notification "REVIEWED:SETTLEMENT:$id" "$id" Monitor 'Reviewed historical notices closed' USER_REVIEWED_SETTLEMENT INFO 0 \
+        "Finding: $count historical notices were confirmed settled by the user."$'\n'"Action taken: Closed the monitoring notices and saved exact baselines/audit evidence. No Arr/SAB/media changes or import/disposal outcomes were inferred."$'\n'"Recommended next step: No acknowledgement required. New download IDs and changed source inventories remain monitored. Reason: $reason" dismissed || return 1
+    done < <(jq -c '.monitor.reviewedSettlementBatches // {}|to_entries[]|select(.value.notifiedAt==0)' "$STATE_FILE")
+}
+# END MEDIA HEALTH REVIEWED SETTLEMENT
 
 resolve_active_issue_selector() {
 
@@ -7430,6 +7584,12 @@ print_lifecycle_command_help() {
         '  --dismiss-download ACK_ID [reason]' \
         '      Close one intentionally abandoned exact download-flow issue.' \
         '' \
+        '  --settle-reviewed [--before-epoch EPOCH]' \
+        '      Preview settled historical notices; protect active jobs and service faults.' \
+        '  --settle-reviewed --execute --manifest PATH --confirm-count N --reason TEXT' \
+        '      Close the exact saved preview administratively; no application/media changes.' \
+        '      Preview expires after one hour; changed evidence requires a fresh preview.' \
+        '' \
         'Preview or execute a guarded batch dismissal:' \
         '  --batch-dismiss-downloads [filters] [execution options]' \
         '' \
@@ -8249,6 +8409,8 @@ record_normalized_issue() {
         "$severity" \
         "$stage" \
         "$signature_message")
+
+    if [[ "$classification" == ARR_DOWNLOAD_FAILED_HISTORY ]] && reviewed_history_matches "$issue_key" "$signature";then return 0;fi
 
     if [[ "$active" != true || "$previous_signature" != "$signature" ]]; then
         persist_issue_transition=true
@@ -10977,79 +11139,24 @@ prune_sab_progress_state() {
 ###############################################################################
 
 resolve_sab_path() {
-
-    local item="$1"
-    local root="$2"
-
-    local storage
-    local name
-    local base
-    local candidate
-
-    storage=$(
-        echo "$item" |
-        jq -r '.storage // .path // ""'
-    )
-
-    name=$(
-        echo "$item" |
-        jq -r '.name // .nzb_name // ""'
-    )
-
-    #
-    # SAB returned host-visible path.
-    #
-
-    if [ -n "$storage" ] &&
-       [ -e "$storage" ]
-    then
-
-        printf '%s' "$storage"
-
-        return 0
+    local item="$1" root="${2%/}" storage mapped host parent
+    storage=$(jq -er '.storage // .path|select(type=="string" and startswith("/") and (test("(^|/)\\.\\.(/|$)")|not))' <<<"$item") || return 1
+    # Match the exact native path, including numeric duplicate suffixes. A
+    # similarly named release folder is never evidence for this SAB job.
+    if [[ "$storage" == "$root/"* ]];then host="$storage"
+    else
+      mapped=$(pd_query map "${SAB_CONTAINER:-sabnzbd}" "$storage") || return 1
+      host=$(jq -er '.hostPath|select(type=="string" and startswith("/"))' <<<"$mapped") || return 1
     fi
-
-    #
-    # Container-side path:
-    # try basename underneath category's host directory.
-    #
-
-    if [ -n "$storage" ]; then
-
-        base=$(basename "${storage%/}")
-
-        if [ -n "$base" ] &&
-           [ "$base" != "/" ]
-        then
-
-            candidate="${root}/${base}"
-
-            if [ -e "$candidate" ]; then
-
-                printf '%s' "$candidate"
-
-                return 0
-            fi
-        fi
+    [[ "$host" == "$root/"* && "$host" != "$root/" && ! -L "$host" && ! -L "${host%/*}" ]] || return 1
+    if [[ ! -d "$host" ]];then
+      case "${host,,}" in
+        *.mkv|*.mp4|*.m4v|*.avi|*.ts|*.m2ts|*.mov|*.wmv|*.mpg|*.mpeg|*.webm)
+          parent=${host%/*}
+          if [[ "$parent" != "$root" && -d "$parent" ]];then host="$parent";fi;;
+      esac
     fi
-
-    #
-    # Fallback from SAB job name.
-    #
-
-    if [ -n "$name" ]; then
-
-        candidate="${root}/${name}"
-
-        if [ -e "$candidate" ]; then
-
-            printf '%s' "$candidate"
-
-            return 0
-        fi
-    fi
-
-    return 1
+    printf '%s' "$host"
 }
 
 ###############################################################################
@@ -11106,15 +11213,17 @@ analyze_sab_path() {
 
     local file
     local size
+    local modified latest_modified=0 modified_epoch
     local lower
     local base
-    local listing
+    local listing inventory
     listing=$(mktemp "${TMP_DIR}/sab-path.XXXXXX") || return 1
+    inventory="${listing}.inventory";: >"$inventory"
     # One bounded traversal supplies names AND sizes. No per-file stat process,
     # no following symlinks, and no partial enumeration interpreted as recovery.
     if ! timeout -k 1 "$SAB_FILESYSTEM_PATH_TIMEOUT_SECONDS" \
-        find "$path" -type f -printf '%s\0%p\0' >"$listing" 2>/dev/null; then
-        rm -f -- "$listing"
+        find "$path" -type f -printf '%s\0%T@\0%p\0' >"$listing" 2>/dev/null; then
+        rm -f -- "$listing" "$inventory"
         return 1
     fi
 
@@ -11122,7 +11231,11 @@ analyze_sab_path() {
     # FILE ITERATOR
     ###########################################################################
 
-    while IFS= read -r -d '' size && IFS= read -r -d '' file; do
+    while IFS= read -r -d '' size && IFS= read -r -d '' modified && IFS= read -r -d '' file; do
+
+        printf '%s\0' "$size|$modified|$file" >>"$inventory"
+        modified_epoch=${modified%%.*}
+        if [[ "$modified_epoch" =~ ^[0-9]+$ ]] && ((modified_epoch>latest_modified));then latest_modified=$modified_epoch;fi
 
         if ! [[ "$size" =~ ^[0-9]+$ ]]; then
             size=0
@@ -11239,13 +11352,17 @@ analyze_sab_path() {
         ((other_bytes += size)) || true
 
     done <"$listing"
-    rm -f -- "$listing"
+    local inventory_hash
+    inventory_hash=$(LC_ALL=C sort -z "$inventory" | sha256sum | cut -d ' ' -f1) || return 1
+    rm -f -- "$listing" "$inventory"
 
     ###########################################################################
     # RETURN JSON
     #######################################################################
 
     jq -nc \
+        --arg inventoryFingerprint "$inventory_hash" \
+        --argjson latestFileModifiedAt "$latest_modified" \
         --argjson totalFiles "$total_files" \
         --argjson totalBytes "$total_bytes" \
         --argjson mediaFiles "$media_files" \
@@ -11261,6 +11378,8 @@ analyze_sab_path() {
         --argjson otherFiles "$other_files" \
         --argjson otherBytes "$other_bytes" \
         '{
+            inventoryFingerprint: $inventoryFingerprint,
+            latestFileModifiedAt: $latestFileModifiedAt,
             totalFiles: $totalFiles,
             totalBytes: $totalBytes,
 
@@ -11486,7 +11605,9 @@ prepare_imported_payload_index() {
           ($d.targets|type)=="object" and ($d.targets|length)>0 and
           (if $d.app=="Sonarr" then all($d.targets[];.type=="episode" and .seriesId>0 and .episodeId>0) and ([ $d.targets[].seriesId ]|unique|length)==1
            elif $d.app=="Radarr" then ($d.targets|length)==1 and all($d.targets[];.type=="movie" and .movieId>0) else false end)
-        then .[$id]={app:$d.app,verifiedAt:$d.arrReconciledAt,ledgerTargets:($d.targets|length),proof:"previous-two-scan-file-record"} else . end)' "$IMPORTED_PAYLOAD_INDEX" >"$IMPORTED_PAYLOAD_INDEX.next" && mv "$IMPORTED_PAYLOAD_INDEX.next" "$IMPORTED_PAYLOAD_INDEX"
+        then .[$id]={app:$d.app,verifiedAt:$d.arrReconciledAt,ledgerTargets:($d.targets|length),proof:"previous-two-scan-file-record"} else . end) |
+      with_entries(.key as $id|($state[0].monitor.reviewedNotices["SAB:"+$id].reopenedAt // 0) as $changed|
+        select($changed==0 or (.value.proof=="exact-native-import-receipt" and .value.importedAt>$changed)))' "$IMPORTED_PAYLOAD_INDEX" >"$IMPORTED_PAYLOAD_INDEX.next" && mv "$IMPORTED_PAYLOAD_INDEX.next" "$IMPORTED_PAYLOAD_INDEX"
 }
 reconcile_imported_payload_alerts() {
     [[ -s "${IMPORTED_PAYLOAD_INDEX:-}" ]] || return 0
@@ -11725,6 +11846,10 @@ process_sab_orphans() {
         fi
 
         mark_sab_filesystem_checked "$fs_last"
+        if reviewed_source_matches "$nzo_id" "$item" "$stats";then
+            debug_log "Unchanged user-reviewed SAB source remains administratively closed: $nzo_id"
+            continue
+        fi
         local total_files
         local total_bytes
 
@@ -11774,7 +11899,7 @@ process_sab_orphans() {
 
         classification=$(classify_sab_leftover "$stats")
         reason=$(sab_leftover_reason "$classification")
-        if [[ "$classification" == SAB_STRANDED_MEDIA && -s "${IMPORTED_PAYLOAD_INDEX:-}" ]] &&
+        if [[ "$classification" == SAB_STRANDED_MEDIA && "${REVIEWED_SOURCE_CHANGED:-false}" != true && -s "${IMPORTED_PAYLOAD_INDEX:-}" ]] &&
           jq -e --arg id "${nzo_id,,}" '.[$id]!=null' "$IMPORTED_PAYLOAD_INDEX" >/dev/null;then
             classification=SAB_IMPORTED_PAYLOAD_PENDING;reason=$(imported_payload_message)
             if jq -e --arg id "${nzo_id,,}" '.[$id].proof=="previous-two-scan-file-record"' "$IMPORTED_PAYLOAD_INDEX" >/dev/null;then
@@ -19443,6 +19568,13 @@ case "${1:-}" in
         exit 0
         ;;
 
+    --settle-reviewed)
+        settle_reviewed_notices "${@:2}"
+        command_rc=$?
+        if ((command_rc==0)) && [[ "${REVIEWED_SETTLEMENT_EXECUTED:-false}" == true ]];then commit_state_transaction reviewed-settlement || exit 3;fi
+        exit "$command_rc"
+        ;;
+
     --batch-dismiss-downloads)
         batch_dismiss_downloads "${@:2}"
         command_rc=$?
@@ -20019,6 +20151,7 @@ if runtime_budget_allows_optional_phase "import-receipts"; then
 fi
 
 prepare_imported_payload_index || log 'WARNING: Native imported-payload index unavailable; uncertain payload alerts retained'
+queue_reviewed_settlement_events || log 'WARNING: Reviewed-settlement summary remains pending'
 reconcile_identity_alert_presentation || log 'WARNING: Native identity conflict presentation deferred; original evidence retained'
 reconcile_imported_payload_alerts || log 'WARNING: Imported-payload classification checkpoint deferred; prior evidence retained'
 SAB_FILESYSTEM_SLICE_ATTEMPTED=false

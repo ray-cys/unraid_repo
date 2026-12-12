@@ -40,7 +40,9 @@ prepare_imported_payload_index() {
           ($d.targets|type)=="object" and ($d.targets|length)>0 and
           (if $d.app=="Sonarr" then all($d.targets[];.type=="episode" and .seriesId>0 and .episodeId>0) and ([ $d.targets[].seriesId ]|unique|length)==1
            elif $d.app=="Radarr" then ($d.targets|length)==1 and all($d.targets[];.type=="movie" and .movieId>0) else false end)
-        then .[$id]={app:$d.app,verifiedAt:$d.arrReconciledAt,ledgerTargets:($d.targets|length),proof:"previous-two-scan-file-record"} else . end)' "$IMPORTED_PAYLOAD_INDEX" >"$IMPORTED_PAYLOAD_INDEX.next" && mv "$IMPORTED_PAYLOAD_INDEX.next" "$IMPORTED_PAYLOAD_INDEX"
+        then .[$id]={app:$d.app,verifiedAt:$d.arrReconciledAt,ledgerTargets:($d.targets|length),proof:"previous-two-scan-file-record"} else . end) |
+      with_entries(.key as $id|($state[0].monitor.reviewedNotices["SAB:"+$id].reopenedAt // 0) as $changed|
+        select($changed==0 or (.value.proof=="exact-native-import-receipt" and .value.importedAt>$changed)))' "$IMPORTED_PAYLOAD_INDEX" >"$IMPORTED_PAYLOAD_INDEX.next" && mv "$IMPORTED_PAYLOAD_INDEX.next" "$IMPORTED_PAYLOAD_INDEX"
 }
 reconcile_imported_payload_alerts() {
     [[ -s "${IMPORTED_PAYLOAD_INDEX:-}" ]] || return 0

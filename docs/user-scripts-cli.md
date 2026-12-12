@@ -357,6 +357,8 @@ is required. See [Arr automation](../user_script/ARR_AUTOMATION.md).
 | `--policy-actions` | Saved guarded policy-action and cleanup checkpoints. |
 | `--ack ACK_ID ["NOTE"]` | Suppress reminders for the current unchanged signature; does not resolve the issue or improve health. |
 | `--unack ACK_ID` | Remove an acknowledgement. |
+| `--settle-reviewed [--before-epoch EPOCH]` | Save one latest preview of user-confirmed historical notices; current queues, unresolved action journals and service faults are excluded. |
+| `--settle-reviewed --execute --manifest PATH --confirm-count N --reason "TEXT"` | Administratively close the exact latest preview (valid for one hour), after rechecking native identity/source inventory. No import, cancellation or disposal is inferred. |
 | `--dismiss-download ACK_ID ["REASON"]` | Close one intentionally abandoned supported download-flow issue in monitor state only. |
 | `--batch-dismiss-downloads [FILTERS] [EXECUTION]` | Preview by default; execution requires a reviewed exact selection and count. |
 
@@ -676,3 +678,18 @@ is explicitly different from failure or a passed scan. See the
 missing-media catalogue completion time/count and current survey next-page,
 collected-count and error fields. Preparation resumes on existing monitor scans;
 this command is read-only and does not start a survey, import or search.
+
+### Settling user-verified historical media notices
+
+Run `us media_health_monitor --settle-reviewed` and review the count, exact records and
+skipped items in the printed preview manifest. Execute using that exact path/count:
+
+```bash
+us media_health_monitor --settle-reviewed --execute --manifest /mnt/vault/cloud/logs/script/media_health_monitor/reports/reviewed-settlement-preview.json --confirm-count N --reason "Historical notices reviewed and settled"
+```
+
+Replace `N` with the preview count. The command rechecks every selected record and
+refuses execution when a queue, journal, signature or source inventory changed.
+This is administrative closure, not proof of import or cleanup. Existing media,
+application monitoring and SAB history are unchanged. New download IDs remain
+monitored; source changes reopen their specific notices.
