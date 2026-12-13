@@ -80,8 +80,8 @@
   },
   "integrations": {
     "formula1_sabnzbd": {
-      "version": "2.1.1",
-      "sha256": "676fbd5d0dbf0c4faa0fb86e0b258555c0dd4e69408770cc473988560c29c6d4"
+      "version": "2.2.0",
+      "sha256": "e1cc1f3c1c685cad55f67a3c7d0807998db52e4430f1c57dae15b60deaf2069f"
     }
   }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
 # Release scope: SABnzbd integration.
-readonly SCRIPT_VERSION="2.1.1"
+readonly SCRIPT_VERSION="2.2.0"
 if [[ "${1:-}" == --version && $# == 1 ]]; then
   printf 'formula1_sabnzbd.sh %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -43,7 +43,7 @@ NAMING_PROFILE="${F1_NAMING_PROFILE:-current}"
 STATE_DIR="${F1_SCRIPT_STATE_DIR:-/config/scripts/state/formula1-sabnzbd}"
 
 MIN_FILE_BYTES="${F1_MIN_FILE_BYTES:-52428800}"
-SIZE_UPGRADE_PERCENT="${F1_SIZE_UPGRADE_PERCENT:-10}"
+CMP_TIMEOUT="${F1_COPY_VERIFY_TIMEOUT_SECONDS:-180}"
 CLEANUP_RETRIES="${F1_CLEANUP_RETRIES:-3}"
 CLEANUP_RETRY_SECONDS="${F1_CLEANUP_RETRY_SECONDS:-1}"
 
@@ -459,23 +459,27 @@ publish_identity() {
 }
 
 read_cached_media() {
-  local cache="$1" id duration video audio height fps depth coverage
+  local cache="$1" id duration video audio height fps depth coverage video_ms audio_ms
   [[ -f "$cache" && ! -L "$cache" ]] || return 1
-  IFS='|' read -r id duration video audio height fps depth coverage < "$cache" || return 1
+  IFS='|' read -r id duration video audio height fps depth coverage video_ms audio_ms < "$cache" || return 1
   [[ "$id" == "$CACHE_KEY" && "$duration" =~ ^[0-9]+$ && "$height" =~ ^[0-9]+$ && \
     "$fps" =~ ^[0-9]+$ && "$depth" =~ ^[0-9]+$ && "$video" =~ ^[a-zA-Z0-9_]+$ && \
-    "$audio" =~ ^[a-zA-Z0-9_]+$ && "$coverage" =~ ^(start|start-mid|start-mid-late)$ ]] || return 1
+    "$audio" =~ ^[a-zA-Z0-9_]+$ && "$coverage" =~ ^(start|start-mid|start-mid-late)$ && \
+    "$video_ms" =~ ^[0-9]+$ && "$audio_ms" =~ ^[0-9]+$ ]] || return 1
   MEDIA_DURATION="$duration" MEDIA_VIDEO_CODEC="$video" MEDIA_AUDIO_CODEC="$audio"
   MEDIA_HEIGHT="$height" MEDIA_FPS="$fps" MEDIA_DEPTH="$depth" MEDIA_COVERAGE="$coverage"
+  MEDIA_VIDEO_MS="$video_ms" MEDIA_AUDIO_MS="$audio_ms"
 }
 
 cache_media() {
-  local file="$1" extension="$2" key temp
-  key=$(printf '%s\n' "$TOOL_ID" "$extension" "$(file_identity "$file")" | sha256sum) || return 1
+  local file="$1" extension="$2" identity="$3" key temp
+  [[ $(file_identity "$file") == "$identity" ]] || return 1
+  key=$(printf '%s\n' "$TOOL_ID" "$extension" "$identity" | sha256sum) || return 1
   key="${key%% *}"
   temp=$(mktemp -- "$STATE_DIR/validation/.result.XXXXXX") || return 1
-  if printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$key" "$MEDIA_DURATION" "$MEDIA_VIDEO_CODEC" \
-    "$MEDIA_AUDIO_CODEC" "$MEDIA_HEIGHT" "$MEDIA_FPS" "$MEDIA_DEPTH" "$MEDIA_COVERAGE" > "$temp" && \
+  if printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$key" "$MEDIA_DURATION" "$MEDIA_VIDEO_CODEC" \
+    "$MEDIA_AUDIO_CODEC" "$MEDIA_HEIGHT" "$MEDIA_FPS" "$MEDIA_DEPTH" "$MEDIA_COVERAGE" \
+    "$MEDIA_VIDEO_MS" "$MEDIA_AUDIO_MS" > "$temp" && \
     mv -fT -- "$temp" "$STATE_DIR/validation/$key.pass"; then
     return 0
   fi
@@ -485,18 +489,29 @@ cache_media() {
 
 validate_cached() {
   local file="$1" extension="$2" initial CACHE_KEY
-  MEDIA_ERROR=""
+  MEDIA_ERROR="" MEDIA_FAILURE_KEY=""
   initial=$(file_identity "$file") || { MEDIA_ERROR="File identity is unreadable"; return 2; }
   CACHE_KEY=$(printf '%s\n' "$TOOL_ID" "$extension" "$initial" | sha256sum) || return 2
   CACHE_KEY="${CACHE_KEY%% *}"
   if read_cached_media "$STATE_DIR/validation/$CACHE_KEY.pass"; then
     printf '[Formula 1] Reused validation for unchanged file.\n'
   else
-    validate_playback "$file" "$extension" || return $?
+    local verdict=0
+    validate_playback "$file" "$extension" || verdict=$?
     [[ $(file_identity "$file") == "$initial" ]] || { MEDIA_ERROR="File changed during validation"; return 2; }
-    cache_media "$file" "$extension" || printf '[Formula 1] Could not save validation cache.\n'
+    (( verdict == 0 )) || return "$verdict"
+    cache_media "$file" "$extension" "$initial" || printf '[Formula 1] Could not save validation cache.\n'
   fi
   [[ $(file_identity "$file") == "$initial" ]] || { MEDIA_ERROR="File changed during validation"; return 2; }
+}
+
+confirm_media_failure() {
+  local file="$1" extension="$2" identity="$3"
+  local first_key="$MEDIA_FAILURE_KEY" verdict=0
+  [[ -n "$first_key" && $(file_identity "$file") == "$identity" ]] || return 1
+  validate_playback "$file" "$extension" || verdict=$?
+  [[ "$verdict" == 1 && "$MEDIA_FAILURE_KEY" == "$first_key" && \
+    $(file_identity "$file") == "$identity" ]]
 }
 
 bad_payload_receipt() {
@@ -539,7 +554,7 @@ known_bad_payload() {
 validate_playback() {
   local file="$1" extension="$2" demuxer duration output offset result sample_index
   local -a offsets=(0)
-  MEDIA_ERROR=""
+  MEDIA_ERROR="" MEDIA_FAILURE_KEY=""
   MEDIA_COVERAGE=start
 
   case "$extension" in
@@ -577,7 +592,7 @@ validate_playback() {
       if (( sample_index >= 2 )); then continue; fi
       return 2
     fi
-    classify_media_tool_failure "$result" "$output"
+    classify_media_tool_failure "$result" "$output" "decode:$offset"
     return $?
   done
   if (( ${#offsets[@]} > 1 )); then
@@ -586,31 +601,52 @@ validate_playback() {
   return 0
 }
 
+duration_ms() {
+  local value="$1" hours=0 minutes=0 seconds fraction
+  if [[ "$value" =~ ^([0-9]{1,3}):([0-5][0-9]):([0-5][0-9])(\.([0-9]{1,9}))?$ ]]; then
+    hours="${BASH_REMATCH[1]}" minutes="${BASH_REMATCH[2]}"
+    seconds="${BASH_REMATCH[3]}" fraction="${BASH_REMATCH[5]}"
+  elif [[ "$value" =~ ^([0-9]{1,8})(\.([0-9]{1,9}))?$ ]]; then
+    seconds="${BASH_REMATCH[1]}" fraction="${BASH_REMATCH[3]}"
+  else
+    printf '0'
+    return 0
+  fi
+  fraction="${fraction}000"
+  printf '%s' "$(( (10#$hours * 3600 + 10#$minutes * 60 + 10#$seconds) * 1000 + 10#${fraction:0:3} ))"
+}
+
 # Inspect the same primary streams selected for sample decoding. Keep the
 # format diagnostics separate from the codec verdict, even when FFprobe
 # prints a diagnostic and returns success.
 probe_media() {
   local file="$1" demuxer="$2" output result line field codec tag kind attached
   local diagnostic="" duration="" video_found=0 audio_found=0 height rate depth pix_fmt
+  local stream_duration tag_duration stream_index stream_ms
   local -a fields
   MEDIA_VIDEO_CODEC=""
   MEDIA_AUDIO_CODEC=""
   MEDIA_DURATION=0
+  MEDIA_VIDEO_MS=0 MEDIA_AUDIO_MS=0
   MEDIA_HEIGHT=0 MEDIA_FPS=0 MEDIA_DEPTH=0
   if output=$(media_command "$FFPROBE" -v error \
     -protocol_whitelist file -f "$demuxer" \
-    -show_entries 'format=duration:stream=codec_type,codec_name,codec_tag_string,height,avg_frame_rate,r_frame_rate,bits_per_raw_sample,pix_fmt:stream_disposition=attached_pic' \
+    -show_entries 'format=duration:stream=index,codec_type,codec_name,codec_tag_string,height,avg_frame_rate,r_frame_rate,bits_per_raw_sample,pix_fmt,duration:stream_disposition=attached_pic:stream_tags=DURATION' \
     -of compact=p=1:nk=0 -i "$file" 2>&1); then
     while IFS= read -r line; do
       case "$line" in
         stream\|*)
           codec="" tag="" kind="" attached=0 height="" rate="" depth="" pix_fmt=""
+          stream_duration="" tag_duration="" stream_index=""
           IFS='|' read -r -a fields <<< "$line"
           for field in "${fields[@]}"; do
             case "$field" in
               codec_name=*) codec="${field#*=}" ;;
               codec_tag_string=*) tag="${field#*=}" ;;
               codec_type=*) kind="${field#*=}" ;;
+              index=*) stream_index="${field#*=}" ;;
+              duration=*) stream_duration="${field#*=}" ;;
+              tag:DURATION=*|tag:duration=*) tag_duration="${field#*=}" ;;
               height=*) height="${field#*=}" ;;
               r_frame_rate=*) rate="${field#*=}" ;;
               avg_frame_rate=*) [[ "${field#*=}" == 0/0 ]] || rate="${field#*=}" ;;
@@ -619,9 +655,12 @@ probe_media() {
               disposition:attached_pic=*) attached="${field#*=}" ;;
             esac
           done
+          stream_ms=$(duration_ms "$stream_duration")
+          if (( stream_ms == 0 )); then stream_ms=$(duration_ms "$tag_duration"); fi
           if [[ "$kind" == video && "$attached" == 0 && "$video_found" == 0 ]]; then
             video_found=1
             MEDIA_VIDEO_CODEC="$codec"
+            MEDIA_VIDEO_MS="$stream_ms"
             if [[ "$height" =~ ^[1-9][0-9]{0,4}$ ]]; then MEDIA_HEIGHT="$height"; fi
             if [[ "$rate" =~ ^([1-9][0-9]{0,6})/([1-9][0-9]{0,6})$ ]]; then
               MEDIA_FPS=$((1000 * BASH_REMATCH[1] / BASH_REMATCH[2]))
@@ -636,11 +675,13 @@ probe_media() {
           elif [[ "$kind" == audio && "$audio_found" == 0 ]]; then
             audio_found=1
             MEDIA_AUDIO_CODEC="$codec"
+            MEDIA_AUDIO_MS="$stream_ms"
           else
             continue
           fi
           if [[ "$tag" == encv || "$tag" == enca ]]; then
             MEDIA_ERROR="ffprobe: protected $kind track ($tag)"
+            MEDIA_FAILURE_KEY="probe:protected:$kind:$stream_index:$tag"
             return 1
           fi
           ;;
@@ -652,24 +693,26 @@ probe_media() {
   else
     result=$?
     MEDIA_ERROR="ffprobe: ${output%%$'\n'*}"
-    classify_media_tool_failure "$result" "$output"
+    classify_media_tool_failure "$result" "$output" probe
     return $?
   fi
   if [[ -n "$diagnostic" ]]; then
     MEDIA_ERROR="ffprobe: $diagnostic"
-    classify_media_tool_failure 1 "$output"
+    classify_media_tool_failure 1 "$output" probe
     return $?
   fi
   if (( video_found == 0 || audio_found == 0 )); then
     MEDIA_ERROR="ffprobe: missing primary video or audio stream"
-    return 1
+    return 2
   fi
   if [[ -z "$MEDIA_VIDEO_CODEC" || "$MEDIA_VIDEO_CODEC" == unknown || \
     -z "$MEDIA_AUDIO_CODEC" || "$MEDIA_AUDIO_CODEC" == unknown ]]; then
     MEDIA_ERROR="ffprobe: could not identify the primary video or audio codec"
     return 2
   fi
-  if [[ "$duration" =~ ^[0-9]{1,8}([.][0-9]+)?$ ]]; then
+  if (( MEDIA_VIDEO_MS > 0 && MEDIA_AUDIO_MS > 0 )); then
+    MEDIA_DURATION=$(( (MEDIA_VIDEO_MS < MEDIA_AUDIO_MS ? MEDIA_VIDEO_MS : MEDIA_AUDIO_MS) / 1000 ))
+  elif [[ "$duration" =~ ^[0-9]{1,8}([.][0-9]+)?$ ]]; then
     MEDIA_DURATION=$((10#${duration%%.*}))
   elif [[ "$duration" != N/A ]]; then
     MEDIA_ERROR="ffprobe: unexpected duration output"
@@ -679,16 +722,36 @@ probe_media() {
 }
 
 classify_media_tool_failure() {
-  local result="$1" output="${2,,}"
+  local result="$1" output="${2,,}" phase="$3" line candidate stream=""
   if (( (result >= 124 && result <= 127) || result == 137 || result == 143 )) || \
     [[ "$output" == *"input/output error"* || \
     "$output" == *"permission denied"* || "$output" == *"no such file"* || \
     "$output" == *"unrecognized option"* || "$output" == *"error loading shared"* || \
     "$output" == *"error relocating"* || "$output" == *"cannot allocate memory"* || \
+    "$output" == *"resource temporarily unavailable"* || \
     "$output" == *"decoder"*"not found"* ]]; then
     return 2
   fi
-  return 1
+  if [[ "$phase" == probe && ( "$output" == *"ebml header parsing failed"* || \
+    "$output" == *"moov atom not found"* || "$output" == *"invalid data found when processing input"* ) ]]; then
+    MEDIA_FAILURE_KEY="probe:malformed-container"
+    return 1
+  fi
+  if [[ "$phase" == decode:* ]]; then
+    while IFS= read -r line; do
+      [[ "$line" =~ \[(vist|aist)\#([0-9]+:[0-9]+) ]] || continue
+      candidate="${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
+      [[ "$line" == *"error submitting packet to decoder"* || "$line" == *"error while decoding"* || \
+        "$line" == *"invalid data found when processing input"* ]] || continue
+      [[ -z "$stream" || "$stream" == "$candidate" ]] || return 2
+      stream="$candidate"
+    done <<< "$output"
+    if [[ -n "$stream" ]]; then
+      MEDIA_FAILURE_KEY="$phase:$stream"
+      return 1
+    fi
+  fi
+  return 2
 }
 
 quality_label_for() {
@@ -724,6 +787,16 @@ acquire_target_lock() {
 
 # Returns 0 when a validated incoming release is a policy-approved upgrade.
 # Resolution and feed preferences continue to use the existing release policy.
+compare_programme_duration() {
+  local a="$1" b="$2" tolerance diff
+  (( a > 0 && b > 0 )) || return 2
+  tolerance=$((b / 20))
+  if (( tolerance < 5000 )); then tolerance=5000; fi
+  if (( tolerance > 90000 )); then tolerance=90000; fi
+  diff=$((a - b))
+  (( diff >= -tolerance && diff <= tolerance ))
+}
+
 incoming_is_upgrade() {
   local existing_feed="$1" state_known="$2"
   if (( IN_HEIGHT > 0 && MEDIA_HEIGHT > 0 && IN_HEIGHT != MEDIA_HEIGHT )); then
@@ -749,7 +822,7 @@ incoming_is_upgrade() {
     if is_preferred_feed "$FEED" && ! is_preferred_feed "$existing_feed"; then return 0; fi
     if is_preferred_feed "$existing_feed" && ! is_preferred_feed "$FEED"; then return 1; fi
   fi
-  (( IN_SIZE > OLD_SIZE && IN_SIZE >= OLD_SIZE * (100 + SIZE_UPGRADE_PERCENT) / 100 ))
+  return 1
 }
 
 slot_media_file() {
@@ -862,7 +935,7 @@ esac
 
 for numeric_setting in \
   "$MIN_FILE_BYTES" \
-  "$SIZE_UPGRADE_PERCENT" \
+  "$CMP_TIMEOUT" \
   "$CLEANUP_RETRIES" \
   "$CLEANUP_RETRY_SECONDS"; do
   if [[ ! "$numeric_setting" =~ ^(0|[1-9][0-9]{0,11})$ ]]; then
@@ -870,9 +943,9 @@ for numeric_setting in \
     exit 1
   fi
 done
-if (( MIN_FILE_BYTES < 1 || CLEANUP_RETRIES < 1 )); then
+if (( MIN_FILE_BYTES < 1 || CLEANUP_RETRIES < 1 || CMP_TIMEOUT < 1 || CMP_TIMEOUT > 3600 )); then
   finish "Failed" \
-    "Minimum file size and cleanup retries must be greater than zero"
+    "Minimum file size and cleanup retries must be positive; copy verification timeout must be 1–3600 seconds"
   exit 1
 fi
 
@@ -1040,6 +1113,9 @@ else
   if (( $? == 2 )); then
     fail_preserving_source "Incoming playback check was inconclusive. $MEDIA_ERROR"
   fi
+  if ! confirm_media_failure "$SAB_FILE" "$EXTENSION" "$INCOMING_ID"; then
+    fail_preserving_source "Incoming media failure could not be confirmed at the same stream and position"
+  fi
   BAD_DETAIL="$MEDIA_ERROR"
   mkdir -p -- "$STATE_DIR/bad/$IN_SIZE"
   bad_payload_receipt "$SAB_FILE" "$BAD_DETAIL" || printf '[Formula 1] Could not fingerprint the held file.\n'
@@ -1048,6 +1124,7 @@ else
 fi
 IN_VIDEO_CODEC="$MEDIA_VIDEO_CODEC"
 IN_DURATION="$MEDIA_DURATION" IN_AUDIO_CODEC="$MEDIA_AUDIO_CODEC"
+IN_VIDEO_MS="$MEDIA_VIDEO_MS" IN_AUDIO_MS="$MEDIA_AUDIO_MS"
 IN_HEIGHT="$MEDIA_HEIGHT" IN_FPS="$MEDIA_FPS" IN_DEPTH="$MEDIA_DEPTH" IN_COVERAGE="$MEDIA_COVERAGE"
 
 IN_QUALITY=$(quality_label_for "$JOB_NAME")
@@ -1085,7 +1162,7 @@ if (( ${#EXISTING_TARGETS[@]} == 1 )); then
   EXISTING_ID=$(stat -c '%d:%i:%s:%y:%z' -- "$EXISTING_TARGET")
   # A byte-identical match shares the incoming file's successful decode.
   if [[ "$IN_SIZE" == "$OLD_SIZE" ]]; then
-    if cmp -s -- "$SAB_FILE" "$EXISTING_TARGET"; then
+    if timeout -k 2 "$CMP_TIMEOUT" cmp -s -- "$SAB_FILE" "$EXISTING_TARGET"; then
       if [[ $(stat -c '%d:%i:%s:%y:%z' -- "$SAB_FILE") != "$INCOMING_ID" || \
         $(stat -c '%d:%i:%s:%y:%z' -- "$EXISTING_TARGET") != "$EXISTING_ID" ]]; then
         fail_preserving_source "Media changed during the duplicate comparison"
@@ -1107,9 +1184,7 @@ if (( ${#EXISTING_TARGETS[@]} == 1 )); then
   if (( OLD_HEADER_STATUS == 2 )); then
     fail_preserving_source "Existing Plex media header could not be read: $EXISTING_TARGET"
   fi
-  if (( OLD_SIZE < MIN_FILE_BYTES || OLD_HEADER_STATUS == 1 )); then
-    ACTION="Replaced invalid existing media"
-  elif validate_cached "$EXISTING_TARGET" "$EXISTING_EXTENSION"; then
+  if validate_cached "$EXISTING_TARGET" "$EXISTING_EXTENSION"; then
     STATE_KNOWN=0
     OLD_STATE_FILE="$STATE_FILE"
     if [[ ! -f "$OLD_STATE_FILE" ]]; then
@@ -1127,6 +1202,11 @@ if (( ${#EXISTING_TARGETS[@]} == 1 )); then
       fi
     fi
 
+    if ! compare_programme_duration "$IN_VIDEO_MS" "$MEDIA_VIDEO_MS" || \
+       ! compare_programme_duration "$IN_AUDIO_MS" "$MEDIA_AUDIO_MS"; then
+      finish "Held: programme completeness" "Primary stream runtimes differ or are unavailable (incoming video/audio ${IN_VIDEO_MS}/${IN_AUDIO_MS} ms, library ${MEDIA_VIDEO_MS}/${MEDIA_AUDIO_MS} ms). Source preserved"
+      exit 1
+    fi
     if incoming_is_upgrade "$OLD_FEED" "$STATE_KNOWN"; then
       ACTION="Upgraded"
     elif (( IN_SIZE == OLD_SIZE )); then
@@ -1140,9 +1220,7 @@ if (( ${#EXISTING_TARGETS[@]} == 1 )); then
     if (( $? == 2 )); then
       fail_preserving_source "Playback check was inconclusive for the existing file. $MEDIA_ERROR"
     fi
-    FAILED_CHECK="$MEDIA_ERROR"
-    if validate_playback "$EXISTING_TARGET" "$EXISTING_EXTENSION" || (( $? == 2 )) || \
-      [[ "${FAILED_CHECK%%:*}" != "${MEDIA_ERROR%%:*}" ]]; then
+    if ! confirm_media_failure "$EXISTING_TARGET" "$EXISTING_EXTENSION" "$EXISTING_ID"; then
       fail_preserving_source "Could not reproduce the existing file's playback failure"
     fi
     printf '[Formula 1] Existing file failed playback validation. %s\n' "$MEDIA_ERROR"
@@ -1168,6 +1246,13 @@ if [[ "$STAGED_SIZE" != "$IN_SIZE" ]] || \
   finish "Failed" "Staged media changed or failed its container check; source was not published"
   exit 1
 fi
+STAGED_ID=$(file_identity "$STAGED_FILE")
+if ! timeout -k 2 "$CMP_TIMEOUT" cmp -s -- "$SAB_FILE" "$STAGED_FILE"; then
+  fail_preserving_source "Staged copy byte verification failed or timed out"
+fi
+if [[ $(file_identity "$STAGED_FILE") != "$STAGED_ID" ]]; then
+  fail_preserving_source "The staged copy changed during byte verification"
+fi
 if [[ $(stat -c '%d:%i:%s:%y:%z' -- "$SAB_FILE") != "$INCOMING_ID" ]]; then
   fail_preserving_source "The source video changed during validation or staging"
 fi
@@ -1181,10 +1266,16 @@ if [[ -n "$EXISTING_TARGET" && "$EXISTING_TARGET" != "$TARGET" ]] && ! record_pu
   fail_preserving_source "Could not record replacement journal"
 fi
 
+STAGED_PUBLISH_ID=$(publish_identity "$STAGED_FILE")
 if ! mv -fT -- "$STAGED_FILE" "$TARGET"; then
   fail_preserving_source "Could not publish media at $TARGET"
 fi
 STAGED_FILE=""
+PUBLISHED_ID=$(file_identity "$TARGET") || PUBLISHED_ID=""
+if [[ -z "$PUBLISHED_ID" || $(publish_identity "$TARGET") != "$STAGED_PUBLISH_ID" ]]; then
+  finish "$ACTION with warning" "Destination: $TARGET | Published identity could not be verified. Source preserved"
+  exit 0
+fi
 if [[ "$IN_COVERAGE" != start-mid-late || "$ACTION" == "Replaced invalid existing media" ]]; then
   if request_library_audit "$TARGET"; then
     printf '[Formula 1] Library audit requested for S%sE%s, sample coverage %s.\n' "$ROUND" "$EPISODE" "$IN_COVERAGE"
@@ -1196,7 +1287,8 @@ fi
 # passed staging checks and the input identity was unchanged through publish.
 MEDIA_DURATION="$IN_DURATION" MEDIA_VIDEO_CODEC="$IN_VIDEO_CODEC" MEDIA_AUDIO_CODEC="$IN_AUDIO_CODEC"
 MEDIA_HEIGHT="$IN_HEIGHT" MEDIA_FPS="$IN_FPS" MEDIA_DEPTH="$IN_DEPTH" MEDIA_COVERAGE="$IN_COVERAGE"
-cache_media "$TARGET" "$EXTENSION" || printf '[Formula 1] Could not save published-file validation cache.\n'
+MEDIA_VIDEO_MS="$IN_VIDEO_MS" MEDIA_AUDIO_MS="$IN_AUDIO_MS"
+cache_media "$TARGET" "$EXTENSION" "$PUBLISHED_ID" || printf '[Formula 1] Could not save published-file validation cache.\n'
 if [[ -n "$EXISTING_TARGET" && "$EXISTING_TARGET" != "$TARGET" ]]; then
   if ! recover_publish; then
     finish "$ACTION with warning" "Destination: $TARGET | Previous file or state needs recovery. Source preserved."
