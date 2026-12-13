@@ -128,12 +128,17 @@ return an eligible release.
 
 Maintenance also compares Formula 1's official round calendar with OpenF1
 session end times. It watches timed practice, sprint qualifying, sprint,
-qualifying and race sessions finishing after activation. After three hours
-at the current hourly RSS cadence it opens an exact-slot fallback when neither
-the library nor the SABnzbd queue has that session. It considers 1080p English
+qualifying and race sessions finishing after activation. After a minimum of
+three hours and three successful scheduled Formula 1 feed scans it opens an
+exact-slot fallback when neither the library nor the SABnzbd queue has that
+session. It considers 1080p English
 titles and the existing ANTP/RBB alternatives, and the importer requires
 English-tagged primary audio before publishing any non-MWR download. A
-missing-session warning is sent once per slot after 24 hours. The fallback
+missing-session warning is sent once per slot after 24 hours and at least
+one successful scan with the fallback in place. If a session is missing and
+scan evidence goes stale, the same Unraid notification channel reports a feed
+problem instead. SABnzbd Info logging supplies the native RSS completion
+markers. Counts exclude failed and cache-only evaluations. The fallback
 closes on import or after seven days. Calendar data is refreshed every six
 hours; failed refreshes pause calendar-based admission without stopping
 confirmed-damage recovery. Pre-season testing and untimed programmes such as

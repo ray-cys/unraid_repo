@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from formula1_calendar import Scheduled, missing_sessions, official_rounds, session_schedule
 from formula1_rss import LEGACY, OLD_SESSIONS, RECOVERY, SLOT, reconcile, rules
+from formula1_scans import choose_fallback, enough_scans, scan_state, successful_scans
 
 
 class FakeSab:
@@ -113,6 +114,49 @@ class Formula1RSS(unittest.TestCase):
         rows = session_schedule(2027, rounds, meetings, [
             race, dict(race, session_name="Practice 1", is_cancelled=True)])
         self.assertEqual([(row.round, row.event, row.alias) for row in rows], [(1, "Las Vegas", "Race")])
+
+    def test_success_requires_native_completed_batch_without_feed_error(self):
+        start = 'Starting scheduled RSS read-out for "Formula 1"'
+        end = "Finished scheduled RSS read-outs"
+        other = 'Starting scheduled RSS read-out for "Other"'
+        def log(hour, text, module="rss", level="INFO"):
+            return f"2027-03-12 {hour}:00:00,001::{level}::[{module}:100] {text}\n"
+        log_text = [
+            log("01", start), log("01", end),
+            log("02", start), log("02", "Failed to retrieve RSS from a feed", "misc", "WARNING"),
+            log("02", end), log("03", start), log("03", "RSS Feed example was empty"), log("03", end),
+            log("04", start), log("04", other), log("04", "RSS read-out crashed"), log("04", end),
+            log("05", start), log("06", "SABnzbd-5.2", "SABnzbd"), log("06", end),
+            log("07", "Applying cached filters"), log("07", end), log("08", start),
+        ]
+        expected = successful_scans([log("01", start), log("01", end), log("04", start), log("04", end)], "Formula 1")
+        self.assertEqual(len(expected), 2)
+        self.assertEqual(successful_scans(log_text, "Formula 1"), expected)
+        with TemporaryDirectory() as tmp:
+            logs = Path(tmp)
+            (logs / "sabnzbd.log.1").write_text("".join(log_text[:1]))
+            (logs / "sabnzbd.log").write_text("".join(log_text[1:]))
+            self.assertEqual(scan_state(logs, logs, "Formula 1", expected[-1] + 3600)["scans"], expected)
+
+    def test_fallback_requires_three_scans_and_alert_requires_one_more(self):
+        hour = 3600
+        end = 2_000_000
+        item = Scheduled("2027", 1, "Race", "Bahrain", ("Bahrain",), end)
+        missing = {("2027", 1, "13"): item}
+        overdue = [(item.key, "Race")]
+        stamps = [end - hour, end + hour, end + hour + 60, end + 2 * hour]
+        self.assertFalse(enough_scans(stamps, end, hour))
+        admitted, notices, stale, evidence = choose_fallback(
+            missing, overdue, {"scans": stamps, "opened": {}}, hour, end + 25 * hour)
+        self.assertFalse(admitted or notices)
+        self.assertTrue(stale)
+        evidence["scans"].append(end + 25 * hour)
+        admitted, notices, stale, evidence = choose_fallback(
+            missing, overdue, evidence, hour, end + 25 * hour)
+        self.assertEqual(admitted, missing)
+        self.assertFalse(notices or stale)
+        evidence["scans"].append(end + 26 * hour)
+        self.assertEqual(choose_fallback(missing, overdue, evidence, hour, end + 26 * hour)[1], overdue)
 
 
 if __name__ == "__main__":

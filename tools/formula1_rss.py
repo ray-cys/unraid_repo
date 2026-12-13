@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler
 
 from formula1_calendar import load_calendar, missing_sessions
+from formula1_scans import choose_fallback, save_scans, scan_state
 
 
 SCRIPT = "/config/scripts/formula1_sabnzbd.sh"
@@ -160,6 +161,11 @@ class SabRSS:
         self.url = f"http://127.0.0.1:{int(misc['port'])}{base}/api?"
         self.key = misc["api_key"]
         self.client = build_opener(ProxyHandler({}), NoRedirect())
+        self.interval = int(misc.get("rss_rate", 60)) * 60
+        log_path = Path(misc.get("log_dir", "logs"))
+        self.log_dir = Path("/config") / log_path
+        if not 1 <= self.interval <= 86400:
+            raise RuntimeError("Invalid SABnzbd RSS scan interval")
 
     def request(self, mode, **fields):
         query = urlencode(dict(mode=mode, apikey=self.key, output="json", **fields))
@@ -260,6 +266,8 @@ def main():
             if any(pattern.search(name) for name in queued):
                 del missing[key]
                 alerts = [alert for alert in alerts if alert[0] != item.key]
+    scans = scan_state(STATE.parent, sab.log_dir, FEED, now)
+    missing, alerts, feed_stale, scans = choose_fallback(missing, alerts, scans, sab.interval, now)
     if len(missing) > 20:
         raise RuntimeError("More than 20 missing Formula 1 slots require review")
     session, recovery = rules(aliases, rows, missing)
@@ -276,8 +284,11 @@ def main():
             finally:
                 temporary.unlink(missing_ok=True)
     reconcile(sab, session, recovery, apply)
+    if apply:
+        save_scans(STATE.parent, scans)
     print(json.dumps({"recovery": len(rows), "schedule": len(calendar), "fallback": len(missing),
-                      "alerts": alerts, "calendar_failures": failures}))
+                      "alerts": alerts, "calendar_failures": failures, "feed_stale": feed_stale,
+                      "recent_scans": sum(now - stamp <= 24 * 3600 for stamp in scans["scans"])}))
 
 
 if __name__ == "__main__":

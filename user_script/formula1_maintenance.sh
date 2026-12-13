@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.1.0"
+readonly SCRIPT_VERSION="1.2.0"
 if [[ "${1:-}" == --version && $# == 1 ]]; then
   printf 'formula1_maintenance.sh %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -13,6 +13,7 @@ state=/mnt/vault/cloud/logs/script/formula1_maintenance
 importer=/config/scripts/formula1_sabnzbd.sh
 rss=/config/scripts/formula1_rss.py
 calendar=/config/scripts/formula1_calendar.py
+scans=/config/scripts/formula1_scans.py
 notify=/usr/local/emhttp/webGui/scripts/notify
 mode=${1:---apply}
 [[ $# -le 1 && ( "$mode" == --apply || "$mode" == --check ) ]] || exit 2
@@ -24,10 +25,10 @@ docker_run() {
 # Check the changed container runtime and the deployed importer before opening
 # RSS admission. Log failures locally and deduplicate Unraid notifications.
 run_maintenance() {
-  local runtime fingerprint previous="" output notices key message calendar_failure
+  local runtime fingerprint previous="" output notices key message calendar_failure feed_stale
   runtime=$(timeout 8 docker inspect -f '{{if .State.Running}}{{.Id}} {{.State.StartedAt}}{{end}}' sabnzbd) || return 1
   [[ -n "$runtime" ]] || return 1
-  fingerprint=$(docker_run sha256sum "$importer" "$rss" "$calendar") || return 1
+  fingerprint=$(docker_run sha256sum "$importer" "$rss" "$calendar" "$scans") || return 1
   fingerprint=$(printf '%s\n' "$runtime" "$fingerprint" | sha256sum) || return 1
   if [[ -f "$state/passed" ]]; then read -r previous < "$state/passed"; fi
   if [[ "$mode" == --check || "$previous" != "$fingerprint" ]]; then
@@ -44,11 +45,22 @@ run_maintenance() {
   output=$(timeout 20 gzip -dc -- "$audit" |
     jq -ec '.files | select(type == "object") | with_entries(select(.key | startswith("formula1/")))' |
     docker_run python3 -B "$rss" "${flags[@]}") || return 1
-  jq -r '"Formula 1 RSS checked. Scheduled sessions: \(.schedule). Confirmed recovery slots: \(.recovery). Missing-session fallback slots: \(.fallback)."' <<< "$output" || return 1
+  jq -r '"Formula 1 RSS checked. Scheduled sessions: \(.schedule). Confirmed recovery slots: \(.recovery). Missing-session fallback slots: \(.fallback). Successful feed scans in the past 24 hours: \(.recent_scans)."' <<< "$output" || return 1
   calendar_failure=$(jq -r '.calendar_failures | join(", ")' <<< "$output") || return 1
   if [[ -n "$calendar_failure" ]]; then
     printf 'No fresh Formula 1 calendar for %s. Skipped missing-session admission for that season.\n' "$calendar_failure" >&2
     return 1
+  fi
+  feed_stale=$(jq -r '.feed_stale' <<< "$output") || return 1
+  if [[ "$feed_stale" == true ]]; then
+    message='A Formula 1 session is missing and no recent successful Formula 1 feed scan was recorded. Check the feed status and log in SABnzbd. New fallback slots wait for three successful scans.'
+    printf '%s\n' "$message"
+    if [[ "$mode" == --apply && ! -f "$state/rss-feed-alerted" ]]; then
+      timeout 20 "$notify" -i warning -s 'Formula 1 SABnzbd' -d 'RSS feed needs attention' -m "$message" || return 1
+      touch -- "$state/rss-feed-alerted" || return 1
+    fi
+  elif [[ "$mode" == --apply ]]; then
+    rm -f -- "$state/rss-feed-alerted" || return 1
   fi
   notices=$(jq -r '.alerts[] | @tsv' <<< "$output") || return 1
   [[ -n "$notices" ]] || return 0
@@ -57,7 +69,7 @@ run_maintenance() {
     printf 'Overdue Formula 1 session: %s\n' "$message"
     if [[ "$mode" == --apply && ! -f "$state/missing-$key" ]]; then
       timeout 20 "$notify" -i warning -s 'Formula 1 SABnzbd' -d "Missing session: $message" \
-        -m 'No matching Plex file or active SABnzbd download was found 24 hours after the scheduled finish. The English-audio RSS fallback is open for this session.' || return 1
+        -m 'No matching Plex file or active SABnzbd download was found after 24 hours and a successful scan with the English-audio fallback open.' || return 1
       touch -- "$state/missing-$key" || return 1
     fi
   done <<< "$notices"
