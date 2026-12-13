@@ -126,6 +126,19 @@ maintenance run. Non-MWR releases require an English-tagged primary audio track.
 Normal RSS session matching uses the importer's aliases. The feed still has to
 return an eligible release.
 
+Maintenance also compares Formula 1's official round calendar with OpenF1
+session end times. It watches timed practice, sprint qualifying, sprint,
+qualifying and race sessions finishing after activation. After three hours
+at the current hourly RSS cadence it opens an exact-slot fallback when neither
+the library nor the SABnzbd queue has that session. It considers 1080p English
+titles and the existing ANTP/RBB alternatives, and the importer requires
+English-tagged primary audio before publishing any non-MWR download. A
+missing-session warning is sent once per slot after 24 hours. The fallback
+closes on import or after seven days. Calendar data is refreshed every six
+hours; failed refreshes pause calendar-based admission without stopping
+confirmed-damage recovery. Pre-season testing and untimed programmes such as
+press conferences are outside the calendar workflow.
+
 Sample decoding cannot establish client-specific Plex Direct Play or detect all
 damage between samples. The separate [media integrity audit](media-integrity-audit.md)
 uses Bazarr's existing tools for deeper checks of the Formula 1 library.

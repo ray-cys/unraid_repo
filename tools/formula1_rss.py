@@ -1,14 +1,16 @@
-"""Reconcile the two managed Formula 1 RSS rules against the current audit."""
+"""Reconcile Formula 1 RSS admission against the library audit and calendar."""
 
 import json
 import math
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from urllib.parse import urlencode
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler
+
+from formula1_calendar import load_calendar, missing_sessions
 
 
 SCRIPT = "/config/scripts/formula1_sabnzbd.sh"
@@ -100,23 +102,33 @@ def event_pattern(name):
 TITLE = r"Formula1" + SEP
 RELEASE = r"(?=[._ -]|$)"
 SOURCE_TAIL = (SEP + r"(?:(?:Session|Proper|Repack|Rerip|v[0-9]+)" + SEP
-               + r")*(?:F1TV|F1LIVE|ANTP|WEB|1080p|English)" + RELEASE)
+               + r")*(?:F1TV|F1LIVE|ANTP|WEB|1080p)" + RELEASE)
 CORRECTION = (r"(?=.*(?:[._ -](?:proper|repack|rerip|v[0-9]+)(?=[._ -]|$)|"
               r"-(?:ANTP|RBB)$))(?!.*(?:720p|2160p|SKY|Notebook|Wrap-Up))")
+ALTERNATE = (r"(?=.*[._ -]1080p(?=[._ -]|$))"
+             r"(?=.*(?:[._ -](?:English|ENG)(?=[._ -]|$)|-(?:ANTP|RBB)$))"
+             r"(?!.*[._ -](?:MWR|Highlights|Condensed|Notebook|Wrap-Up|Onboard|F1Kids)(?=[._ -]|$))")
 
 
-def rules(aliases, slots):
+def slot_terms(aliases, slots):
+    return "(?:" + "|".join(
+        year + SEP + "Round0*" + str(round_number) + SEP
+        + "(?:" + "|".join(map(event_pattern, slots[year, round_number, episode])) + ")"
+        + "(?:" + SEP + "(?:Grand" + SEP + "Prix|GP))?" + SEP
+        + session_pattern(aliases[episode]) + SOURCE_TAIL
+        for year, round_number, episode in sorted(slots)) + ")"
+
+
+def rules(aliases, slots, missing=None):
     names = sorted({alias for group in aliases.values() for alias in group})
     session = SESSIONS + TITLE + r"(?:19|20)[0-9][0-9]" + SEP + r"Round[0-9]+" + SEP
     session += r".+?" + SEP + session_pattern(names) + RELEASE
-    if not slots:
-        return session, None
-    terms = [year + SEP + "Round0*" + str(round_number) + SEP
-             + event_pattern(slots[year, round_number, episode][0])
-             + "(?:" + SEP + "(?:Grand" + SEP + "Prix|GP))?" + SEP
-             + session_pattern(aliases[episode]) + SOURCE_TAIL
-             for year, round_number, episode in sorted(slots)]
-    return session, RECOVERY + CORRECTION + TITLE + "(?:" + "|".join(terms) + ")"
+    branches = []
+    if slots:
+        branches.append(CORRECTION + TITLE + slot_terms(aliases, {key: (row[0],) for key, row in slots.items()}))
+    if missing:
+        branches.append(ALTERNATE + TITLE + slot_terms(aliases, {key: row.names for key, row in missing.items()}))
+    return session, RECOVERY + "(?:" + "|".join(branches) + ")" if branches else None
 
 
 def managed_positions(current):
@@ -149,12 +161,17 @@ class SabRSS:
         self.key = misc["api_key"]
         self.client = build_opener(ProxyHandler({}), NoRedirect())
 
-    def call(self, mode, **fields):
-        query = urlencode(dict(mode=mode, section="rss", keyword=FEED, apikey=self.key,
-                               output="json", **fields))
+    def request(self, mode, **fields):
+        query = urlencode(dict(mode=mode, apikey=self.key, output="json", **fields))
         try:
             with self.client.open(self.url + query, timeout=15) as response:
-                data = json.load(response)
+                return json.load(response)
+        except (OSError, ValueError, TypeError):
+            raise RuntimeError("SABnzbd API request failed") from None
+
+    def call(self, mode, **fields):
+        try:
+            data = self.request(mode, section="rss", keyword=FEED, **fields)
             (feed,) = data["config"]["rss"]
             if feed["name"] != FEED:
                 raise ValueError("SABnzbd returned a different feed")
@@ -162,6 +179,16 @@ class SabRSS:
                 (int(key[6:]), value) for key, value in feed.items() if re.fullmatch(r"filter[0-9]+", key))]
         except (OSError, ValueError, KeyError, TypeError):
             raise RuntimeError("SABnzbd RSS API did not return the expected response") from None
+
+    def queued(self):
+        try:
+            queue = self.request("queue", limit=2000)["queue"]
+            if int(queue["noofslots_total"]) > len(queue["slots"]):
+                raise ValueError("Truncated queue")
+            return [row["filename"] for row in queue["slots"]
+                    if row.get("cat", "").lower() in ("f1", "formula1")]
+        except (KeyError, TypeError, ValueError):
+            raise RuntimeError("SABnzbd queue response could not be verified") from None
 
     def update(self, index, row):
         cat, pp, script, filter_type, pattern, priority, enabled = row
@@ -218,11 +245,25 @@ def main():
     rows = {slot: row for slot, row in candidates if counts[slot] == 1}
     if len(rows) > 20:
         raise RuntimeError("More than 20 active recovery slots require review")
-    session, recovery = rules(aliases, rows)
+    sab = SabRSS()
     if apply:
         if STATE.parent.resolve() != STATE.parent:
             raise RuntimeError("Unexpected Formula 1 state directory")
         STATE.parent.mkdir(parents=True, exist_ok=True)
+    now = int(time.time())
+    started, calendar, failures = load_calendar(STATE.parent, now, apply)
+    missing, alerts = missing_sessions(ROOT / "formula1", calendar, aliases, started, now, SLOT)
+    if missing:
+        queued = sab.queued()
+        for key, item in list(missing.items()):
+            pattern = re.compile("^" + TITLE + slot_terms(aliases, {key: item.names}), re.I)
+            if any(pattern.search(name) for name in queued):
+                del missing[key]
+                alerts = [alert for alert in alerts if alert[0] != item.key]
+    if len(missing) > 20:
+        raise RuntimeError("More than 20 missing Formula 1 slots require review")
+    session, recovery = rules(aliases, rows, missing)
+    if apply:
         from tempfile import NamedTemporaryFile
 
         with NamedTemporaryFile(mode="w", dir=STATE.parent, delete=False) as out:
@@ -234,8 +275,9 @@ def main():
                 temporary.replace(STATE)
             finally:
                 temporary.unlink(missing_ok=True)
-    reconcile(SabRSS(), session, recovery, apply)
-    print(f"Formula 1 RSS checked; {len(rows)} active recovery slot(s).")
+    reconcile(sab, session, recovery, apply)
+    print(json.dumps({"recovery": len(rows), "schedule": len(calendar), "fallback": len(missing),
+                      "alerts": alerts, "calendar_failures": failures}))
 
 
 if __name__ == "__main__":

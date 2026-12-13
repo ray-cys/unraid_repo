@@ -3,10 +3,12 @@
 from pathlib import Path
 import re
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from formula1_rss import LEGACY, OLD_SESSIONS, RECOVERY, reconcile, rules
+from formula1_calendar import Scheduled, missing_sessions, official_rounds, session_schedule
+from formula1_rss import LEGACY, OLD_SESSIONS, RECOVERY, SLOT, reconcile, rules
 
 
 class FakeSab:
@@ -70,6 +72,47 @@ class Formula1RSS(unittest.TestCase):
         self.assertEqual(len(sab.rows), 3)
         reconcile(sab, session, recovery, True)
         self.assertEqual(sab.rows[0][4], recovery)
+
+    def test_missing_window_and_english_fallback(self):
+        session = Scheduled("2027", 1, "Race", "Bahrain", ("Bahrain", "Sakhir"), 2_000_000)
+        with TemporaryDirectory() as tmp:
+            library = Path(tmp).resolve() / "formula1"
+            library.mkdir()
+            def check(hours, started=1):
+                return missing_sessions(library, [session], self.aliases, started,
+                                        session.end + hours * 3600, SLOT)
+            self.assertEqual(check(2.99), ({}, []))
+            self.assertEqual(check(25, session.end + 1), ({}, []))
+            missing, alerts = check(3)
+            self.assertEqual(len(missing), 1)
+            self.assertFalse(alerts)
+            _, fallback = rules(self.aliases, {}, missing)
+            regex = re.compile(fallback.removeprefix("re: "), re.I)
+            title = "Formula1.2027.Round01.Bahrain.Race.F1TV.1080p.English-Alternate"
+            self.assertTrue(regex.search(title))
+            self.assertTrue(regex.search(title.replace("Bahrain", "Sakhir")))
+            self.assertTrue(regex.search(title.replace(".English-Alternate", "-ANTP")))
+            for a, b in (("English", "Spanish"), ("1080p", "2160p"), ("Race", "Race.Highlights"),
+                         ("01.Bahrain", "02.Bahrain"), ("Alternate", "MWR")):
+                self.assertIsNone(regex.search(title.replace(a, b)))
+            self.assertTrue(check(24)[1])
+            self.assertEqual(check(168), ({}, []))
+            path = library / "F1 2027" / "Season 01"
+            path.mkdir(parents=True)
+            (path / "01x13 - Bahrain GP - Race Session.mp4").write_bytes(b"fixture")
+            self.assertEqual(check(25), ({}, []))
+
+    def test_official_rounds_join_on_local_date_and_exclude_cancelled(self):
+        page = '<a href="/en/racing/2027/las-vegas"><b>ROUND 1</b><p>Las Vegas</p>18 - 20 Nov</a>'
+        rounds = official_rounds(page, 2027)
+        meetings = [{"year": 2027, "meeting_key": 4, "is_cancelled": False,
+                     "meeting_name": "Las Vegas Grand Prix"}]
+        race = {"year": 2027, "meeting_key": 4, "is_cancelled": False, "session_name": "Race",
+                "date_start": "2027-11-21T04:00:00Z", "date_end": "2027-11-21T06:00:00Z",
+                "gmt_offset": "-08:00:00"}
+        rows = session_schedule(2027, rounds, meetings, [
+            race, dict(race, session_name="Practice 1", is_cancelled=True)])
+        self.assertEqual([(row.round, row.event, row.alias) for row in rows], [(1, "Las Vegas", "Race")])
 
 
 if __name__ == "__main__":
