@@ -5,7 +5,7 @@
 set -euo pipefail
 name=${1:?Usage: deploy_reviewed_script.sh NAME PUBLIC_SCRIPT COMMIT}
 public=$(realpath -e "${2:?}");commit=${3:?}
-[[ "$name" =~ ^(media_health_monitor|media_cleanup|media_stack_report)$ && "$commit" =~ ^[a-f0-9]{40}$ ]] || exit 2
+[[ "$name" =~ ^(media_health_monitor|media_cleanup|media_stack_report|media_integrity_audit)$ && "$commit" =~ ^[a-f0-9]{40}$ ]] || exit 2
 root=${DEPLOY_SCRIPT_ROOT:-/boot/config/plugins/user.scripts/scripts}
 registry=${DEPLOY_REGISTRY:-/mnt/vault/cloud/logs/script/user_scripts_status/deployments.json}
 helper=$(cd "$(dirname "$0")" && pwd)/prepare_live_script.php
@@ -13,7 +13,7 @@ work=$(mktemp -d /tmp/reviewed-script.XXXXXX);chmod 700 "$work";trap 'rm -rf "$w
 exec {lock}>"${DEPLOY_LOCK:-/run/user-script-deployment.lock}";flock -w 60 "$lock"
 # Monitor uses the same runtime lock for code/state access; cleanup/report use
 # the configured single-run locks. No active process is stopped or bypassed.
-case "$name" in media_health_monitor) lockfile=/tmp/media_health_monitor.lock;;media_cleanup) lockfile=/run/media_cleanup.lock;;media_stack_report) lockfile=/mnt/vault/cloud/logs/script/media_stack_report/report.lock;;esac
+case "$name" in media_integrity_audit) lockfile=/run/media_integrity_audit.lock;;media_health_monitor) lockfile=/tmp/media_health_monitor.lock;;media_cleanup) lockfile=/run/media_cleanup.lock;;media_stack_report) lockfile=/mnt/vault/cloud/logs/script/media_stack_report/report.lock;;esac
 lockfile=${DEPLOY_RUN_LOCK:-$lockfile}
 exec {runlock}>"$lockfile";flock -w 120 "$runlock"
 exec {export}>"${STATE_EXPORT_LOCK:-/run/user-script-state-export.lock}";flock -w 60 "$export"

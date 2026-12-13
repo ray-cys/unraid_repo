@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory() as folder:
     a.issue('movies/a.mkv',e,'unverified_timeout','timeout',0)
     assert not e['issue']['alertable'] and e['issue']['observationRuns']==1
     a.runEpoch=200;a.issue('movies/a.mkv',e,'unverified_timeout','timeout',0)
-    assert e['issue']['alertable'] and e['issue']['observationRuns']==2
+    assert not e['issue']['alertable'] and e['issue']['observationRuns']==2
     a.issue('movies/a.mkv',e,'read_error','EIO',0)
     assert e['issue']['alertable'] and not a.retry_transient(e)
 

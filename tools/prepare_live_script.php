@@ -7,6 +7,7 @@ if(count($argv)!==5){fwrite(STDERR,"Usage: php prepare_live_script.php ROLE LIVE
 try{
  $allowed=['media_health_monitor'=>['SONARR_URL','SONARR_API_KEY','RADARR_URL','RADARR_API_KEY','SAB_URL','SAB_API_KEY'],
            'media_cleanup'=>['SONARR_URL','SONARR_API_KEY','RADARR_URL','RADARR_API_KEY','SAB_URL','SAB_API_KEY'],
+           'media_integrity_audit'=>['SONARR_API_ROOT','SONARR_API_KEY','RADARR_API_ROOT','RADARR_API_KEY'],
            'media_stack_report'=>[]];
  if(!isset($allowed[$role]))throw new RuntimeException('Script has no reviewed private-setting preservation policy');
  foreach([$live,$public] as $f)if(!is_file($f)||is_link($f)||filesize($f)>8388608)throw new RuntimeException('Invalid script input');
@@ -20,6 +21,7 @@ try{
  }unset($line);
  foreach($values as $name=>$list)if(($seen[$name]??0)!==count($list))throw new RuntimeException('Private assignment removed; explicit review required');
  if($role==='media_health_monitor'&&count($seen)!==6)throw new RuntimeException('Incomplete monitor private-settings block');
+ if($role==='media_integrity_audit'&&count($seen)!==4)throw new RuntimeException('Incomplete integrity private-settings block');
  $merged=implode("\n",$lines);
  if(file_put_contents($out,$merged)===false)throw new RuntimeException('Cannot stage reviewed script');chmod($out,0600);
  echo json_encode(['role'=>$role,'preservedAssignments'=>array_sum($seen),'preservedNames'=>array_keys($seen),'publicSha256'=>hash('sha256',$new),'liveSha256'=>hash('sha256',$merged)],JSON_THROW_ON_ERROR),"\n";

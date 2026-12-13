@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.50.3"
+readonly SCRIPT_VERSION="3.50.4"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -1177,21 +1177,7 @@ media_schedule_policy() {
     MEDIA_SCHEDULE_EMBEDDED=1 php /dev/stdin "$@" <<'MEDIA_SCHEDULE_PHP'
 <?php
 // Read-only schedule evidence. No eval, cron installation or application writes.
-function msField(string $s,int $lo,int $hi,int $v,bool $dow=false):bool {
- $matched=false;
- if(!preg_match('/^[0-9*,\/\-]+$/D',$s))throw new RuntimeException('Unsupported cron field');
- foreach(explode(',',$s) as $part){$pieces=explode('/',$part);if(count($pieces)>2)throw new RuntimeException('Invalid cron step');$step=isset($pieces[1])?(int)$pieces[1]:1;if($step<1)throw new RuntimeException('Invalid cron step');$base=$pieces[0];
-  if($base==='*'){$a=$lo;$b=$hi;}elseif(preg_match('/^(\d+)-(\d+)$/D',$base,$m)){$a=(int)$m[1];$b=(int)$m[2];}elseif(ctype_digit($base)){$a=(int)$base;$b=isset($pieces[1])?$hi:$a;}else throw new RuntimeException('Invalid cron range');
-  if($a<$lo||$b>$hi||$a>$b)throw new RuntimeException('Invalid cron bounds');
-  foreach($dow&&$v===0?[0,7]:[$v] as $n)if($n>=$a&&$n<=$b&&($n-$a)%$step===0)$matched=true;
- }return $matched;
-}
-function msMatch(array $f,DateTimeImmutable $d):bool {
- $dom=msField($f[2],1,31,(int)$d->format('j'));$dow=msField($f[4],0,7,(int)$d->format('w'),true);
- $day=$f[2]!=='*'&&$f[4]!=='*'?($dom||$dow):($dom&&$dow);
- return $day&&msField($f[0],0,59,(int)$d->format('i'))&&msField($f[1],0,23,(int)$d->format('G'))&&msField($f[3],1,12,(int)$d->format('n'));
-}
-function msPolicy(string $mode,array $input,int $now,string $name='media_stack_report',string $zone='Asia/Singapore',int $weekday=7,int $hour=11,int $minute=55):array {
+function msPolicy(string $mode,array $input,int $now,string $zone='Asia/Singapore'):array {
  $tz=new DateTimeZone($zone);$d=(new DateTimeImmutable('@'.$now))->setTimezone($tz);
  if($mode==='sab'){
   $grace=$input['graceMinutes']??60;if(!is_int($grace)||$grace<0||$grace>720)throw new RuntimeException('Invalid scheduler grace policy');
@@ -1209,26 +1195,10 @@ function msPolicy(string $mode,array $input,int $now,string $name='media_stack_r
   foreach([-1,0,1] as $w)foreach($slots as $slot){$at=$week+$w*604800+$slot*60;if($at<=$now)$last=max($last,$at);else $next=min($next,$at);}
   return ['schema'=>1,'valid'=>true,'mode'=>'batched','observedAt'=>$now,'maxGapMinutes'=>$gap,'waitMinutes'=>$gap+$grace,'lastResumeAt'=>$last,'nextResumeAt'=>$next,'signature'=>hash('sha256',json_encode($slots))];
  }
- $selected=[];foreach($input as $row){if(is_array($row)&&($row['frequency']??'')==='custom'&&($row['script']??'')==='/boot/config/plugins/user.scripts/scripts/'.$name.'/script')$selected[]=$row;}
- if(count($selected)!==1)throw new RuntimeException('Enabled native script schedule unavailable/ambiguous');$cron=trim($selected[0]['custom']??'');$f=preg_split('/\s+/',$cron);if(count($f)!==5)throw new RuntimeException('Unsupported native cron');
- // Validate each field even if the current day would short-circuit matching.
- foreach([[0,0,59],[1,0,23],[2,1,31],[3,1,12],[4,0,7]] as [$i,$lo,$hi])msField($f[$i],$lo,$hi,$lo,$i===4);
- $slots=[];for($at=(int)(floor($now/60)*60+60);$at<=$now+604800;$at+=60)if(msMatch($f,(new DateTimeImmutable('@'.$at))->setTimezone($tz)))$slots[]=$at;
- if(!$slots)throw new RuntimeException('No verified native run within seven days');
- $anchor=$d->setTime($hour,$minute);$delta=($weekday-(int)$anchor->format('N')+7)%7;$anchor=$anchor->modify('+'.$delta.' days');
- if($anchor->getTimestamp()<=$now)$anchor=$anchor->modify('+7 days');
- $due=null;for($at=$anchor->getTimestamp();$at<=$anchor->getTimestamp()+604800;$at+=60)if(msMatch($f,(new DateTimeImmutable('@'.$at))->setTimezone($tz))){$due=$at;break;}
- if($due===null)throw new RuntimeException('Weekly deadline has no eligible native invocation');
- $latest=0;
- for($weekBack=0;$weekBack<=2;$weekBack++){
-  $past=$d->setTime($hour,$minute)->modify('-'.(((int)$d->format('N')-$weekday+7)%7+7*$weekBack).' days');
-  if($past->getTimestamp()>$now)continue;
-  for($at=$past->getTimestamp();$at<=min($now,$past->getTimestamp()+604800);$at+=60)if(msMatch($f,(new DateTimeImmutable('@'.$at))->setTimezone($tz))){$latest=max($latest,$at);break;}
- }
- return ['schema'=>1,'valid'=>true,'observedAt'=>$now,'cron'=>$cron,'runsPerWeek'=>count($slots),'nextInvocationAt'=>$slots[0],'nextDue'=>$due,'latestDue'=>$latest,'signature'=>hash('sha256',"$cron|$zone|$weekday|$hour|$minute")];
+ throw new RuntimeException('Monitor accepts SAB post-processing schedule evidence only');
 }
 if(realpath($_SERVER['SCRIPT_FILENAME']??'')===realpath(__FILE__)||getenv('MEDIA_SCHEDULE_EMBEDDED')==='1'){
- try{$file=$argv[2];if(is_link($file)||!is_file($file)||filesize($file)>1048576)throw new RuntimeException('Schedule input unsafe/oversized');$v=json_decode(file_get_contents($file),true,512,JSON_THROW_ON_ERROR);echo json_encode(msPolicy($argv[1],$v,(int)$argv[3],$argv[4]??'media_stack_report',$argv[5]??'Asia/Singapore',(int)($argv[6]??7),(int)($argv[7]??11),(int)($argv[8]??55)),JSON_THROW_ON_ERROR),"\n";}
+ try{$file=$argv[2];if(is_link($file)||!is_file($file)||filesize($file)>1048576)throw new RuntimeException('Schedule input unsafe/oversized');$v=json_decode(file_get_contents($file),true,512,JSON_THROW_ON_ERROR);echo json_encode(msPolicy($argv[1],$v,(int)$argv[3]),JSON_THROW_ON_ERROR),"\n";}
  catch(Throwable $e){echo json_encode(['schema'=>1,'valid'=>false,'reason'=>$e->getMessage()]),"\n";exit(1);}
 }
 MEDIA_SCHEDULE_PHP
@@ -17549,7 +17519,7 @@ automation_missing_searches() {
               --arg app "$app" --argjson now "$START_TIME" --arg window "$window" --slurpfile wanted "$wanted" || return 1
             count=$(jq '.records|length' "$wanted")
             automation_event "missing-baseline:$app" "$app" 'Missing-media search baseline recorded' \
-              "Preserved $count pre-existing missing monitored item(s), whose prior Plex deletion intent cannot be proven. Weekly bounded searches apply to newly missing, never-imported media; existing files, deletion history, holds, queues and tags remain protected." || return 1
+              "Preserved $count pre-existing missing monitored item(s), whose prior Plex deletion intent cannot be proven. Seven-day bounded searches apply to newly missing, never-imported media; existing files, deletion history, holds, queues and tags remain protected." || return 1
             continue
         fi
         if [ "$previous" != "$window" ]; then
@@ -18420,7 +18390,7 @@ pack_submit_searches() {
     while IFS= read -r target;do
       runtime_budget_allows_optional_phase pack-search || break
       automation_action_budget || break
-      # One search per target, with the existing weekly bound across producers.
+      # One search per target, with the existing seven-day search bound across producers.
       recent=$(jq --argjson target "$target" --argjson cutoff "$((START_TIME-7*86400))" '[.actions[]|select(.app=="Sonarr" and .targetId==$target and .kind=="missing-search" and .startedAt>=$cutoff)]|length' "$AUTOMATION_STATE_FILE")
       ((recent==0)) || continue
       if [[ -f "$STATE_DIR/state/policy-actions.json" ]] && ! jq -e --argjson target "$target" --argjson cutoff "$((START_TIME-7*86400))" 'all(.actions[];.app!="Sonarr" or .targetId!=$target or .mode!="replace" or .startedAt<$cutoff)' "$STATE_DIR/state/policy-actions.json" >/dev/null;then continue;fi

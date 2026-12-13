@@ -44,6 +44,13 @@ recovery or library mutations.
 6. Suspicious files and imported replacements bypass ordinary sampling and use
    the deeper workflow below. A difficult file cannot monopolize the invocation:
    normal sampling has a 90-second file slice, deep work a 120-second slice.
+   A timeout is deferred resource work, not damaged media. Routine samples retry
+   in smaller contiguous pieces and retain each successful piece; a planned
+   position passes only when its entire intended interval has decoded. Deep
+   coverage is never inferred from these samples. Old timeout-only notices are
+   retained as bounded resource history, without reporting a media recovery or
+   promoting the file into deep verification. Repeated scan-wide lack of progress
+   is reported through the existing aggregate verifier-health check.
 
 Sampling can miss damage between checked positions. Valid decoding cannot detect
 all visual/editorial problems, such as incorrect cropping or poor compression.

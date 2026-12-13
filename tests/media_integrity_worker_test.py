@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert not reset.state['files']['movies/Example.mkv']['issue']['confirmed']
     assert reset.state['files']['movies/Example.mkv']['issue']['confirmedRuns']==0
     fail=False;timeout=True;slow=execute(state);entry=slow.state['files']['movies/Example.mkv']
-    assert not entry['issue']['confirmed'] and entry['issue']['kind']=='unverified_timeout' and entry['offset']==0
+    assert not entry.get('issue') and entry['resourceDeferrals'][-1]['reason']=='timeout' and entry['offset']==0
     timeout=False
     # Two clean same-range rechecks resolve a prior issue; one is not sufficient.
     recovering=copy.deepcopy(broken.state);recovering['files']['movies/Example.mkv']['notBefore']=0

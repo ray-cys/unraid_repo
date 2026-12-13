@@ -50,12 +50,12 @@
       "sha256": "aab87168f85c9f83ff9d028c90ce8076ec08f475c8ea92bcf18f0a476b10e1bb"
     },
     "media_health_monitor": {
-      "version": "3.50.3",
-      "sha256": "9e7d887bc8678e61651bff7cbdc8b422d68e829acf69f4686505d03fd3e1e94a"
+      "version": "3.50.4",
+      "sha256": "08f5f39fbd76316af13c041cceac3a777afff967448c37c3acd22bcbcd051527"
     },
     "media_integrity_audit": {
-      "version": "4.7.1",
-      "sha256": "be03a7589af4a2836a2e22af33f3c508cbb18d60f5a62bf6d7476d4f6bc1c9b9"
+      "version": "4.8.0",
+      "sha256": "a5185107620d9f4439bd9743a5e1154ef4530cc7f7c4e0f25ec7c63f02922aa5"
     },
     "media_plex_dbrepair": {
       "version": "3.9.0",

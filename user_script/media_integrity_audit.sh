@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.7.1"
+readonly SCRIPT_VERSION="4.8.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1919,7 +1919,8 @@ render_report() {
       def integrity_media($p): ($p|split("/")) as $a | {key:("path:"+($a[:2]|join("/"))),app:"Media integrity",label:($a[1] // $p),scope:($a[2:]|join("/"))};
       def replacement_candidate: (.issueSlot // "issue")!="auditIssue" and (.value|integrity_corruption);
       [$state[0].files|to_entries[]|. as $file|["issue","auditIssue"][] as $slot|select($file.value[$slot]!=null)|
-        $file+{issueSlot:$slot,value:($file.value+{issue:$file.value[$slot]})}] as $rawIssues |
+        $file+{issueSlot:$slot,value:($file.value+{issue:($file.value[$slot]|
+          if .kind=="unverified_timeout" and .confirmed!=true then .alertable=false else . end)})}] as $rawIssues |
       ($rawIssues|map(.notificationPriority=(if replacement_candidate then 0 elif .value.issue.kind=="read_error" then 1 elif .value.issue.alertable!=false then 2 else 3 end))|sort_by(.notificationPriority,(if (.value.issue.id as $id|($receipt[0].displayedFindingIds // []|index($id))==null) then 0 else 1 end),(.value.issue.firstSeen // 0),.key)) as $issues |
       [$issues[]|select(replacement_candidate)] as $candidates |
       [$issues[]|select(.value.issue.alertable!=false)] as $actionable |
@@ -2888,7 +2889,7 @@ def selected_diagnostics(text,codecs):
         r'\[(?:hdmv_pgs_subtitle|pgssub|dvdsub|dvbsub|srt|subrip|ass|ssa)\s*@|Could not find codec parameters for stream \d+ \(Subtitle: [^\n]*\): unspecified size',line,re.I)))
 
 def quiet_limitation(kind,evidence=''):
-    if kind in ('unverified_empty_decode','unverified_short_decode','unverified_decoder_warning','unverified_decoder_agreement','unverified_audio_sample','auxiliary_track_error','unverified_prior_decoder_evidence','unverified_stream_confirmation','unverified_confirmation_budget','recoverable_media_defect'):return True
+    if kind in ('unverified_timeout','unverified_empty_decode','unverified_short_decode','unverified_decoder_warning','unverified_decoder_agreement','unverified_audio_sample','auxiliary_track_error','unverified_prior_decoder_evidence','unverified_stream_confirmation','unverified_confirmation_budget','recoverable_media_defect'):return True
     # Null-sink timestamp rejection is an audit/output limitation. Keep it
     # pending without claiming successful decode or authorizing replacement.
     return kind=='unverified_pipeline_error' and '[null @' in evidence and 'non monotonically increasing dts to muxer' in evidence
@@ -2980,6 +2981,12 @@ def validate_state(state,cfg):
                 or not set(sample['passed'])<=set(sample['plan']) or not isinstance(sample.get('verifiedAt'),(int,float))
                 or not math.isfinite(sample['verifiedAt']) or sample['verifiedAt']<0
                 or (sample['verifiedAt']>0 and set(sample['passed'])!=set(sample['plan']))):raise ValueError('invalid sample coverage')
+            partial=sample.get('partial',{})
+            limit=min(float(cfg.get('sampleSeconds',30)),float(entry.get('duration',0)))
+            if (not isinstance(partial,dict) or not set(partial)<={format(v,'.3f') for v in sample['plan']}
+                or any(not isinstance(v,(int,float)) or not math.isfinite(v) or not 0<=v<=limit for v in partial.values())):raise ValueError('invalid partial sample coverage')
+            size=sample.get('rangeSeconds',float(cfg.get('sampleSeconds',30)))
+            if not isinstance(size,(int,float)) or not math.isfinite(size) or not 0<size<=float(cfg.get('sampleSeconds',30)):raise ValueError('invalid adaptive sample range')
     return state
 
 class Audit:
@@ -3019,6 +3026,14 @@ class Audit:
                     incident['alertable']=False
                     incident['reviewClass']='verification_pending; not confirmed media damage'
                     if entry.get('timelinePolicy')!=1:entry.update(probeAt=0,notBefore=0)
+        # Retain old resource evidence without calling it a media recovery.
+        # A scheduler timeout cannot promote routine sampling to full decoding.
+        for entry in self.state['files'].values():
+            for slot in ('issue','auditIssue'):
+                incident=entry.get(slot) or {}
+                if incident.get('kind')=='unverified_timeout' and not incident.get('confirmed'):
+                    entry['resourceDeferrals']=(entry.get('resourceDeferrals',[])+[dict(incident,classification='incomplete_resource_check')])[-4:]
+                    entry.pop(slot,None);entry['notBefore']=0
         self.stats={'startedAt':int(time.time()),'inventoryComplete':False,'inventoryFiles':0,'inventoryErrors':0,'symlinksSkipped':0,
                     'unsupportedImages':0,'newChanged':0,'quickPassed':0,'segmentsPassed':0,'cyclesCompleted':0,
                     'decodeWallSeconds':0.0,'mediaSecondsDecoded':0.0,'pauseWallSeconds':0.0,'sampleRangesPassed':0,'sampleFilesPassed':0,'throttledChecks':0,'gpuSamplesPassed':0,'cpuSamplesPassed':0,'gpuDeepRangesPassed':0,'cpuDeepRangesPassed':0,'gpuFallbacks':0,'gpuYields':0,'gpuUnsupported':0,'gpuProbeSeconds':0.0,'gpuConfirmations':0,'cpuConfirmations':0,'decoderDisagreements':0,'gpuVideoRangesPassed':0,'cpuAudioRangesPassed':0,'gpuBudgetDeferrals':0,'gpuReprobes':0,'gpuStatus':'not_checked' if cfg.get('gpuEnabled') else 'disabled','gpuReason':'','reason':'','mode':cfg['mode'],'invocationId':cfg.get('invocationId')}
@@ -3422,6 +3437,8 @@ class Audit:
         elif self.cfg.get('gpuEnabled') and not supported:self.stats['gpuUnsupported']+=1
         # GPU failure cannot enter the corruption classifier. Only the independent
         # software rerun can create media evidence; keep enough budget for it.
+        if min(self.remaining(),self.file_deadline-time.monotonic() if self.file_deadline else self.remaining())<5:
+            return dict(code=0,out='',err='Independent software check deferred to the next bounded slot',stop='budget_yield',wall=gpu_wall)
         self.sample_backend='software'
         cpu=list(args)
         for flag in ('-threads:v','-threads'):
@@ -3727,10 +3744,18 @@ class Audit:
         if kind=='range_resize':
             entry['notBefore']=0;entry['deferredReason']='GPU range shortened to fit the remaining decoding slot';return 'retry'
         if kind=='paused':return 'paused'
-        if kind in ('cancelled','timeout'):
-            if kind=='timeout' and self.remaining()>5:
-                entry['chunkSeconds']=max(15,span/2);self.issue(path,entry,'unverified_timeout','Decode range timed out; range size reduced, offset unchanged',offset)
-            return 'retry' if kind=='timeout' and self.retry_transient(entry) else kind
+        if kind in ('cancelled','timeout','budget_yield'):
+            if kind!='cancelled':
+                # Save only actual successful coverage. Scheduling/resource
+                # limits never establish damaged media or authorize replacement.
+                if self.sample_active:
+                    entry.setdefault('sample',{})['rangeSeconds']=max(min(5,span),span/2)
+                else:entry['chunkSeconds']=max(15,span/2)
+                entry['resourceDeferrals']=(entry.get('resourceDeferrals',[])+[{'kind':'incomplete_resource_check','at':int(time.time()),'range':dict(self.active_range),'stage':'sample' if self.sample_active else 'deep','reason':kind}])[-4:]
+                entry['deferredReason']='Decode slot exhausted; incomplete range retained for a shorter scheduled retry'
+                entry['notBefore']=int(time.time())+60;self.dirty=True
+                return 'sample_slice_pending' if self.sample_active else 'decode_slice_pending'
+            return kind
         if kind=='decode_error' and self.remaining()>30:
             # Retry with additional preceding context to avoid promoting seek
             # initialization failures. The same target range must still fail.
@@ -3830,14 +3855,21 @@ class Audit:
             for offset in plan:
                 if offset in old['passed']:continue
                 if self.stopped() or time.monotonic()>=self.file_deadline:break
-                self.sample_range=(offset,span)
-                outcome=self.segment(path,entry,fd)
-                if outcome=='sample_passed':
-                    old['passed'].append(offset);old.setdefault('checks',{})[str(offset)]={'backend':self.sample_backend,'at':int(time.time())}
-                    self.attempt(path,entry,'sample_range_passed');self.checkpoint()
-                else:
-                    if outcome in ('timeout','retry'):entry['notBefore']=int(time.time())+86400
-                    return outcome
+                partial=old.setdefault('partial',{});done=float(partial.get(format(offset,'.3f'),0))
+                while done<span-0.001:
+                    if self.stopped() or time.monotonic()>=self.file_deadline:
+                        entry['notBefore']=int(time.time())+60;return 'sample_slice_pending'
+                    length=min(span-done,float(old.get('rangeSeconds',span)))
+                    self.sample_range=(offset+done,length)
+                    outcome=self.segment(path,entry,fd)
+                    if outcome!='sample_passed':return outcome
+                    done=min(span,done+length);partial[format(offset,'.3f')]=done;self.dirty=True
+                    self.attempt(path,entry,'sample_partial_passed');self.checkpoint()
+                # Credit the planned position only after its entire intended
+                # interval passed, even when decoded as multiple smaller ranges.
+                old['passed'].append(offset);partial.pop(format(offset,'.3f'),None)
+                old.setdefault('checks',{})[str(offset)]={'backend':self.sample_backend,'at':int(time.time()),'seconds':span}
+                self.attempt(path,entry,'sample_range_passed');self.checkpoint()
             if len(old['passed'])==len(plan):
                 old['verifiedAt']=int(time.time());self.run_paths['sampled'].add(path);self.activity(path,entry,'sample_cycle_passed');return 'sample_cycle_passed'
             # Fair rotation after bounded slice; no timeout/corruption allegation.
