@@ -42,3 +42,5 @@ with patch('builtins.open',side_effect=lambda path,*a,**k:io.StringIO('MemAvaila
 with patch('builtins.open',return_value=io.StringIO('MemAvailable: 100000 kB\n')):
  assert m.selected_workers({'benchmarkFingerprint':'same'},{'workerBenchmark':profile})==1
 print('Queue fairness, targeted import samples, quiet limitations, GPU reporting, latched replacement circuit and benchmark admission passed')
+
+assert m.quiet_limitation("intermittent_error", "Initial failure not reproduced by normal verification")

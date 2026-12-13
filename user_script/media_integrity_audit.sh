@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.10.0"
+readonly SCRIPT_VERSION="4.10.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1937,10 +1937,10 @@ render_report() {
       def replacement_candidate: (.issueSlot // "issue")!="auditIssue" and (.value|integrity_corruption);
       [$state[0].files|to_entries[]|. as $file|["issue","auditIssue"][] as $slot|select($file.value[$slot]!=null)|
         $file+{issueSlot:$slot,value:($file.value+{issue:($file.value[$slot]|
-          if .kind=="unverified_timeout" and .confirmed!=true then .alertable=false else . end)})}] as $rawIssues |
+          if .kind=="intermittent_error" or (.kind=="unverified_timeout" and .confirmed!=true) then .alertable=false else . end)})}] as $rawIssues |
       ($rawIssues|map(.notificationPriority=(if replacement_candidate then 0 elif .value.issue.kind=="read_error" then 1 elif .value.issue.alertable!=false then 2 else 3 end))|sort_by(.notificationPriority,(if (.value.issue.id as $id|($receipt[0].displayedFindingIds // []|index($id))==null) then 0 else 1 end),(.value.issue.firstSeen // 0),.key)) as $issues |
       [$issues[]|select(replacement_candidate)] as $candidates |
-      [$issues[]|select(.value.issue.alertable!=false)] as $actionable |
+      [$issues[]|select(.value.issue.alertable!=false)|select(.value.issue.kind!="decode_error" or (.value|del(.auditIssue)|integrity_corruption))] as $actionable |
       ([$actionable|group_by(.notificationPriority)[]|.[0]]|.[0:$max]) as $reserved |
       (($reserved+[$actionable[]|select(.value.issue.id as $id|([$reserved[].value.issue.id]|index($id))==null)])|.[0:$max]|sort_by(.notificationPriority,.key)) as $displayed |
       [$journal[0].actions|to_entries[]|.notice=(.key+":"+.value.status+":"+.value.reason+(if .value.status=="verifying" and (.value.verificationDeadlineAt // 0)>0 and $now>=.value.verificationDeadlineAt then ":native_retention_elapsed" elif .value.status=="verifying" and (.value.verificationDeadlineAt // 0)>0 and $now>=.value.verificationDeadlineAt-21600 then ":native_retention_at_risk" else "" end)) |
@@ -1994,7 +1994,7 @@ render_report() {
         "\n  Last API diagnostic: "+((.value.lastError // {})|tostring)+"\n  Recent transitions: "+((.value.events[-5:] // []|map(.status+": "+.reason))|join("; "))]+
        ["", "Current actionable findings (replacement/storage issues first):", "Showing "+([$displayed[]]|length|tostring)+" of "+($actionable|length|tostring)+" actionable findings; "+((($actionable|length)-$max)|if .>0 then tostring else "0" end)+" omitted. Quiet pending verification="+(($issues|length)-($actionable|length)|tostring)+"; all remain in saved state."]+
        [$displayed[]|"- "+.key+" | "+.value.issue.kind+"\n  Finding ID: "+.value.issue.id+"; separate confirming runs: "+((.value.issue.confirmedRuns // 0)|tostring)+
-        "\n  Stream checks: "+((.value.issue.streamEvidence // []|map("#"+((.index // "unknown")|tostring)+" "+(.type // "stream")+" ("+(.codec // "unknown codec")+"; "+(if .primary then "primary" else "additional" end)+"): "+.kind+"; exit="+(.exit|tostring)+"; range="+(if .complete then "completed" else "not completed" end)))|join("; "))+"\n  Evidence: "+((.value.issue.evidence // "")|.[0:650])+"\n  Next action: "+
+        "\n  Stream checks: "+((.value.issue.streamEvidence // []|map("#"+((.index // "unknown")|tostring)+" "+(.type // "stream")+" ("+(.codec // "unknown codec")+"; "+(if .primary then "primary" else "additional" end)+"): "+.kind+"; exit="+(.exit|tostring)+"; range="+(if .complete then "completed" else "not completed" end)))|join("; "))+"\n  Evidence: "+((.value.issue.evidence // "")|gsub("[\r\n]+";" ")|.[0:650])+"\n  Next action: "+
         (if replacement_candidate then "Primary-video failure confirmed by matching normal CPU/GPU checks in two separate runs. Replacement eligible only after exact Arr safety checks. "+(if $enabled then "Exact-rule selection is bounded; see job outcome." else "Recovery disabled; review evidence before enabling automation." end)
          elif .value.issue.kind=="recoverable_media_defect" then "Strict check failed but normal stream checks completed. Possible recoverable defect; review required, no automatic replacement." elif .value.issue.kind=="auxiliary_track_error" then "Failure is confined to an additional track. Main selected streams were checked separately; no automatic replacement." elif .value.issue.kind=="decode_error" then "Suspected decode failure; another independent matching observation is required. No replacement authorized." elif .value.issue.kind=="read_error" then "Storage read failed. Check the array, drive or mount before retrying; downloading another copy is not authorized." elif .value.issue.alertable==false then "Verification pending; this limitation does not establish media damage. Original retained; later checks resume without authorizing replacement." else "Audit could not verify this range. Review access, container, tool or resource evidence; no replacement authorized." end)]+
        ["", "Full verification requires all planned decode ranges; a download/import event alone does not prove integrity. Native bin retention continues independently. Verification targets six hours after import, shortened for smaller native retention; missed goals alert while native retention continues independently. No rollback is guaranteed. --recovery-status includes bounded transition history."]|join("\n"))}' >"$temp" || return 1
@@ -2008,7 +2008,7 @@ render_report() {
       mv "$STATE_DIR/reports/latest-report.txt.new" "$STATE_DIR/reports/latest-report.txt" || return 1
     usr_report_format_file "$STATE_DIR/reports/latest-report.txt" || printf 'Report formatting unavailable; original report retained.\n' >&2
     body=$(jq -r .emailBody "$temp") || return 1
-    signature=$(jq -c '{status,findingKeys,recoveryAttentionKeys,capacityKey:.progress.capacity.status,replacementCircuit:(.stats.replacementCircuit.active // false),gpuStatus:.stats.gpuStatus,note:$note,reason:$reason}' --arg note "$RECOVERY_NOTE" --arg reason "$( [[ "$status" != FAILED ]] || printf '%s' "$reason" )" "$temp"|sha256sum|awk '{print $1}')
+    signature=$(jq -c '{status,findingKeys,recoveryAttentionKeys,capacityKey:(if .progress.capacity.attention==true then .progress.capacity.status else null end),replacementCircuit:(.stats.replacementCircuit.active // false),gpuUnavailable:(.stats.gpuStatus=="unavailable"),note:$note,reason:$reason}' --arg note "$RECOVERY_NOTE" --arg reason "$( [[ "$status" != FAILED ]] || printf '%s' "$reason" )" "$temp"|sha256sum|awk '{print $1}')
     previous=$(jq -r '.signature // ""' "$TMP_DIR/delivery.json")
     jq -e '.auditAttention==true or .actionableFindings>0 or .recoveryAttention>0 or .status=="FAILED" or (.status=="WARNING" and .activeFindings==0)'  "$temp" >/dev/null && attention=true
     if [[ "$MODE" != inventory && "${INTEGRITY_ADMISSION_ONLY:-false}" != true ]] && { jq -e '.noticeKeys|length>0' "$temp" >/dev/null || [[ "$attention" == true && ( "$signature" != "$previous" ) ]]; };then
@@ -3062,7 +3062,7 @@ def selected_diagnostics(text,codecs):
         r'\[(?:hdmv_pgs_subtitle|pgssub|dvdsub|dvbsub|srt|subrip|ass|ssa)\s*@|Could not find codec parameters for stream \d+ \(Subtitle: [^\n]*\): unspecified size',line,re.I)))
 
 def quiet_limitation(kind,evidence=''):
-    if kind in ('unverified_timeout','unverified_empty_decode','unverified_short_decode','unverified_decoder_warning','unverified_decoder_agreement','unverified_audio_sample','auxiliary_track_error','unverified_prior_decoder_evidence','unverified_stream_confirmation','unverified_confirmation_budget','recoverable_media_defect'):return True
+    if kind in ('intermittent_error','unverified_timeout','unverified_empty_decode','unverified_short_decode','unverified_decoder_warning','unverified_decoder_agreement','unverified_audio_sample','auxiliary_track_error','unverified_prior_decoder_evidence','unverified_stream_confirmation','unverified_confirmation_budget','recoverable_media_defect'):return True
     # Null-sink timestamp rejection is an audit/output limitation. Keep it
     # pending without claiming successful decode or authorizing replacement.
     return kind=='unverified_pipeline_error' and '[null @' in evidence and 'non monotonically increasing dts to muxer' in evidence

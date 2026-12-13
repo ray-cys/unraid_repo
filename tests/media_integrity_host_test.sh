@@ -55,7 +55,7 @@ write_report OK 'Recovered worker'
 # Findings and recovery failures must contain useful actions/evidence, while
 # changed progress alone must not resend the same incident.
 RECOVERY_FILE="$STATE_DIR/recovery.json"
-jq '.files["series/Example/episode.mkv"]={identity:["1","2","3","4","5"],issue:{id:"finding",kind:"decode_error",proofVersion:7,origin:"decode",confirmationMethod:"dual-normal-video-v2",streamEvidence:[{primary:true,type:"video",dualNormalFailed:true,kind:"decode_error",exit:1}],confirmationKey:"fixture",confirmed:true,confirmedRuns:2,evidence:"Invalid NAL unit",offset:600}}' "$TMP_DIR/state.json" >"$fixture/new-state"
+jq '.files["series/Example/episode.mkv"]={identity:["1","2","3","4","5"],issue:{id:"finding",identity:["1","2","3","4","5"],kind:"decode_error",proofVersion:7,origin:"decode",confirmationMethod:"dual-normal-video-v2",streamEvidence:[{primary:true,type:"video",dualNormalFailed:true,kind:"decode_error",exit:1}],confirmationKey:"fixture",confirmed:true,confirmedRuns:2,evidence:"Invalid NAL unit",offset:600}}' "$TMP_DIR/state.json" >"$fixture/new-state"
 gzip -c "$fixture/new-state" >"$STATE_FILE"
 jq -n --argjson now "$(date +%s)" '{schema:1,workflow:"arr-native",actions:{("a"*64):{app:"Sonarr",parentId:20,fileId:31,targets:[32],path:"series/Example/episode.mkv",identity:["1","2","3","4","5"],events:[],status:"review",startedAt:$now,updatedAt:$now,reason:"Search response unavailable; no retry"}}}' >"$RECOVERY_FILE"
 write_report WARNING 'Recovery needs review'
@@ -107,7 +107,7 @@ write_report WARNING 'Confirmed primary failure fixture'
 jq -e '.replacementCandidates==1 and (.body|contains("Primary-video failure")) and (.body|contains("#0 video (h264; primary)"))' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
 gzip -dc "$STATE_FILE" | jq '.files[].issue.streamEvidence[].primary=false' | gzip -c >"$fixture/aux.gz";mv "$fixture/aux.gz" "$STATE_FILE"
 write_report WARNING 'Primary evidence absent fixture'
-jq -e '.replacementCandidates==0 and (.body|contains("Suspected decode failure"))' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
+jq -e '.replacementCandidates==0 and .actionableFindings==0' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
 # Progress and last-path changes never bypass grouped incident deduplication.
 old_calls=$(wc -l <"$fixture/calls")
 jq '.uniqueFilesAttempted=42 | .uniqueFilesOpened=40 | .uniqueFilesPartiallyDecoded=12' "$TMP_DIR/stats.json" >"$fixture/stats-new";mv "$fixture/stats-new" "$TMP_DIR/stats.json"
@@ -155,3 +155,26 @@ write_report OK 'Exact import samples passed'
 jq -e --argjson old "$old_normal" --argjson now "$now" '.lastRealScanAt==$old and .lastDecodeProgressAt>=$now and .notification=="suppressed"' "$STATUS_DIR/media_integrity_priority.json" >/dev/null
 [[ $(integrity_saved_decode_at) -ge "$now" ]]
 printf 'Priority sampling records real decoder freshness without advancing broad scan coverage\n'
+
+# Persisted intermittent/first-confirmation rows cannot demand user action even
+# before a worker migrates their old alertable=true flag. API ticks and scans
+# must not resend an unchanged finding because GPU was unused in one invocation.
+printf '{"schema":1,"files":{"series/Show/episode.mkv":{"identity":["1","2","3","4","5"],"issue":{"id":"intermittent","kind":"intermittent_error","alertable":true,"confirmed":false,"confirmedRuns":0,"evidence":"Invalid NAL\\nretry passed"}}}}' | gzip -c >"$STATE_FILE"
+printf '{}' >"$TMP_DIR/stats.json"
+MODE=priority;WORKER_FINISHED=false;before=$(wc -l <"$fixture/calls")
+write_report WARNING 'Unconfirmed intermittent failure retained'
+jq -e '.actionableFindings==0 and .replacementCandidates==0' "$STATUS_DIR/media_integrity_priority.json" >/dev/null
+[[ $(wc -l <"$fixture/calls") == "$before" ]]
+gzip -dc "$STATE_FILE" | jq '.files[].issue |= (.kind="decode_error" | .confirmed=true | .confirmedRuns=1)' | gzip -c >"$fixture/once.gz";mv "$fixture/once.gz" "$STATE_FILE"
+write_report WARNING 'First observation awaits independent confirmation'
+jq -e '.actionableFindings==0 and .replacementCandidates==0' "$STATUS_DIR/media_integrity_priority.json" >/dev/null
+[[ $(wc -l <"$fixture/calls") == "$before" ]]
+gzip -dc "$STATE_FILE" | jq '.files[].issue |= (.kind="read_error" | .evidence="EIO")' | gzip -c >"$fixture/read.gz";mv "$fixture/read.gz" "$STATE_FILE"
+printf '{"gpuStatus":"available"}' >"$TMP_DIR/stats.json"
+write_report WARNING 'Storage failure'
+count=$(wc -l <"$fixture/calls")
+((count==before+1))
+MODE=tick;printf '{}' >"$TMP_DIR/stats.json"
+write_report WARNING 'API tick; no GPU work'
+[[ $(wc -l <"$fixture/calls") == "$count" ]]
+echo 'Unconfirmed/intermittent findings stay quiet; storage faults alert once across scan/API modes'

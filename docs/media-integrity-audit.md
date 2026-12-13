@@ -341,3 +341,13 @@ Saved decode freshness uses actual recorded broad/priority decoder activity.
 Priority checks never advance the broad-scan timestamp. Inventory and benchmark
 reports preserve the newest proven decode timestamp rather than hiding it behind
 an older broad-scan receipt. `--evidence-status` reads both saved producers only.
+
+### Unconfirmed decoder findings
+
+An intermittent decoder failure, or a first corruption observation awaiting
+independent confirmation, stays in saved evidence for automatic rechecking; it
+does not trigger an attention email. This is pending verification, not a claim
+that the entire file is healthy. Confirmed primary-video corruption retains the
+exact replacement safeguards. Storage read faults and persistent verifier/tool
+failures can still notify without being classified as corruption. Routine GPU
+use versus an API-only tick does not create a new incident notification.
