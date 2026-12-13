@@ -33,6 +33,10 @@
       "version": "3.29.0",
       "sha256": "b00212b00cefd36746be5e61b700e9524db5ffc052ee57e79ea922fa8635703b"
     },
+    "formula1_maintenance": {
+      "version": "1.0.0",
+      "sha256": "0997d9b2c7c4bcd566be9fb847a7a66eb3736d78150e4e9408b0daa607d7e7ab"
+    },
     "host_health_monitor": {
       "version": "3.8.0",
       "sha256": "96685b85b1cd668b347f2ab5279cd95544da009302f62d0dd3ad90e16049f076"
@@ -80,8 +84,8 @@
   },
   "integrations": {
     "formula1_sabnzbd": {
-      "version": "2.2.0",
-      "sha256": "e1cc1f3c1c685cad55f67a3c7d0807998db52e4430f1c57dae15b60deaf2069f"
+      "version": "2.3.0",
+      "sha256": "2448e85619bedd2dcb56651d30c43f4fe68a675cbd3afd4adfb275a227c73570"
     }
   }
 }

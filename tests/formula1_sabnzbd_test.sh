@@ -62,7 +62,7 @@ chmod +x "$fixture"/bin/*
 for ext in mkv mp4 ts; do
   "$F1_FFMPEG" -v error -nostdin -f lavfi -i 'testsrc2=size=160x90:rate=10' \
     -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 36 \
-    -pix_fmt yuv420p -c:v libx264 -g 10 -preset ultrafast -c:a aac "$fixture/assets/healthy.$ext"
+    -pix_fmt yuv420p -c:v libx264 -g 10 -preset ultrafast -c:a aac -metadata:s:a:0 language=eng "$fixture/assets/healthy.$ext"
 done
 head -c 8 "$fixture/assets/healthy.mkv" > "$fixture/assets/bad.mkv"
 truncate -s "$(stat -c '%s' "$fixture/assets/healthy.mkv")" "$fixture/assets/bad.mkv"
@@ -89,11 +89,21 @@ expect() {
   fi
   printf 'PASS %s\n' "$message"
 }
-expect 0 'formula1_sabnzbd.sh 2.2.0' "$script" --version
+expect 0 'formula1_sabnzbd.sh 2.3.0' "$script" --version
 expect 0 'Verified tools:' "$script" --verify-tools
+expect 0 'Formula 1 synthetic import passed' "$script" --self-test
+expect 0 $'03\tSprint.Shootout' "$script" --session-aliases
 expect 0 'No SABnzbd post-processing context' "$script"
 expect 1 'requires SABnzbd 5.2+' "$script" test.nzb test test '' f1 '' 0
 expect 1 'Incomplete SABnzbd environment' env SAB_SCRIPT=formula1_sabnzbd.sh "$script"
+
+"$F1_FFMPEG" -v error -nostdin -i "$fixture/assets/healthy.mkv" -map 0 -c copy \
+  -metadata:s:a:0 language=spa "$fixture/assets/spanish.mkv"
+new_job Formula1.2027.Round01.Example.Race.F1TV.1080p-ANTP spanish.mkv
+expect 1 'Held: English audio unverified' run_job
+test -f "$source/spanish.mkv"
+new_job Formula1.2027.Round02.Example.Race.F1TV.1080p-ANTP healthy.mkv
+expect 0 'Outcome: Imported' run_job
 
 (
   # shellcheck disable=SC1090
@@ -155,6 +165,8 @@ expect 1 'Incoming media did not pass playback validation' run_job
 test -f "$source/bad.mkv"
 cmp -s "$press_target" "$source/bad.mkv"
 expect 1 'Previously confirmed bad payload' run_job
+printf '%s\t%s\t%s\n' "$press_target" "$(stat -c '%d:%i:%s:%y:%z' "$press_target")" 0 \
+  > "$F1_SCRIPT_STATE_DIR/rss-recovery.tsv"
 new_job "${press/1080p/720p}" healthy.mkv
 expect 0 'Replaced invalid existing media' run_job
 cmp -s "$press_target" "$fixture/assets/healthy.mkv"

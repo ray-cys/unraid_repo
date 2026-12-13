@@ -60,8 +60,15 @@ as the category's post-processing script. Its release is listed under
 - `docker exec -u 99:100 sabnzbd /config/scripts/formula1_sabnzbd.sh --status`
   reads validation tool versions and the latest durable job outcomes.
 - `docker exec -u 99:100 sabnzbd /config/scripts/formula1_sabnzbd.sh --verify-tools`
-  checks both tool commands and the approved bundle checksum manifest. Run this
-  after a SABnzbd image update. Both commands avoid downloading or importing media.
+  checks both tool commands and the approved bundle checksum manifest.
+- `--self-test` exercises a 2027 sprint import with disposable media, library and
+  SABnzbd state. `--session-aliases` prints the Plex slot and each supported title
+  alias as tab-separated rows for the RSS reconciler.
+- Hubble's Formula 1 Maintenance User Script runs every 15 minutes with
+  `--apply`. It reruns the tool verification and synthetic import after a
+  container restart or code change, and sends one Unraid warning per continuous
+  failure. Run `formula1_maintenance.sh --check` on Hubble to check without
+  changing RSS, publishing real media or sending notifications.
 
 The script requires the SABnzbd 5.2+ `SAB_*` environment. A call without job
 context skips safely. `F1_SAB_JOB_PARENT` defaults to
@@ -110,10 +117,14 @@ reviewed. Tool outages have no automatic expiry. The script does not purge
 held jobs or the library.
 
 Distinct replacements arrive through the hourly RSS feed or a manually submitted
-job in the same category. Hubble's recovery rule for Abu Dhabi S23E15 accepts
-corrected or alternate releases for that slot before the ordinary RSS filters.
-The feed must still supply an eligible title. The blanket rules for other
-programmes remain in their existing order.
+job in the same category. Maintenance generates an early Accept rule for current
+audit-confirmed failures and independently reproduced protected primary tracks.
+The generated rule is scoped to year, round, event and session. The importer
+rechecks the exact unchanged library file and reproduces the issue before making
+a replacement. A changed library identity closes that recovery slot on the next
+maintenance run. Non-MWR releases require an English-tagged primary audio track.
+Normal RSS session matching uses the importer's aliases. The feed still has to
+return an eligible release.
 
 Sample decoding cannot establish client-specific Plex Direct Play or detect all
 damage between samples. The separate [media integrity audit](media-integrity-audit.md)

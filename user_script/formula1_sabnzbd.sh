@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
 # Release scope: SABnzbd integration.
-readonly SCRIPT_VERSION="2.2.0"
+readonly SCRIPT_VERSION="2.3.0"
 if [[ "${1:-}" == --version && $# == 1 ]]; then
   printf 'formula1_sabnzbd.sh %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -57,8 +57,12 @@ VALIDATION_BUDGET="${F1_VALIDATION_BUDGET_SECONDS:-120}"
 FINGERPRINT_TIMEOUT=45
 STATUS_ONLY=false
 VERIFY_TOOLS=false
+SELF_TEST=false
 if [[ "${1:-}" == --verify-tools && $# == 1 ]]; then
   VERIFY_TOOLS=true
+  shift
+elif [[ "${1:-}" == --self-test && $# == 1 ]]; then
+  SELF_TEST=true
   shift
 elif [[ "${1:-}" == --status && $# == 1 ]]; then
   STATUS_ONLY=true
@@ -130,6 +134,24 @@ SESSION_NAMES=(
   "Practice.1" "Practice.2" "Practice.3" "Sprint.Shootout"
   "FP1" "FP2" "FP3" "Qualifying" "Sprint" "Race"
 )
+
+canonical_session() {
+  case "$1" in
+    *Practice.1) printf 'FP1' ;;
+    *Practice.2) printf 'FP2' ;;
+    *Practice.3) printf 'FP3' ;;
+    Sprint.Shootout) printf 'Sprint.Qualifying' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+if [[ "${1:-}" == --session-aliases && $# == 1 ]]; then
+  for alias in "${SESSION_NAMES[@]}"; do
+    slot=$(canonical_session "$alias")
+    printf '%s\t%s\n' "${EPISODE_NUMBER[$slot]}" "$alias"
+  done
+  exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # Logging and safety helpers
@@ -273,13 +295,7 @@ parse_session() {
       IFS=' ' read -r -a label_words <<< "$label"
       length="${#label_words[@]}"
       end=$((index + length))
-      SESSION_KEY="$alias"
-      case "$alias" in
-        *Practice.1) SESSION_KEY=FP1 ;;
-        *Practice.2) SESSION_KEY=FP2 ;;
-        *Practice.3) SESSION_KEY=FP3 ;;
-        Sprint.Shootout) SESSION_KEY=Sprint.Qualifying ;;
-      esac
+      SESSION_KEY=$(canonical_session "$alias")
       break
     done
     if (( start == -1 )); then
@@ -459,9 +475,9 @@ publish_identity() {
 }
 
 read_cached_media() {
-  local cache="$1" id duration video audio height fps depth coverage video_ms audio_ms
+  local cache="$1" id duration video audio height fps depth coverage video_ms audio_ms language
   [[ -f "$cache" && ! -L "$cache" ]] || return 1
-  IFS='|' read -r id duration video audio height fps depth coverage video_ms audio_ms < "$cache" || return 1
+  IFS='|' read -r id duration video audio height fps depth coverage video_ms audio_ms language < "$cache" || return 1
   [[ "$id" == "$CACHE_KEY" && "$duration" =~ ^[0-9]+$ && "$height" =~ ^[0-9]+$ && \
     "$fps" =~ ^[0-9]+$ && "$depth" =~ ^[0-9]+$ && "$video" =~ ^[a-zA-Z0-9_]+$ && \
     "$audio" =~ ^[a-zA-Z0-9_]+$ && "$coverage" =~ ^(start|start-mid|start-mid-late)$ && \
@@ -469,6 +485,7 @@ read_cached_media() {
   MEDIA_DURATION="$duration" MEDIA_VIDEO_CODEC="$video" MEDIA_AUDIO_CODEC="$audio"
   MEDIA_HEIGHT="$height" MEDIA_FPS="$fps" MEDIA_DEPTH="$depth" MEDIA_COVERAGE="$coverage"
   MEDIA_VIDEO_MS="$video_ms" MEDIA_AUDIO_MS="$audio_ms"
+  MEDIA_AUDIO_LANGUAGE="$language"
 }
 
 cache_media() {
@@ -477,9 +494,9 @@ cache_media() {
   key=$(printf '%s\n' "$TOOL_ID" "$extension" "$identity" | sha256sum) || return 1
   key="${key%% *}"
   temp=$(mktemp -- "$STATE_DIR/validation/.result.XXXXXX") || return 1
-  if printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$key" "$MEDIA_DURATION" "$MEDIA_VIDEO_CODEC" \
+  if printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$key" "$MEDIA_DURATION" "$MEDIA_VIDEO_CODEC" \
     "$MEDIA_AUDIO_CODEC" "$MEDIA_HEIGHT" "$MEDIA_FPS" "$MEDIA_DEPTH" "$MEDIA_COVERAGE" \
-    "$MEDIA_VIDEO_MS" "$MEDIA_AUDIO_MS" > "$temp" && \
+    "$MEDIA_VIDEO_MS" "$MEDIA_AUDIO_MS" "$MEDIA_AUDIO_LANGUAGE" > "$temp" && \
     mv -fT -- "$temp" "$STATE_DIR/validation/$key.pass"; then
     return 0
   fi
@@ -506,10 +523,10 @@ validate_cached() {
 }
 
 confirm_media_failure() {
-  local file="$1" extension="$2" identity="$3"
+  local file="$1" extension="$2" identity="$3" sample="${4:-}"
   local first_key="$MEDIA_FAILURE_KEY" verdict=0
   [[ -n "$first_key" && $(file_identity "$file") == "$identity" ]] || return 1
-  validate_playback "$file" "$extension" || verdict=$?
+  validate_playback "$file" "$extension" "$sample" || verdict=$?
   [[ "$verdict" == 1 && "$MEDIA_FAILURE_KEY" == "$first_key" && \
     $(file_identity "$file") == "$identity" ]]
 }
@@ -552,7 +569,7 @@ known_bad_payload() {
 
 # Returns 1 for media rejected by the tools, or 2 for an inconclusive check.
 validate_playback() {
-  local file="$1" extension="$2" demuxer duration output offset result sample_index
+  local file="$1" extension="$2" sample="${3:-}" demuxer duration output offset result sample_index
   local -a offsets=(0)
   MEDIA_ERROR="" MEDIA_FAILURE_KEY=""
   MEDIA_COVERAGE=start
@@ -565,7 +582,9 @@ validate_playback() {
 
   probe_media "$file" "$demuxer" || return $?
   duration="$MEDIA_DURATION"
-  if (( duration >= 30 )); then
+  if [[ -n "$sample" ]]; then
+    offsets=("$sample")
+  elif (( duration >= 30 )); then
     offsets+=("$((duration / 2))" "$((duration * 9 / 10))" \
       "$((duration * 3 / 4))" "$((duration * 3 / 5))")
   fi
@@ -626,18 +645,19 @@ probe_media() {
   local -a fields
   MEDIA_VIDEO_CODEC=""
   MEDIA_AUDIO_CODEC=""
+  MEDIA_AUDIO_LANGUAGE=""
   MEDIA_DURATION=0
   MEDIA_VIDEO_MS=0 MEDIA_AUDIO_MS=0
   MEDIA_HEIGHT=0 MEDIA_FPS=0 MEDIA_DEPTH=0
   if output=$(media_command "$FFPROBE" -v error \
     -protocol_whitelist file -f "$demuxer" \
-    -show_entries 'format=duration:stream=index,codec_type,codec_name,codec_tag_string,height,avg_frame_rate,r_frame_rate,bits_per_raw_sample,pix_fmt,duration:stream_disposition=attached_pic:stream_tags=DURATION' \
+    -show_entries 'format=duration:stream=index,codec_type,codec_name,codec_tag_string,height,avg_frame_rate,r_frame_rate,bits_per_raw_sample,pix_fmt,duration:stream_disposition=attached_pic:stream_tags=DURATION,language' \
     -of compact=p=1:nk=0 -i "$file" 2>&1); then
     while IFS= read -r line; do
       case "$line" in
         stream\|*)
           codec="" tag="" kind="" attached=0 height="" rate="" depth="" pix_fmt=""
-          stream_duration="" tag_duration="" stream_index=""
+          stream_duration="" tag_duration="" stream_index="" language=""
           IFS='|' read -r -a fields <<< "$line"
           for field in "${fields[@]}"; do
             case "$field" in
@@ -647,6 +667,7 @@ probe_media() {
               index=*) stream_index="${field#*=}" ;;
               duration=*) stream_duration="${field#*=}" ;;
               tag:DURATION=*|tag:duration=*) tag_duration="${field#*=}" ;;
+              tag:language=*) language="${field#*=}" ;;
               height=*) height="${field#*=}" ;;
               r_frame_rate=*) rate="${field#*=}" ;;
               avg_frame_rate=*) [[ "${field#*=}" == 0/0 ]] || rate="${field#*=}" ;;
@@ -676,6 +697,7 @@ probe_media() {
             audio_found=1
             MEDIA_AUDIO_CODEC="$codec"
             MEDIA_AUDIO_MS="$stream_ms"
+            MEDIA_AUDIO_LANGUAGE="${language,,}"
           else
             continue
           fi
@@ -903,6 +925,30 @@ if [[ "$VERIFY_TOOLS" == true ]]; then
   printf 'Verified tools: %s\nTool fingerprint: %s\n' "$TOOL_LABEL" "$TOOL_ID"
   exit 0
 fi
+if [[ "$SELF_TEST" == true ]]; then
+  # Run the real importer against a disposable source and library.
+  (
+    fixture=$(mktemp -d)
+    trap 'rm -rf -- "$fixture"' EXIT
+    resolve_media_tools
+    export F1_FFMPEG="$FFMPEG" F1_FFPROBE="$FFPROBE"
+    export F1_DEST_DIR="$fixture/library" F1_SAB_COMPLETED_ROOT="$fixture/complete"
+    export F1_SAB_JOB_PARENT="$fixture/complete/formula1" F1_SCRIPT_STATE_DIR="$fixture/state"
+    export F1_MIN_FILE_BYTES=16 F1_NAMING_PROFILE=current
+    fixture_title=Formula1.2027.Round01.Example.Sprint.Shootout.F1TV.English-MWR
+    fixture_source="$F1_SAB_JOB_PARENT/$fixture_title"
+    mkdir -p -- "$fixture_source"
+    media_command "$FFMPEG" -v error -nostdin -f lavfi -i 'testsrc2=size=96x54:rate=10' \
+      -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 4 -c:v libx264 -preset ultrafast \
+      -c:a aac -metadata:s:a:0 language=eng "$fixture_source/check.mkv"
+    SAB_CAT=f1 SAB_PP_STATUS=0 SAB_NZO_ID=synthetic-f1-check SAB_FINAL_NAME="$fixture_title" \
+      SAB_COMPLETE_DIR="$fixture_source" "${BASH_SOURCE[0]}"
+    [[ -s "$F1_DEST_DIR/F1 2027/Season 01/S01E03 - Example Grand Prix - Sprint.Qualifying.mkv" ]]
+    [[ ! -e "$fixture_source" ]]
+    printf 'Formula 1 synthetic import passed.\n'
+  )
+  exit 0
+fi
 if (( $# > 0 )); then
   fail_preserving_source "This release requires SABnzbd 5.2+ post-processing environment variables"
 fi
@@ -1122,6 +1168,12 @@ else
   finish "Held: invalid media" "Incoming media did not pass playback validation. $BAD_DETAIL; source preserved"
   exit 1
 fi
+if [[ ! "$JOB_NAME" =~ (^|[._[:space:]-])[Mm][Ww][Rr]([._[:space:]-]|$) && \
+      ! "$MEDIA_AUDIO_LANGUAGE" =~ ^(eng|en)([-_][a-z0-9]+)*$ ]]; then
+  finish "Held: English audio unverified" "Alternate release requires an English-tagged primary audio track (found ${MEDIA_AUDIO_LANGUAGE:-untagged}); source preserved"
+  exit 1
+fi
+IN_AUDIO_LANGUAGE="$MEDIA_AUDIO_LANGUAGE"
 IN_VIDEO_CODEC="$MEDIA_VIDEO_CODEC"
 IN_DURATION="$MEDIA_DURATION" IN_AUDIO_CODEC="$MEDIA_AUDIO_CODEC"
 IN_VIDEO_MS="$MEDIA_VIDEO_MS" IN_AUDIO_MS="$MEDIA_AUDIO_MS"
@@ -1184,7 +1236,26 @@ if (( ${#EXISTING_TARGETS[@]} == 1 )); then
   if (( OLD_HEADER_STATUS == 2 )); then
     fail_preserving_source "Existing Plex media header could not be read: $EXISTING_TARGET"
   fi
-  if validate_cached "$EXISTING_TARGET" "$EXISTING_EXTENSION"; then
+  AUDIT_OFFSET=""
+  RECOVERY_FILE="$STATE_DIR/rss-recovery.tsv"
+  if [[ -f "$RECOVERY_FILE" && ! -L "$RECOVERY_FILE" ]]; then
+    while IFS=$'\t' read -r recovery_path recovery_id recovery_offset; do
+      if [[ "$recovery_path" == "$EXISTING_TARGET" && "$recovery_id" == "$EXISTING_ID" && \
+        "$recovery_offset" =~ ^[0-9]{1,6}$ ]]; then
+        AUDIT_OFFSET="$recovery_offset"
+        break
+      fi
+    done < "$RECOVERY_FILE"
+  fi
+  if [[ -n "$AUDIT_OFFSET" ]]; then
+    AUDIT_VERDICT=0
+    validate_playback "$EXISTING_TARGET" "$EXISTING_EXTENSION" "$AUDIT_OFFSET" || AUDIT_VERDICT=$?
+    if (( AUDIT_VERDICT != 1 )) || \
+      ! confirm_media_failure "$EXISTING_TARGET" "$EXISTING_EXTENSION" "$EXISTING_ID" "$AUDIT_OFFSET"; then
+      fail_preserving_source "Could not independently reproduce the library audit failure at ${AUDIT_OFFSET}s"
+    fi
+    ACTION="Replaced invalid existing media"
+  elif validate_cached "$EXISTING_TARGET" "$EXISTING_EXTENSION"; then
     STATE_KNOWN=0
     OLD_STATE_FILE="$STATE_FILE"
     if [[ ! -f "$OLD_STATE_FILE" ]]; then
@@ -1286,6 +1357,7 @@ fi
 # Validation belongs to the exact published file identity. Copy contents
 # passed staging checks and the input identity was unchanged through publish.
 MEDIA_DURATION="$IN_DURATION" MEDIA_VIDEO_CODEC="$IN_VIDEO_CODEC" MEDIA_AUDIO_CODEC="$IN_AUDIO_CODEC"
+MEDIA_AUDIO_LANGUAGE="$IN_AUDIO_LANGUAGE"
 MEDIA_HEIGHT="$IN_HEIGHT" MEDIA_FPS="$IN_FPS" MEDIA_DEPTH="$IN_DEPTH" MEDIA_COVERAGE="$IN_COVERAGE"
 MEDIA_VIDEO_MS="$IN_VIDEO_MS" MEDIA_AUDIO_MS="$IN_AUDIO_MS"
 cache_media "$TARGET" "$EXTENSION" "$PUBLISHED_ID" || printf '[Formula 1] Could not save published-file validation cache.\n'
