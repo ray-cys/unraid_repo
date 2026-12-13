@@ -765,3 +765,5 @@ API routes and checks authenticated native Arr status/SAB queue responses.
 Uses temporary private caches only. Does not update monitor state, notify, import,
 search, modify settings or change containers. Nonzero exit means deployment must
 not proceed; normal maintenance can legitimately make validation unavailable.
+
+Media integrity baseline admission: the native Mon/Wed/Fri 08:30 schedule waits up to 32 minutes for the current priority worker, within its existing two-hour deadline. New priority work yields; no extra scheduler is installed.

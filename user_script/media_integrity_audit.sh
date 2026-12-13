@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.9.3"
+readonly SCRIPT_VERSION="4.10.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1697,6 +1697,7 @@ except (FileNotFoundError,ProcessLookupError):pass
 }
 
 cleanup() {
+    integrity_baseline_release
     cancel_worker
     [[ -z "$WORKER_PID" ]] || { kill "$WORKER_PID" 2>/dev/null || true; wait "$WORKER_PID" 2>/dev/null || true; }
     [[ -z "$TMP_DIR" || "$TMP_DIR" != /tmp/media-integrity-audit.* ]] || rm -rf -- "$TMP_DIR"
@@ -2816,9 +2817,73 @@ integrity_import_plan() {
 }
 # END INTEGRITY IMPORT PRIORITY
 
+# BEGIN INTEGRITY BASELINE ADMISSION
+# shellcheck shell=bash
+# Scheduled baseline reservation; transient /run evidence, never another scheduler.
+BASELINE_ADMISSION_WAIT_SECONDS=${BASELINE_ADMISSION_WAIT_SECONDS:-1920}
+BASELINE_ADMISSION_REQUEST=${BASELINE_ADMISSION_REQUEST:-/run/media-integrity-baseline-request.json}
+BASELINE_ADMISSION_LOCK=${BASELINE_ADMISSION_LOCK:-/run/media-integrity-baseline-admission.lock}
+BASELINE_ADMISSION_OWNED=false
+BASELINE_ADMISSION_FD=''
+
+integrity_process_start() {
+    local row
+    IFS= read -r row <"/proc/$1/stat" || return 1
+    row=${row##*) };set -- $row
+    printf '%s\n' "${20}"
+}
+integrity_baseline_pending() {
+    local pid token boot expiry now gate
+    [[ -f "$BASELINE_ADMISSION_REQUEST" && ! -L "$BASELINE_ADMISSION_REQUEST" && ! -L "$BASELINE_ADMISSION_LOCK" ]] || return 1
+    [[ $(stat -c %u "$BASELINE_ADMISSION_REQUEST") == "$EUID" ]] || return 1
+    (( $(stat -c %s "$BASELINE_ADMISSION_REQUEST")<=4096 )) || return 1
+    read -r pid token boot expiry < <(jq -er 'select(.schema==1 and .role=="media_integrity_audit" and .mode=="baseline")|[.pid,.start,.boot,.expires]|@tsv' "$BASELINE_ADMISSION_REQUEST") || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ && "$expiry" =~ ^[0-9]+$ ]] || return 1
+    now=$(date +%s)
+    (( expiry>now && expiry<=now+2040 )) || return 1
+    [[ "$boot" == "$(cat /proc/sys/kernel/random/boot_id)" && "$token" == "$(integrity_process_start "$pid" 2>/dev/null)" ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    exec {gate}>"$BASELINE_ADMISSION_LOCK" || return 1
+    if flock -n "$gate";then exec {gate}>&-;return 1;fi
+    exec {gate}>&-
+}
+integrity_baseline_release() {
+    if [[ "$BASELINE_ADMISSION_OWNED" == true ]];then
+        if [[ -f "$BASELINE_ADMISSION_REQUEST" && ! -L "$BASELINE_ADMISSION_REQUEST" ]] && jq -e --argjson pid "$BASHPID" '.pid==$pid' "$BASELINE_ADMISSION_REQUEST" >/dev/null 2>&1;then
+            rm -f -- "$BASELINE_ADMISSION_REQUEST"
+        fi
+        BASELINE_ADMISSION_OWNED=false
+    fi
+    if [[ -n "$BASELINE_ADMISSION_FD" ]];then exec {BASELINE_ADMISSION_FD}>&-;BASELINE_ADMISSION_FD='';fi
+}
+integrity_baseline_acquire() {
+    local start now token temp owner_pid=$BASHPID
+    [[ "$BASELINE_ADMISSION_WAIT_SECONDS" =~ ^[1-9][0-9]*$ ]] && ((BASELINE_ADMISSION_WAIT_SECONDS<=1920)) || return 2
+    [[ ! -L "$BASELINE_ADMISSION_REQUEST" && ! -L "$BASELINE_ADMISSION_LOCK" ]] || return 2
+    exec {BASELINE_ADMISSION_FD}>"$BASELINE_ADMISSION_LOCK" || return 2
+    if ! flock -n "$BASELINE_ADMISSION_FD";then integrity_baseline_release;return 76;fi
+    start=$(date +%s);token=$(integrity_process_start "$owner_pid") || { integrity_baseline_release;return 2; }
+    temp=$(mktemp "${BASELINE_ADMISSION_REQUEST}.XXXXXX") || { integrity_baseline_release;return 2; }
+    if ! jq -n --argjson pid "$owner_pid" --arg start "$token" --arg boot "$(cat /proc/sys/kernel/random/boot_id)" --argjson expires "$((start+BASELINE_ADMISSION_WAIT_SECONDS+5))" \
+        '{schema:1,role:"media_integrity_audit",mode:"baseline",pid:$pid,start:$start,boot:$boot,expires:$expires}' >"$temp" || ! mv -f -- "$temp" "$BASELINE_ADMISSION_REQUEST";then
+        rm -f -- "$temp";integrity_baseline_release;return 2
+    fi
+    BASELINE_ADMISSION_OWNED=true
+    while ! flock -n 9;do
+        now=$(date +%s)
+        if ((now-start>=BASELINE_ADMISSION_WAIT_SECONDS));then integrity_baseline_release;return 75;fi
+        if (((now-start)%30<2));then printf 'Baseline admission waiting for active integrity worker; elapsed=%ss, limit=%ss (within run deadline).\n' "$((now-start))" "$BASELINE_ADMISSION_WAIT_SECONDS";fi
+        sleep 2
+    done
+    printf 'Baseline admission acquired after %ss; existing worker completed without interruption.\n' "$(( $(date +%s)-start ))"
+    integrity_baseline_release
+}
+# END INTEGRITY BASELINE ADMISSION
+
 # BEGIN INTEGRITY PRIORITY DISPATCH
 # A cheap dispatcher invoked by the existing five-minute monitor. No cron entry.
 priority_dispatch() (
+    integrity_baseline_pending && return 0
     [[ -d "$STATE_DIR" && ! -L "$STATE_DIR" && -f "$STATE_FILE" && ! -L "$STATE_FILE" ]] || return 0
     [[ "$STATE_DIR" != /mnt/vault/* ]] || mountpoint -q "$VAULT_MOUNT" || return 0
     recovery_valid || return 1
@@ -4516,8 +4581,26 @@ main() {
     usr_ops_storage_prepare "$STATE_DIR" || return 1
     mkdir -p "$STATE_DIR" "$STATUS_DIR" || return 1
     for flag in "$LOG_FILE" "$STATE_DIR/state/notified.json" "$STATE_DIR/state/pending-notification.json" "$STATE_DIR/reports/latest-report.txt" "$RECOVERY_FILE" "$RECOVERY_PREVIOUS_FILE"; do [[ ! -L "$flag" ]] || return 1;done
+    trap 'GUARD_REASON="Operator interruption";exit 143' INT TERM HUP
+    if [[ "$MODE" == priority || "$MODE" == tick ]];then
+        integrity_baseline_pending && { printf 'Scheduled baseline reservation active; priority work retained for next dispatch.\n';return 0; }
+    fi
     exec 9>"$LOCK_FILE" || return 1
-    flock -n 9 || { printf 'Another media integrity audit is active; invocation deferred.\n';return 0; }
+    if [[ "$MODE" == scan ]];then
+        local admission_rc=0
+        integrity_baseline_acquire || admission_rc=$?
+        if ((admission_rc!=0));then
+            if ((admission_rc==76));then printf 'Another scheduled baseline owns admission; this invocation deferred.\n';return 0;fi
+            ((admission_rc==75)) || return "$admission_rc"
+            TMP_DIR=$(mktemp -d /tmp/media-integrity-audit.XXXXXX) || return 1
+            INTEGRITY_ADMISSION_ONLY=true
+            load_state || return 1
+            write_report DEFERRED 'Baseline admission deferred: another baseline is waiting or active worker exceeded the bounded admission wait; coverage retained, no scan completed'
+            return 0
+        fi
+    else
+        flock -n 9 || { printf 'Another media integrity audit is active; invocation deferred.\n';return 0; }
+    fi
     usr_run_log_start "$STATE_DIR" || return 1
     TMP_DIR=$(mktemp -d /tmp/media-integrity-audit.XXXXXX) || return 1
     trap finish EXIT

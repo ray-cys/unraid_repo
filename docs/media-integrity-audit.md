@@ -7,11 +7,19 @@ no host package, Docker image, startup setting or application configuration chan
 
 ## Schedule and scope
 
-User Scripts custom schedule: `0 7 * * 0,3` — Wednesday and Sunday at 07:00
+User Scripts custom schedule: `30 8 * * 1,3,5` — Monday, Wednesday and Friday at 08:30
 Asia/Singapore. The original two-hour deadline includes preflight, inventory,
 workload pauses and decoding. The weekly backlog is reported only by `media_stack_report`; new/changed
 incidents and replacement actions retain their grouped operational alerts.
 Healthy unchanged runs do not send email. There is no supplementary cron.
+
+A baseline reserves its turn for up to 32 minutes if a priority worker owns the
+shared lock. New priority dispatches and recovery ticks yield to that reservation;
+the current worker finishes normally. Waiting counts within the same two-hour
+deadline. A timeout records admission deferral without claiming scan completion
+or changing coverage. Duplicate baseline invocations yield to the existing waiter.
+The RAM-only reservation checks the owner process, process-start token, boot ID,
+expiry and held admission lock; stale/crashed reservations do not block work.
 
 Native Docker bind/configuration discovery identifies media and download paths.
 Scope is `movies`, `series` and `formula1` under the verified media root. Secure
@@ -248,7 +256,7 @@ repair cooldown. Unknown/global media-changing commands still block recovery;
 unrelated positively scoped work and ordinary indexer/update warnings do not.
 
 `--dispatch-priority` is an internal cheap dispatcher; `--priority-work` runs the
-bounded targeted worker. The normal Wed/Sun 07:00 User Scripts schedule stays intact.
+bounded targeted worker. The normal Mon/Wed/Fri 08:30 User Scripts schedule supplies baseline coverage.
 `media_integrity_priority.json` stores targeted coverage separately from genuine broad
 scan freshness; the weekly report consumes newer priority results. The dispatcher
 record is `priority-dispatch.json`; its worker log rotates at 1 MiB with one old copy.
