@@ -328,3 +328,8 @@ The hold is journalled in `replacementCircuit`; it remains while those findings
 are unresolved. Existing replacement verification and read-only diagnosis continue.
 Clean rechecks or complete-inventory removal of the affected findings release the
 hold; elapsed time alone is not approval to resume uncertain replacements.
+
+Saved decode freshness uses actual recorded broad/priority decoder activity.
+Priority checks never advance the broad-scan timestamp. Inventory and benchmark
+reports preserve the newest proven decode timestamp rather than hiding it behind
+an older broad-scan receipt. `--evidence-status` reads both saved producers only.

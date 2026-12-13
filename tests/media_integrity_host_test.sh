@@ -145,3 +145,13 @@ write_report OK 'API-only follow-up; inventory intentionally not performed'
 [[ $(wc -l <"$fixture/calls") == "$old_calls" ]]
 jq -e '.auditAttention==false and .notification=="suppressed"' "$STATUS_DIR/media_integrity_recovery.json" >/dev/null
 printf 'Read-only API ticks do not create false incomplete-inventory alerts\n'
+# Targeted imports advance actual decode evidence, never broad-scan freshness.
+old_normal=$(jq -r '.lastRealScanAt' "$STATUS_DIR/media_integrity_audit.json")
+printf '{"mode":"priority","targeted":true,"inventoryComplete":false,"mediaSecondsDecoded":30,"sampleFilesPassed":1}' >"$TMP_DIR/stats.json"
+now=$(date +%s)
+jq -n --argjson now "$now" '{schema:1,files:{},lastActivity:{decoded:{epoch:$now,path:"movies/current.mkv",kind:"sample_range_passed"}}}' | gzip -c >"$STATE_FILE"
+MODE=priority;WORKER_FINISHED=true
+write_report OK 'Exact import samples passed'
+jq -e --argjson old "$old_normal" --argjson now "$now" '.lastRealScanAt==$old and .lastDecodeProgressAt>=$now and .notification=="suppressed"' "$STATUS_DIR/media_integrity_priority.json" >/dev/null
+[[ $(integrity_saved_decode_at) -ge "$now" ]]
+printf 'Priority sampling records real decoder freshness without advancing broad scan coverage\n'

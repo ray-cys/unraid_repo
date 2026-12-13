@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.9.1"
+readonly SCRIPT_VERSION="4.9.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -202,13 +202,14 @@ ae_document_valid() {
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Detect actionable media corruption and coordinate native Arr replacement.
 # WORKFLOW: Discover eligible native library scopes and verifier; run bounded sample/full
-#   checks; confirm genuine primary-video failures; track native replacement and verify imports.
+#   checks; prioritize exact native imports through the existing monitor; confirm primary-video
+#   failures; track native replacement and verify imports. Benchmark optional parallel samples.
 # SAFETY LIMITS: Samples are not full verification; preserve originals for Arr-owned
 #   import/recycling; require two-run primary-video proof and fresh host health before recovery.
 #   Preserve inactive scope evidence and private/quarantine exclusions; unverified host
 #   remapping remains held.
 # COORDINATION: Use Bazarr verifier/GPU capabilities; share media leases and recovery holds with
-#   health, cleanup and updates; publish weekly evidence.
+#   health, cleanup and updates. media_stack_report owns weekly reporting; no extra cron.
 # LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
 # REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
 # END CURRENT OPERATIONAL PURPOSE
@@ -1808,6 +1809,21 @@ integrity_notify() {
     return "$rc"
 }
 
+# Read actual saved decode timestamps across broad and targeted producers.
+# Report generation, inventory and benchmarking never create decode freshness.
+integrity_saved_decode_at() {
+    local file now;now=$(date +%s)
+    for file in "$STATUS_DIR/media_integrity_audit.json" "$STATUS_DIR/media_integrity_priority.json";do
+      [[ -f "$file" && ! -L "$file" ]] || continue
+      (( $(stat -c %s "$file")<=8388608 )) || continue
+      jq -r --argjson now "$now" 'select(.schema==1 and .evidenceSchema==2)|
+        [(.lastDecodeProgressAt // 0),
+         (if (.mode=="scan" or .mode=="priority" or .mode=="recover") and .status!="FAILED" and (.stats.mediaSecondsDecoded // 0)>0
+          then (.progress.lastActivity.decoded.epoch // 0) else 0 end)]|
+        map(select(type=="number" and .>=0 and .<=$now))|max // 0' "$file" 2>/dev/null || continue
+    done | awk 'BEGIN{latest=0} /^[0-9]+$/{if($1>latest)latest=$1} END{printf "%.0f\n",latest}'
+}
+
 write_report() {
     if [[ "$STATUS_DIR" == /mnt/vault/cloud/logs/script/user_scripts_status ]];then
       case "${BASH_SOURCE[0]}" in /boot/config/plugins/user.scripts/scripts/*/script|/tmp/user.scripts/tmpScripts/*/script) ;; *) printf 'Production integrity reporting requires the installed User Script; use private fixture roots for validation.\n' >&2;return 1;;esac
@@ -2012,6 +2028,7 @@ render_report() {
     if [[ -f "$STATUS_DIR/media_integrity_audit.json" ]];then
         completed=$(jq -r '.lastCompletedScanAt // 0' "$STATUS_DIR/media_integrity_audit.json");installed=$(jq -r '.installedAt // .epoch' "$STATUS_DIR/media_integrity_audit.json");first=$(jq -r '.firstScheduledAt // .epoch' "$STATUS_DIR/media_integrity_audit.json")
     fi
+    decode_progress=$(integrity_saved_decode_at)
     if [[ "$MODE" == scan && "$WORKER_FINISHED" == true && "$status" != FAILED && "$status" != DEFERRED ]] && jq -e '.inventoryComplete==true and (.validationOnly // false)==false' "$TMP_DIR/stats.json" >/dev/null;then completed="$now";fi
     local progress_completed=0
     [[ ! -f "$STATUS_DIR/media_integrity_audit.json" ]] || progress_completed=$(jq -r '.lastProgressScanAt // 0' "$STATUS_DIR/media_integrity_audit.json")
@@ -2032,7 +2049,12 @@ render_report() {
     if [[ "$MODE" == scan && "$WORKER_FINISHED" == true && "$status" != FAILED && "$status" != DEFERRED ]] && jq -e '(.validationOnly // false)==false' "$TMP_DIR/stats.json" >/dev/null;then
       real_scan="$now"
       jq -e '.inventoryComplete==true' "$TMP_DIR/stats.json" >/dev/null && inventory_at="$now"
-      jq -e '(.mediaSecondsDecoded // 0)>0 or (.segmentsPassed // 0)>0' "$TMP_DIR/stats.json" >/dev/null && decode_progress="$now"
+    fi
+    if [[ ( "$MODE" == scan || "$MODE" == priority || "$MODE" == recover ) && "$WORKER_FINISHED" == true && "$status" != FAILED && "$status" != DEFERRED ]] &&
+       jq -e '(.mediaSecondsDecoded // 0)>0 or (.segmentsPassed // 0)>0' "$TMP_DIR/stats.json" >/dev/null;then
+      local actual_decode
+      actual_decode=$(jq -r --argjson now "$now" '.lastActivity.decoded.epoch // $now' "$TMP_DIR/state.json")
+      if [[ "$actual_decode" =~ ^[0-9]+$ ]] && ((actual_decode<=now && actual_decode>decode_progress));then decode_progress=$actual_decode;fi
     fi
     [[ "$MODE" != tick ]] || destination="$STATUS_DIR/media_integrity_recovery.json"
     [[ "$MODE" != priority ]] || destination="$STATUS_DIR/media_integrity_priority.json"
@@ -4451,8 +4473,8 @@ main() {
       --evidence-status)
         local receipt="$STATUS_DIR/media_integrity_audit.json"
         [[ -f "$receipt" && ! -L "$receipt" ]] || { printf '{"evidenceStatus":"NO_RECEIPT","scope":"Saved evidence only; no media access"}\n';return 0; }
-        jq --arg version "$SCRIPT_VERSION" '{scope:"Saved evidence only; no media or Docker access",scriptVersion:$version,reportedAt:.epoch,
-         normalScanAt:(if .evidenceSchema==2 then (.lastRealScanAt // 0) else 0 end),decodeProgressAt:(.lastDecodeProgressAt // 0),
+        jq --argjson decoded "$(integrity_saved_decode_at)" --arg version "$SCRIPT_VERSION" '{scope:"Saved evidence only; no media or Docker access",scriptVersion:$version,reportedAt:.epoch,
+         normalScanAt:(if .evidenceSchema==2 then (.lastRealScanAt // 0) else 0 end),decodeProgressAt:$decoded,
          evidenceStatus:(if .evidenceSchema!=2 then "LEGACY_UNCLASSIFIED" elif (.lastRealScanAt // 0)==0 then "AWAITING_NORMAL_SCAN" else "NORMAL_SCAN_RECORDED" end),
          coverageStatus:(.coverageStatus // "UNCLASSIFIED"),fullyVerified:(.coverage.fullyVerified // .progress.overall.verified // 0),knownFiles:(.coverage.knownFiles // .progress.overall.total // 0),
          sampledCurrent:(.coverage.sampledCurrent // 0),sampleRemaining:(.coverage.sampleRemaining // .coverage.knownFiles // 0),pendingVerification:(.coverage.pendingVerification // .progress.overall.awaitingVerification // 0),lastRun:.progress.run,
