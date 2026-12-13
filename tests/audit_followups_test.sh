@@ -68,3 +68,14 @@ echo 'Measured appdata profiles and structured restore coverage passed'
  jq -e '.scriptVersion=="3.9.1"' "$USR_OPS_EXECUTION_ROOT/media_plex_dbrepair.json" >/dev/null
 )
 echo 'Wrapper/module version identities remain distinct in execution receipts'
+(
+ source "$repo/user_script/backup_health_audit.sh"
+ STATUS_DIR="$f/external-status";USER_SCRIPTS_PHYSICAL_ROOT="$f/external-scripts";USR_OPS_EXECUTION_ROOT="$f/external-execution"
+ mkdir -p "$STATUS_DIR" "$USER_SCRIPTS_PHYSICAL_ROOT/addon" "$USER_SCRIPTS_PHYSICAL_ROOT/core"
+ printf '#!/bin/bash\nexit 0\n' >"$USER_SCRIPTS_PHYSICAL_ROOT/addon/script"
+ cp "$USER_SCRIPTS_PHYSICAL_ROOT/addon/script" "$USER_SCRIPTS_PHYSICAL_ROOT/core/script"
+ printf '{"scripts":{"core":{"executionEvidenceVersioned":true}}}' >"$STATUS_DIR/deployments.json"
+ if audit_execution_contract_expected addon addon;then echo 'External job incorrectly enrolled in core receipt cadence';exit 1;fi
+ audit_execution_contract_expected core core
+)
+echo 'External jobs without shared receipts are delegated; reviewed core contracts remain strict'

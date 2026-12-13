@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.28.4"
+readonly SCRIPT_VERSION="1.28.5"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_health_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1386,6 +1386,17 @@ audit_execution_window() {
 
 # SECTION: Schedule and deployment checks
 # Compare current receipts with eligible native schedule occurrences.
+# External/native integrations without this contract must not be judged by its
+# receipt cadence. Reviewed core contracts and existing receipts remain strict.
+audit_execution_contract_expected() {
+    local name="$1" role="$2" registry="$STATUS_DIR/deployments.json" path root="${USER_SCRIPTS_PHYSICAL_ROOT:-/boot/config/plugins/user.scripts/scripts}"
+    if [[ -f "${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}/$role.json" || -f "$STATUS_DIR/execution/$role.json" ]];then return 0;fi
+    if [[ -f "$registry" ]] && jq -e --arg role "$role" '.scripts[$role].executionEvidenceVersioned==true' "$registry" >/dev/null;then return 0;fi
+    path="$root/$name/script"
+    [[ "$name" =~ ^[A-Za-z0-9_-]+$ && -f "$path" && ! -L "$path" && -r "$path" ]] || return 0
+    grep -q '^usr_ops_execution_record() (' "$path"
+}
+
 audit_script_executions() {
     [[ -s "${AUDIT_CATALOG_FILE:-}" ]] || return 0
     local name role record epoch window cutoff now="$NOW" pid boot status first grace max_active native_summary inventory="$STATE_DIR/receipts/execution-inventory.json" tmp
@@ -1403,6 +1414,10 @@ audit_script_executions() {
     local source_record
     while IFS=$'\t' read -r name role;do
         [[ "$role" != backup_health_audit ]] || continue
+        if ! audit_execution_contract_expected "$name" "$role";then
+            audit_log "$name: native/external workflow has no shared execution-receipt contract; its own outcome reporting remains authoritative"
+            continue
+        fi
         record="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}/$role.json"
         [[ -f "$record" ]] || record="$STATUS_DIR/execution/$role.json"
         first=$(jq -r --arg name "$name" '.scripts[$name].scheduleSeenAt // .scripts[$name].firstSeen' "$inventory")
