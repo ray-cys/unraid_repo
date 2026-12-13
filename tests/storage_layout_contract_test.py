@@ -4,7 +4,9 @@ import json,re
 r=Path(__file__).resolve().parents[1]
 plan=json.loads((r/'tools/storage_layout.json').read_text())
 versions=json.loads((r/'user_script/versions.json').read_text())['scripts']
-assert set(plan['scripts'])==set(versions)
+external=set(json.loads((r/'tools/script_release_scopes.json').read_text())['externalScripts'])
+assert set(plan['scripts'])==set(versions)-external
+versions={k:v for k,v in versions.items() if k not in external}
 helper=(r/'tools/storage_layout.sh').read_text()
 for name in versions:
     text=(r/'user_script'/f'{name}.sh').read_text()

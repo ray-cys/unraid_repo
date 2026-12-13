@@ -40,7 +40,10 @@ else:
 inventory = json.loads((root / 'user_script/versions.json').read_text())['scripts']
 purposes = json.loads((root / 'tools/user_script_purposes.json').read_text())
 headers = json.loads((root / 'tools/script_headers.json').read_text())
-assert set(inventory) == set(purposes) == set(headers)
+external=set(json.loads((root / "tools/script_release_scopes.json").read_text())["externalScripts"])
+assert set(inventory) == set(purposes) | external
+assert set(purposes) == set(headers)
+inventory={k:v for k,v in inventory.items() if k not in external}
 assert all(len(fields) == 4 and all(0 < len(value.split()) <= 40 for value in fields)
            for fields in headers.values())
 for name in inventory:

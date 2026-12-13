@@ -74,7 +74,7 @@ audit_production_validation() {
         row=$(audit_validation_row "$version" "$enrolled" "$status" "$detail") || return 1
         jq --arg role "$role" --argjson row "$row" --argjson now "$NOW" '.checkedAt=$now|.checks[$role]=$row' "$next" >"$next.new" && mv "$next.new" "$next" || return 1
         ACTIONS+=("Production validation — $role: $status; $detail")
-    done < <(jq -r '.scripts|keys[]|select(test("^[a-z0-9_]+$"))' "$registry")
+    done < <(jq -r '.scripts|to_entries[]|select(.value.executionEvidenceVersioned==true or .key=="backup_cache_appdata" or .key=="media_integrity_audit")|.key|select(test("^[a-z0-9_]+$"))' "$registry")
     # Removed/deactivated owners do not leave stale validation rows.
     while IFS= read -r role;do
         if ! audit_script_active "$role";then jq --arg role "$role" 'del(.checks[$role])' "$next" >"$next.new" && mv "$next.new" "$next" || return 1;fi

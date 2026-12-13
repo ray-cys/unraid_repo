@@ -6,7 +6,7 @@ f=$(mktemp -d /tmp/audit-followups.XXXXXX);trap 'rm -rf "$f"' EXIT
 (
  source "$repo/tools/production_validation.sh"
  STATE_DIR="$f/audit";STATUS_DIR="$f/status";NOW=2000;mkdir -p "$STATE_DIR/receipts" "$STATUS_DIR/execution"
- printf '{"scripts":{"media_cleanup":{"version":"1.2.3","reviewedAt":1000},"retired":{"version":"1.0.0"}}}' >"$STATUS_DIR/deployments.json"
+ printf '{"scripts":{"media_cleanup":{"version":"1.2.3","reviewedAt":1000,"executionEvidenceVersioned":true},"retired":{"version":"1.0.0"}}}' >"$STATUS_DIR/deployments.json"
  audit_script_active(){ [[ "$1" != retired ]]; };ACTIONS=();finding(){ echo "unexpected finding: $*";return 1; }
  audit_production_validation
  jq -e '.checks.media_cleanup.status=="WAITING_PRODUCTION_RUN" and .checks.media_cleanup.enrolledAt==1000 and .checks.retired==null' "$STATE_DIR/receipts/production-validation.json" >/dev/null

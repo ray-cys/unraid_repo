@@ -11,7 +11,7 @@
     },
     "backup_health_audit": {
       "version": "1.28.4",
-      "sha256": "2c1bbf9b6beba886cb521102cc030d269336deb72d715b213cb5e634686c8504"
+      "sha256": "2c7faabbd654b6014e744a72ecae7c539bf3252df3ffdc7da730070b7a37effe"
     },
     "backup_media_remote": {
       "version": "2.20.2",

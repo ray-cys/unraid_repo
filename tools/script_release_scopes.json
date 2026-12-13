@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "externalScripts": [
+    "formula1_maintenance"
+  ],
+  "detail": "External integration releases receive syntax/version/hash checks; the nineteen core purpose/storage contracts apply only to their declared owners."
+}
