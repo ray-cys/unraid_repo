@@ -18,6 +18,8 @@ mkdir -p "$F1_SAB_JOB_PARENT" "$fixture/assets" "$fixture/bin"
 find_bin=$(command -v find)
 mv_bin=$(command -v mv)
 rm_bin=$(command -v rm)
+TEST_REAL_CP="$(command -v cp)"
+export TEST_REAL_CP
 # The shell expressions in these templates run in the generated fixtures.
 # shellcheck disable=SC2016
 printf '#!/usr/bin/env bash\nif [[ "${TEST_SCAN_FAILURE:-}" == 1 ]]; then\n  %q "$@"\n  exit 1\nfi\nexec %q "$@"\n' \
@@ -39,15 +41,34 @@ if [[ "${!#}" == *protected*.mp4 ]]; then
 fi
 exec "$TEST_REAL_FFPROBE" "$@"
 PROBE
+cat > "$fixture/bin/cp" <<'COPY'
+#!/usr/bin/env bash
+set -e
+"$TEST_REAL_CP" "$@"
+if [[ "${TEST_BAD_COPY:-}" == 1 && "${!#}" == */media.partial ]]; then
+  printf '%s' 'same-size copy error' | dd of="${!#}" bs=1 seek=512 conv=notrunc status=none
+fi
+COPY
+cat > "$fixture/bin/uncertain-ffprobe" <<'PROBE'
+#!/usr/bin/env bash
+if [[ "${!#}" == "$F1_DEST_DIR/"* ]]; then
+  printf '%s\n' 'Resource temporarily unavailable' >&2
+  exit 1
+fi
+exec "$TEST_REAL_FFPROBE" "$@"
+PROBE
 export TEST_REAL_FFPROBE="$F1_FFPROBE"
 chmod +x "$fixture"/bin/*
 for ext in mkv mp4 ts; do
   "$F1_FFMPEG" -v error -nostdin -f lavfi -i 'testsrc2=size=160x90:rate=10' \
     -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 36 \
-    -pix_fmt yuv420p -c:v libx264 -g 10 -preset ultrafast -c:a aac "$fixture/assets/healthy.$ext"
+    -pix_fmt yuv420p -c:v libx264 -g 10 -preset ultrafast -c:a aac -metadata:s:a:0 language=eng "$fixture/assets/healthy.$ext"
 done
 head -c 8 "$fixture/assets/healthy.mkv" > "$fixture/assets/bad.mkv"
 truncate -s "$(stat -c '%s' "$fixture/assets/healthy.mkv")" "$fixture/assets/bad.mkv"
+"$F1_FFMPEG" -v error -nostdin -i "$fixture/assets/healthy.mkv" -t 12 -c copy "$fixture/assets/short.mkv"
+cp -- "$fixture/assets/healthy.mkv" "$fixture/assets/larger.mkv"
+truncate -s "+$(($(stat -c '%s' "$fixture/assets/healthy.mkv") / 4))" "$fixture/assets/larger.mkv"
 
 new_job() {
   job="$1"
@@ -68,11 +89,44 @@ expect() {
   fi
   printf 'PASS %s\n' "$message"
 }
-expect 0 'formula1_sabnzbd.sh 2.1.1' "$script" --version
+expect 0 'formula1_sabnzbd.sh 2.3.0' "$script" --version
 expect 0 'Verified tools:' "$script" --verify-tools
+expect 0 'Formula 1 synthetic import passed' "$script" --self-test
+expect 0 $'03\tSprint.Shootout' "$script" --session-aliases
 expect 0 'No SABnzbd post-processing context' "$script"
 expect 1 'requires SABnzbd 5.2+' "$script" test.nzb test test '' f1 '' 0
 expect 1 'Incomplete SABnzbd environment' env SAB_SCRIPT=formula1_sabnzbd.sh "$script"
+
+"$F1_FFMPEG" -v error -nostdin -i "$fixture/assets/healthy.mkv" -map 0 -c copy \
+  -metadata:s:a:0 language=spa "$fixture/assets/spanish.mkv"
+new_job Formula1.2027.Round01.Example.Race.F1TV.1080p-ANTP spanish.mkv
+expect 1 'Held: English audio unverified' run_job
+test -f "$source/spanish.mkv"
+new_job Formula1.2027.Round02.Example.Race.F1TV.1080p-ANTP healthy.mkv
+expect 0 'Outcome: Imported' run_job
+
+(
+  # shellcheck disable=SC1090
+  source <(sed -n '/^classify_media_tool_failure()/,/^}/p; /^confirm_media_failure()/,/^}/p' "$script")
+  diagnostic='[vist#0:0/h264 @ 0x1] Error submitting packet to decoder'
+  expect 2 '' classify_media_tool_failure 1 'Unexpected codec worker error' decode:100
+  expect 2 '' classify_media_tool_failure 1 "$diagnostic"$'\nResource temporarily unavailable' decode:100
+  status=0
+  classify_media_tool_failure 1 "$diagnostic" decode:100 || status=$?
+  test "$status" -eq 1 && test "$MEDIA_FAILURE_KEY" = decode:100:vist:0:0
+  # These stubs are invoked by the sourced confirmation function.
+  # shellcheck disable=SC2329
+  file_identity() { printf 'unchanged'; }
+  # shellcheck disable=SC2329
+  validate_playback() { MEDIA_FAILURE_KEY="$second_key"; return 1; }
+  second_key=decode:100:aist:0:1
+  expect 1 '' confirm_media_failure fixture mkv unchanged
+  second_key=decode:110:vist:0:0
+  expect 1 '' confirm_media_failure fixture mkv unchanged
+  second_key=decode:100:vist:0:0
+  expect 0 '' confirm_media_failure fixture mkv unchanged
+  printf 'PASS confirmation requires the same stream and sample position\n'
+)
 
 press=Formula1.2026.Round23.Abu.Dhabi.Post-Race.Press.Conference.F1TV.1080p-MWR
 new_job "$press" healthy.mkv
@@ -83,6 +137,25 @@ test -f "$source/healthy.mkv"
 expect 0 'Streams: h264 video, aac audio' run_job
 cmp -s "$press_target" "$fixture/assets/healthy.mkv"
 
+guard=Formula1.2026.Round16.Australia.Race.F1LIVE.1080p-MWR
+new_job "$guard" healthy.mkv
+expect 0 'Outcome: Imported' run_job
+guard_target="$F1_DEST_DIR/F1 2026/Season 16/S16E13 - Australia Grand Prix - Race.mkv"
+new_job "${guard/F1LIVE/F1TV}" short.mkv
+expect 1 'Held: programme completeness' run_job
+test -f "$source/short.mkv"
+cmp -s "$guard_target" "$fixture/assets/healthy.mkv"
+new_job "$guard" larger.mkv
+expect 0 'not a policy-approved upgrade' run_job
+cmp -s "$guard_target" "$fixture/assets/healthy.mkv"
+new_job "${guard/F1LIVE/F1TV}.PROPER" healthy.mp4
+F1_FFPROBE="$fixture/bin/uncertain-ffprobe" expect 1 'Playback check was inconclusive for the existing file' run_job
+test -f "$source/healthy.mp4"
+TEST_BAD_COPY=1 PATH="$fixture/bin:$PATH" expect 1 'Staged copy byte verification failed' run_job
+test -f "$source/healthy.mp4"
+cmp -s "$guard_target" "$fixture/assets/healthy.mkv"
+test ! -e "${guard_target%.mkv}.mp4"
+
 new_job "$press" healthy.mkv
 expect 0 'Byte-identical duplicate' run_job
 test ! -e "$source"
@@ -92,6 +165,8 @@ expect 1 'Incoming media did not pass playback validation' run_job
 test -f "$source/bad.mkv"
 cmp -s "$press_target" "$source/bad.mkv"
 expect 1 'Previously confirmed bad payload' run_job
+printf '%s\t%s\t%s\n' "$press_target" "$(stat -c '%d:%i:%s:%y:%z' "$press_target")" 0 \
+  > "$F1_SCRIPT_STATE_DIR/rss-recovery.tsv"
 new_job "${press/1080p/720p}" healthy.mkv
 expect 0 'Replaced invalid existing media' run_job
 cmp -s "$press_target" "$fixture/assets/healthy.mkv"

@@ -1,0 +1,76 @@
+#encoding utf-8
+## Native SABnzbd end-of-job email. Formula 1 uses Hubble's User Scripts layout.
+<!--#set $f1_job = str($cat or "").lower() in ("f1", "formula1") #-->
+<!--#set $outcome = "Completed" if $status else "Failed" #-->
+<!--#set $finding = "" #-->
+<!--#if $f1_job #-->
+<!--#for $line in str($script_output or "").splitlines() #-->
+<!--#if $line.startswith("[Formula 1] Outcome: ") #-->
+<!--#set $parts = $line.split(" | ", 2) #-->
+<!--#if len($parts) == 3 #-->
+<!--#set $outcome = $parts[0][len("[Formula 1] Outcome: "):] #-->
+<!--#set $finding = $parts[2] #-->
+<!--#end if#-->
+<!--#end if#-->
+<!--#end for#-->
+<!--#end if#-->
+<!--#set $subject_line = ("[Hubble] Formula 1 SABnzbd - " + $outcome) if $f1_job else ("SABnzbd has " + ("completed" if $status else "failed") + " job " + $name) #-->
+To: $to
+From: $from
+Date: $date
+Subject: $subject_line
+X-priority: 5
+X-MS-priority: 5
+
+<!--#if $f1_job #-->
+Status: $outcome
+Summary: Formula 1 download and post-processing
+Job: $name
+Finished: $end_time | Downloaded: $size
+
+<!--#if $finding #-->
+Finding: $finding
+<!--#else#-->
+Finding: SABnzbd reported $outcome without a Formula 1 importer outcome.
+<!--#end if#-->
+<!--#if $outcome.endswith("with warning") or "Cleanup: WARNING" in $finding #-->
+Action taken: The script reported an import or cleanup warning. See the finding for what completed.
+Recommended next step: Review the retained paths or pending work in SABnzbd History.
+<!--#else if $outcome.startswith("Held") #-->
+Action taken: The incoming job was held for review.
+<!--#if "protected " in $finding or "Previously confirmed bad payload" in $finding #-->
+Recommended next step: Submit a distinct playable release in the f1 category.
+<!--#else#-->
+Recommended next step: Review the two copies and the script log in SABnzbd History.
+<!--#end if#-->
+<!--#else if $outcome in ("Imported", "Upgraded", "Replaced invalid existing media") #-->
+Action taken: Published the byte-verified, sample-checked copy to the Plex library.
+Recommended next step: Check playback in Plex if needed.
+<!--#else if $outcome == "Rejected" #-->
+Action taken: The importer declined this release. See the finding for the reason and disposition.
+Recommended next step: Review SABnzbd History if a replacement was expected.
+<!--#else#-->
+Action taken: See SABnzbd History for the exact download and script result.
+Recommended next step: Review the job before retrying.
+<!--#end if#-->
+Reference: SABnzbd History > $name
+<!--#else#-->
+<!--#if $status #-->
+Downloaded "$name" <!--#if $msgid=="" then "" else "(newzbin #" + $msgid + ")"#-->
+<!--#else#-->
+Failed to download "$name" <!--#if $msgid=="" then "" else "(newzbin #" + $msgid + ")"#-->
+<!--#end if#-->
+Finished at $end_time | $size
+
+Results of the job:
+<!--#for $stage in $stages #-->
+$stage <!--#slurp#-->
+<!--#for $result in $stages[$stage]#-->
+    $result <!--#slurp#-->
+<!--#end for#-->
+<!--#end for#-->
+<!--#if $script!="" #-->
+Output from script "$script" (Exit code = $script_ret):
+$script_output
+<!--#end if#-->
+<!--#end if#-->

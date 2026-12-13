@@ -60,8 +60,15 @@ as the category's post-processing script. Its release is listed under
 - `docker exec -u 99:100 sabnzbd /config/scripts/formula1_sabnzbd.sh --status`
   reads validation tool versions and the latest durable job outcomes.
 - `docker exec -u 99:100 sabnzbd /config/scripts/formula1_sabnzbd.sh --verify-tools`
-  checks both tool commands and the approved bundle checksum manifest. Run this
-  after a SABnzbd image update. Both commands avoid downloading or importing media.
+  checks both tool commands and the approved bundle checksum manifest.
+- `--self-test` exercises a 2027 sprint import with disposable media, library and
+  SABnzbd state. `--session-aliases` prints the Plex slot and each supported title
+  alias as tab-separated rows for the RSS reconciler.
+- Hubble's Formula 1 Maintenance User Script runs every 15 minutes with
+  `--apply`. It reruns the tool verification and synthetic import after a
+  container restart or code change, and sends one Unraid warning per continuous
+  failure. Run `formula1_maintenance.sh --check` on Hubble to check without
+  changing RSS, publishing real media or sending notifications.
 
 The script requires the SABnzbd 5.2+ `SAB_*` environment. A call without job
 context skips safely. `F1_SAB_JOB_PARENT` defaults to
@@ -77,16 +84,28 @@ FFprobe inspects the primary streams and flags protected video or audio before
 FFmpeg sample-decodes them. Tool outages, inconclusive checks, and bad downloads
 leave the job available for review. A validated release can replace a confirmed
 bad copy even at the same byte size or a lower rank. Healthy copies still follow
-the upgrade policy using measured height and frame rate, then 8-bit H.264
-compatibility, feed preference, and the minimum size increase. Equal-size
-nonidentical files without an approved upgrade remain available for review.
+the upgrade policy after both primary stream durations are compared. Each
+duration can differ by up to 5% of the existing stream runtime, with a
+5-second minimum and 90-second maximum tolerance. A missing primary timeline
+or a larger mismatch holds the incoming job for review. Measured height,
+frame rate, 8-bit H.264 compatibility, and feed preference determine upgrades
+within that boundary. A size increase alone cannot win an upgrade.
+Equal-size nonidentical files without an approved upgrade remain available
+for review.
+
+An automatic replacement for bad media requires positive evidence such as
+a protected stream, malformed container, or identified decoder error. The
+failure must repeat at the same stream and sample position when applicable,
+against the unchanged file. Unknown tool errors leave the copies in place.
 
 The year, round and programme slot determine matching and locking across both
 filename conventions. The existing display name is retained on replacement.
 An interrupted cross-extension replacement is recovered on the next job for
 that slot using the journal and the old and new file identities. The staged copy
-is published by rename. Existing multi-file slots that lack a recovery journal
-require review.
+is compared byte for byte against the source before it is published by rename.
+`F1_COPY_VERIFY_TIMEOUT_SECONDS` defaults to 180 seconds for a byte comparison.
+A mismatch or timeout preserves the source and any library copy. Existing
+multi-file slots that lack a recovery journal require review.
 
 `F1_VALIDATION_BUDGET_SECONDS` defaults to 120 seconds per job for probes and
 decodes, with individual commands capped at 30 seconds. Pass records are keyed
@@ -98,16 +117,45 @@ reviewed. Tool outages have no automatic expiry. The script does not purge
 held jobs or the library.
 
 Distinct replacements arrive through the hourly RSS feed or a manually submitted
-job in the same category. Hubble's recovery rule for Abu Dhabi S23E15 accepts
-corrected or alternate releases for that slot before the ordinary RSS filters.
-The feed must still supply an eligible title. The blanket rules for other
-programmes remain in their existing order.
+job in the same category. Maintenance generates an early Accept rule for current
+audit-confirmed failures and independently reproduced protected primary tracks.
+The generated rule is scoped to year, round, event and session. The importer
+rechecks the exact unchanged library file and reproduces the issue before making
+a replacement. A changed library identity closes that recovery slot on the next
+maintenance run. Non-MWR releases require an English-tagged primary audio track.
+Normal RSS session matching uses the importer's aliases. The feed still has to
+return an eligible release.
+
+Maintenance also compares Formula 1's official round calendar with OpenF1
+session end times. It watches timed practice, sprint qualifying, sprint,
+qualifying and race sessions finishing after activation. After a minimum of
+three hours and three successful scheduled Formula 1 feed scans it opens an
+exact-slot fallback when neither the library nor the SABnzbd queue has that
+session. It considers 1080p English
+titles and the existing ANTP/RBB alternatives, and the importer requires
+English-tagged primary audio before publishing any non-MWR download. A
+missing-session warning is sent once per slot after 24 hours and at least
+one successful scan with the fallback in place. If a session is missing and
+scan evidence goes stale, the same Unraid notification channel reports a feed
+problem instead. SABnzbd Info logging supplies the native RSS completion
+markers. Counts exclude failed and cache-only evaluations. The fallback
+closes on import or after seven days. Calendar data is refreshed every six
+hours; failed refreshes pause calendar-based admission without stopping
+confirmed-damage recovery. Pre-season testing and untimed programmes such as
+press conferences are outside the calendar workflow.
 
 Sample decoding cannot establish client-specific Plex Direct Play or detect all
 damage between samples. The separate [media integrity audit](media-integrity-audit.md)
 uses Bazarr's existing tools for deeper checks of the Formula 1 library.
 Replacements of invalid media and imports with incomplete sample coverage
 enqueue an identity-bound follow-up for the next scheduled audit.
+
+Hubble uses the native SABnzbd
+[end-of-job email template](../sabnzbd_templates/email-us-en.tmpl) in its
+persistent `/config/template` folder. Formula 1 categories use Status,
+Summary, Finding, Action taken, Recommended next step and Reference, matching
+the User Scripts layout. Other categories keep the original message layout.
+Delivery still follows SABnzbd's configured category filter and mail settings.
 
 ## 1. backup_boot_disk
 
