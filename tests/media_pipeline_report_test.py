@@ -86,3 +86,9 @@ assert run(x,{'pipeline':prior})[2]==0
 x['movies'][0].update(hasFile=True,movieFileId=222)
 assert run(x,{'pipeline':prior})[2]==0
 print('Plex visibility requires current upstream files and restarts grace when native file identity changes')
+# A bounded history subset remains usable evidence, not an application failure.
+x=copy.deepcopy(base);x['coverage']['sonarrHistory']={'complete':False,'limited':True,'detail':'Collection budget'}
+r=run(x);assert r[3]==0 and 'Weekly native history partially captured: Sonarr' in str(r[1]) and 'COVERAGE UNVERIFIED' not in str(r[0])
+x['coverage']['sonarrHistory']={'complete':False,'detail':'Native API unavailable'}
+r=run(x);assert r[3]==1 and 'Native API unavailable' in str(r[0])
+print('Bounded observed history is distinguished from unavailable API evidence')

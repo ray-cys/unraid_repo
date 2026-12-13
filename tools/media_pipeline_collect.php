@@ -161,17 +161,24 @@ function mpArr($c){
     $a['base'].='/api/'.$version;
     return $a;
 }
-function mpArrHistory($a,$kind,$cutoff){
+function mpArrHistory($a,$kind,$cutoff,$fetch=null){
+    global $mpCalls,$mpStarted;
+    $fetch ??= 'mpGet';
+    $pageSize=1000;$pageLimit=12;$pages=0;$oldest=null;
     $events=[];
     $complete=false;
-    for($page=1;$page<=4;$page++){
-        $h=mpGet($a,'/history',['page'=>$page,'pageSize'=>250,'sortKey'=>'date','sortDirection'=>'descending']);
+    for($page=1;$page<=$pageLimit;$page++){
+        // Reserve bounded runtime/calls for the remaining pipeline collectors.
+        if(($mpCalls??0)>=40||microtime(true)-($mpStarted??microtime(true))>40)break;
+        $h=$fetch($a,'/history',['page'=>$page,'pageSize'=>$pageSize,'sortKey'=>'date','sortDirection'=>'descending']);$pages++;
+        if(($h['page']??$page)!=$page||($h['pageSize']??$pageSize)!=$pageSize)throw new Exception('Arr history pagination contract differs');
         $rs=$h['records']??null;
-        if(!is_array($rs))throw new Exception('Arr history schema invalid');
+        if(!is_array($rs)||!array_is_list($rs)||count($rs)>$pageSize)throw new Exception('Arr history schema invalid');
         $old=false;
         foreach($rs as $row){
             $at=mpEpoch($row['date']??'');
-            if(!$at)throw new Exception('Arr history timestamp invalid');
+            if(!$at||!isset($row['id'])||!is_int($row['id'])||$row['id']<=0)throw new Exception('Arr history identity/timestamp invalid');
+            $oldest=$oldest===null?$at:min($oldest,$at);
             if($at<$cutoff){
                 $old=true;
                 continue;
@@ -179,12 +186,12 @@ function mpArrHistory($a,$kind,$cutoff){
             $data=$row['data']??[];
             $events[]=['id'=>$kind.':'.($row['id']??''),'at'=>$at,'event'=>$row['eventType']??'','parentId'=>$row[$kind==='sonarr'?'seriesId':'movieId']??null,'targetId'=>$row[$kind==='sonarr'?'episodeId':'movieId']??null,'fileId'=>$row[$kind==='sonarr'?'episodeFileId':'movieFileId']??null,'downloadId'=>mpText($row['downloadId']??'',100),'reason'=>mpText($data['reason']??'',100)];
         }
-        if($old||count($rs)<250||($h['totalRecords']??PHP_INT_MAX)<=$page*250){
+        if($old||count($rs)<$pageSize||($h['totalRecords']??PHP_INT_MAX)<=$page*$pageSize){
             $complete=true;
             break;
         }
     }
-    return ['events'=>$events,'complete'=>$complete];
+    return ['events'=>$events,'complete'=>$complete,'limited'=>!$complete,'pages'=>$pages,'pageSize'=>$pageSize,'oldestAt'=>$oldest];
 }
 function mpCollect(){
     global $mpCalls,$mpStarted;
@@ -244,7 +251,7 @@ function mpCollect(){
                 }
                 $hist=mpArrHistory($a,$profile,$now-7*86400);
                 $out['events']=array_merge($out['events'],$hist['events']);
-                $out['coverage'][$profile.'History']=['complete'=>$hist['complete'],'detail'=>$hist['complete']?'Seven-day native history covered':'History pagination limit; observed events only'];
+                $out['coverage'][$profile.'History']=['complete'=>$hist['complete'],'limited'=>$hist['limited'],'pages'=>$hist['pages'],'oldestAt'=>$hist['oldestAt'],'detail'=>$hist['complete']?'Seven-day native history covered':'Weekly history counts are partial within the bounded collection budget; current workflow evidence remains available'];
                 $out['_arr'][$profile]=$a;
             }
             elseif($profile==='seerr'){

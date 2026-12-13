@@ -15,7 +15,7 @@ def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
     if old and old.get('schema')!=1:raise ValueError('Unsupported pipeline state; previous evidence retained')
     observations=old.get('observations',{}) if isinstance(old.get('observations'),dict) else {}
     events={k:v for k,v in (old.get('events',{}) if isinstance(old.get('events'),dict) else {}).items() if isinstance(v,dict) and isinstance(v.get('at'),(int,float)) and cutoff<=v['at']<=now}
-    groups={};warnings=[];attention=0;activity=False
+    groups={};warnings=[];history_notes=[];attention=0;activity=False
     request_state=old.get('requests',{}) if isinstance(old.get('requests'),dict) else {}
     def number(v):return type(v) is int and v>0
     def epoch(v):
@@ -47,6 +47,8 @@ def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
         if not isinstance(value,dict) or value.get('complete') is not True:
             # Playback statistics are optional; their absence is not pipeline failure.
             if owner=='tautulli':continue
+            if owner in ('sonarrHistory','radarrHistory') and isinstance(value,dict) and value.get('limited') is True:
+                history_notes.append(owner.removesuffix('History').capitalize());continue
             warnings.append(safe(owner,60)+': '+safe(value.get('detail','Evidence unavailable') if isinstance(value,dict) else 'Invalid evidence',220))
     movies={r['id']:r for r in native.get('movies',[]) if isinstance(r,dict) and number(r.get('id'))}
     shows={r['id']:r for r in native.get('series',[]) if isinstance(r,dict) and number(r.get('id'))}
@@ -163,6 +165,7 @@ def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
     if isinstance(playback,dict):
         sums.append('Optional playback history (Tautulli): '+str(playback.get('observed','unknown'))+' recorded session(s); history coverage '+('complete' if playback.get('complete') is True else 'partial')+'. Session counts do not certify error-free playback or identify the primary server independently.')
     blocks=[]
+    if history_notes:sums.append('Weekly native history partially captured: '+', '.join(history_notes)+'. Activity counts are observed lower bounds; current workflow checks remain available.')
     if warnings:blocks.append(['','[Media pipeline] COVERAGE UNVERIFIED','Finding: '+'; '.join(warnings[:8]),'Recommended next step: Review the affected API/configuration or capture limit. Partial history is not a complete weekly total.'])
     for key,row in sorted(groups.items(),key=lambda kv:(kv[1]['status']!='review',kv[1]['title'])):
         block=['','[Media pipeline] '+row['title']+' | '+('NEEDS ATTENTION' if row['status']=='review' else 'AUTOMATION PENDING'),'Pipeline stages:']

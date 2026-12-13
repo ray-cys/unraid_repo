@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.28.0"
+readonly SCRIPT_VERSION="3.28.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
@@ -1231,17 +1231,24 @@ function mpArr($c){
     $a['base'].='/api/'.$version;
     return $a;
 }
-function mpArrHistory($a,$kind,$cutoff){
+function mpArrHistory($a,$kind,$cutoff,$fetch=null){
+    global $mpCalls,$mpStarted;
+    $fetch ??= 'mpGet';
+    $pageSize=1000;$pageLimit=12;$pages=0;$oldest=null;
     $events=[];
     $complete=false;
-    for($page=1;$page<=4;$page++){
-        $h=mpGet($a,'/history',['page'=>$page,'pageSize'=>250,'sortKey'=>'date','sortDirection'=>'descending']);
+    for($page=1;$page<=$pageLimit;$page++){
+        // Reserve bounded runtime/calls for the remaining pipeline collectors.
+        if(($mpCalls??0)>=40||microtime(true)-($mpStarted??microtime(true))>40)break;
+        $h=$fetch($a,'/history',['page'=>$page,'pageSize'=>$pageSize,'sortKey'=>'date','sortDirection'=>'descending']);$pages++;
+        if(($h['page']??$page)!=$page||($h['pageSize']??$pageSize)!=$pageSize)throw new Exception('Arr history pagination contract differs');
         $rs=$h['records']??null;
-        if(!is_array($rs))throw new Exception('Arr history schema invalid');
+        if(!is_array($rs)||!array_is_list($rs)||count($rs)>$pageSize)throw new Exception('Arr history schema invalid');
         $old=false;
         foreach($rs as $row){
             $at=mpEpoch($row['date']??'');
-            if(!$at)throw new Exception('Arr history timestamp invalid');
+            if(!$at||!isset($row['id'])||!is_int($row['id'])||$row['id']<=0)throw new Exception('Arr history identity/timestamp invalid');
+            $oldest=$oldest===null?$at:min($oldest,$at);
             if($at<$cutoff){
                 $old=true;
                 continue;
@@ -1249,12 +1256,12 @@ function mpArrHistory($a,$kind,$cutoff){
             $data=$row['data']??[];
             $events[]=['id'=>$kind.':'.($row['id']??''),'at'=>$at,'event'=>$row['eventType']??'','parentId'=>$row[$kind==='sonarr'?'seriesId':'movieId']??null,'targetId'=>$row[$kind==='sonarr'?'episodeId':'movieId']??null,'fileId'=>$row[$kind==='sonarr'?'episodeFileId':'movieFileId']??null,'downloadId'=>mpText($row['downloadId']??'',100),'reason'=>mpText($data['reason']??'',100)];
         }
-        if($old||count($rs)<250||($h['totalRecords']??PHP_INT_MAX)<=$page*250){
+        if($old||count($rs)<$pageSize||($h['totalRecords']??PHP_INT_MAX)<=$page*$pageSize){
             $complete=true;
             break;
         }
     }
-    return ['events'=>$events,'complete'=>$complete];
+    return ['events'=>$events,'complete'=>$complete,'limited'=>!$complete,'pages'=>$pages,'pageSize'=>$pageSize,'oldestAt'=>$oldest];
 }
 function mpCollect(){
     global $mpCalls,$mpStarted;
@@ -1314,7 +1321,7 @@ function mpCollect(){
                 }
                 $hist=mpArrHistory($a,$profile,$now-7*86400);
                 $out['events']=array_merge($out['events'],$hist['events']);
-                $out['coverage'][$profile.'History']=['complete'=>$hist['complete'],'detail'=>$hist['complete']?'Seven-day native history covered':'History pagination limit; observed events only'];
+                $out['coverage'][$profile.'History']=['complete'=>$hist['complete'],'limited'=>$hist['limited'],'pages'=>$hist['pages'],'oldestAt'=>$hist['oldestAt'],'detail'=>$hist['complete']?'Seven-day native history covered':'Weekly history counts are partial within the bounded collection budget; current workflow evidence remains available'];
                 $out['_arr'][$profile]=$a;
             }
             elseif($profile==='seerr'){
@@ -2380,7 +2387,7 @@ def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
     if old and old.get('schema')!=1:raise ValueError('Unsupported pipeline state; previous evidence retained')
     observations=old.get('observations',{}) if isinstance(old.get('observations'),dict) else {}
     events={k:v for k,v in (old.get('events',{}) if isinstance(old.get('events'),dict) else {}).items() if isinstance(v,dict) and isinstance(v.get('at'),(int,float)) and cutoff<=v['at']<=now}
-    groups={};warnings=[];attention=0;activity=False
+    groups={};warnings=[];history_notes=[];attention=0;activity=False
     request_state=old.get('requests',{}) if isinstance(old.get('requests'),dict) else {}
     def number(v):return type(v) is int and v>0
     def epoch(v):
@@ -2412,6 +2419,8 @@ def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
         if not isinstance(value,dict) or value.get('complete') is not True:
             # Playback statistics are optional; their absence is not pipeline failure.
             if owner=='tautulli':continue
+            if owner in ('sonarrHistory','radarrHistory') and isinstance(value,dict) and value.get('limited') is True:
+                history_notes.append(owner.removesuffix('History').capitalize());continue
             warnings.append(safe(owner,60)+': '+safe(value.get('detail','Evidence unavailable') if isinstance(value,dict) else 'Invalid evidence',220))
     movies={r['id']:r for r in native.get('movies',[]) if isinstance(r,dict) and number(r.get('id'))}
     shows={r['id']:r for r in native.get('series',[]) if isinstance(r,dict) and number(r.get('id'))}
@@ -2528,6 +2537,7 @@ def media_pipeline_reduce(data, now, cutoff, saved, safe, stamp):
     if isinstance(playback,dict):
         sums.append('Optional playback history (Tautulli): '+str(playback.get('observed','unknown'))+' recorded session(s); history coverage '+('complete' if playback.get('complete') is True else 'partial')+'. Session counts do not certify error-free playback or identify the primary server independently.')
     blocks=[]
+    if history_notes:sums.append('Weekly native history partially captured: '+', '.join(history_notes)+'. Activity counts are observed lower bounds; current workflow checks remain available.')
     if warnings:blocks.append(['','[Media pipeline] COVERAGE UNVERIFIED','Finding: '+'; '.join(warnings[:8]),'Recommended next step: Review the affected API/configuration or capture limit. Partial history is not a complete weekly total.'])
     for key,row in sorted(groups.items(),key=lambda kv:(kv[1]['status']!='review',kv[1]['title'])):
         block=['','[Media pipeline] '+row['title']+' | '+('NEEDS ATTENTION' if row['status']=='review' else 'AUTOMATION PENDING'),'Pipeline stages:']
@@ -2802,6 +2812,9 @@ def torrent_movement_summary(wrapper):
     try:
         rows=snapshot["runs"]
         if not isinstance(rows,list) or len(rows)>512 or not valid(snapshot.get("trackingSince")): raise ValueError()
+        dropped=snapshot.get("droppedBeforeEpoch")
+        if dropped is None:dropped=0
+        if not valid(dropped):raise ValueError()
         selected={}
         for row in rows:
             if not isinstance(row,dict) or not isinstance(row.get("id"),str) or not all(valid(row.get(k)) for k in ("epoch","files","bytes","replacedDestinationBytes")): raise ValueError()
@@ -2809,7 +2822,7 @@ def torrent_movement_summary(wrapper):
             if row["epoch"]>=cutoff: selected[row["id"]]=row
         values=list(selected.values()); files=sum(x["files"] for x in values); size=sum(x["bytes"] for x in values)
         growth=size-sum(x["replacedDestinationBytes"] for x in values)
-        partial=snapshot["trackingSince"]>cutoff or snapshot.get("droppedBeforeEpoch",0)>=cutoff or any(x.get("status") in ("RUNNING","FAILED") or x.get("partialTransferUncounted") for x in values)
+        partial=snapshot["trackingSince"]>cutoff or dropped>=cutoff or any(x.get("status") in ("RUNNING","FAILED") or x.get("partialTransferUncounted") for x in values)
         lines=["", "TORRENT MOVEMENT (7 DAYS)", f"Completed transfers: {files:,} file(s), {size/1073741824:.2f} GiB.", f"Logical destination change: {growth/1073741824:+.2f} GiB after replacing existing files; physical allocation may differ."]
         if partial: lines.append("Coverage is partial: tracking began during this week or a run is unfinished/failed. Totals include confirmed completed units only.")
         return lines,bool(files or size)
