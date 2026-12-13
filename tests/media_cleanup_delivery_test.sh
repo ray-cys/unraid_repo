@@ -18,6 +18,11 @@ mc_state_ready() { usr_ops_storage_prepare "$MC_ROOT"; }
 MC_NOTIFY_BIN="$fixture/notify"
 printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>%q\n' "$fixture/mail" >"$MC_NOTIFY_BIN"
 chmod +x "$MC_NOTIFY_BIN"
+# Quietly retire only historical successful API checks, without sending mail.
+mc_collect arr -i normal -s '[Sonarr] API compatibility verified' -d 'Check only' -m 'Selected v5; application advertises v5.'
+mc_flush
+[[ ! -e "$fixture/mail" ]]
+jq -e '.events|length==0' "$MC_ROOT/state/notification-outbox.json" >/dev/null
 mc_collect arr -i warning -s Arr -d 'Actions' -m 'Quarantined named poster.jpg and removed the empty directory'
 mc_collect arr -i warning -s Arr -d 'Actions' -m 'Quarantined named poster.jpg and removed the empty directory'
 jq -e '.events|length==1' "$MC_ROOT/state/notification-outbox.json" >/dev/null

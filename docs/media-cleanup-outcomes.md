@@ -64,3 +64,43 @@ cleanup; SSD/NVMe-only paths do not require a spinning disk. Keeping candidate
 cleanup before Mover or batching it while disks are already awake avoids additional
 wake cycles without removing proof. Scheduling and destructive-action policies
 remain unchanged.
+
+## Current-file reconciliation for leftover SAB downloads
+
+A missing historical import path is not proof that the episode/movie is missing.
+For both Sonarr and Radarr, cleanup can follow a durable exact-download receipt
+to the same native episode/movie and its current file. A changed file ID requires
+matching saved TVDB/TMDB identity, original season/episode identity where applicable,
+a nonempty readable file in the approved library mapping, and a file `dateAdded`
+at or after the original import. Every remaining source video must match an exact
+recorded dropped path. A collision-renamed leftover can instead be accounted for
+by a fresh native read-only import preview: every video must map to saved exact
+native/external IDs, match its real path/size, and receive only the explicit
+`notCustomFormatUpgrade` rejection. Importable/upgrade-eligible files, unknown
+rejections, extra unmapped videos, symlinks or another active job sharing the
+folder remain protected. This preview is rechecked before quarantine; no import,
+queue removal, blocklisting or search is submitted by this fallback. The SAB job identity must still match the saved receipt.
+
+The original receipt is never rewritten to claim the new file was downloaded by
+the old job. The quarantine manifest records both original proof and current target
+proof, the reconciliation reason and verified current paths. Current target IDs,
+file IDs, external IDs, paths and source/queue protections are checked again before
+moving a download. No title-only match, forced import, library deletion, unmonitoring
+or exclusion is performed by this recovery. A successful move resolves the saved
+cleanup blocker; normal source-removal receipts allow media-health reporting to
+reconcile on subsequent scans. Ambiguous/missing current media remains protected.
+
+This uses existing daily execution, action limits, maintenance guards and separate
+seven-day SAB quarantine. It does not use the native Arr recycle bin for SAB payloads.
+
+## Notification vocabulary
+
+Successful API compatibility negotiation is log-only. Previously queued successful
+check notices are retired without generating an email; unsupported operations and
+attention events remain visible. **Actions completed** contains recorded outcomes,
+not routine compatibility checks. SAB summaries distinguish downloaded copies moved
+to quarantine, expired downloaded copies permanently deleted from quarantine, expired
+backup files deleted, and downloaded copies preserved for guarded retry. Library
+videos are unchanged by SAB cleanup. Source details and original proof remain in
+local receipts and the existing attached report; normal grouped delivery limits
+remain unchanged.

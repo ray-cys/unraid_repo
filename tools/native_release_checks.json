@@ -16,5 +16,8 @@
   "production_validation",
   "audit_followups",
   "reviewed_deployment_rollback",
-  "ramlog_archive"
+  "ramlog_archive",
+  "cleanup_current_destination",
+  "media_cleanup_concise_report",
+  "media_cleanup_delivery"
 ]

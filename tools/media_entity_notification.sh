@@ -30,7 +30,7 @@ mc_entity_email_body() {
       ([.[]|select(.message!="")] as $rows |
        ["Needs attention","Completed","Waiting"] | map(. as $section |
          [$rows[]|select(.emailSection==$section)|.message] |
-         if length>0 then $section+"\n"+join("\n\n") else empty end) | join("\n\n"))+
+         if length>0 then (if $section=="Completed" then "Actions completed" else $section end)+"\n"+join("\n\n") else empty end) | join("\n\n"))+
       "\n\nNext step: "+(if any(.[];.importance=="warning" or .importance=="alert") then "Review the attention entries above; eligible work retries automatically."
         elif any(.[];.presentation.outcome=="pending" or .presentation.outcome=="partial" or (.message|contains(" — pending"))) then "No immediate intervention indicated; guarded pending work retries on schedule."
         else "No further action indicated for these completed outcomes." end)+

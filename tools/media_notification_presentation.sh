@@ -43,13 +43,14 @@ def compact_lines:
   map(select(length>0 and (test("^(SABnzbd Cleanup v|Working folders:|Protected/skipped:|Purge backlog:|Index:|Current index:|Full receipt:|Full report:|Media path:|Removed empty directory with rmdir:|Largest purged files:|Showing |Run:|State:|Log:|202[0-9][- /])";"i")|not))) |
   map(if test("^- Quarantined ") then
         sub(": /.*$"; " — moved to download quarantine")
+      elif test("^- Purged ") then empty
       elif test("^- .* /mnt/") then sub(" /mnt/.*$";" (details retained in receipt)")
-      elif test("^/mnt/| -> /mnt/|^Recovered interrupted actions: 0|^Exceptions and preserved items:$") then empty
+      elif test("^/mnt/| -> /mnt/|^Recovered interrupted actions: 0|^- Purged |^Exceptions and preserved items:$") then empty
       elif test("^Completed downloads:.*quarantined 0 payload|^Quarantine purge:.*purged 0 payload|^Backup cleanup:.*removed 0 NZB.*0 application") then empty
       elif test("^- (movies|series)/.* - ") then "Purged metadata from: "+(capture("^- (?<folder>(?:movies|series)/.*)/[^/]+ - ").folder)
-      elif test("^Backup cleanup:") then sub("^Backup cleanup: [A-Z_]+; ";"Expired backup files: ")
-      elif test("^Completed downloads:") then sub("^Completed downloads: [A-Z_]+; ";"Download quarantine: ")
-      elif test("^Quarantine purge:") then sub("^Quarantine purge: [A-Z_]+; ";"Permanent purge: ")
+      elif test("^Backup cleanup:") then sub("^Backup cleanup: [A-Z_]+; removed ";"Expired backup files deleted: ")
+      elif test("^Completed downloads:") then sub("^Completed downloads: [A-Z_]+; quarantined ";"Downloaded copies moved to SAB quarantine: ")
+      elif test("^Quarantine purge:") then sub("^Quarantine purge: [A-Z_]+; purged ";"Permanently deleted from SAB quarantine: ") | sub(" Recovered interrupted actions: 0[.]?$";"")
       else (if length>700 then .[0:700]+"… (full diagnostics retained)" else . end) end) | stable_unique;
 def lifecycle_event: .presentation.workflow as $w | ["tags","retirement-start","retirement"]|index($w)!=null;
 def final_lifecycle:
@@ -69,10 +70,15 @@ def report_group:
           "Action: "+$p.action,
           (if ($p.nextStep // "None.")!="None." then "Next: "+$p.nextStep else empty end)] else [] end))
     else ($raw|compact_lines) end | map(select(type=="string" and length>0)) | stable_unique) as $actions |
-  (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "Completed downloads and backup cleanup" else $e.subject end) as $label |
+  (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "SAB download copies and expired backups" else $e.subject end) as $label |
   "- ["+($e.entityRow.app // $e.module)+"] "+$label+
   (if $attention then " — NEEDS ATTENTION" elif $final.presentation.outcome=="pending" or $final.presentation.outcome=="partial" then " — pending" else "" end)+
-  "\n  "+($actions|if length==0 then ($e.description // "Outcome recorded; detailed evidence retained.") else join("\n  ") end);
+  "\n  "+(if $e.module=="sab" and $attention then
+      ($actions|map(select(test("WARNING|ERROR")))) as $held |
+      ($actions|map(select(test("WARNING|ERROR")|not))) as $done |
+      (["Downloads preserved; guarded checks retry automatically:"]+$held+
+       (if ($done|length)>0 then ["Actions completed in this run:"]+$done else [] end)|join("\n  "))
+    else ($actions|if length==0 then ($e.description // "Outcome recorded; detailed evidence retained.") else join("\n  ") end) end);
 
 CLEANUP_REPORT_JQ
 }

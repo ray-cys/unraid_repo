@@ -99,3 +99,5 @@ print('Read-only state inspection and reachable automation evidence helpers are 
 code=(root/'user_script/media_cleanup.sh').read_text()
 assert code.split('# BEGIN LOW-IO SIDECAR DISCOVERY\n',1)[1].split('# END LOW-IO SIDECAR DISCOVERY\n',1)[0]==(root/'tools/sidecar_discovery.sh').read_text()
 print('API-first sidecar discovery matches its standalone source; physical cleanup proof remains independent')
+s=(root/'user_script/media_cleanup.sh').read_text()
+assert s.split('# BEGIN CURRENT CLEANUP DESTINATIONS\n',1)[1].split('# END CURRENT CLEANUP DESTINATIONS\n',1)[0]==(root/'tools/cleanup_destination_reconciliation.sh').read_text()

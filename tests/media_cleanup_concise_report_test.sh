@@ -24,7 +24,7 @@ grep -q 'Complete.Release.Name.S01E01 — moved to download quarantine' "$f/mail
 grep -q 'Arr entries removed: 1 | Retirement holds started: 2' "$f/mail"
 grep -q 'API unavailable — NEEDS ATTENTION' "$f/mail"
 grep -q '^Needs attention$' "$f/mail"
-grep -q '^Completed$' "$f/mail"
+grep -q '^Actions completed$' "$f/mail"
 grep -q '^Waiting$' "$f/mail"
 jq -e 'any(.[];.id=="retire" and .emailSection=="Completed") and any(.[];.id=="other" and .emailSection=="Waiting")' "$f/rendered" >/dev/null
 [[ $(grep -n 'API unavailable' "$f/mail"|cut -d: -f1) -lt $(grep -n '^\- \[Sonarr\]' "$f/mail"|head -1|cut -d: -f1) ]]
@@ -51,8 +51,26 @@ jq -e 'length==5 and all(.[];.emailSection=="Completed")' "$f/cancel-rendered" >
 usr_ops_notify(){ printf '%s\0' "$@" >"$f/args"; }
 body=$(cat "$f/mail")
 media_ops_notify notify -i alert -m "$body"
-python3 - "$f/args" "$body" <<'PY'
-import pathlib,sys
-assert pathlib.Path(sys.argv[1]).read_bytes().split(b'\0')[-2].decode()==sys.argv[2]
-PY
+last_arg=''
+while IFS= read -r -d '' arg;do last_arg=$arg;done <"$f/args"
+[[ "$last_arg" == "$body" ]]
+
 printf 'Exact identities, stale-stage collapse, split SAB names, priority, source dates, raw acknowledgement and full-body pass-through passed\n'
+
+# API capability checks must not be presented as file-removal actions.
+queue_action_notification(){ touch "$f/unexpected-api-notification"; }
+printf '{"application":"Sonarr","selected":"v5","advertised":"v5"}' >"$f/contract.json"
+arr_contract_changed "$f/contract.json" >"$f/contract.log" 2>&1
+[[ ! -e "$f/unexpected-api-notification" ]]
+# A mixed SAB outcome distinguishes actual purges from protected downloads.
+jq -n '{events:[{id:"sab-attention",module:"sab",subject:"SAB",eventGroup:"run2",importance:"warning",epoch:400,message:"Backup cleanup: COMPLETED; removed 23 NZB backup(s), 1 application backup(s), 7.21 MB eligible.\nCompleted downloads: COMPLETED; quarantined 0 payload(s), 0 B.\nQuarantine purge: COMPLETED; purged 4 payload(s), 7.53 GB. Recovered interrupted actions: 0.\n- Purged /mnt/private/quarantine/item\nLibrary videos: unchanged by SAB cleanup; quarantine/purge counts refer to downloaded copies only.\n- [WARNING] Imported library destination not verified; preserving: Example"}]}' >"$f/mixed.json"
+mc_email_events <"$f/mixed.json" >"$f/mixed-rendered.json"
+mc_entity_email_body "$f/mixed-rendered.json" >"$f/mixed-mail"
+grep -q 'Downloads preserved' "$f/mixed-mail"
+grep -q 'Actions completed in this run' "$f/mixed-mail"
+grep -q 'Permanently deleted from SAB quarantine: 4 payload' "$f/mixed-mail"
+grep -q 'Library videos: unchanged' "$f/mixed-mail"
+! grep -q 'Recovered interrupted actions: 0' "$f/mixed-mail"
+echo 'Successful capability checks stay log-only; download-copy purge and library preservation remain explicit'
+
+! grep -q -- "- Purged " "$f/mixed-mail"

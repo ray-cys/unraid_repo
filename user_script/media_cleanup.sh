@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.29.1"
+MC_VERSION="1.29.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -1156,13 +1156,14 @@ def compact_lines:
   map(select(length>0 and (test("^(SABnzbd Cleanup v|Working folders:|Protected/skipped:|Purge backlog:|Index:|Current index:|Full receipt:|Full report:|Media path:|Removed empty directory with rmdir:|Largest purged files:|Showing |Run:|State:|Log:|202[0-9][- /])";"i")|not))) |
   map(if test("^- Quarantined ") then
         sub(": /.*$"; " — moved to download quarantine")
+      elif test("^- Purged ") then empty
       elif test("^- .* /mnt/") then sub(" /mnt/.*$";" (details retained in receipt)")
-      elif test("^/mnt/| -> /mnt/|^Recovered interrupted actions: 0|^Exceptions and preserved items:$") then empty
+      elif test("^/mnt/| -> /mnt/|^Recovered interrupted actions: 0|^- Purged |^Exceptions and preserved items:$") then empty
       elif test("^Completed downloads:.*quarantined 0 payload|^Quarantine purge:.*purged 0 payload|^Backup cleanup:.*removed 0 NZB.*0 application") then empty
       elif test("^- (movies|series)/.* - ") then "Purged metadata from: "+(capture("^- (?<folder>(?:movies|series)/.*)/[^/]+ - ").folder)
-      elif test("^Backup cleanup:") then sub("^Backup cleanup: [A-Z_]+; ";"Expired backup files: ")
-      elif test("^Completed downloads:") then sub("^Completed downloads: [A-Z_]+; ";"Download quarantine: ")
-      elif test("^Quarantine purge:") then sub("^Quarantine purge: [A-Z_]+; ";"Permanent purge: ")
+      elif test("^Backup cleanup:") then sub("^Backup cleanup: [A-Z_]+; removed ";"Expired backup files deleted: ")
+      elif test("^Completed downloads:") then sub("^Completed downloads: [A-Z_]+; quarantined ";"Downloaded copies moved to SAB quarantine: ")
+      elif test("^Quarantine purge:") then sub("^Quarantine purge: [A-Z_]+; purged ";"Permanently deleted from SAB quarantine: ") | sub(" Recovered interrupted actions: 0[.]?$";"")
       else (if length>700 then .[0:700]+"… (full diagnostics retained)" else . end) end) | stable_unique;
 def lifecycle_event: .presentation.workflow as $w | ["tags","retirement-start","retirement"]|index($w)!=null;
 def final_lifecycle:
@@ -1182,10 +1183,15 @@ def report_group:
           "Action: "+$p.action,
           (if ($p.nextStep // "None.")!="None." then "Next: "+$p.nextStep else empty end)] else [] end))
     else ($raw|compact_lines) end | map(select(type=="string" and length>0)) | stable_unique) as $actions |
-  (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "Completed downloads and backup cleanup" else $e.subject end) as $label |
+  (if $structured then ($e.entityRow.label|sub("^\\[[^]]+\\] ";"")|sub(" — (cleanup|retirement) (completed|partial|cancelled)$";"")) elif $e.module=="sab" then "SAB download copies and expired backups" else $e.subject end) as $label |
   "- ["+($e.entityRow.app // $e.module)+"] "+$label+
   (if $attention then " — NEEDS ATTENTION" elif $final.presentation.outcome=="pending" or $final.presentation.outcome=="partial" then " — pending" else "" end)+
-  "\n  "+($actions|if length==0 then ($e.description // "Outcome recorded; detailed evidence retained.") else join("\n  ") end);
+  "\n  "+(if $e.module=="sab" and $attention then
+      ($actions|map(select(test("WARNING|ERROR")))) as $held |
+      ($actions|map(select(test("WARNING|ERROR")|not))) as $done |
+      (["Downloads preserved; guarded checks retry automatically:"]+$held+
+       (if ($done|length)>0 then ["Actions completed in this run:"]+$done else [] end)|join("\n  "))
+    else ($actions|if length==0 then ($e.description // "Outcome recorded; detailed evidence retained.") else join("\n  ") end) end);
 
 CLEANUP_REPORT_JQ
 }
@@ -1221,7 +1227,7 @@ mc_entity_email_body() {
       ([.[]|select(.message!="")] as $rows |
        ["Needs attention","Completed","Waiting"] | map(. as $section |
          [$rows[]|select(.emailSection==$section)|.message] |
-         if length>0 then $section+"\n"+join("\n\n") else empty end) | join("\n\n"))+
+         if length>0 then (if $section=="Completed" then "Actions completed" else $section end)+"\n"+join("\n\n") else empty end) | join("\n\n"))+
       "\n\nNext step: "+(if any(.[];.importance=="warning" or .importance=="alert") then "Review the attention entries above; eligible work retries automatically."
         elif any(.[];.presentation.outcome=="pending" or .presentation.outcome=="partial" or (.message|contains(" — pending"))) then "No immediate intervention indicated; guarded pending work retries on schedule."
         else "No further action indicated for these completed outcomes." end)+
@@ -1444,6 +1450,9 @@ mc_flush() (
     mc_export_guard || return 1
     exec {fd}>"$MC_NOTIFY_LOCK"; flock -x -w "$MC_LOCK_WAIT_SECONDS" "$fd" || return 1
     mc_outbox_ready || return 1
+    # Retire only old successful check notices; no action/attention event is suppressed.
+    tmp=$(mktemp "$MC_ROOT/.routine-checks.XXXXXX") || return 1
+    jq '.events|=map(select((.module=="arr" and .importance=="normal" and (.subject|endswith("API compatibility verified")))|not))' "$MC_ROOT/state/notification-outbox.json" >"$tmp" && mv "$tmp" "$MC_ROOT/state/notification-outbox.json" || return 1
     today=$(date +%F)
     if [[ "$(jq -r .lastSentDate "$MC_ROOT/state/notification-outbox.json")" == "$today" ]]; then
         count=$(jq '.events|length' "$MC_ROOT/state/notification-outbox.json")
@@ -2885,9 +2894,7 @@ arr_contract_changed() {
     local app selected advertised
     app=$(jq -r .application "$1");selected=$(jq -r .selected "$1");advertised=$(jq -r .advertised "$1")
     printf '%s API capability verified: selected=%s; advertised=%s; only tested operations enabled.\n' "$app" "$selected" "$advertised" >&2
-    if declare -F queue_action_notification >/dev/null;then
-        queue_action_notification "$app" 'API compatibility verified' "Selected $selected; application advertises $advertised. Supported request/response adapters enabled; unknown operations remain deferred. Existing media and unrelated tags are preserved." >&2
-    fi
+    # Successful capability negotiation is log-only; unsupported operations remain guarded.
 }
 
 # MODULE: ARR -- isolated policy, state and traps.
@@ -9991,12 +9998,108 @@ source_media_count() {
 # verified exact-ID receipt, with unchanged SAB identity and fresh Arr checks.
 # It authorizes reversible quarantine only, never removal from the library.
 # Durable receipts supplement native history; they never substitute a title
-# match or a different current file. A rename is accepted only for the SAME ID.
+# match. Changed file IDs require saved external identity, chronology and complete
+# source accounting, followed by fresh exact-target verification before quarantine.
+# BEGIN CURRENT CLEANUP DESTINATIONS
+# Current destinations may replace imported files; durable exact IDs, native
+# external identity, chronology and every source video must still agree.
+cleanup_source_receipt_coverage() {
+    local receipt="$1" source="$2" list="$TMP_DIR/reconcile-source-files" expected="$TMP_DIR/reconcile-source-paths" path dropped resolved base
+    : >"$expected" || return 1
+    [[ -d "$source" && ! -L "$source" ]] || return 1
+    [[ -z $(find "$source" -xdev ! -type f ! -type d -print -quit) ]] || return 1
+    [[ $(find "$source" -xdev -type d -printf '%D\n' | sort -u | wc -l) == 1 ]] || return 1
+    find "$source" -xdev -type f -print0 >"$list" || return 1
+    while IFS= read -r dropped;do
+        [[ "$dropped" == /* && "$dropped" != *'/../'* && "$dropped" != *$'\n'* ]] || return 1
+        if [[ "$dropped" == "$source/"* ]];then path="$dropped"
+        elif [[ -n "${SAB_CONTAINER_COMPLETE_ROOT:-}" && "$dropped" == "$SAB_CONTAINER_COMPLETE_ROOT/"* ]];then path="${SAB_COMPLETE_ROOT%/}${dropped#"$SAB_CONTAINER_COMPLETE_ROOT"}"
+        else return 1;fi
+        resolved=$(realpath -e -- "$path" 2>/dev/null) || return 1
+        [[ "$resolved" == "$source/"* && -f "$resolved" && ! -L "$path" ]] || return 1
+        printf '%s\n' "$resolved" >>"$expected" || return 1
+    done < <(jq -r '.targets[].droppedPath // empty' "$receipt")
+    [[ -s "$expected" ]] || return 1
+    while IFS= read -r -d '' path;do
+        base="${path##*/}";base="${base,,}"
+        case "$base" in *.mkv|*.mp4|*.m4v|*.avi|*.mov|*.ts|*.m2ts|*.wmv|*.webm)
+            [[ "$path" != *$'\n'* ]] || return 1
+            # Additional sample/trailer videos must be explicitly accounted for
+            # as well; a filename alone never authorizes their disposal here.
+            resolved=$(realpath -e -- "$path" 2>/dev/null) || return 1
+            grep -Fxq -- "$resolved" "$expected" || return 1;;esac
+    done <"$list"
+}
+
+# Collision-suffixed files are never accepted by filename/size alone. Native
+# read-only preview must map EVERY source video to saved exact IDs and explicitly
+# reject it as a custom-format non-upgrade for an existing verified target.
+cleanup_native_preview_source_coverage() {
+    local receipt="$1" source="$2" owner="$3" id="$4" native root key row path resolved size list="$TMP_DIR/preview-source-files" seen="$TMP_DIR/preview-source-seen" preview="$TMP_DIR/reconcile-native-preview.json"
+    [[ -n "${SAB_CONTAINER_COMPLETE_ROOT:-}" && "$source" == "${SAB_COMPLETE_ROOT%/}/"* && -d "$source" && ! -L "$source" ]] || return 1
+    native="${SAB_CONTAINER_COMPLETE_ROOT%/}${source#"${SAB_COMPLETE_ROOT%/}"}"
+    jq -e --arg native "$native/" 'all(.targets[];(.droppedPath|type)=="string" and (.droppedPath|startswith($native)))' "$receipt" >/dev/null || return 1
+    [[ -z $(find "$source" -xdev ! -type f ! -type d -print -quit) ]] || return 1
+    [[ $(find "$source" -xdev -type d -printf '%D\n' | sort -u | wc -l) == 1 ]] || return 1
+    # A different active job may share the folder. Preserve it even if this ID
+    # is no longer queued; incomplete snapshots remain protected by this guard.
+    if orphan_has_live_reference "$source" "$owner";then return 1;fi
+    case "$owner" in Sonarr) root="${SONARR_URL%/}/api/v3";key=$SONARR_API_KEY;;Radarr) root="${RADARR_URL%/}/api/v3";key=$RADARR_API_KEY;;*) return 1;;esac
+    arr_get "$root/manualimport" "$key" "$preview" "folder=$native" "downloadId=$id" 'filterExistingFiles=false' || return 1
+    jq -e --slurpfile receipt "$receipt" --arg owner "$owner" --arg id "$id" --arg native "$native/" '
+      ($receipt[0].targets|[.[]]) as $targets |
+      type=="array" and length>0 and all(.[];
+        (.path|type)=="string" and (.path|startswith($native)) and
+        (.size|type)=="number" and .size>0 and (.downloadId==null or (.downloadId|ascii_downcase)==$id) and
+        (.rejections|type)=="array" and (.rejections|length)>0 and all(.rejections[];.reason=="notCustomFormatUpgrade") and
+        (if $owner=="Sonarr" then
+          (.episodes|type)=="array" and (.episodes|length)>0 and
+          (.series.id as $parent | .series.tvdbId as $external |
+            all(.episodes[];.id as $episode | any($targets[];.kind=="episode" and .targetId==$episode and .parentId==$parent and .parentExternalId==$external and $external>0)))
+         else .movie.id as $movie | .movie.tmdbId as $external |
+           any($targets[];.kind=="movie" and .targetId==$movie and .parentId==$movie and .parentExternalId==$external and $external>0) end))' "$preview" >/dev/null || return 1
+    : >"$seen" || return 1
+    while IFS= read -r row;do
+        path=$(jq -r .path <<<"$row");path="$source${path#"$native"}"
+        resolved=$(realpath -e -- "$path" 2>/dev/null) || return 1
+        [[ "$resolved" == "$source/"* && "$resolved" == "$path" && -f "$resolved" && -r "$resolved" && ! -L "$resolved" ]] || return 1
+        size=$(stat_size "$resolved") || return 1
+        jq -e --argjson size "$size" '.size==$size' <<<"$row" >/dev/null || return 1
+        printf '%s\n' "$resolved" >>"$seen" || return 1
+    done < <(jq -c '.[]' "$preview")
+    find "$source" -xdev -type f -print0 >"$list" || return 1
+    while IFS= read -r -d '' path;do
+        case "${path,,}" in *.mkv|*.mp4|*.m4v|*.avi|*.mov|*.ts|*.m2ts|*.wmv|*.webm) grep -Fxq -- "$path" "$seen" || return 1;;esac
+    done <"$list"
+    jq '[.[]|{path,size,seriesId:.series.id,parentExternalId:(.series.tvdbId // .movie.tmdbId),episodeIds:[.episodes[]?.id],movieId:.movie.id,rejectionReasons:[.rejections[].reason]}]' "$preview" >"$TMP_DIR/reconciled-source-preview.json"
+}
+
+cleanup_current_targets_still_valid() {
+    local proof="$1" row app kind root key object="$TMP_DIR/reconciled-target-now.json" media="$TMP_DIR/reconciled-media-now.json" parent="$TMP_DIR/reconciled-parent-now.json" parent_kind
+    jq -e '.destinationReconciled==true and (.currentTargets|type)=="array" and (.currentTargets|length)>0' "$proof" >/dev/null || return 1
+    while IFS= read -r row;do
+        app=$(jq -r .owner <<<"$row");kind=$(jq -r .kind <<<"$row")
+        case "$app:$kind" in Sonarr:episode) root="${SONARR_URL%/}/api/v3";key=$SONARR_API_KEY;parent_kind=series;;Radarr:movie) root="${RADARR_URL%/}/api/v3";key=$RADARR_API_KEY;parent_kind=movie;;*) return 1;;esac
+        arr_get "$root/$kind/$(jq -r .targetId <<<"$row")" "$key" "$object" &&
+        arr_get "$root/${kind}file/$(jq -r .fileId <<<"$row")" "$key" "$media" &&
+        arr_get "$root/$parent_kind/$(jq -r .parentId <<<"$row")" "$key" "$parent" || return 1
+        jq -e --argjson e "$row" '.id==$e.targetId and .hasFile==true and (if $e.kind=="episode" then .seriesId==$e.parentId and .episodeFileId==$e.fileId and .seasonNumber==$e.seasonNumber and .episodeNumber==$e.episodeNumber else .id==$e.parentId and .movieFileId==$e.fileId end)' "$object" >/dev/null || return 1
+        jq -e --argjson e "$row" '.id==$e.fileId and .path==$e.nativePath and .size>0 and (if $e.kind=="episode" then .seriesId==$e.parentId else .movieId==$e.parentId end)' "$media" >/dev/null || return 1
+        jq -e --argjson e "$row" '.id==$e.parentId and (if $e.kind=="episode" then .tvdbId else .tmdbId end)==$e.parentExternalId' "$parent" >/dev/null || return 1
+    done < <(jq -c '.currentTargets[]' "$proof")
+    if jq -e '(.sourcePreview|length)>0' "$proof" >/dev/null;then
+        jq '.importReceipt' "$proof" >"$TMP_DIR/final-source-receipt.json" || return 1
+        cleanup_native_preview_source_coverage "$TMP_DIR/final-source-receipt.json" "$(jq -r .sourcePath "$proof")" "$(jq -r .owner "$proof")" "$(jq -r .downloadId "$proof")" || return 1
+    fi
+}
+# END CURRENT CLEANUP DESTINATIONS
 verify_durable_import_receipt() {
   local owner="$1" download_id="${2,,}" source_path="$3" proof_file="$4" item="$5"
   local input="$TMP_DIR/import-receipt-job.json" receipt="$TMP_DIR/import-receipt.json" targets="$TMP_DIR/import-receipt-targets.jsonl"
   local root key target target_id parent_id file_id kind object="$TMP_DIR/receipt-object.json" media="$TMP_DIR/receipt-media.json"
-  local paths="$TMP_DIR/receipt-paths.jsonl" resolved source_count count
+  local paths="$TMP_DIR/receipt-paths.jsonl" resolved source_count count external current_id imported_epoch file_epoch file_date target_reconciled=false reconciled=false source_preview=false
+  local current_targets="$TMP_DIR/reconciled-targets.jsonl"
+  : >"$current_targets" || return 12
   [[ -f "$IMPORT_RECEIPT_FILE" && ! -L "$IMPORT_RECEIPT_FILE" ]] || return 11
   arr_import_receipt_document_valid "$IMPORT_RECEIPT_FILE" || { log ERROR 'Import receipt schema invalid; payload preserved';return 11; }
   printf '%s' "$item" >"$input" || return 11
@@ -10011,19 +10114,34 @@ verify_durable_import_receipt() {
   jq -c '.targets[]' "$receipt" >"$targets" || return 11
   : >"$paths"
   while IFS= read -r target; do
+    target_reconciled=false
     target_id=$(jq -r '.targetId' <<<"$target"); parent_id=$(jq -r '.parentId' <<<"$target"); file_id=$(jq -r '.fileId' <<<"$target")
     [[ "$target_id" =~ ^[1-9][0-9]*$ && "$parent_id" =~ ^[1-9][0-9]*$ && "$file_id" =~ ^[1-9][0-9]*$ ]] || return 12
     jq -e --arg kind "$kind" '.kind==$kind' <<<"$target" >/dev/null || return 12
-    arr_get "$root/$kind/$target_id" "$key" "$object" && arr_get "$root/${kind}file/$file_id" "$key" "$media" || return 10
+    arr_get "$root/$kind/$target_id" "$key" "$object" || return 10
+    current_id=$(jq -r 'if .episodeFileId!=null then .episodeFileId else .movieFileId // 0 end' "$object")
+    [[ "$current_id" =~ ^[1-9][0-9]*$ ]] || { POLICY_PROOF_REASON='Exact Arr target has no current file; downloaded copy retained';return 12; }
+    if [[ "$current_id" != "$file_id" ]];then
+      POLICY_PROOF_REASON='Changed current file lacks durable external identity, chronology or complete source inventory; downloaded copy retained'
+      external=$(jq -r '.parentExternalId // 0' <<<"$target")
+      imported_epoch=$(jq -r '.importedAt // 0' <<<"$target")
+      [[ "$external" =~ ^[1-9][0-9]*$ && "$imported_epoch" =~ ^[1-9][0-9]*$ ]] || return 12
+      if ! cleanup_source_receipt_coverage "$receipt" "$source_path";then
+        cleanup_native_preview_source_coverage "$receipt" "$source_path" "$owner" "$download_id" || return 13
+        source_preview=true
+      fi
+      file_id="$current_id";reconciled=true;target_reconciled=true
+    fi
+    arr_get "$root/${kind}file/$file_id" "$key" "$media" || return 10
     local target_input="$TMP_DIR/receipt-target.json"; printf '%s' "$target" >"$target_input"
-    jq -e --slurpfile expected "$target_input" --arg kind "$kind" '
+    jq -e --slurpfile expected "$target_input" --argjson current "$current_id" --arg kind "$kind" '
       $expected[0] as $e | .id==$e.targetId and .hasFile==true and
-      (if $kind=="episode" then .episodeFileId==$e.fileId and .seriesId==$e.parentId and
+      (if $kind=="episode" then .episodeFileId==$current and .seriesId==$e.parentId and
         ($e.seasonNumber==null or .seasonNumber==$e.seasonNumber) and ($e.episodeNumber==null or .episodeNumber==$e.episodeNumber)
-       else .movieFileId==$e.fileId end)' "$object" >/dev/null || return 12
+       else .movieFileId==$current end)' "$object" >/dev/null || return 12
     jq -e --argjson id "$file_id" --argjson parent "$parent_id" --arg kind "$kind" '.id==$id and .size>0 and
       (if $kind=="episode" then .seriesId==$parent else .movieId==$parent end) and (.path|type)=="string"' "$media" >/dev/null || return 12
-    local external parent_object="$TMP_DIR/receipt-parent.json" parent_kind=movie
+    local parent_object="$TMP_DIR/receipt-parent.json" parent_kind=movie
     external=$(jq -r '.parentExternalId // 0' <<<"$target")
     if [[ "$external" =~ ^[1-9][0-9]*$ ]]; then
       [[ "$kind" != episode ]] || parent_kind=series
@@ -10035,17 +10153,28 @@ verify_durable_import_receipt() {
       # path, but may not authorize a rename after database IDs were reused.
       jq -e --slurpfile expected "$target_input" '.path==$expected[0].pathAtImport' "$media" >/dev/null || return 12
     fi
-    resolved=$(resolve_imported_path "$owner" "$(jq -r '.path' "$media")") || return 12
+    if [[ "$target_reconciled" == true ]];then
+      imported_epoch=$(jq -r '.importedAt // 0' <<<"$target")
+      file_date=$(jq -er '.dateAdded|select(type=="string" and length>0)' "$media") || return 12
+      file_epoch=$(date_to_epoch "$file_date")
+      [[ "$imported_epoch" =~ ^[1-9][0-9]*$ && "$file_epoch" =~ ^[1-9][0-9]*$ ]] && ((file_epoch>=imported_epoch)) || { POLICY_PROOF_REASON='Current Arr file predates the recorded import or its date is unknown; downloaded copy retained';return 12; }
+    fi
+    if resolve_imported_path "$owner" "$(jq -r '.path' "$media")" >"$TMP_DIR/current-reconciled.path";then
+      resolved=$(cat "$TMP_DIR/current-reconciled.path")
+    else POLICY_PROOF_REASON="${IMPORT_DESTINATION_REASON:-Current library destination could not be verified; downloaded copy retained}";return 12;fi
+    if [[ "$target_reconciled" == true ]];then
+      jq -nc --arg owner "$owner" --arg kind "$kind" --argjson expected "$target" --argjson file "$current_id" --arg native "$(jq -r .path "$media")" '$expected+{owner:$owner,kind:$kind,fileId:$file,nativePath:$native}' >>"$current_targets" || return 12
+    fi
     jq -nc --arg path "$resolved" '$path' >>"$paths" || return 12
   done <"$targets"
   source_count=$(source_media_count "$source_path") || return 13
   count=$(jq -s 'unique|length' "$paths") || return 12
-  [[ "$source_count" =~ ^[0-9]+$ ]] && ((count>0 && count>=source_count)) || return 13
+  [[ "$source_count" =~ ^[0-9]+$ ]] && ((count>0)) && { [[ "$source_preview" == true ]] || ((count>=source_count)); } || return 13
   jq -n --arg owner "$owner" --arg id "$download_id" --argjson count "$count" --argjson source "$source_count" \
-    --slurpfile receipt "$receipt" --slurpfile paths "$paths" \
+    --arg sourcePath "$source_path" --argjson preview "$(if [[ "$source_preview" == true ]];then cat "$TMP_DIR/reconciled-source-preview.json";else printf '[]';fi)"     --argjson reconciled "$reconciled" --slurpfile current "$current_targets" --slurpfile receipt "$receipt" --slurpfile paths "$paths" \
     '{proofKind:"durable-import-receipt",owner:$owner,downloadId:$id,importReceipt:$receipt[0],
       latestGrabEpoch:0,importEvents:($receipt[0].targets|length),verifiedImportedPaths:$count,
-      remainingSourceMediaFiles:$source,importedPaths:($paths|unique)}' >"$proof_file"
+      remainingSourceMediaFiles:$source,importedPaths:($paths|unique),destinationReconciled:$reconciled,currentTargets:$current,sourcePath:$sourcePath,sourcePreview:$preview,reconciliationReason:(if $reconciled then "Exact native target now uses a verified renamed/replacement file; original import receipt retained" else null end)}' >"$proof_file"
 }
 
 verify_policy_disposition() {
@@ -10220,6 +10349,7 @@ proof_paths_still_valid() {
   local proof_file="$1"
   local imported_path
   local size
+  if jq -e '.destinationReconciled==true' "$proof_file" >/dev/null;then cleanup_current_targets_still_valid "$proof_file" || return 1;fi
 
   while IFS= read -r imported_path; do
     [[ -n "$imported_path" && -f "$imported_path" ]] || return 1
@@ -10623,21 +10753,25 @@ purge_quarantine() {
 ###############################################################################
 
 sab_cleanup_blocker() {
-    local id="$1" owner="$2" reason="$3" file="$MC_ROOT/state/sab/cleanup-blockers.json" temp
+    local id="$1" owner="$2" reason="$3" status="${4:-blocked}" file="$MC_ROOT/state/sab/cleanup-blockers.json" temp
     [[ "$DRY_RUN" != true && "$id" =~ ^[A-Za-z0-9-]+$ ]] || return 0
     [[ ! -L "$file" ]] || return 1
     temp=$(mktemp "$TMP_DIR/.cleanup-blockers.XXXXXX") || return 1
     [[ -f "$file" ]] || printf '{"schema":1,"downloads":{}}' >"$file"
-    jq --arg id "${id,,}" --arg app "$owner" --arg reason "$reason" --argjson now "$(date +%s)" '
+    jq --arg id "${id,,}" --arg app "$owner" --arg reason "$reason" --arg status "$status" --argjson now "$(date +%s)" '
       select(.schema==1 and (.downloads|type)=="object") |
-      .downloads[$id]={app:$app,status:"blocked",reason:$reason,observedAt:$now} |
+      .downloads[$id]={app:$app,status:$status,reason:$reason,observedAt:$now} |
       .downloads|=with_entries(select(.value.observedAt>=$now-30*86400)) |
       .downloads|=(to_entries|sort_by(.value.observedAt)|.[-2000:]|from_entries)' "$file" >"$temp" && ops_publish_checkpoint "$temp" "$file"
 }
 verify_download_cleanup_proof() {
   local owner="$1" id="$2" path="$3" proof="$4" item="$5" rc=0
   verify_arr_import "$owner" "$id" "$path" "$proof" || rc=$?
-  if ((rc!=0)) && verify_durable_import_receipt "$owner" "$id" "$path" "$proof" "$item"; then rc=0; fi
+  if ((rc!=0));then
+    local durable_rc=0
+    verify_durable_import_receipt "$owner" "$id" "$path" "$proof" "$item" || durable_rc=$?
+    if ((durable_rc==0));then rc=0;elif ((durable_rc!=11));then rc=$durable_rc;fi
+  fi
   if ((rc==11)); then verify_policy_disposition "$owner" "$id" "$path" "$proof" "$item"; return $?; fi
   return "$rc"
 }
@@ -11248,12 +11382,13 @@ process_completed_jobs() {
     if (( quarantine_status == 0 )); then
       ((QUARANTINED++)) || true
       ((BYTES_QUARANTINED += size)) || true
-      QUARANTINE_DETAILS+=("Quarantined [$owner] $job_name: $source_path -> $LAST_QUARANTINE_DESTINATION ($(bytes_human "$size")); $(jq -r 'if .proofKind=="policy-disposition" then "verified policy disposition (not an import)" elif .proofKind=="durable-import-receipt" then "durable exact-file import proof (current paths revalidated)" else "exact import proof" end' "$proof_file") and fresh queue protections passed.")
+      QUARANTINE_DETAILS+=("Quarantined [$owner] $job_name: $source_path -> $LAST_QUARANTINE_DESTINATION ($(bytes_human "$size")); $(jq -r 'if .proofKind=="policy-disposition" then "verified policy disposition (not an import)" elif .destinationReconciled==true then "current renamed/replacement file verified by exact native and external IDs; original import proof retained; library unchanged" elif .proofKind=="durable-import-receipt" then "durable exact-file import proof (current paths revalidated)" else "exact import proof" end' "$proof_file") and fresh queue protections passed.")
 
       if is_true "$DRY_RUN"; then
         log "INFO" "Action: dry-run candidate only"
       else
-        log "INFO" "Action: moved to quarantine"
+        log "INFO" "Action: moved downloaded copy to SAB quarantine; library files unchanged"
+        sab_cleanup_blocker "$download_id" "$owner" 'Downloaded copy quarantined after fresh exact-target verification; library files unchanged' resolved || return 1
       fi
     elif (( quarantine_status == 20 || quarantine_status == 21 )); then
       policy_cleanup_record deferred 'Mover or runtime budget deferred quarantine' "$source_path" || return 1
@@ -11296,6 +11431,7 @@ notify_summary() {
   message="SABnzbd Cleanup v$VERSION | Mode: $mode"$'\n'
   message+="Backup cleanup: $BACKUP_CLEANUP_STATUS; removed $NZB_BACKUPS_REMOVED NZB backup(s), $APP_BACKUPS_REMOVED application backup(s), $(bytes_human "$((NZB_BACKUP_BYTES+APP_BACKUP_BYTES))") eligible."$'\n'
   message+="Completed downloads: $STRANDED_CLEANUP_STATUS; quarantined $QUARANTINED payload(s), $(bytes_human "$BYTES_QUARANTINED")."$'\n'
+  message+="Library videos: unchanged by SAB cleanup; quarantine/purge counts refer to downloaded copies only."$'\n'
   message+="Working folders: inspected=$ORPHANS_SCANNED; protected=$ORPHANS_PROTECTED; awaiting stable observations=$ORPHANS_WAITING; unverified=$ORPHANS_UNVERIFIED; quarantined=$ORPHANS_QUARANTINED."$'\n'
   message+="Quarantine purge: $QUARANTINE_PURGE_STATUS; purged $PURGED payload(s), $(bytes_human "$BYTES_PURGED"). Recovered interrupted actions: $RECOVERED."$'\n'
   message+="Purge backlog: expired wrappers remaining=$((SAB_EXPIRED_WRAPPERS-PURGED)); partial wrappers=$SAB_PARTIAL_PURGES; file/budget deferrals=$SAB_PURGE_REMAINING; oldest eligible quarantine epoch=$SAB_OLDEST_EXPIRED_EPOCH."$'\n'
