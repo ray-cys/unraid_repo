@@ -1,0 +1,18 @@
+name: User Scripts release checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  release-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install fixture dependencies
+        run: sudo apt-get update && sudo apt-get install -y jq php-cli shellcheck
+      - name: Validate standalone contracts and isolated workflows
+        run: python3 tools/release_gate.py --receipt release-gate.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-script-release
+          path: release-gate.json

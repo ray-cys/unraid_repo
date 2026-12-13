@@ -3,11 +3,22 @@
 #backgroundOnly=true
 #clearLog=true
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.4.0"
+readonly SCRIPT_VERSION="1.4.1"
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]];then
     printf 'host_startup_audit.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Check readiness after the array starts.
+# WORKFLOW: Discover required startup services; run bounded parallel probes adjusted for load
+#   and prior timing; publish readiness after stable observations.
+# SAFETY LIMITS: Do not repair services or repeatedly treat an array-start event as a recurring
+#   schedule; honour startup grace and maintenance.
+# COORDINATION: Consume existing producer/watchdog evidence; publish one boot-specific
+#   completion receipt for backup_health_audit.
+# LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SYSTEM DYNAMIC POLICIES
 # Bounded measured timing and native role discovery; safety ceilings remain explicit.
 sd_timing_path() {
@@ -64,17 +75,6 @@ sd_pressure_workers() {
     if awk -v l="$load" -v c="$cores" -v a="$available" -v t="$total" 'BEGIN{exit !(l>c*.85 || (t>0&&a/t<.15))}';then printf '%s\n' "$((maximum>1?maximum/2:1))";else printf '%s\n' "$maximum";fi
 }
 # END SYSTEM DYNAMIC POLICIES
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Check readiness after the array starts.
-# WORKFLOW: Discover required startup services; run bounded parallel probes adjusted for load
-#   and prior timing; publish readiness after stable observations.
-# SAFETY LIMITS: Do not repair services or repeatedly treat an array-start event as a recurring
-#   schedule; honour startup grace and maintenance.
-# COORDINATION: Consume existing producer/watchdog evidence; publish one boot-specific
-#   completion receipt for backup_health_audit.
-# LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
-# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
-# END CURRENT OPERATIONAL PURPOSE
 # BEGIN PER-RUN LOGGING
 # Shared per-run operational logging. Caller acquires its normal script lock first.
 # current.log is the latest run; archive/ contains up to RUN_LOG_KEEP-1 prior runs.
@@ -230,6 +230,8 @@ usr_ops_notify() {
 
 usr_ops_execution_record() (
     local phase="$1" started="$2" pid="$3" rc="${4:-0}" process_start root="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}" file tmp now boot old='{}' status
+    local release="${SCRIPT_VERSION:-${VERSION:-unknown}}"
+    [[ "${OPS_SCRIPT_ID:-}" != media_cleanup ]] || release="${MC_VERSION:-unknown}"
     [[ "${OPS_SCRIPT_ID:-}" =~ ^[a-z0-9_]+$ && ! -L "$root" ]] || return 1
     mkdir -p "$root" || return 1;file="$root/$OPS_SCRIPT_ID.json"
     [[ ! -L "$file" ]] || return 1
@@ -240,8 +242,8 @@ usr_ops_execution_record() (
     [[ "$phase" != finish ]] || process_start=$(jq -r '.processStart // ""' <<<"$old")
     status=RUNNING;[[ "$phase" != finish ]] || { status=COMPLETED;((rc==0)) || status=FAILED; }
     tmp=$(mktemp "$root/.execution.XXXXXX") || return 1;trap 'rm -f -- "$tmp"' EXIT
-    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
-      '$old+{schema:1,name:$name,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
+    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg version "$release" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
+      '$old+{schema:1,name:$name,scriptVersion:$version,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
        if $status!="RUNNING" then .finishedAt=$at|.durationSeconds=($at-$started)|.lastCompletedAt=$at|if $rc==0 then .lastSuccessAt=$at else . end
        else .previousRun={startedAt:$old.startedAt,finishedAt:$old.finishedAt,status:$old.executionStatus,exitCode:$old.lastExitCode,durationSeconds:$old.durationSeconds}|.finishedAt=null|.durationSeconds=null|.lastExitCode=null end' >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file" || return 1
     local persistent="${USR_OPS_EXECUTION_PERSISTENT_ROOT:-/mnt/vault/cloud/logs/script/user_scripts_status/execution}" fd export_fd
@@ -286,7 +288,7 @@ usr_ops_storage_prepare() {
         mkdir -p -- "$root/$part" || return 1
     done
     if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
-        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+        for part in state/arr state/sab receipts/arr receipts/sab reports/arr reports/sab cache/arr cache/sab;do
             [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
             mkdir -p -- "$root/$part" || return 1
         done

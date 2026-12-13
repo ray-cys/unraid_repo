@@ -1,11 +1,22 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.15.0"
+readonly SCRIPT_VERSION="1.15.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_restore_drill.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Test selected backups without restoring over live data.
+# WORKFLOW: Choose least covered eligible archives; admit independent samples within measured
+#   time and load budgets; verify hashes, extraction and databases.
+# SAFETY LIMITS: Bound extraction and staging use; sample coverage is not a complete production
+#   restore or boot test.
+# COORDINATION: Read producer-discovered backups and media-mirror receipts; expose coverage to
+#   backup_health_audit and weekly reporting.
+# LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_backup_artifact_valid() {
     local root="$1" artifact="$2" kind="$3" expected
@@ -119,17 +130,6 @@ sd_supervise() {
     return "$rc"
 }
 # END SYSTEM DYNAMIC POLICIES
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Test selected backups without restoring over live data.
-# WORKFLOW: Choose least covered eligible archives; admit independent samples within measured
-#   time and load budgets; verify hashes, extraction and databases.
-# SAFETY LIMITS: Bound extraction and staging use; sample coverage is not a complete production
-#   restore or boot test.
-# COORDINATION: Read producer-discovered backups and media-mirror receipts; expose coverage to
-#   backup_health_audit and weekly reporting.
-# LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
-# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
-# END CURRENT OPERATIONAL PURPOSE
 # BEGIN PER-RUN LOGGING
 # Shared per-run operational logging. Caller acquires its normal script lock first.
 # current.log is the latest run; archive/ contains up to RUN_LOG_KEEP-1 prior runs.
@@ -340,6 +340,8 @@ usr_ops_delivery_record() (
 
 usr_ops_execution_record() (
     local phase="$1" started="$2" pid="$3" rc="${4:-0}" process_start root="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}" file tmp now boot old='{}' status
+    local release="${SCRIPT_VERSION:-${VERSION:-unknown}}"
+    [[ "${OPS_SCRIPT_ID:-}" != media_cleanup ]] || release="${MC_VERSION:-unknown}"
     [[ "${OPS_SCRIPT_ID:-}" =~ ^[a-z0-9_]+$ && ! -L "$root" ]] || return 1
     mkdir -p "$root" || return 1;file="$root/$OPS_SCRIPT_ID.json"
     [[ ! -L "$file" ]] || return 1
@@ -350,8 +352,8 @@ usr_ops_execution_record() (
     [[ "$phase" != finish ]] || process_start=$(jq -r '.processStart // ""' <<<"$old")
     status=RUNNING;[[ "$phase" != finish ]] || { status=COMPLETED;((rc==0)) || status=FAILED; }
     tmp=$(mktemp "$root/.execution.XXXXXX") || return 1;trap 'rm -f -- "$tmp"' EXIT
-    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
-      '$old+{schema:1,name:$name,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
+    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg version "$release" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
+      '$old+{schema:1,name:$name,scriptVersion:$version,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
        if $status!="RUNNING" then .finishedAt=$at|.durationSeconds=($at-$started)|.lastCompletedAt=$at|if $rc==0 then .lastSuccessAt=$at else . end
        else .previousRun={startedAt:$old.startedAt,finishedAt:$old.finishedAt,status:$old.executionStatus,exitCode:$old.lastExitCode,durationSeconds:$old.durationSeconds}|.finishedAt=null|.durationSeconds=null|.lastExitCode=null end' >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file" || return 1
     local persistent="${USR_OPS_EXECUTION_PERSISTENT_ROOT:-/mnt/vault/cloud/logs/script/user_scripts_status/execution}" fd export_fd
@@ -427,7 +429,7 @@ usr_ops_storage_prepare() {
         mkdir -p -- "$root/$part" || return 1
     done
     if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
-        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+        for part in state/arr state/sab receipts/arr receipts/sab reports/arr reports/sab cache/arr cache/sab;do
             [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
             mkdir -p -- "$root/$part" || return 1
         done
@@ -694,11 +696,12 @@ write_receipt() {
         --arg notification "${DRILL_NOTIFICATION:-not_attempted}" \
         --argjson duration "$((now - START_EPOCH))" \
         --arg invocation "${DRILL_INVOCATION_ID:-}" --arg generation "$GENERATION_ROOT" \
-        --arg version "$SCRIPT_VERSION" --argjson nativePlex "$SQLITE_NATIVE_PLEX_USED" --argjson complete "$SQLITE_COVERAGE_COMPLETE" --argjson retry "$SQLITE_RETRY_REQUIRED" \
+        --argjson applications "$(printf '%s\n' "${CHECKED_NAMES[@]}" | jq -Rsc 'split("\n")|map(select(length>0))')"         --argjson bootFiles "$FLASH_ARCHIVE_FILES" --arg bootChecksum "$FLASH_CHECKSUM_STATUS"         --arg version "$SCRIPT_VERSION" --argjson nativePlex "$SQLITE_NATIVE_PLEX_USED" --argjson complete "$SQLITE_COVERAGE_COMPLETE" --argjson retry "$SQLITE_RETRY_REQUIRED" \
         --argjson passed "$DATABASES_PASSED" --argjson failed "$DATABASES_FAILED" \
         --argjson unverified "$DATABASES_UNVERIFIED" --slurpfile checks "$details_file" \
         '{name:$name,status:$status,summary:$summary,log:$log,epoch:$epoch,duration_seconds:$duration,notification:$notification,
           invocationId:$invocation,sourceGeneration:$generation,scriptVersion:$version,
+          restoreCoverage:{applications:$applications,bootFiles:$bootFiles,bootChecksum:$bootChecksum,scope:"Selected archives and databases only; not a complete host restore"},
           verificationComplete:($complete and $failed==0 and ($status=="OK" or $status=="WARNING")),
           cadenceSatisfied:($failed==0 and ($retry|not) and ($status=="OK" or $status=="WARNING")),retryRecommended:$retry,
           databases:{nativePlexVerifierUsed:$nativePlex,passed:$passed,failed:$failed,unverified:$unverified,checks:$checks}}' \

@@ -6,9 +6,12 @@ if(count($argv)!==5){fwrite(STDERR,"Usage: php prepare_live_script.php ROLE LIVE
 [$role,$live,$public,$out]=array_slice($argv,1);
 try{
  $allowed=['media_health_monitor'=>['SONARR_URL','SONARR_API_KEY','RADARR_URL','RADARR_API_KEY','SAB_URL','SAB_API_KEY'],
-           'media_cleanup'=>['SONARR_URL','SONARR_API_KEY','RADARR_URL','RADARR_API_KEY','SAB_URL','SAB_API_KEY'],
+           'media_cleanup'=>['MC_SONARR_API_KEY','MC_RADARR_API_KEY','MC_SAB_API_KEY','SONARR_URL','SONARR_API_KEY','RADARR_URL','RADARR_API_KEY','SAB_URL','SAB_API_KEY'],
            'media_integrity_audit'=>['SONARR_API_ROOT','SONARR_API_KEY','RADARR_API_ROOT','RADARR_API_KEY'],
-           'media_stack_report'=>[]];
+           'media_stack_report'=>[],
+           'backup_boot_disk'=>[],'backup_cache_appdata'=>[],'backup_health_audit'=>[],'backup_media_remote'=>[],'backup_restore_drill'=>[],'backup_vault_remote'=>[],
+           'dns_redundancy_watchdog'=>[],'docker_service_watchdog'=>[],'host_health_monitor'=>[],'host_health_watchdog'=>[],'host_startup_audit'=>[],
+           'media_plex_dbrepair'=>[],'media_torrent_management'=>[],'ram_logs_watchdog'=>[],'system_update_coordinator'=>[]];
  if(!isset($allowed[$role]))throw new RuntimeException('Script has no reviewed private-setting preservation policy');
  foreach([$live,$public] as $f)if(!is_file($f)||is_link($f)||filesize($f)>8388608)throw new RuntimeException('Invalid script input');
  if(is_link($out)||file_exists($out))throw new RuntimeException('Staged target already exists');

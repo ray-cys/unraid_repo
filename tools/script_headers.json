@@ -73,15 +73,15 @@
   ],
   "media_health_monitor": [
     "Monitor Arr/SAB health and automate proven download-workflow recovery.",
-    "Collect native health, queues and history; reconcile exact identities; perform eligible bounded actions; group findings and outcomes.",
+    "Collect native health, queues and history; reconcile exact identities; resume bounded import/search actions; checkpoint deferred work; group actionable findings and outcomes without inferring successful imports.",
     "Preserve uncertain or required downloads; no forced import or blind library deletion; obey action windows, budgets and native read-back.",
     "Hand verified payload disposition to media_cleanup; honour backups, updates and integrity holds; delegate weekly backlog to media_stack_report."
   ],
   "media_integrity_audit": [
     "Detect actionable media corruption and coordinate native Arr replacement.",
-    "Discover eligible native library scopes and verifier; run bounded sample/full checks; confirm genuine primary-video failures; track native replacement and verify imports.",
+    "Discover eligible native library scopes and verifier; run bounded sample/full checks; prioritize exact native imports through the existing monitor; confirm primary-video failures; track native replacement and verify imports. Benchmark optional parallel samples.",
     "Samples are not full verification; preserve originals for Arr-owned import/recycling; require two-run primary-video proof and fresh host health before recovery. Preserve inactive scope evidence and private/quarantine exclusions; unverified host remapping remains held.",
-    "Use Bazarr verifier/GPU capabilities; share media leases and recovery holds with health, cleanup and updates; publish weekly evidence."
+    "Use Bazarr verifier/GPU capabilities; share media leases and recovery holds with health, cleanup and updates. media_stack_report owns weekly reporting; no extra cron."
   ],
   "media_plex_dbrepair": [
     "Check and maintain databases for discovered installed Plex containers.",

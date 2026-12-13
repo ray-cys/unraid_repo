@@ -22,7 +22,8 @@ assert 'TRANSFER_STATE_DIR="${TRANSFER_STATE_DIR:-/mnt/vault/cloud/logs/script/m
 assert 'STATE_DIR="${STATE_DIR:-/run/ram_logs_watchdog}"' in (r/'user_script/ram_logs_watchdog.sh').read_text()
 cleanup=(r/'user_script/media_cleanup.sh').read_text()
 assert 'root="$MC_ROOT/receipts/sab"' in cleanup
-assert 'STATUS_DIR="$MC_ROOT/receipts/quarantine"' in cleanup
+assert 'STATUS_DIR="$MC_ROOT/receipts/quarantine"' not in cleanup
+assert 'state/quarantine receipts/quarantine' not in helper
 vault=(r/'user_script/backup_vault_remote.sh').read_text()
 assert 'destination="$temp/$name/$relative"' in vault
 assert 'archive/*|cache/*|logs/*|reports/*' in vault

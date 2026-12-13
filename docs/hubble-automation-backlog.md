@@ -15,7 +15,7 @@ the common view never grants an action or replaces individual safety guards.
 
 ## Integrity scan opportunities
 
-The Wednesday/Sunday 07:00 scan may wait up to one hour for recognized temporary
+The Monday/Wednesday/Friday 08:30 Singapore-time baseline scan may wait up to one hour for recognized temporary
 blockers: Plex transcoding, backup locks, Mover, active parity I/O or Bazarr
 maintenance. It checks every 30 seconds, inside the existing two-hour invocation
 budget. The remaining time is available for scanning. Missing mounts, invalid
@@ -175,3 +175,5 @@ Before eligible production evidence exists, status is `WAITING_PRODUCTION_RUN`;
 this is not an error or successful validation. Real retention or scan-progress
 failures become grouped backup-audit findings. Routine successful validation and
 healthy audits stay silent. Release changes reset validation prospectively.
+
+The [release validation guide](script-release-validation.md) describes the current gate and dynamic execution-proof enrollment for all active reviewed roles. Integrity validates bounded real baseline progress; admission/preflight deductions do not require an exact 7,200-second worker budget.

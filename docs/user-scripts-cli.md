@@ -767,3 +767,5 @@ search, modify settings or change containers. Nonzero exit means deployment must
 not proceed; normal maintenance can legitimately make validation unavailable.
 
 Media integrity baseline admission: the native Mon/Wed/Fri 08:30 schedule waits up to 32 minutes for the current priority worker, within its existing two-hour deadline. New priority work yields; no extra scheduler is installed.
+
+Maintainer release commands and their side effects are documented in [release validation](script-release-validation.md). They validate public code and isolated fixtures; they do not run backups, updates or media scans.

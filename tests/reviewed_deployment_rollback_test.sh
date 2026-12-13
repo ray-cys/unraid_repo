@@ -18,6 +18,7 @@ printf 'User description<br>' >"$f/scripts/media_health_monitor/description"
 hash=$(sha256sum "$live"|cut -d ' ' -f1)
 jq -n --arg h "$hash" '{schema:1,scripts:{media_health_monitor:{sha256:$h}}}' >"$f/registry"
 cp "$f/registry" "$f/before-registry";cp "$live" "$f/before-script"
+export DEPLOY_FIXTURE_MODE=true
 export DEPLOY_SCRIPT_ROOT="$f/scripts" DEPLOY_REGISTRY="$f/registry" DEPLOY_LOCK="$f/deploy.lock" DEPLOY_RUN_LOCK="$f/run.lock" STATE_EXPORT_LOCK="$f/export.lock" DEPLOY_ROLLBACK_ROOT="$f/rollback"
 if FAIL_POST=1 bash "$repo/tools/deploy_reviewed_script.sh" media_health_monitor "$f/public" 1234567890123456789012345678901234567890 >"$f/out" 2>&1;then exit 1;fi
 cmp "$live" "$f/before-script";cmp "$f/registry" "$f/before-registry"

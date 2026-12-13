@@ -34,8 +34,8 @@ receipt="$STATUS_DIR/media_integrity_audit.json"
 scan(){ jq -n --arg version "$1" --argjson budget "$2" --argjson ranges "$3" --arg status "$4" '{schema:1,scriptVersion:$version,epoch:1100,mode:"scan",status:$status,coverage:{knownFiles:10},stats:{budgetSeconds:$budget,inventoryComplete:true,sampleFilesPassed:1,sampleRangesPassed:$ranges,segmentsPassed:0}}' >"$receipt";FINDINGS=();audit_production_validation; }
 scan 2.12.0 7200 1 OK
 jq -e '.checks.media_integrity_audit.status=="WAITING_PRODUCTION_RUN"' "$validation" >/dev/null
-scan 4.2.4 300 1 OK
-jq -e '.checks.media_integrity_audit.status=="WAITING_PRODUCTION_RUN"' "$validation" >/dev/null
+scan 4.2.4 7190 1 OK
+jq -e '.checks.media_integrity_audit.status=="PASSED"' "$validation" >/dev/null
 scan 4.2.4 7200 0 OK
 jq -e '.checks.media_integrity_audit.status=="ATTENTION"' "$validation" >/dev/null
 scan 4.2.4 7200 2 WARNING

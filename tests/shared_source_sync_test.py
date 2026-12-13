@@ -44,7 +44,8 @@ print('Seven standalone attachment transports match their shared source; one exi
 for script in ('media_health_monitor','media_integrity_audit','media_stack_report'):
     code=(root/'user_script'/f'{script}.sh').read_text()
     block=code.split("<<'MEDIA_SCHEDULE_PHP'\n",1)[1].split('\nMEDIA_SCHEDULE_PHP',1)[0]
-    assert block.strip()==(root/'tools/media_schedule_policy.php').read_text().strip()
+    expected='media_sab_schedule_policy.php' if script=='media_health_monitor' else 'media_schedule_policy.php'
+    assert block.strip()==(root/'tools'/expected).read_text().strip(),script
 for script in ('media_integrity_audit','media_plex_dbrepair'):
     code=(root/'user_script'/f'{script}.sh').read_text()
     block=code.split('# BEGIN MEDIA PLEX INVENTORY\n',1)[1].split('# END MEDIA PLEX INVENTORY',1)[0]
@@ -86,6 +87,9 @@ print('Shared receipt, optional retry, discovery cache and incident adapters mat
 
 for name in ('media_cleanup','media_health_monitor','media_integrity_audit','system_update_coordinator','backup_health_audit','backup_cache_appdata','backup_boot_disk','media_stack_report'):
  s=(root/'user_script'/f'{name}.sh').read_text()
+ if '# BEGIN AUTOMATION EVIDENCE\n' not in s:
+  assert not functions(project_module((root/'tools/automation_evidence.sh').read_text(),s,'# shellcheck shell=bash')),name
+  continue
  embedded=s.split('# BEGIN AUTOMATION EVIDENCE\n',1)[1].split('# END AUTOMATION EVIDENCE\n',1)[0]
  assert 'ae_' in embedded,name
 s=(root/'user_script/media_cleanup.sh').read_text()

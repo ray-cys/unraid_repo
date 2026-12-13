@@ -1,11 +1,22 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.8.0"
+readonly SCRIPT_VERSION="3.8.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_monitor.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Check daily disk, filesystem and storage health.
+# WORKFLOW: Discover native storage and hardware; check confirmed faults and maintenance; share
+#   schedule aware peer freshness with the frequent watchdog.
+# SAFETY LIMITS: Defer sleeping or unverified devices as configured; preserve uncertainty and
+#   baselines; do not predict failure dates.
+# COORDINATION: Share finding ownership and receipts with host_health_watchdog; use the native
+#   daily maintenance schedule.
+# LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SYSTEM DYNAMIC POLICIES
 # Bounded measured timing and native role discovery; safety ceilings remain explicit.
 sd_timing_path() {
@@ -75,17 +86,6 @@ sd_supervise() {
     return "$rc"
 }
 # END SYSTEM DYNAMIC POLICIES
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Check daily disk, filesystem and storage health.
-# WORKFLOW: Discover native storage and hardware; check confirmed faults and maintenance; share
-#   schedule aware peer freshness with the frequent watchdog.
-# SAFETY LIMITS: Defer sleeping or unverified devices as configured; preserve uncertainty and
-#   baselines; do not predict failure dates.
-# COORDINATION: Share finding ownership and receipts with host_health_watchdog; use the native
-#   daily maintenance schedule.
-# LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
-# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
-# END CURRENT OPERATIONAL PURPOSE
 # Read-only native User Scripts timing.
 usr_scripts_catalog() {
     local file="$1" root="${2:-$(dirname "$1")/scripts}" mode="${3:-live}" mapping='{}' native default_cron
@@ -294,6 +294,8 @@ usr_ops_log_line() {
 
 usr_ops_execution_record() (
     local phase="$1" started="$2" pid="$3" rc="${4:-0}" process_start root="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}" file tmp now boot old='{}' status
+    local release="${SCRIPT_VERSION:-${VERSION:-unknown}}"
+    [[ "${OPS_SCRIPT_ID:-}" != media_cleanup ]] || release="${MC_VERSION:-unknown}"
     [[ "${OPS_SCRIPT_ID:-}" =~ ^[a-z0-9_]+$ && ! -L "$root" ]] || return 1
     mkdir -p "$root" || return 1;file="$root/$OPS_SCRIPT_ID.json"
     [[ ! -L "$file" ]] || return 1
@@ -304,8 +306,8 @@ usr_ops_execution_record() (
     [[ "$phase" != finish ]] || process_start=$(jq -r '.processStart // ""' <<<"$old")
     status=RUNNING;[[ "$phase" != finish ]] || { status=COMPLETED;((rc==0)) || status=FAILED; }
     tmp=$(mktemp "$root/.execution.XXXXXX") || return 1;trap 'rm -f -- "$tmp"' EXIT
-    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
-      '$old+{schema:1,name:$name,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
+    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg version "$release" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
+      '$old+{schema:1,name:$name,scriptVersion:$version,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
        if $status!="RUNNING" then .finishedAt=$at|.durationSeconds=($at-$started)|.lastCompletedAt=$at|if $rc==0 then .lastSuccessAt=$at else . end
        else .previousRun={startedAt:$old.startedAt,finishedAt:$old.finishedAt,status:$old.executionStatus,exitCode:$old.lastExitCode,durationSeconds:$old.durationSeconds}|.finishedAt=null|.durationSeconds=null|.lastExitCode=null end' >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file" || return 1
     local persistent="${USR_OPS_EXECUTION_PERSISTENT_ROOT:-/mnt/vault/cloud/logs/script/user_scripts_status/execution}" fd export_fd
@@ -381,7 +383,7 @@ usr_ops_storage_prepare() {
         mkdir -p -- "$root/$part" || return 1
     done
     if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
-        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+        for part in state/arr state/sab receipts/arr receipts/sab reports/arr reports/sab cache/arr cache/sab;do
             [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
             mkdir -p -- "$root/$part" || return 1
         done

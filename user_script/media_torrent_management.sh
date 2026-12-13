@@ -1,11 +1,21 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.13.0"
+readonly SCRIPT_VERSION="3.13.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_torrent_management.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Prepare completed torrents and move them into their final library locations.
+# WORKFLOW: Discover sources and destination storage; prove eligible completion; rename/filter
+#   before rsync; journal resumable movement; publish totals; check VueTorrent.
+# SAFETY LIMITS: Preserve active or unverified work; honour Mover and coordination guards; same
+#   destination filenames use rsync replacement rules.
+# COORDINATION: Use qBittorrent completion evidence and discovered mounts; publish console
+#   outcomes and movement receipts for media_stack_report.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
     local cache_enabled="${USER_SCRIPT_DISCOVERY_CACHE_ENABLE:-0}"
@@ -183,16 +193,6 @@ pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INF
 
 pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"' <<<"${1:-}" 2>/dev/null) || detail='Path discovery unavailable';if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line WARNING discovery "Path discovery deferred: $detail; no guessed mapping will be used" >&2;else printf 'Path discovery deferred: %s; no guessed mapping will be used.\n' "$detail" >&2;fi; }
 # END SHARED PATH DISCOVERY
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Prepare completed torrents and move them into their final library locations.
-# WORKFLOW: Discover sources and destination storage; prove eligible completion; rename/filter
-#   before rsync; journal resumable movement; publish totals; check VueTorrent.
-# SAFETY LIMITS: Preserve active or unverified work; honour Mover and coordination guards; same
-#   destination filenames use rsync replacement rules.
-# COORDINATION: Use qBittorrent completion evidence and discovered mounts; publish console
-#   outcomes and movement receipts for media_stack_report.
-# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
-# END CURRENT OPERATIONAL PURPOSE
 # BEGIN DYNAMIC MEDIA POLICIES
 md_query() {
     local cache_enabled="${USER_SCRIPT_DISCOVERY_CACHE_ENABLE:-0}"
@@ -391,6 +391,8 @@ usr_ops_log_line() {
 
 usr_ops_execution_record() (
     local phase="$1" started="$2" pid="$3" rc="${4:-0}" process_start root="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}" file tmp now boot old='{}' status
+    local release="${SCRIPT_VERSION:-${VERSION:-unknown}}"
+    [[ "${OPS_SCRIPT_ID:-}" != media_cleanup ]] || release="${MC_VERSION:-unknown}"
     [[ "${OPS_SCRIPT_ID:-}" =~ ^[a-z0-9_]+$ && ! -L "$root" ]] || return 1
     mkdir -p "$root" || return 1;file="$root/$OPS_SCRIPT_ID.json"
     [[ ! -L "$file" ]] || return 1
@@ -401,8 +403,8 @@ usr_ops_execution_record() (
     [[ "$phase" != finish ]] || process_start=$(jq -r '.processStart // ""' <<<"$old")
     status=RUNNING;[[ "$phase" != finish ]] || { status=COMPLETED;((rc==0)) || status=FAILED; }
     tmp=$(mktemp "$root/.execution.XXXXXX") || return 1;trap 'rm -f -- "$tmp"' EXIT
-    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
-      '$old+{schema:1,name:$name,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
+    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg version "$release" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
+      '$old+{schema:1,name:$name,scriptVersion:$version,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
        if $status!="RUNNING" then .finishedAt=$at|.durationSeconds=($at-$started)|.lastCompletedAt=$at|if $rc==0 then .lastSuccessAt=$at else . end
        else .previousRun={startedAt:$old.startedAt,finishedAt:$old.finishedAt,status:$old.executionStatus,exitCode:$old.lastExitCode,durationSeconds:$old.durationSeconds}|.finishedAt=null|.durationSeconds=null|.lastExitCode=null end' >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file" || return 1
     local persistent="${USR_OPS_EXECUTION_PERSISTENT_ROOT:-/mnt/vault/cloud/logs/script/user_scripts_status/execution}" fd export_fd

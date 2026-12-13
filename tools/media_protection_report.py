@@ -47,7 +47,11 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
         if running:
             section='progress';title='Retry running';facts=['A newer backup retry is running. Its copy and verification results are not yet confirmed.'];step='No action needed while the retry is running.'
         elif key=='restore':
-            if obj['status']=='OK':facts=['Selected restore checks passed. This is a sample, not a complete recovery test.']
+            if obj['status']=='OK':
+                facts=['Selected restore checks passed. This is a sample, not a complete recovery test.']
+                cov=obj.get('restoreCoverage',{})
+                if isinstance(cov,dict) and isinstance(cov.get('applications'),list):facts.append('Checked: '+', '.join(safe(a,80) for a in cov['applications'][:8] if isinstance(a,str))+'.')
+                if isinstance(obj.get('databases'),dict):facts.append('Databases: '+str(obj['databases'].get('passed',0))+' passed; '+str(obj['databases'].get('unverified',0))+' unverified.')
             elif obj['status'] in ('DEFERRED','PENDING','UNVERIFIED'):
                 section='progress';title='Restore check pending';facts=['The restore sample is incomplete; existing backups are retained.'];step='Waiting for the next scheduled restore drill'+(' at '+stamp(next_at) if next_valid else '')+'. No action needed now.'
             else:
@@ -149,6 +153,13 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
                                     else:lines.append('Latest completed local generation matches the delivered request identity.')
                     lines.append('Vault-linked restore sample: '+safe(obj.get('restoreDrill','not exported'),40)+'; recorded sample time='+stamp(obj.get('restoreDrillEpoch',0))+'. A not-due/skipped sample is not a newly passed test.')
             else:
+                coverage=obj.get('restoreCoverage',{})
+                db=obj.get('databases',{})
+                if isinstance(coverage,dict) and isinstance(coverage.get('applications'),list):
+                    apps=', '.join(safe(a,80) for a in coverage['applications'][:12] if isinstance(a,str))
+                    facts='Applications checked: '+(apps or 'none')+'.'
+                    if isinstance(db,dict):facts+=' Database checks: passed='+str(db.get('passed',0))+'; failed='+str(db.get('failed',0))+'; unverified='+str(db.get('unverified',0))+'.'
+                    lines.append(facts)
                 lines.append('Scope: only the producer-selected restore sample. A passed sample does not prove every app, media file or boot recovery path.')
             if key!='plex':active+=int(backup_outcome(key,label,obj,running,pending_ack))
             if key!='plex':next_action=outcomes[label]['step'] or 'No intervention indicated by this recorded result.'

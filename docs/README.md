@@ -56,10 +56,10 @@ Markdown pages on GitHub.
 
 ## Current validation priorities
 
-Cleanup runs daily at **22:50 Singapore time**, ahead of SAB's **23:30**
-post-processing window and Mover at **00:10**. The hourly backup audit records
+Cleanup follows the current native User Scripts schedule; live SAB/Mover timing
+and measured overlap evidence remain authoritative. The hourly backup audit records
 whether a new reviewed-release appdata backup retained two generations and whether
-a current-release full-budget integrity scan produced real decode progress.
+a current-release bounded production integrity scan produced real decode progress.
 Pending checks are quiet; they are not reported as successful validation.
 
 See [production validation](hubble-automation-backlog.md#production-validation-after-deployment)
@@ -83,3 +83,5 @@ settings references rather than retaining conflicting old release walkthroughs.
 | [User Scripts landing page](../user_script/README.md) | Installed inventory versus retained reference scripts, with links to operating guides. |
 | [Repository overview](../README.md) | What the repository contains and where to start. |
 | [Maintainer instructions](../AGENTS.md) | Release/version requirements and preservation of user-owned Unraid descriptions; not a runtime command guide. |
+
+- [Release gate and production proof](script-release-validation.md): pre-deployment tests, private-setting preservation, dynamic post-release validation, current restore coverage and performance evidence.

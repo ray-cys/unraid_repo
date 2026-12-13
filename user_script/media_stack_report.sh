@@ -1,11 +1,21 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.28.1"
+readonly SCRIPT_VERSION="3.28.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_stack_report.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Provide the single compact weekly media-stack report.
+# WORKFLOW: Read native summaries, schedules and receipts; group findings; derive sufficiently
+#   sampled freshness and protected-work horizons; compare timing with measured runtimes.
+# SAFETY LIMITS: Reporting does not repair applications, edit configuration or infer success
+#   from missing/stale evidence; retain bounded reports.
+# COORDINATION: Combine MetaFusion, Kometa, Recyclarr, ImageMaid, pipeline, integrity, cleanup,
+#   Plex, backup and update evidence.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
     local cache_enabled="${USER_SCRIPT_DISCOVERY_CACHE_ENABLE:-0}"
@@ -199,16 +209,6 @@ ae_space_receipt() {
       chmod 600 "$tmp" && mv -f "$tmp" "$destination" || { rm -f "$tmp";return 1; }
 }
 # END AUTOMATION EVIDENCE
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Provide the single compact weekly media-stack report.
-# WORKFLOW: Read native summaries, schedules and receipts; group findings; derive sufficiently
-#   sampled freshness and protected-work horizons; compare timing with measured runtimes.
-# SAFETY LIMITS: Reporting does not repair applications, edit configuration or infer success
-#   from missing/stale evidence; retain bounded reports.
-# COORDINATION: Combine MetaFusion, Kometa, Recyclarr, ImageMaid, pipeline, integrity, cleanup,
-#   Plex, backup and update evidence.
-# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
-# END CURRENT OPERATIONAL PURPOSE
 # BEGIN DYNAMIC MEDIA POLICIES
 md_query() {
     local cache_enabled="${USER_SCRIPT_DISCOVERY_CACHE_ENABLE:-0}"
@@ -723,6 +723,8 @@ usr_ops_append_log() {
 
 usr_ops_execution_record() (
     local phase="$1" started="$2" pid="$3" rc="${4:-0}" process_start root="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}" file tmp now boot old='{}' status
+    local release="${SCRIPT_VERSION:-${VERSION:-unknown}}"
+    [[ "${OPS_SCRIPT_ID:-}" != media_cleanup ]] || release="${MC_VERSION:-unknown}"
     [[ "${OPS_SCRIPT_ID:-}" =~ ^[a-z0-9_]+$ && ! -L "$root" ]] || return 1
     mkdir -p "$root" || return 1;file="$root/$OPS_SCRIPT_ID.json"
     [[ ! -L "$file" ]] || return 1
@@ -733,8 +735,8 @@ usr_ops_execution_record() (
     [[ "$phase" != finish ]] || process_start=$(jq -r '.processStart // ""' <<<"$old")
     status=RUNNING;[[ "$phase" != finish ]] || { status=COMPLETED;((rc==0)) || status=FAILED; }
     tmp=$(mktemp "$root/.execution.XXXXXX") || return 1;trap 'rm -f -- "$tmp"' EXIT
-    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
-      '$old+{schema:1,name:$name,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
+    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg version "$release" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
+      '$old+{schema:1,name:$name,scriptVersion:$version,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
        if $status!="RUNNING" then .finishedAt=$at|.durationSeconds=($at-$started)|.lastCompletedAt=$at|if $rc==0 then .lastSuccessAt=$at else . end
        else .previousRun={startedAt:$old.startedAt,finishedAt:$old.finishedAt,status:$old.executionStatus,exitCode:$old.lastExitCode,durationSeconds:$old.durationSeconds}|.finishedAt=null|.durationSeconds=null|.lastExitCode=null end' >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file" || return 1
     local persistent="${USR_OPS_EXECUTION_PERSISTENT_ROOT:-/mnt/vault/cloud/logs/script/user_scripts_status/execution}" fd export_fd
@@ -957,6 +959,7 @@ VAULT_BACKUP_RECEIPT_FILE="${VAULT_BACKUP_RECEIPT_FILE:-$STATUS_DIR/backup_vault
 VAULT_BACKUP_ACK_FILE="${VAULT_BACKUP_ACK_FILE:-$STATUS_DIR/iss-backup-delivered.json}"
 VAULT_BACKUP_REQUEST_FILE="${VAULT_BACKUP_REQUEST_FILE:-$STATUS_DIR/iss-backup-request.json}"
 RESTORE_DRILL_RECEIPT_FILE="${RESTORE_DRILL_RECEIPT_FILE:-$STATUS_DIR/backup_restore_drill.json}"
+ISS_RESTORE_DRILL_RECEIPT_FILE="${ISS_RESTORE_DRILL_RECEIPT_FILE:-/mnt/vault/cloud/logs/script/backup_vault_remote/receipts/restore-drill-latest.json}"
 MEDIA_UPDATE_STATE_FILE="${MEDIA_UPDATE_STATE_FILE:-/mnt/vault/cloud/logs/script/system_update_coordinator/state/state.json}"
 # Freshness thresholds are reporting limits, not changes to producer schedules.
 PLEX_MAINTENANCE_MAX_AGE_SECONDS="${PLEX_MAINTENANCE_MAX_AGE_SECONDS:-691200}"
@@ -1688,7 +1691,7 @@ weekly_media_report() {
           vaultBackup) file="$VAULT_BACKUP_RECEIPT_FILE";;
           vaultAck) file="$VAULT_BACKUP_ACK_FILE";;
           vaultRequest) file="$VAULT_BACKUP_REQUEST_FILE";;
-          restore) file="$RESTORE_DRILL_RECEIPT_FILE";;
+          restore) file="$RESTORE_DRILL_RECEIPT_FILE"; if [[ -e "$ISS_RESTORE_DRILL_RECEIPT_FILE" || -L "$ISS_RESTORE_DRILL_RECEIPT_FILE" ]];then file="$ISS_RESTORE_DRILL_RECEIPT_FILE";fi;;
           updates) file="$MEDIA_UPDATE_STATE_FILE";;
         esac
         if [[ "$key" == updates ]];then
@@ -1696,7 +1699,7 @@ weekly_media_report() {
               {schema,epoch:.lastCompletedAt,items:[.items[]|{kind,name,identity,available,missingScans,checkStatus,checkedAt,candidateSeenAt,holds,scheduling}],
                jobs:[.jobs|to_entries[]|.value+{id:.key}|{id,kind,name,identity,status,reason,dispatchedAt,verifiedAt,verificationDetail}]}' "$producer_dir/$key" || { rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1; }
         else
-            stack_report_read_producer "$file" 'select(type=="object") | {schema,name,status,summary,details,epoch,duration_seconds,phase,copy,verification,shutdown,mediaRestore,restoreDrill,restoreDrillEpoch,runId,policySha256,jobs,verifiedAt,requestId,source,generation,manifestSha256,completedAt}' "$producer_dir/$key" || { rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1; }
+            stack_report_read_producer "$file" 'select(type=="object") | {schema,name,status,summary,details,epoch,duration_seconds,phase,copy,verification,shutdown,mediaRestore,restoreDrill,restoreDrillEpoch,runId,policySha256,jobs,verifiedAt,requestId,source,generation,manifestSha256,completedAt,sourceGeneration,verificationComplete,cadenceSatisfied,restoreCoverage,databases}' "$producer_dir/$key" || { rm -rf "$producer_dir";rm -f "$input" "$result" "$saved";return 1; }
         fi
     done
     local producer_name execution_file execution_pid execution_start execution_actual execution_boot
@@ -2601,7 +2604,11 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
         if running:
             section='progress';title='Retry running';facts=['A newer backup retry is running. Its copy and verification results are not yet confirmed.'];step='No action needed while the retry is running.'
         elif key=='restore':
-            if obj['status']=='OK':facts=['Selected restore checks passed. This is a sample, not a complete recovery test.']
+            if obj['status']=='OK':
+                facts=['Selected restore checks passed. This is a sample, not a complete recovery test.']
+                cov=obj.get('restoreCoverage',{})
+                if isinstance(cov,dict) and isinstance(cov.get('applications'),list):facts.append('Checked: '+', '.join(safe(a,80) for a in cov['applications'][:8] if isinstance(a,str))+'.')
+                if isinstance(obj.get('databases'),dict):facts.append('Databases: '+str(obj['databases'].get('passed',0))+' passed; '+str(obj['databases'].get('unverified',0))+' unverified.')
             elif obj['status'] in ('DEFERRED','PENDING','UNVERIFIED'):
                 section='progress';title='Restore check pending';facts=['The restore sample is incomplete; existing backups are retained.'];step='Waiting for the next scheduled restore drill'+(' at '+stamp(next_at) if next_valid else '')+'. No action needed now.'
             else:
@@ -2703,6 +2710,13 @@ def media_protection_reviews(data, now, cutoff, saved, safe, stamp):
                                     else:lines.append('Latest completed local generation matches the delivered request identity.')
                     lines.append('Vault-linked restore sample: '+safe(obj.get('restoreDrill','not exported'),40)+'; recorded sample time='+stamp(obj.get('restoreDrillEpoch',0))+'. A not-due/skipped sample is not a newly passed test.')
             else:
+                coverage=obj.get('restoreCoverage',{})
+                db=obj.get('databases',{})
+                if isinstance(coverage,dict) and isinstance(coverage.get('applications'),list):
+                    apps=', '.join(safe(a,80) for a in coverage['applications'][:12] if isinstance(a,str))
+                    facts='Applications checked: '+(apps or 'none')+'.'
+                    if isinstance(db,dict):facts+=' Database checks: passed='+str(db.get('passed',0))+'; failed='+str(db.get('failed',0))+'; unverified='+str(db.get('unverified',0))+'.'
+                    lines.append(facts)
                 lines.append('Scope: only the producer-selected restore sample. A passed sample does not prove every app, media file or boot recovery path.')
             if key!='plex':active+=int(backup_outcome(key,label,obj,running,pending_ack))
             if key!='plex':next_action=outcomes[label]['step'] or 'No intervention indicated by this recorded result.'

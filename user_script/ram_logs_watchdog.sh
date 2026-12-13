@@ -1,11 +1,21 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.10.0"
+readonly SCRIPT_VERSION="3.10.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'ram_logs_watchdog.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Monitor RAM-log storage and preserve recoverable application logs.
+# WORKFLOW: Check RAM logs; use native cadence and bounded archive timing; verify and retain two
+#   snapshots plus current protection evidence.
+# SAFETY LIMITS: A sudden loss preserves only the last completed persistent checkpoint; validate
+#   archive identity and payload before replacing evidence.
+# COORDINATION: Publish archive/checkpoint receipts for host and backup audits; install
+#   documented persistence hooks without changing User Scripts schedules.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
     local cache_enabled="${USER_SCRIPT_DISCOVERY_CACHE_ENABLE:-0}"
@@ -228,16 +238,6 @@ sd_supervise() {
     return "$rc"
 }
 # END SYSTEM DYNAMIC POLICIES
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Monitor RAM-log storage and preserve recoverable application logs.
-# WORKFLOW: Check RAM logs; use native cadence and bounded archive timing; verify and retain two
-#   snapshots plus current protection evidence.
-# SAFETY LIMITS: A sudden loss preserves only the last completed persistent checkpoint; validate
-#   archive identity and payload before replacing evidence.
-# COORDINATION: Publish archive/checkpoint receipts for host and backup audits; install
-#   documented persistence hooks without changing User Scripts schedules.
-# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
-# END CURRENT OPERATIONAL PURPOSE
 usr_scripts_catalog() {
     local file="$1" root="${2:-$(dirname "$1")/scripts}" mode="${3:-live}" mapping='{}' native default_cron
     command -v php >/dev/null || { printf '{"schema":1,"valid":false,"detail":"Native PHP runtime unavailable"}\n';return 1; }
@@ -450,6 +450,8 @@ usr_ops_notify() {
 
 usr_ops_execution_record() (
     local phase="$1" started="$2" pid="$3" rc="${4:-0}" process_start root="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}" file tmp now boot old='{}' status
+    local release="${SCRIPT_VERSION:-${VERSION:-unknown}}"
+    [[ "${OPS_SCRIPT_ID:-}" != media_cleanup ]] || release="${MC_VERSION:-unknown}"
     [[ "${OPS_SCRIPT_ID:-}" =~ ^[a-z0-9_]+$ && ! -L "$root" ]] || return 1
     mkdir -p "$root" || return 1;file="$root/$OPS_SCRIPT_ID.json"
     [[ ! -L "$file" ]] || return 1
@@ -460,8 +462,8 @@ usr_ops_execution_record() (
     [[ "$phase" != finish ]] || process_start=$(jq -r '.processStart // ""' <<<"$old")
     status=RUNNING;[[ "$phase" != finish ]] || { status=COMPLETED;((rc==0)) || status=FAILED; }
     tmp=$(mktemp "$root/.execution.XXXXXX") || return 1;trap 'rm -f -- "$tmp"' EXIT
-    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
-      '$old+{schema:1,name:$name,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
+    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg version "$release" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
+      '$old+{schema:1,name:$name,scriptVersion:$version,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
        if $status!="RUNNING" then .finishedAt=$at|.durationSeconds=($at-$started)|.lastCompletedAt=$at|if $rc==0 then .lastSuccessAt=$at else . end
        else .previousRun={startedAt:$old.startedAt,finishedAt:$old.finishedAt,status:$old.executionStatus,exitCode:$old.lastExitCode,durationSeconds:$old.durationSeconds}|.finishedAt=null|.durationSeconds=null|.lastExitCode=null end' >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file" || return 1
     local persistent="${USR_OPS_EXECUTION_PERSISTENT_ROOT:-/mnt/vault/cloud/logs/script/user_scripts_status/execution}" fd export_fd
@@ -818,6 +820,31 @@ archive_ramlogs() (
 
 # One owner covers promotion, retention and the public checkpoint receipt.
 # The timeout worker calls only the capture function, avoiding nested CLI locks.
+verify_retained_ramlog_payload() {
+    local dir="$1" marker="$STATE_DIR/retained-verification.json" now identity rc=0 tmp old
+    now=$(date +%s)
+    archive_generation_valid "$dir" || return 1
+    identity=$(stat -c '%d:%i:%s:%Y:%Z' "$dir/payload.tar.gz" "$dir/manifest.json" "$dir/SHA256SUMS" | sha256sum | cut -d ' ' -f1) || return 1
+    [[ ! -L "$marker" ]] || return 1
+    if [[ -f "$marker" ]] && jq -e --arg path "$dir" --arg identity "$identity" --argjson now "$now" '.schema==1 and .generations[$path].identity==$identity and .generations[$path].verifiedAt<=$now and .generations[$path].verifiedAt>=$now-7*86400' "$marker" >/dev/null;then return 0;fi
+    # Exact known files only; never follow names supplied by a checksum file.
+    timeout --kill-after=2 12 bash -c '
+      cd -- "$1" || exit 1
+      [[ ! -L payload.tar.gz && ! -L manifest.json && ! -L SHA256SUMS ]] || exit 1
+      [[ $(wc -l <SHA256SUMS) == 2 ]] || exit 1
+      grep -Eq "^[a-f0-9]{64}  payload[.]tar[.]gz$" SHA256SUMS && grep -Eq "^[a-f0-9]{64}  manifest[.]json$" SHA256SUMS || exit 1
+      sha256sum -c SHA256SUMS >/dev/null && gzip -t payload.tar.gz
+    ' ramlog-verify "$dir" || rc=$?
+    if ((rc!=0));then
+        [[ "$rc" == 124 || "$rc" == 137 ]] && return 75
+        ARCHIVE_LAST_ERROR='Retained RAM-log payload failed its checksum/CRC read-back; archives preserved for review.';return 1
+    fi
+    [[ $(stat -c '%d:%i:%s:%Y:%Z' "$dir/payload.tar.gz" "$dir/manifest.json" "$dir/SHA256SUMS" | sha256sum | cut -d ' ' -f1) == "$identity" ]] || return 75
+    tmp=$(mktemp "$STATE_DIR/.retained-verification.XXXXXX") || return 1
+    old=$(jq -ce '.generations|select(type=="object")' "$marker" 2>/dev/null) || old='{}'
+    jq -n --argjson old "$old" --arg path "$dir" --arg identity "$identity" --argjson now "$now" '{schema:1,generations:($old+{($path):{identity:$identity,verifiedAt:$now}}|to_entries|sort_by(.value.verifiedAt)|.[-2:]|from_entries)}' >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$marker"
+}
+
 run_ramlog_archive() {
     local reason="$1" result rc=0 checkpoint newest='' candidate boot at files inventory started=$(date +%s)
     mkdir -p -- "$STATE_DIR" || return 1
@@ -831,6 +858,14 @@ run_ramlog_archive() {
         done < <(find "$ARCHIVE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'ramlogs_*' 2>/dev/null|sort -r)
         at=$(date +%s);checkpoint=$(mktemp "$STATE_DIR/.checkpoint.XXXXXX") || rc=1
         if [[ -n "$newest" ]];then
+            local retained_rc=0
+            local retained_count=0 retained_dir
+            while IFS= read -r retained_dir;do
+                archive_generation_valid "$retained_dir" || continue
+                retained_count=$((retained_count+1));((retained_count<=2)) || break
+                retained_rc=0;verify_retained_ramlog_payload "$retained_dir" || retained_rc=$?
+                if ((retained_rc!=0 && retained_rc!=75));then rc=1;fi
+            done < <(find "$ARCHIVE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'ramlogs_*' | sort -r)
             jq -n --arg boot "$boot" --arg path "$newest" --arg manifest "$(sha256sum "$newest/manifest.json"|cut -d ' ' -f1)" --argjson bytes "$(stat -c %s "$newest/payload.tar.gz")" --argjson at "$at" '{schema:1,bootId:$boot,checkedAt:$at,path:$path,manifestSha256:$manifest,payloadBytes:$bytes}' >"$checkpoint" || rc=1
         else
             files=$(mktemp "$STATE_DIR/.empty-files.XXXXXX");inventory=$(mktemp "$STATE_DIR/.empty-inventory.XXXXXX")
@@ -841,7 +876,7 @@ run_ramlog_archive() {
         fi
         if ((rc==0));then mv "$checkpoint" "$STATE_DIR/checkpoint.json" || rc=1;else rm -f -- "$checkpoint";fi
     fi
-    if ((rc!=0));then ARCHIVE_LAST_ERROR="Archive/checkpoint publication failed (exit=$rc). $(tail -n 3 "$result") Previous completed snapshots were retained.";fi
+    if ((rc!=0));then ARCHIVE_LAST_ERROR="${ARCHIVE_LAST_ERROR:+$ARCHIVE_LAST_ERROR }Archive/checkpoint publication failed (exit=$rc). $(tail -n 3 "$result") Previous completed snapshots were retained.";fi
     ((rc!=0)) || sd_record_timing archive-checkpoint "$(( $(date +%s)-started ))" 0 || true
     rm -f -- "$result"
     return "$rc"

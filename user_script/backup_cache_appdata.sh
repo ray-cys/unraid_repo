@@ -1,11 +1,22 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.20.0"
+readonly SCRIPT_VERSION="3.20.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Create verified Docker appdata backups and optional share mirrors.
+# WORKFLOW: Resolve approved native pool paths; journal owned stops; archive and verify; recover
+#   owners with role based readiness; publish the generation.
+# SAFETY LIMITS: Preserve container recovery checkpoints and at least two successful
+#   generations; reject unsafe paths or insufficient space.
+# COORDINATION: Publish maintenance leases; the Docker watchdog recovers interrupted owned
+#   stops; hand only completed generations to backup_vault_remote.
+# LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_backup_artifact_valid() {
     local root="$1" artifact="$2" kind="$3" expected
@@ -159,17 +170,6 @@ ae_space_receipt() {
       chmod 600 "$tmp" && mv -f "$tmp" "$destination" || { rm -f "$tmp";return 1; }
 }
 # END AUTOMATION EVIDENCE
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Create verified Docker appdata backups and optional share mirrors.
-# WORKFLOW: Resolve approved native pool paths; journal owned stops; archive and verify; recover
-#   owners with role based readiness; publish the generation.
-# SAFETY LIMITS: Preserve container recovery checkpoints and at least two successful
-#   generations; reject unsafe paths or insufficient space.
-# COORDINATION: Publish maintenance leases; the Docker watchdog recovers interrupted owned
-#   stops; hand only completed generations to backup_vault_remote.
-# LOGGING: logs/current.log plus compressed logs/archive/; latest five runs total.
-# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
-# END CURRENT OPERATIONAL PURPOSE
 # BEGIN PER-RUN LOGGING
 # Shared per-run operational logging. Caller acquires its normal script lock first.
 # current.log is the latest run; archive/ contains up to RUN_LOG_KEEP-1 prior runs.
@@ -420,6 +420,8 @@ usr_ops_delivery_record() (
 
 usr_ops_execution_record() (
     local phase="$1" started="$2" pid="$3" rc="${4:-0}" process_start root="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}" file tmp now boot old='{}' status
+    local release="${SCRIPT_VERSION:-${VERSION:-unknown}}"
+    [[ "${OPS_SCRIPT_ID:-}" != media_cleanup ]] || release="${MC_VERSION:-unknown}"
     [[ "${OPS_SCRIPT_ID:-}" =~ ^[a-z0-9_]+$ && ! -L "$root" ]] || return 1
     mkdir -p "$root" || return 1;file="$root/$OPS_SCRIPT_ID.json"
     [[ ! -L "$file" ]] || return 1
@@ -430,8 +432,8 @@ usr_ops_execution_record() (
     [[ "$phase" != finish ]] || process_start=$(jq -r '.processStart // ""' <<<"$old")
     status=RUNNING;[[ "$phase" != finish ]] || { status=COMPLETED;((rc==0)) || status=FAILED; }
     tmp=$(mktemp "$root/.execution.XXXXXX") || return 1;trap 'rm -f -- "$tmp"' EXIT
-    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
-      '$old+{schema:1,name:$name,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
+    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg version "$release" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
+      '$old+{schema:1,name:$name,scriptVersion:$version,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
        if $status!="RUNNING" then .finishedAt=$at|.durationSeconds=($at-$started)|.lastCompletedAt=$at|if $rc==0 then .lastSuccessAt=$at else . end
        else .previousRun={startedAt:$old.startedAt,finishedAt:$old.finishedAt,status:$old.executionStatus,exitCode:$old.lastExitCode,durationSeconds:$old.durationSeconds}|.finishedAt=null|.durationSeconds=null|.lastExitCode=null end' >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file" || return 1
     local persistent="${USR_OPS_EXECUTION_PERSISTENT_ROOT:-/mnt/vault/cloud/logs/script/user_scripts_status/execution}" fd export_fd
@@ -507,7 +509,7 @@ usr_ops_storage_prepare() {
         mkdir -p -- "$root/$part" || return 1
     done
     if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
-        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+        for part in state/arr state/sab receipts/arr receipts/sab reports/arr reports/sab cache/arr cache/sab;do
             [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
             mkdir -p -- "$root/$part" || return 1
         done
@@ -4175,6 +4177,17 @@ run_shares_backup() {
 # FINAL REPORTING
 ###############################################################################
 
+publish_appdata_profile() {
+    local name tmp rows="$TEMP_DIR/appdata-profile.jsonl" file="$LOG_DIR/receipts/performance-latest.json"
+    [[ -d "$TEMP_DIR" && -d "$LOG_DIR/receipts" && ! -L "$file" ]] || return 0
+    : >"$rows" || return 0
+    for name in "${!APP_ARCHIVE_BYTES[@]}";do
+        jq -cn --arg app "$name" --arg profile "${APP_COMPRESSION_PROFILE[$name]:-unavailable}" --argjson bytes "${APP_ARCHIVE_BYTES[$name]:-0}" --argjson compression "${APP_COMPRESSION_SECONDS[$name]:-0}" --argjson verify "${APP_VERIFICATION_SECONDS[$name]:-0}"           '{app:$app,archiveBytes:$bytes,compressionSeconds:$compression,verificationSeconds:$verify,streamProfile:$profile}' >>"$rows" || return 0
+    done
+    tmp=$(mktemp "$LOG_DIR/receipts/.performance.XXXXXX") || return 0
+    jq -s --arg version "$SCRIPT_VERSION" --argjson now "$(date +%s)" '{schema:1,scriptVersion:$version,observedAt:$now,apps:(sort_by(-(.compressionSeconds+.verificationSeconds))),scope:"Measured compression/verification only; no automatic tuning and no claim that a particular disk caused waiting"}' "$rows" >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file" || { rm -f "$tmp";return 0; }
+}
+
 build_largest_archives_report() {
     local name=""
     local archive_bytes=0
@@ -4235,6 +4248,7 @@ log_largest_archives_report() {
     local report=""
     local line=""
 
+    publish_appdata_profile
     report="$(build_largest_archives_report)"
     [ -n "$report" ] || return 0
 

@@ -4,7 +4,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d /tmp/appdata-readiness.XXXXXX)
 trap 'rm -rf "$work"' EXIT
-export DOCKER_MAINTENANCE_DIR="$work/maintenance"
+export DOCKER_MAINTENANCE_DIR="$work/maintenance" ARR_BACKUP_GATE="$work/arr.lock" ARR_BACKUP_GRACE="$work/grace" STATE_EXPORT_LOCK="$work/export.lock" APP_UPDATE_REQUEST_DIR="$work/requests"
+export SYSTEM_DYNAMIC_TIMING_ROOT="$work/timing" USER_SCRIPT_DISCOVERY_CACHE_ENABLE=0
 source "$root/user_script/backup_cache_appdata.sh"
 mkdir -p "$DOCKER_MAINTENANCE_DIR"
 log(){ printf '%s | %s | %s\n' "$1" "$2" "$3" >> "$work/log"; }

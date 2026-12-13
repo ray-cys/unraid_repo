@@ -1,0 +1,20 @@
+[
+  "operations_contract",
+  "operations_integration",
+  "user_scripts_catalog",
+  "backup_audit_execution",
+  "backup_audit_event_schedule",
+  "backup_appdata_readiness",
+  "backup_appdata_retention",
+  "system_update_handoff",
+  "system_update_coordination",
+  "host_health_coordination",
+  "ramlog_checkpoint_coordination",
+  "torrent_movement_receipt",
+  "media_dynamic_runtime",
+  "media_integrity_freshness",
+  "production_validation",
+  "audit_followups",
+  "reviewed_deployment_rollback",
+  "ramlog_archive"
+]

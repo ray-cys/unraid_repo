@@ -1,11 +1,22 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.50.4"
+readonly SCRIPT_VERSION="3.50.5"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN CURRENT OPERATIONAL PURPOSE
+# PURPOSE: Monitor Arr/SAB health and automate proven download-workflow recovery.
+# WORKFLOW: Collect native health, queues and history; reconcile exact identities; resume
+#   bounded import/search actions; checkpoint deferred work; group actionable findings and
+#   outcomes without inferring successful imports.
+# SAFETY LIMITS: Preserve uncertain or required downloads; no forced import or blind library
+#   deletion; obey action windows, budgets and native read-back.
+# COORDINATION: Hand verified payload disposition to media_cleanup; honour backups, updates and
+#   integrity holds; delegate weekly backlog to media_stack_report.
+# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
+# END CURRENT OPERATIONAL PURPOSE
 # BEGIN SHARED PATH DISCOVERY
 pd_query() {
     local cache_enabled="${USER_SCRIPT_DISCOVERY_CACHE_ENABLE:-0}"
@@ -183,20 +194,6 @@ pd_notice(){ if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line INF
 
 pd_error(){ local detail;detail=$(jq -r '.error // "Path discovery unavailable"' <<<"${1:-}" 2>/dev/null) || detail='Path discovery unavailable';if declare -F usr_ops_log_line >/dev/null;then usr_ops_log_line WARNING discovery "Path discovery deferred: $detail; no guessed mapping will be used" >&2;else printf 'Path discovery deferred: %s; no guessed mapping will be used.\n' "$detail" >&2;fi; }
 # END SHARED PATH DISCOVERY
-# BEGIN CURRENT OPERATIONAL PURPOSE
-# PURPOSE: Monitor Arr/SAB health and automate proven download-workflow recovery.
-# WORKFLOW: Collect native health, queues and history; prepare bounded recovery proofs before
-#   native action windows; repair monitoring identities only from two authoritative proofs;
-#   resume missing-media catalogue pages, batch eligible lifecycle checkpoints;
-#   submit guarded Auto imports/searches; reconcile retained-source reporting from native
-#   evidence; consolidate routine mail daily with bounded urgent service/state alerts;
-#   retain exact baselines for user-reviewed historical notices without inferring import.
-# SAFETY LIMITS: Preserve uncertain or required downloads; no forced import or blind library
-#   deletion; obey action windows, budgets and native read-back.
-# COORDINATION: Hand verified payload disposition to media_cleanup; honour backups, updates and
-#   integrity holds; delegate weekly backlog to media_stack_report.
-# REFERENCE: docs/script-reference-map.md links CLI commands, settings and workflows.
-# END CURRENT OPERATIONAL PURPOSE
 # BEGIN DYNAMIC MEDIA POLICIES
 md_query() {
     local cache_enabled="${USER_SCRIPT_DISCOVERY_CACHE_ENABLE:-0}"
@@ -848,6 +845,8 @@ usr_ops_notify() {
 
 usr_ops_execution_record() (
     local phase="$1" started="$2" pid="$3" rc="${4:-0}" process_start root="${USR_OPS_EXECUTION_ROOT:-/run/user-script-execution}" file tmp now boot old='{}' status
+    local release="${SCRIPT_VERSION:-${VERSION:-unknown}}"
+    [[ "${OPS_SCRIPT_ID:-}" != media_cleanup ]] || release="${MC_VERSION:-unknown}"
     [[ "${OPS_SCRIPT_ID:-}" =~ ^[a-z0-9_]+$ && ! -L "$root" ]] || return 1
     mkdir -p "$root" || return 1;file="$root/$OPS_SCRIPT_ID.json"
     [[ ! -L "$file" ]] || return 1
@@ -858,8 +857,8 @@ usr_ops_execution_record() (
     [[ "$phase" != finish ]] || process_start=$(jq -r '.processStart // ""' <<<"$old")
     status=RUNNING;[[ "$phase" != finish ]] || { status=COMPLETED;((rc==0)) || status=FAILED; }
     tmp=$(mktemp "$root/.execution.XXXXXX") || return 1;trap 'rm -f -- "$tmp"' EXIT
-    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
-      '$old+{schema:1,name:$name,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
+    jq -n --argjson old "$old" --arg processStart "$process_start" --arg name "$OPS_SCRIPT_ID" --arg version "$release" --arg boot "$boot" --arg status "$status" --argjson started "$started" --argjson at "$now" --argjson pid "$pid" --argjson rc "$rc" \
+      '$old+{schema:1,name:$name,scriptVersion:$version,boot:$boot,executionStatus:$status,startedAt:$started,observedAt:$at,pid:$pid,processStart:$processStart,lastExitCode:$rc} |
        if $status!="RUNNING" then .finishedAt=$at|.durationSeconds=($at-$started)|.lastCompletedAt=$at|if $rc==0 then .lastSuccessAt=$at else . end
        else .previousRun={startedAt:$old.startedAt,finishedAt:$old.finishedAt,status:$old.executionStatus,exitCode:$old.lastExitCode,durationSeconds:$old.durationSeconds}|.finishedAt=null|.durationSeconds=null|.lastExitCode=null end' >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file" || return 1
     local persistent="${USR_OPS_EXECUTION_PERSISTENT_ROOT:-/mnt/vault/cloud/logs/script/user_scripts_status/execution}" fd export_fd
@@ -1059,7 +1058,7 @@ usr_ops_storage_prepare() {
         mkdir -p -- "$root/$part" || return 1
     done
     if [[ "${OPS_SCRIPT_ID:-}" == media_cleanup ]];then
-        for part in state/arr state/sab state/quarantine receipts/arr receipts/sab receipts/quarantine reports/arr reports/sab reports/quarantine cache/arr cache/sab cache/quarantine;do
+        for part in state/arr state/sab receipts/arr receipts/sab reports/arr reports/sab cache/arr cache/sab;do
             [[ ! -L "$root/$part" && ( ! -e "$root/$part" || -d "$root/$part" ) ]] || return 1
             mkdir -p -- "$root/$part" || return 1
         done
@@ -12146,11 +12145,11 @@ fi
 }
 
 sab_filesystem_scan_due() {
-    local last
-    last=$(jq -r '.monitor.sabFilesystemLastSuccessfulAt // 0' "$STATE_FILE")
+    local last cursor snapshot
+    # One coherent state read per due check, rather than parsing the full ledger twice.
+    snapshot=$(jq -r '[.monitor.sabFilesystemLastSuccessfulAt // 0,.monitor.sabFilesystemCursor // ""]|@tsv' "$STATE_FILE") || return 1
+    IFS=$'\t' read -r last cursor <<<"$snapshot"
     [[ "$last" =~ ^[0-9]+$ ]] || last=0
-    local cursor
-    cursor=$(jq -r '.monitor.sabFilesystemCursor // ""' "$STATE_FILE")
     [[ -n "$cursor" ]] || (( last<=0 || START_TIME-last >= SAB_FILESYSTEM_SCAN_INTERVAL_MINUTES*60 ))
 }
 
