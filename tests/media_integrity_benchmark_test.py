@@ -16,6 +16,7 @@ with tempfile.TemporaryDirectory() as d:
  m.run_process=run;m.STOP='';m.CONTROL_MODE='run';a=m.Audit(cfg,copy.deepcopy(state));a.checkpoint=lambda *a,**k:None
  before=copy.deepcopy(a.state['files'])
  with contextlib.redirect_stdout(io.StringIO()):profile=m.benchmark_workers(a,False)
+ assert a.stats['targeted'] is True
  assert profile['complete'] and [r['workers'] for r in profile['phases']]==[1,2,2,1]
  assert a.state['files']==before and profile['approvedWorkers'] in (1,2) and all(r['files']==4 for r in profile['phases'])
 print('Balanced one/two-reader comparison preserves file coverage and requires complete measured phases')

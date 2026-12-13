@@ -135,3 +135,13 @@ jq '.sentAt=0' "$STATE_DIR/state/notified.json" >"$fixture/receipt";mv "$fixture
 write_report WARNING 'Weekly reminder opportunity'
 jq -e --slurpfile first "$fixture/shown-first" '[.displayedFindingIds[]|select(. as $id|($first[0]|index($id))==null)]|length==4' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
 printf 'Priority incidents remain visible; separate audit evidence and weekly-only omitted-row rotation passed\n'
+
+# API-only ticks and benchmark slices intentionally do not inventory libraries.
+# Their absence of inventory must never produce a false missing-coverage email.
+printf '{"schema":1,"files":{}}' | gzip -c >"$STATE_FILE"
+printf '{"mode":"recovery_tick","inventoryComplete":false}' >"$TMP_DIR/stats.json"
+MODE=tick;RECOVERY_NOTE="";old_calls=$(wc -l <"$fixture/calls")
+write_report OK 'API-only follow-up; inventory intentionally not performed'
+[[ $(wc -l <"$fixture/calls") == "$old_calls" ]]
+jq -e '.auditAttention==false and .notification=="suppressed"' "$STATUS_DIR/media_integrity_recovery.json" >/dev/null
+printf 'Read-only API ticks do not create false incomplete-inventory alerts\n'

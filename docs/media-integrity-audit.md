@@ -314,7 +314,7 @@ remain separate from the current device state. A real device failure is not hidd
 because some earlier ranges passed. Partial decoded progress prevents false
 scan-stalled warnings even before an entire sample cycle completes.
 
-`bash script --benchmark-workers` performs an ABBA comparison (one, two, two,
+`bash script --benchmark-workers` performs a warm-up followed by an ABBA comparison (one, two, two,
 one readers) over four unchanged probed files using five-second samples. Each
 phase must complete; incomplete, noisy or insufficient results select one reader.
 No benchmark sample is credited to production coverage. The same guards, native

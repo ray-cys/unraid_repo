@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.9.0"
+readonly SCRIPT_VERSION="4.9.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1941,7 +1941,7 @@ render_report() {
         oldestPendingObservedAt:([$state[0].files[]|select((.verifiedAt // 0)==0)|.observedAt // empty]|min),
         pendingAgeUnknown:([$state[0].files[]|select((.verifiedAt // 0)==0 and (.observedAt // 0)==0)]|length)},
        coverageStatus:(if ($progress[0].overall.awaitingVerification // 0)>0 then "INCOMPLETE" else "CURRENT_CYCLE_COMPLETE" end),
-       auditAttention:($state[0].replacementCircuit.active==true or $stats[0].gpuStatus=="unavailable" or $progress[0].capacity.attention==true or $note!="" or ($stats[0].inventoryErrors // 0)>0 or ($stats[0].inventoryComplete==false and ($stats[0].targeted // false)!=true)),recoveryActions:($jobs|length),recoveryAttention:($attention|length),replacementCandidates:($candidates|length),activeFindings:($issues|length),actionableFindings:($actionable|length),recoveries:([$jobs[]|select(.value.status=="recovered")]|length),
+       auditAttention:($state[0].replacementCircuit.active==true or $stats[0].gpuStatus=="unavailable" or $progress[0].capacity.attention==true or $note!="" or ($stats[0].inventoryErrors // 0)>0 or ($mode=="scan" and $stats[0].inventoryComplete==false and ($stats[0].targeted // false)!=true)),recoveryActions:($jobs|length),recoveryAttention:($attention|length),replacementCandidates:($candidates|length),activeFindings:($issues|length),actionableFindings:($actionable|length),recoveries:([$jobs[]|select(.value.status=="recovered")]|length),
        findingKeys:[$actionable|sort_by(.value.issue.id)[]|.value.issue.id+":"+.value.issue.kind+":"+(.value.issue.confirmed|tostring)+":"+((.value.issue.confirmedRuns // 0)>=2|tostring)],
        recoveryAttentionKeys:[$attention[].notice],displayedFindingIds:[$displayed[].value.issue.id],noticeKeys:[$notices[:$max][].notice],
        summary:("Media integrity: "+$effective+"; findings="+($issues|length|tostring)+"; replacement candidates="+($candidates|length|tostring)+"; replacement updates="+($notices|length|tostring)+"; sample checks current="+($progress[0].overall.sampledCurrent|tostring)+"/"+($progress[0].overall.total|tostring)),
@@ -3277,13 +3277,16 @@ def benchmark_workers(audit,publish=True):
         candidates.append(path)
     # Distinct libraries/codecs/sizes where recorded; all paths are reopened with
     # the normal no-symlink/unchanged-file guards in isolated readers.
+    proven=[p for p in candidates if (audit.state['files'][p].get('sample') or {}).get('verifiedAt',0)>0]
+    if len(proven)>=4:candidates=proven
     candidates=sorted(candidates,key=lambda p:(tuple(audit.state['files'][p].get('codecs',[])),int(audit.state['files'][p]['identity'][2])))
     if len(candidates)<4:raise ValueError('Not enough unchanged probed files for concurrency benchmark')
     picks=list(dict.fromkeys([candidates[0],candidates[len(candidates)//3],candidates[2*len(candidates)//3],candidates[-1]]))
-    phases=[];success=True;durations={1:[],2:[]}
-    for workers in (1,2,2,1):
+    phases=[];warmup=None;success=True;durations={1:[],2:[]}
+    for phase_index,workers in enumerate((2,1,2,2,1)):
+        warming=phase_index==0
         if audit.remaining()<35:success=False;break
-        phase=time.monotonic();complete=0
+        phase=time.monotonic();complete=0;gpu_ranges=0;cpu_audio=0;fallbacks=0
         for offset in range(0,len(picks),workers):
             if audit.remaining()<10:success=False;break
             paths=picks[offset:offset+workers];scratch={'schema':1,'hostRoot':audit.cfg['hostRoot'],'libraries':audit.cfg['libraries'],'toolset':audit.cfg['toolset'],'files':{p:copy.deepcopy(audit.state['files'][p]) for p in paths}}
@@ -3293,17 +3296,23 @@ def benchmark_workers(audit,publish=True):
             sub=Audit(cfg,scratch);sub.checkpoint=lambda *a,**k:None
             results,wall=isolated_samples(sub,paths,False)
             complete+=sum(bool((r.get('entry',{}).get('sample') or {}).get('verifiedAt')) for r in results)
-            if any(r.get('error') for r in results):success=False
-        elapsed=time.monotonic()-phase;durations[workers].append(elapsed)
-        phases.append({'workers':workers,'seconds':round(elapsed,3),'files':complete})
-        if complete!=len(picks):success=False
+            gpu_ranges+=sum(r.get('stats',{}).get('gpuVideoRangesPassed',0) for r in results)
+            cpu_audio+=sum(r.get('stats',{}).get('cpuAudioRangesPassed',0) for r in results)
+            fallbacks+=sum(r.get('stats',{}).get('gpuFallbacks',0) for r in results)
+            if not warming and any(r.get('error') for r in results):success=False
+        elapsed=time.monotonic()-phase
+        measured={'workers':workers,'seconds':round(elapsed,3),'files':complete,'gpuVideoRanges':gpu_ranges,'cpuAudioRanges':cpu_audio,'gpuFallbacks':fallbacks}
+        if warming:warmup=measured
+        else:
+            durations[workers].append(elapsed);phases.append(measured)
+            if complete!=len(picks):success=False
     ratio=(sum(durations[1])/sum(durations[2])) if len(durations[1])==2 and len(durations[2])==2 and sum(durations[2])>0 else 0
     # Keep explicit budgets and a meaningful margin; noisy/incomplete results
     # never enable parallel production readers.
     approved=2 if success and ratio>=1.15 else 1
     audit.state['workerBenchmark']={'at':int(time.time()),'fingerprint':audit.cfg.get('benchmarkFingerprint'),'approvedWorkers':approved,
-        'speedup':round(ratio,3),'complete':success,'phases':phases,'files':len(picks),'policy':'ABBA; minimum 15 percent measured throughput improvement; runtime admission requires 8 GiB available RAM'}
-    audit.stats.update(mode='benchmark',reason='Concurrency benchmark completed; selected '+str(approved)+' sample worker(s); no library coverage credited',benchmark=audit.state['workerBenchmark'])
+        'speedup':round(ratio,3),'complete':success,'warmup':warmup,'phases':phases,'files':len(picks),'policy':'Warm-up then ABBA; minimum 15 percent measured throughput improvement; runtime admission requires 8 GiB available RAM'}
+    audit.stats.update(mode='benchmark',targeted=True,reason='Concurrency benchmark completed; selected '+str(approved)+' sample worker(s); no library coverage credited',benchmark=audit.state['workerBenchmark'])
     audit.dirty=True
     if publish:audit.checkpoint(True);emit({'type':'complete','stats':audit.stats})
     return audit.state['workerBenchmark']
