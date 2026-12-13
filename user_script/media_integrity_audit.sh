@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.9.2"
+readonly SCRIPT_VERSION="4.9.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -3607,7 +3607,7 @@ class Audit:
     def run_tool(self,args,fd,seconds):
         if not self.wait_slot():return {'code':-1,'out':'','err':'','stop':'cancelled','wall':0}
         result=run_process(args,fd,min(seconds,max(.1,self.remaining()-2),max(.1,self.file_deadline-time.monotonic()) if self.file_deadline else seconds),self.beat,self.cfg['memoryMiB'])
-        phase='probe' if args[0]=='ffprobe' else 'gpu_video' if '-hwaccel' in args else 'software_audio' if '-vn' in args else 'software_video_audio' if args[0]=='ffmpeg' else 'gpu_setup'
+        phase='probe' if args[0]=='ffprobe' else 'gpu_video' if '-hwaccel' in args else 'software_audio' if '-vn' in args or ('-map' in args and '-vf' not in args) else 'gpu_setup' if args[0]!='ffmpeg' or ('-f' in args and args[args.index('-f')+1]=='lavfi') else 'software_video_audio'
         profile=self.stats.setdefault('phaseWallSeconds',{});profile[phase]=profile.get(phase,0)+result['wall']
         startup=result.get('startupWallSeconds')
         if startup is not None:self.stats['decoderStartupWallSeconds']=self.stats.get('decoderStartupWallSeconds',0)+startup
