@@ -55,7 +55,7 @@ write_report OK 'Recovered worker'
 # Findings and recovery failures must contain useful actions/evidence, while
 # changed progress alone must not resend the same incident.
 RECOVERY_FILE="$STATE_DIR/recovery.json"
-jq '.files["series/Example/episode.mkv"]={identity:["1","2","3","4","5"],issue:{id:"finding",kind:"decode_error",proofVersion:6,origin:"decode",confirmationMethod:"dual-normal-video-v2",streamEvidence:[{primary:true,type:"video",dualNormalFailed:true,kind:"decode_error",exit:1}],confirmationKey:"fixture",confirmed:true,confirmedRuns:2,evidence:"Invalid NAL unit",offset:600}}' "$TMP_DIR/state.json" >"$fixture/new-state"
+jq '.files["series/Example/episode.mkv"]={identity:["1","2","3","4","5"],issue:{id:"finding",kind:"decode_error",proofVersion:7,origin:"decode",confirmationMethod:"dual-normal-video-v2",streamEvidence:[{primary:true,type:"video",dualNormalFailed:true,kind:"decode_error",exit:1}],confirmationKey:"fixture",confirmed:true,confirmedRuns:2,evidence:"Invalid NAL unit",offset:600}}' "$TMP_DIR/state.json" >"$fixture/new-state"
 gzip -c "$fixture/new-state" >"$STATE_FILE"
 jq -n --argjson now "$(date +%s)" '{schema:1,workflow:"arr-native",actions:{("a"*64):{app:"Sonarr",parentId:20,fileId:31,targets:[32],path:"series/Example/episode.mkv",identity:["1","2","3","4","5"],events:[],status:"review",startedAt:$now,updatedAt:$now,reason:"Search response unavailable; no retry"}}}' >"$RECOVERY_FILE"
 write_report WARNING 'Recovery needs review'
@@ -96,13 +96,13 @@ old_calls=$(wc -l <"$fixture/calls")
 write_report WARNING 'Initial transient audit problem; retry scheduled'
 [[ $(wc -l <"$fixture/calls") == "$old_calls" ]]
 jq -e '.notification=="suppressed" and .activeFindings==1 and .replacementCandidates==0 and .actionableFindings==0' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
-gzip -dc "$STATE_FILE" | jq '.files[].issue.alertable=true' | gzip -c >"$fixture/persistent.gz";mv "$fixture/persistent.gz" "$STATE_FILE"
+gzip -dc "$STATE_FILE" | jq '.files[].issue |= (.alertable=true | .kind="unverified_tool_or_resource" | .evidence="Persistent verifier resource failure")' | gzip -c >"$fixture/persistent.gz";mv "$fixture/persistent.gz" "$STATE_FILE"
 write_report WARNING 'Persistent audit problem; no replacement authorised'
 [[ $(wc -l <"$fixture/calls") == $((old_calls+1)) ]]
 jq -e '.notification=="sent" and .replacementCandidates==0 and .actionableFindings==1' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
 printf 'Initial transient findings remain quiet; persistent audit problems notify without replacement candidates\n'
 # Replacement counts and wording use the same primary-proof requirement.
-gzip -dc "$STATE_FILE" | jq '.files["movies/transient.mkv"] |= (. as $f | .issue={id:"primary",kind:"decode_error",identity:$f.identity,proofVersion:6,origin:"decode",confirmationMethod:"dual-normal-video-v2",confirmationKey:"fixture",confirmed:true,confirmedRuns:2,streamEvidence:[{index:0,type:"video",codec:"h264",primary:true,dualNormalFailed:true,kind:"decode_error",exit:1,complete:false}]})' | gzip -c >"$fixture/primary.gz";mv "$fixture/primary.gz" "$STATE_FILE"
+gzip -dc "$STATE_FILE" | jq '.files["movies/transient.mkv"] |= (. as $f | .issue={id:"primary",kind:"decode_error",identity:$f.identity,proofVersion:7,origin:"decode",confirmationMethod:"dual-normal-video-v2",confirmationKey:"fixture",confirmed:true,confirmedRuns:2,streamEvidence:[{index:0,type:"video",codec:"h264",primary:true,dualNormalFailed:true,kind:"decode_error",exit:1,complete:false}]})' | gzip -c >"$fixture/primary.gz";mv "$fixture/primary.gz" "$STATE_FILE"
 write_report WARNING 'Confirmed primary failure fixture'
 jq -e '.replacementCandidates==1 and (.body|contains("Primary-video failure")) and (.body|contains("#0 video (h264; primary)"))' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
 gzip -dc "$STATE_FILE" | jq '.files[].issue.streamEvidence[].primary=false' | gzip -c >"$fixture/aux.gz";mv "$fixture/aux.gz" "$STATE_FILE"
@@ -116,7 +116,7 @@ write_report WARNING 'Same finding; more progress'
 [[ $(wc -l <"$fixture/calls") == "$old_calls" ]]
 jq -e '.progress.run.uniqueFilesAttempted==42 and .progress.lastActivity.attempt.path=="movies/Example.mkv" and .notification=="suppressed"' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
 # Quiet transient rows cannot hide a primary failure beyond the display limit.
-jq -n --argjson now "$(date +%s)" '{schema:1,files:((reduce range(0;12) as $i ({}; .["movies/Quiet\($i)/file.mkv"]={identity:["1","2","3","4","5"],issue:{id:("quiet"+($i|tostring)),kind:"unverified_timeout",confirmed:false,confirmedRuns:0,alertable:false,firstSeen:1,evidence:"timeout"}})) + {"movies/Critical/file.mkv":{identity:["1","2","3","4","5"],issue:{id:"priority",kind:"decode_error",identity:["1","2","3","4","5"],proofVersion:6,origin:"decode",confirmationMethod:"dual-normal-video-v2",confirmationKey:"fixture",confirmed:true,confirmedRuns:2,firstSeen:$now,streamEvidence:[{index:0,type:"video",codec:"h264",primary:true,dualNormalFailed:true,kind:"decode_error",exit:1,complete:false}],evidence:"Invalid NAL"}}})}' | gzip -c >"$STATE_FILE"
+jq -n --argjson now "$(date +%s)" '{schema:1,files:((reduce range(0;12) as $i ({}; .["movies/Quiet\($i)/file.mkv"]={identity:["1","2","3","4","5"],issue:{id:("quiet"+($i|tostring)),kind:"unverified_timeout",confirmed:false,confirmedRuns:0,alertable:false,firstSeen:1,evidence:"timeout"}})) + {"movies/Critical/file.mkv":{identity:["1","2","3","4","5"],issue:{id:"priority",kind:"decode_error",identity:["1","2","3","4","5"],proofVersion:7,origin:"decode",confirmationMethod:"dual-normal-video-v2",confirmationKey:"fixture",confirmed:true,confirmedRuns:2,firstSeen:$now,streamEvidence:[{index:0,type:"video",codec:"h264",primary:true,dualNormalFailed:true,kind:"decode_error",exit:1,complete:false}],evidence:"Invalid NAL"}}})}' | gzip -c >"$STATE_FILE"
 write_report WARNING 'Priority ordering fixture'
 jq -e '.activeFindings==13 and .actionableFindings==1 and .displayedFindingIds==["priority"] and (.body|contains("- movies/Critical/file.mkv")) and (.body|contains("Quiet pending verification=12"))' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
 # Preserve the primary incident while exposing its separate audit limitation.

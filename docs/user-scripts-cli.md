@@ -444,6 +444,7 @@ for evidence-based reconciliation.
 
 ## 13. media_integrity_audit
 
+- `us media_integrity_audit --benchmark-workers`: bounded read-only one/two-reader performance comparison. Saves an expiring, environment-bound admission profile; does not credit library coverage or perform Arr mutations. Incomplete/no-gain results retain one reader.
 - `us media_integrity_audit --evidence-status`: concise saved normal-scan, decode-progress and pending-coverage evidence; no media or Docker access.
 - `us media_integrity_audit`: bounded inventory and primary-stream sample checks; suspicious files and
   imported replacements get deep verification. Sample coverage is separate from

@@ -19,7 +19,7 @@ source "$AUDIT_SOURCE"
 # Rebind the copied function to this harmless fixture entry point.
 eval "$(declare -f priority_dispatch)"
 AUTO_RECOVERY_ENABLED=true
-STATE_DIR=$FIXTURE_ROOT;STATE_FILE=$STATE_DIR/state.json.gz;RECOVERY_FILE=$STATE_DIR/recovery.json
+STATE_DIR=$FIXTURE_ROOT;mkdir -p "$STATE_DIR/state" "$STATE_DIR/logs";STATE_FILE=$STATE_DIR/state.json.gz;RECOVERY_FILE=$STATE_DIR/recovery.json
 LOCK_FILE=$STATE_DIR/audit.lock;PRIORITY_DISPATCH_LOCK=$STATE_DIR/dispatch.lock;RECOVERY_ALLOW_GRAB=false
 CONFIRMATION_DELAY_SECONDS=1800
 recovery_valid(){ return 0; }

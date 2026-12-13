@@ -86,7 +86,12 @@ replacement verification. Existing continuous range progress is preserved.
 One decoder worker uses up to four video threads, one audio/filter thread, nice 15
 and best-effort I/O priority 7. Each decoder has a 2-GiB virtual-address-space limit;
 this is not a Docker memory setting. Scheduler support determines I/O-priority
-behavior. No GPU or concurrent multi-file decoding is enabled.
+behavior. GPU-first video checks retain separate software audio verification.
+One parent commits state. It may launch two isolated sample readers only after
+`--benchmark-workers` measures at least a 15% throughput improvement. The profile
+expires after 30 days or a decoder/image/kernel/driver fingerprint change; low
+available host memory (below 8 GiB), insufficient container memory headroom, playback/host controls or an absent/incomplete
+benchmark retain one reader. Quiet broad scans renew expired profiles within a bounded three-minute allowance; failed renewals back off for seven days and never delay queued imports or replacements. Confirmation and full replacement checks stay serial.
 
 Active Plex playback transcoding and remote-backup locks reduce subsequent decoder
 commands to one video thread. Direct playback and verified background Plex analysis
@@ -211,7 +216,7 @@ bash script --recover-only     # Bounded native recovery/priority verification;
 ```
 
 Normal execution without options performs the scheduled audit. Internal
-`--recovery-tick` performs bounded API-only follow-up when recovery is enabled;
+`--recovery-tick` performs bounded API-only follow-up and import-receipt admission;
 it does not replace the normal audit schedule or start an inventory/full scan.
 
 ## Prompt confirmation and retention-priority verification
@@ -221,19 +226,19 @@ dispatches a detached, single-instance priority worker only when needed. It rele
 monitor locks before the worker runs; no persistent cron is added. Each worker has
 a 30-minute ceiling and resumable per-file slices. Confirm suspicious intervals in
 a separate invocation after 30 minutes rather than waiting for the next broad scan.
-New grabs use odd Singapore hours from :05 inclusive to :12 exclusive, aligned
-with the monitor’s :05–:15 corrective-action window. The final three minutes are
-reserved for in-flight work; verification/reconciliation can continue outside
-new-grab windows. Existing retry cooldowns and import grace are unchanged.
+New grabs require the fresh native SAB resume-slot policy published by the media
+health monitor. The final three minutes of the permitted action window remain
+reserved for in-flight work. Verification and reconciliation can continue outside
+new-grab windows, subject to host/backup/playback controls. Existing cooldowns
+and import grace are unchanged.
 
-After a proven native import, prioritize all-stream full verification with a six-hour
+After a proven native replacement import, prioritize all-stream full verification with a six-hour
 goal, shortened further for smaller native retention. Alert when that goal is missed;
 retain the actual retention deadline separately. Do not admit additional repairs
 when verification is overdue. Native bins may expire regardless: no rollback or
 verification-before-purge guarantee is implied. Hubble currently retains Arr bins
-for two days. Queued post-processing is intentional: allow the next four-hour batch
-plus two hours for import, and report downloads with twelve hours of no observed
-progress without blindly downloading again.
+for two days. Queued post-processing is intentional. Current native scheduling evidence defines
+expected waits; an unverified wait never authorizes another download.
 
 A replacement independently confirmed corrupt can be rebased onto its exact current
 Arr file, with unchanged profile/target proof, failed-release exclusion and a four-hour
@@ -250,7 +255,7 @@ record is `priority-dispatch.json`; its worker log rotates at 1 MiB with one old
 
 ## Independent GPU/software confirmation
 
-Current corruption proof is version 5. On CPU-detected suspicious ranges, Intel
+Current corruption proof is version 7. Confirmation keys bind the decoder-environment fingerprint; changed environments require fresh independent confirmation. On CPU-detected suspicious ranges, Intel
 H.264/HEVC video can use a separate normal-handling VAAPI process to confirm the
 fault. First generate a tiny same-codec/bit-depth known input in container shared
 memory and prove hardware decoding and complete progress. A real hardware-frame
@@ -278,3 +283,48 @@ independent storage/container findings remain visible. A short progress footer
 includes inspected files, sample/full coverage, decoder counts and the last file.
 Detailed range/library diagnostics remain in the report/state rather than repeated
 in every email. Healthy unchanged checks and duplicate outcomes remain suppressed.
+
+
+## Ordinary imports, queues and performance
+
+The existing monitor tick reads its exact native import receipts. Conflict-free
+records are shortlisted by native application, parent, target and file ID; the
+current target/file ownership and current mapped path are re-read through Arr.
+Renames follow the current native path. Superseded IDs close only that sample
+request; no import, deletion or repair is inferred. At most eight receipts are
+checked within an eight-second admission budget. Completed exact-file receipts
+are indexed once and skipped. The bounded `state/import-priority.json` queue
+retains at most 2,000 requests for 14 days; older or overflow media remains in normal library coverage.
+
+Ordinary imports enter targeted **sampling**, not replacement/full-proof work.
+The ten-minute file settle guard remains. Sampling works even when automatic
+replacement is disabled. Queue and application reads never grant mutation
+permission. One heap-based queue is built per inventory; only the affected file
+is requeued. Earliest replacement deadlines get priority, with bounded service
+shares for imports, baseline coverage and investigations. Quiet decoder/tool,
+short/empty-range and auxiliary-track findings stay in sampling. They cannot
+promote routine files into all-stream full decoding. Genuine primary failures,
+read faults, explicit full follow-ups and replacements retain their safeguards.
+
+`stats.phaseWallSeconds` separates probing, hardware video, software audio,
+software video/audio and GPU setup. Startup-to-first-progress and checkpoint
+serialization time are measured separately; startup includes seeking and decoder
+initialization, not pure disk latency. Whole-run GPU totals and fallback categories
+remain separate from the current device state. A real device failure is not hidden
+because some earlier ranges passed. Partial decoded progress prevents false
+scan-stalled warnings even before an entire sample cycle completes.
+
+`bash script --benchmark-workers` performs an ABBA comparison (one, two, two,
+one readers) over four unchanged probed files using five-second samples. Each
+phase must complete; incomplete, noisy or insufficient results select one reader.
+No benchmark sample is credited to production coverage. The same guards, native
+single-run lock, low priorities, cancellation and decoder cleanup apply. Only the
+profile and benchmark execution evidence are published; normal scan/decode
+freshness is retained. No new cron or Docker configuration is installed.
+
+A matching primary-decoder failure affecting at least three different title
+folders after a decoder-environment change pauses **new replacement admissions**.
+The hold is journalled in `replacementCircuit`; it remains while those findings
+are unresolved. Existing replacement verification and read-only diagnosis continue.
+Clean rechecks or complete-inventory removal of the affected findings release the
+hold; elapsed time alone is not approval to resume uncertain replacements.
