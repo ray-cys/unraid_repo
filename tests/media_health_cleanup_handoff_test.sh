@@ -30,3 +30,14 @@ monitor_refresh_cleanup_handoffs;jq -e '.monitor.cleanupHandoffs.exact.status=="
 START_TIME=$((START_TIME+21600));preview_json=$(jq '.[0].episodes[0].id=12' <<<"$preview_json")
 monitor_refresh_cleanup_handoffs;jq -e '.monitor.cleanupHandoffs.exact.checkedAt==121600' "$STATE_FILE" >/dev/null
 printf 'Exact target/SAB binding, importable-source preservation, non-upgrade report-only scope, unchanged receipt reuse and wrong-identity refusal passed\n'
+
+MEDIA_CLEANUP_BLOCKERS_FILE="$f/absent"
+START_TIME=100000
+# Use the real rendering snapshot: advisory context survives projection and does
+# not collapse into generic owner/size text or a manual-review instruction.
+jq '.monitor.cleanupHandoffs.exact.status="preserved_importable" | .monitor.cleanupHandoffs.exact.checkedAt=100000' "$STATE_FILE" >"$f/new";mv "$f/new" "$STATE_FILE"
+prepare_monitor_reporting_snapshot
+record=$(monitor_reporting_context '{"issueKey":"SAB:exact","source":"SABnzbd","title":"Exact episode","classification":"SAB_RECONCILED_SOURCE_PENDING","severity":"INFO","event":"new","detail":"Owner: Sonarr\nRemaining: 1 GB"}')
+rendered=$(notification_record_text "$record")
+[[ "$rendered" == *'not proven redundant'* && "$rendered" == *'no forced import, quarantine or library deletion'* && "$rendered" != *'Review the stated finding'* ]]
+printf 'Retained-copy advisory remains concise and explicit through the real reporting snapshot and mail formatter\n'

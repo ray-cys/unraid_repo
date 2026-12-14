@@ -55,7 +55,7 @@
     },
     "media_health_monitor": {
       "version": "3.51.0",
-      "sha256": "92cf07df6a93ab5805a3eadef5350301dc03f93b9e9808f77d48cc698e6d5bad"
+      "sha256": "83ed7b12dcf56b475ba173a6bef8709754b51d7c786c5777231bd6d80d6e8105"
     },
     "media_integrity_audit": {
       "version": "4.10.2",

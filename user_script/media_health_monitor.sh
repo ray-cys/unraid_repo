@@ -7987,7 +7987,7 @@ queue_group_notification() {
 
 prepare_monitor_reporting_snapshot() {
     MONITOR_REPORTING_SNAPSHOT="${TMP_DIR}/reporting-snapshot.json"
-    jq -c '{monitor:{missedImports:(.monitor.missedImports // {}),identityReview:(.monitor.identityReview // {}),sabSchedule:.monitor.sabSchedule},downloadLedger:(.downloadLedger // {}|
+    jq -c '{monitor:{missedImports:(.monitor.missedImports // {}),identityReview:(.monitor.identityReview // {}),cleanupHandoffs:(.monitor.cleanupHandoffs // {}),sabSchedule:.monitor.sabSchedule},downloadLedger:(.downloadLedger // {}|
       with_entries(.value|=with_entries(select(.key|IN("arrGrabbedAt","sabQueuedAt","arrQueueLastSeen","sabQueueLastSeen","firstSeen", "arrImportedAt","arrFailedAt","arrIgnoredAt","arrReconciledAt","sabCompletedAt","sabFailedAt","manuallyDismissedAt","historicalArchivedAt","flowEnrolled","targets","reconciliationLastScanOk")))))}' \
       "$STATE_FILE" >"$MONITOR_REPORTING_SNAPSHOT" || return 1
     local blockers="${MEDIA_CLEANUP_BLOCKERS_FILE:-/mnt/vault/cloud/logs/script/media_cleanup/state/sab/cleanup-blockers.json}"
@@ -8014,6 +8014,15 @@ monitor_reporting_context() {
           finding:(.detail // "Native import or earlier target-file evidence is recorded"|split("Action taken:")[0]|split("\n")[0]|ltrimstr("Finding: ")),
           action:"Corrected the alert classification. Native import and earlier file verification remain separate outcomes; no media was moved/deleted or import forced.",
           next:"Guarded media_cleanup assessment continues. Review only its specific source/destination blockers; this correction requires no acknowledgement."}
+      elif .classification=="SAB_RECONCILED_SOURCE_PENDING" then
+        ($state[0].monitor.cleanupHandoffs[$id] // {}) as $h |
+        (($h.checkedAt // 0)>=$now-25200 and ($h.checkedAt // 0)<=$now) as $fresh |
+        .reporting={status:"pending",outcome:"Downloaded copy preserved",
+          finding:(if $fresh and $h.status=="preserved_importable" then "Library target exists; native preview still considers the retained download importable. It is not proven redundant."
+                   elif $fresh and $h.status=="native_nonupgrade_review" then "Native preview reports a non-upgrade; exact source/disposition proof is still required before quarantine."
+                   else "Library target was verified; the downloaded copy still needs exact cleanup disposition proof. This is not a missing-import failure." end),
+          action:"Retained the downloaded copy and library verification evidence; no forced import, quarantine or library deletion.",
+          next:"Automatic evidence checks continue; media_cleanup owns guarded disposition. Preserve the copy while native preview or exact disposition remains uncertain; no acknowledgement is required."}
       elif .classification=="ARR_AUTOMATION" and (.detail // ""|contains("Acquisition status:")) then
         def named($prefix): [.detail // ""|split("\n")[]|select(startswith($prefix))|ltrimstr($prefix)]|first // "";
         .reporting={status:"pending",outcome:"Search completed; acquisition/import follow-up",finding:named("Finding: "),
