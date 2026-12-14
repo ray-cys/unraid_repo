@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.29.2"
+MC_VERSION="1.29.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -10092,6 +10092,18 @@ cleanup_current_targets_still_valid() {
         cleanup_native_preview_source_coverage "$TMP_DIR/final-source-receipt.json" "$(jq -r .sourcePath "$proof")" "$(jq -r .owner "$proof")" "$(jq -r .downloadId "$proof")" || return 1
     fi
 }
+
+# Advisory reports can explain a hold; they NEVER supply import/disposal proof.
+cleanup_handoff_reason() {
+    local owner="$1" id="${2,,}" item="$3" file="${CLEANUP_HANDOFF_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/receipts/cleanup-handoffs.json}"
+    [[ -f "$file" && ! -L "$file" ]] || return 1
+    local reason
+    reason=$(jq -er --arg app "$owner" --arg id "$id" --argjson job "$item" --argjson now "$(date +%s)" '
+      select(.schema==1 and .authority=="report-only")|.downloads[$id]|
+      select(.schema==1 and .app==$app and .downloadId==$id and .authority=="report-only" and .checkedAt<=$now and $now-.checkedAt<=25200 and
+        .sab==($job|{nzo_id,name,storage,completed,category}))|.reason|select(type=="string" and length>0)' "$file") || return 1
+    POLICY_PROOF_REASON=$reason
+}
 # END CURRENT CLEANUP DESTINATIONS
 verify_durable_import_receipt() {
   local owner="$1" download_id="${2,,}" source_path="$3" proof_file="$4" item="$5"
@@ -10772,7 +10784,13 @@ verify_download_cleanup_proof() {
     verify_durable_import_receipt "$owner" "$id" "$path" "$proof" "$item" || durable_rc=$?
     if ((durable_rc==0));then rc=0;elif ((durable_rc!=11));then rc=$durable_rc;fi
   fi
-  if ((rc==11)); then verify_policy_disposition "$owner" "$id" "$path" "$proof" "$item"; return $?; fi
+  if ((rc==11));then
+    local policy_rc=0
+    verify_policy_disposition "$owner" "$id" "$path" "$proof" "$item" || policy_rc=$?
+    ((policy_rc!=0)) || return 0
+    rc=$policy_rc
+    cleanup_handoff_reason "$owner" "$id" "$item" || true
+  fi
   return "$rc"
 }
 
@@ -11280,9 +11298,10 @@ process_completed_jobs() {
       0) ;;
       10|11)
         ((HISTORY_UNPROVEN++)) || true
-        log "INFO" "Import history not proven; preserving: $job_name [$download_id]"
-        sab_cleanup_blocker "$download_id" "$owner" 'Exact download-to-target import or disposition proof unavailable; no deletion authorised' || return 1
-        policy_cleanup_record blocked 'Current exact import/disposition proof unavailable' "$source_path" || return 1
+        local preservation_reason="${POLICY_PROOF_REASON:-Exact download-to-target import or disposition proof unavailable; downloaded copy preserved; scheduled checks retry}"
+        log "INFO" "Downloaded copy preserved: $job_name [$download_id]; $preservation_reason"
+        sab_cleanup_blocker "$download_id" "$owner" "$preservation_reason" || return 1
+        policy_cleanup_record blocked "$preservation_reason" "$source_path" || return 1
         continue
         ;;
       12)

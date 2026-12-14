@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Import receipts change reporting only. They confer no cleanup/import authority.
 imported_payload_message() { printf '%s' 'Exact native import recorded; retained download source awaits guarded media_cleanup assessment'; }
-reconciled_source_message() { printf '%s' 'Earlier exact-target file verification is recorded on two scans; retained source still requires guarded cleanup assessment. This does not prove this download imported'; }
+reconciled_source_message() { printf '%s' 'Library target previously verified; downloaded copy preserved while cleanup proves its disposition. This is not a missing-import failure or proof that this download imported'; }
 prepare_imported_payload_index() {
     IMPORTED_PAYLOAD_INDEX="$TMP_DIR/imported-payload-index.json"
     printf '{}' >"$IMPORTED_PAYLOAD_INDEX"

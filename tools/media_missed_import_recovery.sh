@@ -91,13 +91,13 @@ missed_import_snapshot() {
     local profiles="$TMP_DIR/missed-profiles.json" formats="$TMP_DIR/missed-formats.json" profile="$TMP_DIR/missed-profile.json"
     local source="$TMP_DIR/missed-source.json" preview="$TMP_DIR/missed-preview.json" targets="$TMP_DIR/missed-targets.jsonl" row
     MISSED_IMPORT_NOTE_PENDING=false;MISSED_IMPORT_REASON_CODE=eligibility;MISSED_IMPORT_OWNERS='[]'
-    MISSED_IMPORT_REASON='Complete collector and exact unresolved download identity required'
-    automation_api_ready || return 1
+    MISSED_IMPORT_REASON='Complete collector and exact unresolved download identity required';MISSED_IMPORT_REASON_CODE=collector_incomplete
+    automation_api_ready "$app" import || return 1
     [[ "$id" =~ ^[a-z0-9-]+$ ]] || return 1
     jq -e --arg id "$id" --arg app "$app" '.downloadLedger[$id]|select(.app==$app and .flowEnrolled==true and
       ([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.historicalArchivedAt]|map(. // 0)|max)==0 and
       (.targets|type)=="object" and (.targets|length)>0 and (.targets|length)<=40)' "$STATE_FILE" >"$ledger" || return 1
-    MISSED_IMPORT_REASON='Existing policy, pack, manual hold or recovery workflow owns this download'
+    MISSED_IMPORT_REASON='Existing policy, pack, manual hold or recovery workflow owns this download';MISSED_IMPORT_REASON_CODE=workflow_owned
     row="${POLICY_STATE_FILE:-$STATE_DIR/state/policy-actions.json}"
     [[ ! -e "$row" ]] || { [[ -f "$row" && ! -L "$row" ]] && jq -e --arg id "$id" '.actions[$id]==null' "$row" >/dev/null; } || return 1
     row="${PACK_STATE_FILE:-$STATE_DIR/state/pack-actions.json}"
@@ -106,7 +106,7 @@ missed_import_snapshot() {
       jq -e --arg id "$id" '.jobs[$id]==null or (.jobs[$id]|(.status=="observing" or .status=="blocked") and (.queueIntentAt // 0)==0 and .disposalPlan==null)' "$row" >/dev/null || return 1
       jq -e --arg id "$id" 'all(.actions[];(.packId // "")!=$id)' "$AUTOMATION_STATE_FILE" >/dev/null || return 1
     fi
-    MISSED_IMPORT_REASON='Exact SAB completion is missing, failed, too recent or in the wrong category'
+    MISSED_IMPORT_REASON='Exact SAB completion is missing, failed, too recent or in the wrong category';MISSED_IMPORT_REASON_CODE=sab_completion
     local sab_history="$SAB_HISTORY" category="$SAB_TV_CATEGORY"
     [[ "$app" != Radarr ]] || category="$SAB_MOVIE_CATEGORY"
     if [[ "${MISSED_IMPORT_REFRESH_SAB:-false}" == true ]];then
@@ -121,10 +121,10 @@ missed_import_snapshot() {
       Sonarr) base="$AUTOMATION_SONARR_COMPLETE_ROOT";kind=episode;owner_kind=series;;
       Radarr) base="$AUTOMATION_RADARR_COMPLETE_ROOT";kind=movie;owner_kind=movie;;*) return 1;;
     esac
-    MISSED_IMPORT_REASON='SAB completed path is missing, unsafe or not an isolated job folder'
+    MISSED_IMPORT_REASON='SAB completed path is missing, unsafe or not an isolated job folder';MISSED_IMPORT_REASON_CODE=source_path
     [[ "$base" == /* && "$base" != / ]] || return 1
     folder=$(missed_import_folder "$(jq -r .storage "$sab")" "$base") || return 1
-    MISSED_IMPORT_REASON='Grab history must agree with every exact ledger target; mixed identities are protected'
+    MISSED_IMPORT_REASON='Grab history must agree with every exact ledger target; mixed identities are protected';MISSED_IMPORT_REASON_CODE=grab_identity
     IFS=$'\t' read -r root key < <(arr_reconciliation_connection "$app")
     fetch_arr_history_by_download_id "$app" "$id" "$history" || return 1
     jq -e --arg id "$id" --arg app "$app" --slurpfile d "$ledger" '
@@ -137,7 +137,7 @@ missed_import_snapshot() {
        else ($d[0].targets|length)==1 and ([$d[0].targets[]|select(.type=="movie")|.movieId]|sort)==([$g[].movieId]|unique|sort) end)' "$history" >/dev/null || return 1
     parent=$(jq -r '[.targets[]|.seriesId // .movieId]|unique|select(length==1)|.[0]' "$ledger")
     [[ "$parent" =~ ^[1-9][0-9]*$ ]] || return 1
-    MISSED_IMPORT_REASON='Durable prior import or manual disposition protects these targets from automatic resurrection'
+    MISSED_IMPORT_REASON='Durable prior import or manual disposition protects these targets from automatic resurrection';MISSED_IMPORT_REASON_CODE=prior_disposition
     jq -e --arg app "$app" --slurpfile wanted "$ledger" '
       all(.downloadLedger[]?|select(.app==$app and ((.arrImportedAt // 0)>0 or (.manuallyDismissedAt // 0)>0 or .reconciliationKind=="target-satisfied"));
         all(.targets[]?;. as $old|all($wanted[0].targets[];
@@ -148,7 +148,7 @@ missed_import_snapshot() {
       jq -e --arg app "$app" --slurpfile wanted "$ledger" 'all(.receipts[]?|select(.app==$app);all(.targets[];. as $prior|
         all($wanted[0].targets[];if $app=="Sonarr" then .seriesId!=$prior.parentId or .episodeId!=$prior.targetId else .movieId!=$prior.targetId end)))' "$row" >/dev/null || return 1
     fi
-    MISSED_IMPORT_REASON='Target is recovery-held, unmonitored, protected by tags, or profile evidence is unverified'
+    MISSED_IMPORT_REASON='Target is recovery-held, unmonitored, protected by tags, or profile evidence is unverified';MISSED_IMPORT_REASON_CODE=target_controls
     media_recovery_app_held "$app" "$parent" && return 1
     api_get "$root/$owner_kind/$parent" "$key" "$owner" && api_get "$root/qualityprofile" "$key" "$profiles" && api_get "$root/customformat" "$key" "$formats" || return 1
     media_control_tags_allow "$app" "$owner" || return 1
@@ -163,7 +163,7 @@ missed_import_snapshot() {
       runtime_budget_allows_optional_phase missed-import-proof && missed_import_assessment_time || return 1
       target=$(jq -r '.episodeId // .movieId' <<<"$row")
       [[ "$target" =~ ^[1-9][0-9]*$ ]] || return 1
-      MISSED_IMPORT_REASON='Every exact target must still be missing and monitored; prior imports/deletions are protected'
+      MISSED_IMPORT_REASON='Every exact target must still be missing and monitored; prior imports/deletions are protected';MISSED_IMPORT_REASON_CODE=target_not_missing
       api_get "$root/$kind/$target" "$key" "$object" && automation_target_history "$kind" "$target" "$root" "$key" "$prior" || return 1
       jq -e 'all(.records[];.eventType!="episodeFileDeleted" and .eventType!="movieFileDeleted" and .eventType!="downloadFolderImported")' "$prior" >/dev/null || return 1
       jq -e --argjson id "$target" --argjson parent "$parent" --arg app "$app" --argjson old "$row" --slurpfile owner "$owner" '
@@ -173,7 +173,7 @@ missed_import_snapshot() {
           (.seasonNumber as $season|any($owner[0].seasons[]?;.seasonNumber==$season and .monitored==true)) else true end)' "$object" >/dev/null || return 1
       jq --arg kind "$kind" '{type:$kind,key:($kind+":"+(.id|tostring)),episodeId:(if $kind=="episode" then .id else null end),movieId:(if $kind=="movie" then .id else null end),seriesId,seasonNumber,episodeNumber,preFileKnown:true,preFileId:0}' "$object" >>"$targets" || return 1
     done < <(jq -c '.targets[]' "$ledger")
-    MISSED_IMPORT_REASON='A current Arr/SAB job may own one of these targets; no competing import allowed'
+    MISSED_IMPORT_REASON='A current Arr/SAB job may own one of these targets; no competing import allowed';MISSED_IMPORT_REASON_CODE=target_ownership
     local sq="$TMP_DIR/missed-sonarr-queue.json" rq="$TMP_DIR/missed-radarr-queue.json" bq="$TMP_DIR/missed-sab-queue.json"
     fetch_arr_queue Sonarr "$SONARR_API_ROOT" "$SONARR_API_KEY" "$sq" && fetch_arr_queue Radarr "$RADARR_API_ROOT" "$RADARR_API_KEY" "$rq" && fetch_sab_queue "$bq" || return 1
     local index="$TMP_DIR/missed-fresh-index.json" ownership="$TMP_DIR/missed-fresh-ownership.json"
@@ -187,11 +187,17 @@ missed_import_snapshot() {
         return 1
     fi
     missed_import_assessment_time || return 1
-    MISSED_IMPORT_REASON='Complete stable source inventory and rejection-free native preview are required'
+    MISSED_IMPORT_REASON='Complete stable source inventory and rejection-free native preview are required';MISSED_IMPORT_REASON_CODE=source_inventory
     pack_source_inventory "$folder" "$base" "$source" || return 1
+    MISSED_IMPORT_REASON_CODE=native_preview
+    MISSED_IMPORT_REASON='Native import preview has not yet passed exact identity, source inventory and profile checks'
     query=$(jq -nr --arg folder "$folder" --arg id "$id" '"folder="+($folder|@uri)+"&downloadId="+($id|@uri)+"&filterExistingFiles=false"')
     api_get "$root/manualimport?$query" "$key" "$preview" || return 1
-    missed_import_preview_valid "$app" "$id" "$parent" "$source" "$targets" "$profile" "$preview" || return 1
+    if ! missed_import_preview_valid "$app" "$id" "$parent" "$source" "$targets" "$profile" "$preview";then
+      MISSED_IMPORT_REASON_CODE=native_preview_refused
+      MISSED_IMPORT_REASON="Native preview refused automatic import: $(jq -r '[.[]?.rejections[]?|(.reason // "unsupported native rejection")]|unique|.[0:5]|join("; ")' "$preview"). Exact identity, source coverage and profile requirements remain mandatory; payload retained. Native preview is rechecked at the next eligible assessment"
+      return 1
+    fi
     jq -n --arg app "$app" --arg id "$id" --arg folder "$folder" --arg signature "$signature" --slurpfile t "$targets" --slurpfile owner "$owner" --slurpfile sab "$sab" --slurpfile source "$source" --slurpfile preview "$preview" '
       {schema:1,app:$app,downloadId:$id,folder:$folder,profileSignature:$signature,sab:$sab[0],source:$source[0],preview:$preview[0],
        parentId:$owner[0].id,parentExternalId:(if $app=="Sonarr" then $owner[0].tvdbId else $owner[0].tmdbId end),
@@ -315,6 +321,7 @@ automation_missed_import_retries() {
       if ! runtime_budget_allows_optional_phase missed-import-assessment || ! missed_import_assessment_time;then break;fi
       assessed=$((assessed+1))
       app=$(jq -r .app <<<"$row");id=$(jq -r .id <<<"$row")
+      automation_api_ready "$app" import || continue
       count=$(jq --arg id "$id" --arg app "$app" '[.actions[]|select(.app==$app and .kind=="import-retry" and .downloadId==$id)]|length' "$AUTOMATION_STATE_FILE")
       last=$(jq --arg id "$id" --arg app "$app" '[.actions[]|select(.app==$app and .kind=="import-retry" and .downloadId==$id)|.startedAt]|max // 0' "$AUTOMATION_STATE_FILE")
       if ((count>=AUTOMATION_IMPORT_RETRY_MAX_ATTEMPTS));then missed_import_note "$id" false 'Three native Auto import attempts exhausted; payload preserved. Review the import/source blocker; no further retry or replacement search authorized' review retries_exhausted;continue;fi
@@ -331,7 +338,7 @@ automation_missed_import_retries() {
       fi
       # Only the existing submission path can admit a command; it independently
       # checks the current clock/window, source, identity, maintenance and budget.
-      if [[ "$admission_open" != true || "${AUTOMATION_CONTROLS_OK:-false}" != true ]] || ! automation_action_budget;then
+      if [[ "$admission_open" != true ]] || ! automation_app_controls_ready "$app" import || ! automation_action_budget;then
         missed_import_note "$id" true 'Two exact source/target observations passed; awaiting the approved native SAB window, controls and shared action budget. Fresh dispatch checks remain mandatory' ready_waiting_window admission || return 1
         continue
       fi

@@ -89,3 +89,15 @@ cleanup_current_targets_still_valid() {
         cleanup_native_preview_source_coverage "$TMP_DIR/final-source-receipt.json" "$(jq -r .sourcePath "$proof")" "$(jq -r .owner "$proof")" "$(jq -r .downloadId "$proof")" || return 1
     fi
 }
+
+# Advisory reports can explain a hold; they NEVER supply import/disposal proof.
+cleanup_handoff_reason() {
+    local owner="$1" id="${2,,}" item="$3" file="${CLEANUP_HANDOFF_FILE:-/mnt/vault/cloud/logs/script/media_health_monitor/receipts/cleanup-handoffs.json}"
+    [[ -f "$file" && ! -L "$file" ]] || return 1
+    local reason
+    reason=$(jq -er --arg app "$owner" --arg id "$id" --argjson job "$item" --argjson now "$(date +%s)" '
+      select(.schema==1 and .authority=="report-only")|.downloads[$id]|
+      select(.schema==1 and .app==$app and .downloadId==$id and .authority=="report-only" and .checkedAt<=$now and $now-.checkedAt<=25200 and
+        .sab==($job|{nzo_id,name,storage,completed,category}))|.reason|select(type=="string" and length>0)' "$file") || return 1
+    POLICY_PROOF_REASON=$reason
+}

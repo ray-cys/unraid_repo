@@ -295,7 +295,7 @@ process_media_packs() {
     while read -r id;do runtime_budget_allows_optional_phase pack-queue-followup || break;pack_verify_queue_removal "$id" || true;done < <(jq -r '.jobs|to_entries[]|select(.value.status=="queue_intent")|.key' "$PACK_STATE_FILE")
     while read -r id;do runtime_budget_allows_optional_phase pack-file-followup || break;pack_followup "$id" || true;pack_update '.jobs[$id].lastFollowupAt=$at' --arg id "$id" --argjson at "$START_TIME" || return 1;done < <(jq -r '.jobs|to_entries|sort_by(.value.lastFollowupAt // 0)|map(select(.value.status=="queue_verified"))|.[:2][].key' "$PACK_STATE_FILE")
     pack_reconcile_receipts || return 1
-    if [[ "$ARR_AUTOMATION_ENABLED" == true && "$POLICY_AUTOMATION_ENABLED" == true && "$AUTOMATION_CONTROLS_OK" == true ]] && automation_window_open && automation_api_ready;then
+    if [[ "$ARR_AUTOMATION_ENABLED" == true && "$POLICY_AUTOMATION_ENABLED" == true && "$AUTOMATION_CONTROLS_OK" == true ]] && automation_window_open && automation_app_controls_ready Sonarr search;then
       while read -r id;do pack_submit_searches "$id" || true;done < <(jq -r '.jobs|to_entries[]|select(.value.status=="queue_verified")|.key' "$PACK_STATE_FILE")
       while read -r id;do
         ((n<2)) || break;runtime_budget_allows_optional_phase pack-discovery || break

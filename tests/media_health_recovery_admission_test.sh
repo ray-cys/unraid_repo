@@ -13,7 +13,7 @@ jq -n --argjson now "$START_TIME" '{monitor:{sabSchedule:{valid:true,mode:"batch
 printf '{"records":[{"id":8,"downloadId":"owner","seriesId":7,"episodeId":11,"status":"completed","trackedDownloadStatus":"warning","trackedDownloadState":"importPending"}]}' >"$SONARR_QUEUE"
 printf '{"records":[]}' >"$RADARR_QUEUE";printf '{"queue":{"slots":[]}}' >"$SAB_QUEUE"
 printf '{"version":1,"actions":{},"observations":{},"profiles":{},"events":{},"missing":{}}' >"$AUTOMATION_STATE_FILE"
-save_state(){ mv "$1" "$STATE_FILE"; };automation_api_ready(){ return 0; };runtime_budget_allows_optional_phase(){ return 0; }
+save_state(){ mv "$1" "$STATE_FILE"; };automation_api_ready(){ return 0; };automation_app_controls_ready(){ return 0; };runtime_budget_allows_optional_phase(){ return 0; }
 automation_publish_document(){ automation_document_valid "$1" "$3" && mv "$1" "$2"; }
 automation_window_open(){ [[ "$window_test" == true ]]; };automation_action_budget(){ return 0; }
 arr_reconciliation_connection(){ printf 'http://test/api/v5\ttest\n'; }

@@ -127,3 +127,46 @@ original command history and actual failure/import outcomes remain retained.
 Tracked downloads and verified imports take precedence over release waits.
 Sonarr requires a known episode air date at least 24 hours old at both selection
 and final submission; future and unknown air dates remain protected.
+
+## Recovery scope, discovery and retained-download handoff
+
+Media Health Monitor evaluates native health and profile gates for the affected
+application. An unavailable Sonarr does not by itself veto an otherwise verified
+Radarr operation. Missing SAB evidence, uncertain mutation intents, invalid shared
+journals, maintenance leases, action budgets and exact identity/source checks
+remain protective. Only explicitly recognized update notices are nonblocking;
+recognized indexer warnings are nonblocking for import recovery, while search
+recovery remains held. Unknown warnings and every error remain protective.
+
+Complete missing-media catalogues refresh daily, one page per application/scan.
+Within an existing action window, at most four candidates per application are
+selected with fair assessment rotation; known future releases and seven-day
+search cooldowns do not consume eligible slots. Previous missing-backlog baseline
+IDs and evidence of deletion or manual protection remain excluded. Search and
+import attempts retain their existing two-observation proof, action limits,
+three-attempt import cap, four-hour retry spacing and native SAB action windows.
+No scheduler or Docker/application setting is added or changed.
+
+Native exact-object/file/chronology proof on two scans records a real import even
+if the quality profile changed afterward. Current quality compliance is recorded
+separately and never supplies deletion or replacement authority. Completed import
+notes settle from their exact proof. Closed or retired workflow assessments are
+archived without manufacturing an import; unresolved work never expires into
+success.
+
+Filesystem planning uses native job metadata, queue/ledger transitions and active
+findings to prioritize changed sources. Successfully checked unchanged settled
+jobs receive a six-hour periodic audit instead of repeating every hourly pass.
+The existing bounded slices/cursors continue unfinished work. Metadata caches
+are scheduling hints only; disposal always requires current physical source and
+library-destination validation, fresh queue protection and exact native proof.
+
+`receipts/cleanup-handoffs.json` is a single latest advisory export. It binds the
+exact SAB ID/name/path/completion/category to current native target/file IDs and
+sanitized read-only import-preview results. It is explicitly `report-only`.
+For example, S20E07 may have a verified library target while its retained download
+still appears importable to Sonarr. That downloaded copy is preserved; the report
+states the blocker and automatic recheck instead of calling it a missing import
+or redundant media. Neither an importable preview nor this advisory authorizes
+forced import, library deletion, quarantine or permanent purge. Cleanup preserves
+its existing seven-day SAB quarantine and independent final safeguards.

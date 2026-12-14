@@ -5,9 +5,8 @@ automation_missing_cache() {
     local app="$1" output="$2"
     jq --arg app "$app" --argjson now "$START_TIME" --argjson age "$((AUTOMATION_MISSING_SURVEY_HOURS*3600))" \
       --argjson max "$AUTOMATION_MISSING_MAX_RECORDS" \
-      --argjson lead "$(( ((AUTOMATION_MISSING_MAX_RECORDS+499)/500+2)*MONITOR_EXPECTED_INTERVAL_MINUTES*60 ))" '
-      .missing[$app] as $missing | (($missing.surveyedAt // 0)+$age) as $due | $missing.catalogue|select(.schema==1 and (.completedAt|type)=="number" and .completedAt<=$now and .completedAt>=$now-$age and
-        (($missing.surveyedAt // 0)==0 or $now<$due-$lead or .completedAt>=$due-$lead) and
+      '
+      .missing[$app].catalogue|select(.schema==1 and (.completedAt|type)=="number" and .completedAt<=$now and .completedAt>=$now-$age and
         (.records|type)=="array" and (.records|length)==.totalRecords and .totalRecords<=$max and .totalRecords>=0 and
         all(.records[];(.id|type)=="number" and .id>0 and (.id|floor)==.id and
           (if $app=="Sonarr" then (.seriesId|type)=="number" and .seriesId>0 and (.seriesId|floor)==.seriesId else true end)) and
@@ -30,6 +29,7 @@ automation_prepare_missing_surveys() {
     local deadline=$(( $(date +%s)+20 ))
     local max_age=$(( ((AUTOMATION_MISSING_MAX_RECORDS+499)/500+2)*MONITOR_EXPECTED_INTERVAL_MINUTES*60 ))
     for app in Sonarr Radarr;do
+      automation_api_ready "$app" read || continue
       runtime_budget_allows_optional_phase missing-catalogue-survey || break
       (( $(date +%s)<deadline )) || break
       automation_missing_cache "$app" "$catalogue" && continue
@@ -76,7 +76,7 @@ automation_prepare_missing_surveys() {
       fi
       jq --slurpfile c "$current" --argjson now "$START_TIME" --arg app "$app" '
         $c[0]+{lastAttemptAt:$now,totalRecords:.totalRecords,page:($c[0].page+1),
-          records:($c[0].records+[.records[]|if $app=="Sonarr" then {id,seriesId} else {id} end])} |
+          records:($c[0].records+[.records[]|if $app=="Sonarr" then {id,seriesId,airDateUtc} else {id,digitalRelease,physicalRelease} end])} |
         .status=(if (.records|length)==.totalRecords then "complete" else "collecting" end)' "$response" >"$next" || return 1
       automation_state_update '.missing[$app].survey=$next[0] | .missing[$app].surveyError="" |
         if $next[0].status=="complete" then

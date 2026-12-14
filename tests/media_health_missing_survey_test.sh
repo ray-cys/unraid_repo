@@ -9,7 +9,7 @@ START_TIME=100000;ARR_AUTOMATION_ENABLED=true;AUTOMATION_MISSING_CANDIDATES_PER_
 printf '{"monitor":{"sabSchedule":{"mode":"batched","lastResumeAt":100000}},"downloadLedger":{}}' >"$STATE_FILE"
 printf '{"version":1,"actions":{},"observations":{},"profiles":{},"events":{},"missing":{"Sonarr":{"baselineAt":1,"baselineIds":[1,2],"surveyedAt":1,"window":"old","cursor":0,"selected":[]}}}' >"$AUTOMATION_STATE_FILE"
 printf '{"records":[]}' >"$SONARR_QUEUE";cp "$SONARR_QUEUE" "$RADARR_QUEUE"
-automation_api_ready(){ return 0; };runtime_budget_allows_optional_phase(){ return 0; }
+automation_api_ready(){ return 0; };automation_app_controls_ready(){ return 0; };runtime_budget_allows_optional_phase(){ return 0; }
 automation_publish_document(){ automation_document_valid "$1" "$3" && mv "$1" "$2"; }
 arr_reconciliation_connection(){ printf 'http://%s/api/v3\tfixture\n' "$1"; }
 log(){ :; };debug_log(){ :; };automation_event(){ :; }
@@ -52,17 +52,15 @@ window_open=true;automation_missing_searches;[[ ! -e "$f/posts" ]]
 START_TIME=$((START_TIME+300));automation_missing_searches
 [[ $(wc -l <"$f/posts") -eq 4 ]]
 jq -e '(.missing.Sonarr.selected|length)==4 and .missing.Sonarr.baselineIds==[1,2]' "$AUTOMATION_STATE_FILE" >/dev/null
-# A discovery error cannot bypass the weekly selection cadence now that page
-# retries are independent of action admission.
+# A discovery error holds new action admission despite a retained catalogue.
 automation_state_update '.missing.Sonarr.surveyError="retrying discovery"'
 jq '.monitor.sabSchedule.lastResumeAt+=3600' "$STATE_FILE" >"$f/new-state";mv "$f/new-state" "$STATE_FILE"
 START_TIME=$((START_TIME+3600));before=$(wc -l <"$f/posts")
 automation_missing_searches
 [[ $(wc -l <"$f/posts") -eq $before ]]
 jq -e '.missing.Sonarr.cursor==4' "$AUTOMATION_STATE_FILE" >/dev/null
-# Prewarming days before a selection must not replace fresh discovery near
-# the next weekly selection deadline.
-automation_state_update '.missing.Sonarr.surveyedAt=$now-$age+300 | .missing.Sonarr.catalogue.completedAt=$now-86400' --argjson now "$START_TIME" --argjson age "$((AUTOMATION_MISSING_SURVEY_HOURS*3600))"
+# A daily-expired catalogue cannot authorize a new selection.
+automation_state_update '.missing.Sonarr.surveyedAt=$now-$age+300 | .missing.Sonarr.catalogue.completedAt=$now-86401' --argjson now "$START_TIME" --argjson age "$((AUTOMATION_MISSING_SURVEY_HOURS*3600))"
 if automation_missing_cache Sonarr "$f/stale-prewarm";then exit 1;fi
 automation_prepare_missing_surveys
 jq -e '.missing.Sonarr.survey.page==2 and .missing.Sonarr.survey.status=="collecting"' "$AUTOMATION_STATE_FILE" >/dev/null

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.50.7"
+readonly SCRIPT_VERSION="3.51.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -1649,7 +1649,9 @@ IMPORT_RECEIPT_RETENTION_DAYS=365
 # Existing eligibility, stability, cooldowns and action limits remain.
 ARR_AUTOMATION_ENABLED=true
 AUTOMATION_BATCH_WINDOW_MINUTES=10
-AUTOMATION_MISSING_SURVEY_HOURS=168
+# Maximum age of complete paginated discovery; this does not increase search
+# limits or bypass baseline/deletion-intent protection.
+AUTOMATION_MISSING_SURVEY_HOURS=24
 AUTOMATION_MISSING_CANDIDATES_PER_APP=4
 AUTOMATION_MISSING_MAX_RECORDS=5000
 AUTOMATION_IMPORT_RETRY_MAX_ATTEMPTS=3
@@ -11495,15 +11497,106 @@ sab_leftover_reason() {
 # PROCESS SAB CROSS-APP ISSUES
 ###############################################################################
 
+# BEGIN MEDIA HEALTH FILESYSTEM PLAN
+# API-derived scheduling hints only. Cached metadata never authorizes deletion,
+# import or issue resolution; affected sources retain fresh filesystem checks.
+monitor_filesystem_candidates() {
+    local input="$1" output="$2" cursor="$3"
+    jq -sc --slurpfile state "$STATE_FILE" --arg cursor "$cursor" --argjson now "$START_TIME" '
+      $state[0] as $s | map(. as $job |
+        ($s.monitor.sabFilesystemObservations[.auditKey] // {}) as $old |
+        ({name,storage,completed,status,category,fail_message,arr:($s.downloadLedger[.auditKey]|{arrImportedAt,arrReconciledAt,arrIgnoredAt,arrQueueStatus})}|tojson) as $signature |
+        (($old.signature // "")!=$signature) as $changed |
+        ($s.issues["SAB:"+.auditKey].active==true or $s.issues["SABnzbd:policy-cleanup:"+.auditKey].active==true) as $active |
+        .+{_auditSignature:$signature,_auditPriority:($changed or $active),_auditChecked:($old.checkedAt // 0)} |
+        select($changed or $active or $now-._auditChecked>=21600) |
+        select(._auditPriority or .auditKey>$cursor)) |
+      sort_by([if ._auditPriority then 0 else 1 end,._auditChecked,.auditKey])|.[]' "$input" >"$output"
+}
+monitor_filesystem_remember() {
+    [[ -n "${SAB_FILESYSTEM_CURRENT_JOB:-}" ]] || return 0
+    jq -nc --argjson job "$SAB_FILESYSTEM_CURRENT_JOB" --argjson now "$START_TIME" \
+      '{key:$job.auditKey,value:{signature:$job._auditSignature,checkedAt:$now}}' >>"$TMP_DIR/filesystem-observations.jsonl"
+}
+# END MEDIA HEALTH FILESYSTEM PLAN
+
 mark_sab_filesystem_checked() {
     printf 'SAB:%s\nSABnzbd:policy-cleanup:%s\n' "$1" "${1,,}" >>"${TMP_DIR}/sab-filesystem-checked-keys"
+    monitor_filesystem_remember
 }
+
+# BEGIN MEDIA HEALTH CLEANUP HANDOFF
+# Advisory handoff only. Native import history and guarded cleanup checks retain
+# ownership of disposal. An importable preview is never called redundant.
+monitor_refresh_cleanup_handoffs() {
+    local row id app root key base ledger="$TMP_DIR/handoff-ledger.json" job="$TMP_DIR/handoff-job.json"
+    local preview="$TMP_DIR/handoff-preview.json" target="$TMP_DIR/handoff-target.json" owner="$TMP_DIR/handoff-owner.json" file="$TMP_DIR/handoff-file.json"
+    local targets="$TMP_DIR/handoff-targets.jsonl" result="$TMP_DIR/handoff-result.json" native parent kind target_id file_id status reason folder
+    local deadline=$(( $(date +%s)+15 ))
+    while IFS= read -r row;do
+      runtime_budget_allows_optional_phase cleanup-handoff || break
+      (( $(date +%s)<deadline )) || break
+      id=$(jq -r .id <<<"$row");app=$(jq -r .app <<<"$row")
+      automation_api_ready "$app" read || continue
+      jq --arg id "$id" '.downloadLedger[$id]' "$STATE_FILE" >"$ledger" || return 1
+      jq -e --arg id "$id" --slurpfile d "$ledger" '[.history.slots[]?|select((.nzo_id|ascii_downcase)==$id and .status=="Completed" and .name==$d[0].release and (.completed|tonumber)==$d[0].sabCompletedAt)]|select(length==1)|.[0]|{nzo_id,name,storage,completed,category:(.category // .cat)}' "$SAB_HISTORY" >"$job" || continue
+      if [[ "$app" == Sonarr ]];then base=$AUTOMATION_SONARR_COMPLETE_ROOT;kind=episode;else base=$AUTOMATION_RADARR_COMPLETE_ROOT;kind=movie;fi
+      folder=$(jq -r .storage "$job")
+      [[ "$base" == /* && "$base" != / && "$folder" == "$base/"* && "$folder" != *'/../'* && "$folder" != *$'\n'* ]] || continue
+      IFS=$'\t' read -r root key < <(arr_reconciliation_connection "$app")
+      : >"$targets"
+      local valid=true
+      while IFS= read -r native;do
+        if ! runtime_budget_allows_optional_phase cleanup-handoff-target || (( $(date +%s)>=deadline ));then valid=false;break;fi
+        parent=$(jq -r '.seriesId // .movieId' <<<"$native");target_id=$(jq -r '.episodeId // .movieId' <<<"$native")
+        api_get "$root/$kind/$target_id" "$key" "$target" || { valid=false;break; }
+        file_id=$(jq -r '.episodeFileId // .movieFileId // 0' "$target")
+        jq -e --argjson e "$native" --arg kind "$kind" '.hasFile==true and (if $kind=="episode" then .id==$e.episodeId and .seriesId==$e.seriesId and .seasonNumber==$e.seasonNumber and .episodeNumber==$e.episodeNumber and .episodeFileId>0 else .id==$e.movieId and .movieFileId>0 end)' "$target" >/dev/null || { valid=false;break; }
+        api_get "$root/${kind}file/$file_id" "$key" "$file" || { valid=false;break; }
+        jq -e --argjson id "$file_id" --argjson parent "$parent" --arg kind "$kind" '.id==$id and .size>0 and (.path|type)=="string" and (if $kind=="episode" then .seriesId else .movieId end)==$parent' "$file" >/dev/null || { valid=false;break; }
+        local parent_kind=movie;[[ "$app" != Sonarr ]] || parent_kind=series
+        api_get "$root/$parent_kind/$parent" "$key" "$owner" || { valid=false;break; }
+        jq -e --argjson id "$parent" --arg kind "$kind" '.id==$id and (if $kind=="episode" then .tvdbId else .tmdbId end)>0' "$owner" >/dev/null || { valid=false;break; }
+        jq -nc --arg kind "$kind" --slurpfile t "$target" --slurpfile f "$file" --slurpfile p "$owner" \
+          '{kind:$kind,targetId:$t[0].id,parentId:$p[0].id,parentExternalId:($p[0].tvdbId // $p[0].tmdbId),seasonNumber:$t[0].seasonNumber,episodeNumber:$t[0].episodeNumber,fileId:$f[0].id,nativePath:$f[0].path,dateAdded:$f[0].dateAdded}' >>"$targets" || return 1
+      done < <(jq -c '.targets[]' "$ledger")
+      [[ "$valid" == true ]] || continue
+      (( $(date +%s)<deadline )) || break
+      api_get "$root/manualimport?$(jq -nr --arg folder "$folder" --arg id "$id" '"folder="+($folder|@uri)+"&downloadId="+($id|@uri)+"&filterExistingFiles=false"')" "$key" "$preview" || continue
+      jq -e --slurpfile targets "$targets" --arg app "$app" --arg id "$id" --arg folder "$folder" '
+        type=="array" and length>0 and all(.[];(.rejections|type)=="array" and (.path==$folder or (.path|startswith($folder+"/"))) and
+          (.downloadId==null or (.downloadId|ascii_downcase)==$id) and
+          (if $app=="Sonarr" then (.episodes|length)>0 and (.series.id as $p|.series.tvdbId as $external|all(.episodes[];.id as $e|any($targets[];.targetId==$e and .parentId==$p and .parentExternalId==$external)))
+           else .movie.id as $m|.movie.tmdbId as $external|any($targets[];.targetId==$m and .parentId==$m and .parentExternalId==$external) end))' "$preview" >/dev/null || continue
+      status=preserved_unknown
+      reason='Downloaded copy preserved; exact source disposition is unproven. Cleanup retains its independent native, queue and filesystem checks'
+      if jq -e 'any(.[];(.rejections|length)==0)' "$preview" >/dev/null;then
+        status=preserved_importable
+        reason='Library episode/movie exists, but Sonarr/Radarr preview does not reject every retained file as a non-upgrade. Downloaded copy preserved; redundant-download quarantine is not authorized. Automatic evidence rechecks continue; no forced import or library change'
+      elif jq -e 'all(.[];all(.rejections[];.reason=="notCustomFormatUpgrade"))' "$preview" >/dev/null;then
+        status=native_nonupgrade_review
+        reason='Native preview reports a non-upgrade; cleanup must independently prove every source file, current target and exact disposition before quarantine. This advisory is not an import or disposal receipt'
+      fi
+      jq -n --arg id "$id" --arg app "$app" --arg status "$status" --arg reason "$reason" --argjson now "$START_TIME" --slurpfile job "$job" --slurpfile targets "$targets" \
+        --slurpfile preview "$preview" '{schema:1,downloadId:$id,app:$app,status:$status,reason:$reason,checkedAt:$now,authority:"report-only",sab:$job[0],targets:$targets,preview:[$preview[0][]|{path,size,episodeIds:[.episodes[]?.id],seriesId:.series.id,movieId:.movie.id,rejectionReasons:[.rejections[].reason]}]}' >"$result" || return 1
+      local tmp="$TMP_DIR/handoff-state.json"
+      jq --arg id "$id" --slurpfile r "$result" '.monitor.cleanupHandoffs[$id]=$r[0]' "$STATE_FILE" >"$tmp" && save_state "$tmp" || return 1
+    done < <(jq -c --argjson now "$START_TIME" '. as $s|[.issues|to_entries[]|select(.value.active==true and .value.classification=="SAB_RECONCILED_SOURCE_PENDING")|(.key|ltrimstr("SAB:")) as $id|
+      $s.downloadLedger[$id]|select(.reconciliationKind=="verified-arr-file-record" and .reconciliationCandidateRuns>=2 and .reconciliationLastScanOk==true and (.targets|length)<=40)|
+      {id,app,checked:($s.monitor.cleanupHandoffs[.id].checkedAt // 0)}|select($now-.checked>=21600)]|sort_by(.checked,.id)|.[:2][]' "$STATE_FILE")
+    # One latest advisory receipt, atomically replaced. No accumulating reports.
+    local export="$STATE_DIR/receipts/cleanup-handoffs.json" stage
+    stage=$(mktemp "${export%/*}/.cleanup-handoffs.XXXXXX") || return 1
+    jq '{schema:1,observedAt:([.monitor.cleanupHandoffs[]?.checkedAt]|max // 0),authority:"report-only",downloads:(.monitor.cleanupHandoffs // {})}' "$STATE_FILE" >"$stage" || { rm -f "$stage";return 1; }
+    if [[ -f "$export" ]] && cmp -s "$stage" "$export";then rm -f "$stage";else chmod 600 "$stage" && mv "$stage" "$export";fi
+}
+# END MEDIA HEALTH CLEANUP HANDOFF
 
 # BEGIN MEDIA HEALTH IMPORTED PAYLOADS
 # shellcheck shell=bash
 # Import receipts change reporting only. They confer no cleanup/import authority.
 imported_payload_message() { printf '%s' 'Exact native import recorded; retained download source awaits guarded media_cleanup assessment'; }
-reconciled_source_message() { printf '%s' 'Earlier exact-target file verification is recorded on two scans; retained source still requires guarded cleanup assessment. This does not prove this download imported'; }
+reconciled_source_message() { printf '%s' 'Library target previously verified; downloaded copy preserved while cleanup proves its disposition. This is not a missing-import failure or proof that this download imported'; }
 prepare_imported_payload_index() {
     IMPORTED_PAYLOAD_INDEX="$TMP_DIR/imported-payload-index.json"
     printf '{}' >"$IMPORTED_PAYLOAD_INDEX"
@@ -11605,9 +11698,10 @@ process_sab_orphans() {
 
     prepare_sab_history_index || return 1
     local fs_candidates="${TMP_DIR}/sab-filesystem-candidates.jsonl"
-    local fs_cursor fs_started=$SECONDS fs_last="" fs_total fs_processed=0
+    local fs_cursor fs_started=$SECONDS fs_last="" fs_total fs_processed=0 fs_background=0 fs_background_total=0 fs_current=""
     fs_cursor=$(jq -r '.monitor.sabFilesystemCursor // ""' "$STATE_FILE") || return 1
     : >"${TMP_DIR}/sab-filesystem-checked-keys"
+    : >"$TMP_DIR/filesystem-observations.jsonl"
     jq -c --arg movie "${SAB_MOVIE_CATEGORY,,}" --arg tv "${SAB_TV_CATEGORY,,}" \
       --argjson cutoff "$((START_TIME-SAB_ORPHAN_IGNORE_HOURS*3600))" '
       .[] | select((.status // "" | ascii_downcase)=="completed")
@@ -11615,8 +11709,8 @@ process_sab_orphans() {
       | select(.auditEpoch<=0 or .auditEpoch <= $cutoff)
       | . + {auditKey:(.nzo_id // ((.category // .cat // "")+":"+(.name // .nzb_name // "")))}
     ' "${TMP_DIR}/sab-normalized-history.json" >"$fs_candidates.all" || return 1
-    jq -sc --arg cursor "$fs_cursor" 'sort_by(.auditKey) | .[] | select(.auditKey>$cursor)' \
-      "$fs_candidates.all" >"$fs_candidates" || return 1
+    monitor_filesystem_candidates "$fs_candidates.all" "$fs_candidates" "$fs_cursor" || return 1
+    fs_background_total=$(jq -s '[.[]|select(._auditPriority!=true)]|length' "$fs_candidates") || return 1
     fs_total=$(wc -l <"$fs_candidates")
     monitor_filesystem_budget "$fs_total"
     head -n "$SAB_FILESYSTEM_SLICE_ITEMS" "$fs_candidates" >"$fs_candidates.batch"
@@ -11625,7 +11719,11 @@ process_sab_orphans() {
         [ -n "$item" ] || continue
         if (( fs_processed > 0 && SECONDS-fs_started >= SAB_FILESYSTEM_SLICE_SECONDS )); then break; fi
         runtime_budget_allows_optional_phase "sab-filesystem-batch" || break
-        fs_last=$(jq -r '.auditKey' <<<"$item") || return 1
+        fs_current=$(jq -r '.auditKey' <<<"$item") || return 1
+        SAB_FILESYSTEM_CURRENT_JOB=$item
+        if ! jq -e '._auditPriority==true' <<<"$item" >/dev/null;then
+          fs_last=$fs_current;fs_background=$((fs_background+1))
+        fi
         ((fs_processed++)) || true
 
         local status
@@ -11728,7 +11826,7 @@ process_sab_orphans() {
         if [ -n "$nzo_id" ] &&
            arr_tracks_download "$owner" "$nzo_id"
         then
-            mark_sab_filesystem_checked "$fs_last"
+            mark_sab_filesystem_checked "$fs_current"
             continue
         fi
 
@@ -11751,7 +11849,7 @@ process_sab_orphans() {
         # An unresolved path is not proof of absence. Preserve prior issues.
         if [ -z "$completed_path" ]; then continue; fi
         if [ ! -e "$completed_path" ]; then
-            mark_sab_filesystem_checked "$fs_last"
+            mark_sab_filesystem_checked "$fs_current"
             continue
         fi
 
@@ -11759,7 +11857,7 @@ process_sab_orphans() {
         # not a missing import. Keep exact SAB identity binding; warn if the
         # cleanup deadline passes instead of suppressing a stuck cleanup forever.
         if policy_disposition_matches "$owner" "$nzo_id" "$item"; then
-            mark_sab_filesystem_checked "$fs_last"
+            mark_sab_filesystem_checked "$fs_current"
             if jq -e --arg id "${nzo_id,,}" '.actions[$id].cleanup.status=="manual_restore" or .actions[$id].cleanup.status=="quarantined"' "${POLICY_STATE_FILE:-$STATE_DIR/state/policy-actions.json}" >/dev/null;then continue;fi
             if (( now-$(jq -r --arg id "${nzo_id,,}" '.actions[$id].startedAt' "${POLICY_STATE_FILE:-$STATE_DIR/state/policy-actions.json}") >= POLICY_CLEANUP_EXPECTED_HOURS*3600 )); then
                 record_normalized_issue "SABnzbd:policy-cleanup:${nzo_id,,}" SABnzbd "$name" \
@@ -11783,7 +11881,7 @@ process_sab_orphans() {
             return 1
         fi
 
-        mark_sab_filesystem_checked "$fs_last"
+        mark_sab_filesystem_checked "$fs_current"
         if reviewed_source_matches "$nzo_id" "$item" "$stats";then
             debug_log "Unchanged user-reviewed SAB source remains administratively closed: $nzo_id"
             continue
@@ -12075,6 +12173,11 @@ process_sab_orphans() {
                     ;;
             esac
 
+            if [[ "$classification" == SAB_RECONCILED_SOURCE_PENDING ]];then
+                local handoff_reason
+                handoff_reason=$(jq -r --arg id "$nzo_id" '.monitor.cleanupHandoffs[$id].reason // "Downloaded copy preserved; cleanup must prove exact disposition before quarantine. This is not a missing-import failure"' "$STATE_FILE")
+                sab_detail+=$'\n'"Download ID: $nzo_id"$'\n'"Finding: $handoff_reason"$'\n'"Action taken: Library target verification retained; downloaded copy preserved; no import forced or library file changed"$'\n'"Recommended next step: Automatic evidence rechecks continue. Do not discard the source while native preview remains importable or identity/disposition is uncertain"
+            fi
             queue_group_notification \
                 "$issue_key" \
                 "$signature" \
@@ -12092,12 +12195,17 @@ process_sab_orphans() {
 
     done <"$fs_candidates.batch"
     local fs_state="${TMP_DIR}/state.fs-progress.json"
-    # End-of-pass means all records after the previous cursor were inspected.
-    # New/changed records sorting before it are picked up on the next hourly pass.
-    if (( fs_processed >= fs_total )); then fs_last=""
+    # Changed/active sources bypass the background cursor; partial priority work
+    # keeps the next scheduled slice due. Unchanged settled sources rotate later.
+    if (( fs_background >= fs_background_total )); then fs_last=""
     elif (( fs_processed == 0 ));then fs_last="$fs_cursor"
     fi
-    jq --arg cursor "$fs_last" --argjson checked "$fs_processed" --argjson total "$fs_total" --argjson now "$START_TIME" '
+    SAB_FILESYSTEM_CURRENT_JOB=''
+    jq --slurpfile observations "$TMP_DIR/filesystem-observations.jsonl" --arg cursor "$fs_last" --argjson checked "$fs_processed" --argjson total "$fs_total" --argjson now "$START_TIME" '
+      .monitor.sabFilesystemObservations //= {} |
+      reduce $observations[] as $entry (.;.monitor.sabFilesystemObservations[$entry.key]=$entry.value) |
+      .monitor.sabFilesystemObservations|=with_entries(select(.value.checkedAt>=$now-7*86400)) |
+      .monitor.sabFilesystemPriorityRemaining=($total-$checked) |
       .monitor.sabFilesystemCursor=$cursor |
       .monitor.workProgress.filesystem={observedAt:$now,checked:$checked,remaining:($total-$checked),cursor:$cursor,complete:($total<=$checked)}' "$STATE_FILE" >"$fs_state" && save_state "$fs_state" || return 1
     log "SAB filesystem slice: checked=$fs_processed remaining=$((fs_total-fs_processed)); unchecked issues preserved"
@@ -12127,7 +12235,8 @@ if sab_filesystem_scan_due; then
     if ! process_sab_orphans; then SAB_FILESYSTEM_SCAN_OK=false; fi
     if [ "$SAB_FILESYSTEM_SCAN_OK" = true ] && [ "$SAB_HISTORY_OK" = true ] &&
        [ "$SONARR_QUEUE_OK" = true ] && [ "$RADARR_QUEUE_OK" = true ] &&
-       [ -z "$(jq -r '.monitor.sabFilesystemCursor // ""' "$STATE_FILE")" ]; then
+       [ -z "$(jq -r '.monitor.sabFilesystemCursor // ""' "$STATE_FILE")" ] &&
+       jq -e '(.monitor.sabFilesystemPriorityRemaining // 0)==0' "$STATE_FILE" >/dev/null; then
         fs_cursor_tmp="${TMP_DIR}/state.filesystem-cursor.json"
         jq --argjson now "$START_TIME" '.monitor.sabFilesystemLastSuccessfulAt=$now' "$STATE_FILE" >"$fs_cursor_tmp" && save_state "$fs_cursor_tmp"
     fi
@@ -12150,7 +12259,8 @@ sab_filesystem_scan_due() {
     snapshot=$(jq -r '[.monitor.sabFilesystemLastSuccessfulAt // 0,.monitor.sabFilesystemCursor // ""]|@tsv' "$STATE_FILE") || return 1
     IFS=$'\t' read -r last cursor <<<"$snapshot"
     [[ "$last" =~ ^[0-9]+$ ]] || last=0
-    [[ -n "$cursor" ]] || (( last<=0 || START_TIME-last >= SAB_FILESYSTEM_SCAN_INTERVAL_MINUTES*60 ))
+    [[ -n "$cursor" ]] || jq -e '(.monitor.sabFilesystemPriorityRemaining // 0)>0' "$STATE_FILE" >/dev/null ||
+      (( last<=0 || START_TIME-last >= SAB_FILESYSTEM_SCAN_INTERVAL_MINUTES*60 ))
 }
 
 prepare_sab_filesystem_scan() {
@@ -14598,8 +14708,9 @@ media_control_tags_allow() {
 
 review_collectors_healthy() {
     [[ "$SONARR_QUEUE_OK" == true && "$RADARR_QUEUE_OK" == true && "$SAB_QUEUE_OK" == true && "$SAB_HISTORY_OK" == true && "$SONARR_AUDIT_OK" == true && "$RADARR_AUDIT_OK" == true ]] || return 1
-    [[ "${SONARR_HEALTH_OK:-false}" == true && "${RADARR_HEALTH_OK:-false}" == true && "${SAB_API_OK:-false}" == true ]] || return 1
-    jq -es 'all(.[];type=="array" and all(.[];(.type // ""|ascii_downcase)!="error" and (.type // ""|ascii_downcase)!="warning"))' "$SONARR_HEALTH" "$RADARR_HEALTH" >/dev/null
+    # Absence reconciliation still needs both complete queues/history scopes.
+    # Known unrelated update/indexer notices do not invalidate native file proof.
+    automation_api_ready all import
 }
 review_attempt_absent() {
     local id="$1" record="$2" q
@@ -14972,6 +15083,7 @@ process_download_identity_repairs() {
       sort_by(.priority,.checked,.id)|.[:2][]' "$STATE_FILE" >"$rows" || return 1
     while IFS=$'\t' read -r id app;do
       [[ -n "$id" ]] || continue
+      automation_api_ready "$app" read || continue
       runtime_budget_allows_optional_phase exact-identity-review || break
       (( $(date +%s)<IDENTITY_REPAIR_DEADLINE )) || break
       count=$((count+1))
@@ -17072,12 +17184,13 @@ automation_last_moment_guard() {
 
 automation_followup_imports() {
     local record action="$TMP_DIR/automation-followup-action.json" id app root key kind target parent current="$TMP_DIR/automation-followup-object.json"
-    local file_id media="$TMP_DIR/automation-followup-file.json" owner="$TMP_DIR/automation-followup-parent.json" profile="$TMP_DIR/automation-followup-profile.json"
-    local file_epoch fingerprint runs parent_kind external profile_id
+    local file_id media="$TMP_DIR/automation-followup-file.json" owner="$TMP_DIR/automation-followup-parent.json"
+    local file_epoch fingerprint runs parent_kind external
     while IFS= read -r record; do
         runtime_budget_allows_optional_phase automation-import-followup || return 0
         id=$(jq -r '.key' <<<"$record"); printf '%s' "$record" | jq '.value' >"$action"
         app=$(jq -r '.app' "$action"); kind=$(jq -r '.mediaKind' "$action"); target=$(jq -r '.targetId' "$action"); parent=$(jq -r '.parentId' "$action")
+        automation_api_ready "$app" read || continue
         monitor_mutation_gate "$app" || continue
         automation_state_update '.actions[$id].followupAt=$now' --arg id "$id" --argjson now "$START_TIME" || return 1
         if jq -e '(.missedImport // null)!=null' "$action" >/dev/null;then
@@ -17100,7 +17213,7 @@ automation_followup_imports() {
         jq -e --slurpfile a "$action" --argjson id "$file_id" '.id==$id and .size>0 and (.path|length)>0 and
           (if $a[0].mediaKind=="episode" then .seriesId==$a[0].parentId else .movieId==$a[0].parentId end)' "$media" >/dev/null || continue
         file_epoch=$(date_to_epoch "$(jq -r '.dateAdded // ""' "$media")")
-        ((file_epoch>=$(jq -r '.startedAt' "$action"))) || continue
+        ((file_epoch>=$(jq -r '.startedAt' "$action") && file_epoch<=START_TIME)) || continue
         if [ "$(jq -r '.kind' "$action")" = import-retry ]; then
             [ -f "$STATE_DIR/receipts/import-receipts.json" ] && automation_document_valid "$STATE_DIR/receipts/import-receipts.json" receipts || continue
             jq -e --slurpfile a "$action" --argjson file "$file_id" '.receipts[$a[0].app+":"+$a[0].downloadId] |
@@ -17113,16 +17226,14 @@ automation_followup_imports() {
         if [[ "$external" =~ ^[1-9][0-9]*$ ]]; then
             jq -e --argjson external "$external" --arg kind "$kind" '(if $kind=="episode" then .tvdbId else .tmdbId end)==$external' "$owner" >/dev/null || continue
         fi
-        profile_id=$(jq -r '.qualityProfileId // 0' "$owner")
-        [[ "$profile_id" =~ ^[1-9][0-9]*$ ]] || continue
-        api_get "$root/qualityprofile/$profile_id" "$key" "$profile" || continue
-        jq -e --slurpfile p "$profile" '(.customFormatScore|type)=="number" and .customFormatScore >= $p[0].minFormatScore and
-          (.quality.quality.id as $quality | [$p[0].items[] | select(.allowed==true) | .quality.id, .items[]?.quality.id] | index($quality)!=null)' "$media" >/dev/null || continue
+        # The native file/identity/chronology proof establishes the import fact.
+        # Current profile compliance is separately owned by native Arr policy.
         fingerprint=$(printf '%s' "$kind:$target:$parent:$file_id:$file_epoch" | sha256sum | awk '{print $1}')
         automation_state_update '.actions[$id].proofRuns=(if .actions[$id].proofFingerprint==$fp then ((.actions[$id].proofRuns // 0)+1) else 1 end) | .actions[$id].proofFingerprint=$fp' \
           --arg id "$id" --arg fp "$fingerprint" || return 1
         runs=$(jq -r --arg id "$id" '.actions[$id].proofRuns' "$AUTOMATION_STATE_FILE")
         if ((runs>=2)); then
+            automation_record_import_quality "$id" "$root" "$key" "$owner" "$media" || return 1
             automation_state_update '.actions[$id] += {outcome:"import_verified",status:"completed",verifiedFileId:$file,verifiedAt:$now}' \
               --arg id "$id" --argjson file "$file_id" --argjson now "$START_TIME" || return 1
         fi
@@ -17156,13 +17267,103 @@ automation_window_open() {
       (.mode=="continuous" or (.lastResumeAt>0 and $now>=.lastResumeAt and $now<.lastResumeAt+$width*60))' "$STATE_FILE" >/dev/null
 }
 
+
+
+
+# BEGIN MEDIA HEALTH RECOVERY CONTROLS
+# Application-scoped gates. Shared SAB evidence and uncertain writes remain
+# mandatory; an unrelated Arr outage cannot authorize or veto a different app.
 automation_api_ready() {
-    [ "$SONARR_API_OK" = true ] && [ "$RADARR_API_OK" = true ] &&
-      [ "$SONARR_QUEUE_OK" = true ] && [ "$RADARR_QUEUE_OK" = true ] &&
-      [ "$SAB_API_OK" = true ] && [ "$SAB_HISTORY_OK" = true ] && [ "$SAB_QUEUE_OK" = true ] || return 1
-    jq -es 'all(.[][]; (.type // ""|ascii_downcase)!="error" and (.type // ""|ascii_downcase)!="warning")' \
-      "$SONARR_HEALTH" "$RADARR_HEALTH" >/dev/null
+    local app="${1:-any}" purpose="${2:-read}" api queue health file
+    [[ "$SAB_API_OK" == true && "$SAB_HISTORY_OK" == true && "$SAB_QUEUE_OK" == true ]] || return 1
+    if [[ "$app" == any ]];then automation_api_ready Sonarr "$purpose" || automation_api_ready Radarr "$purpose";return;fi
+    if [[ "$app" == all ]];then automation_api_ready Sonarr "$purpose" && automation_api_ready Radarr "$purpose";return;fi
+    case "$app" in
+      Sonarr) api=$SONARR_API_OK;queue=$SONARR_QUEUE_OK;health=$SONARR_HEALTH_OK;file=$SONARR_HEALTH;;
+      Radarr) api=$RADARR_API_OK;queue=$RADARR_QUEUE_OK;health=$RADARR_HEALTH_OK;file=$RADARR_HEALTH;;*) return 1;;esac
+    [[ "$api" == true && "$queue" == true && "$health" == true && -s "$file" ]] || return 1
+    # Read-only reconciliation never changes profiles or bypasses native health.
+    [[ "$purpose" != read ]] || return 0
+    jq -e --arg purpose "$purpose" 'type=="array" and all(.[];
+      ((.type // ""|ascii_downcase) as $t |
+       (if (.source|type)=="string" then .source elif (.source|type)=="object" then (.source.name // "") else "" end) as $source |
+       if $t=="error" then false elif $t=="warning" then
+         ($source|test("^(UpdateCheck|UpdateMechanismCheck|ReleaseBranchCheck|BranchCheck)$")) or
+         ($purpose=="import" and ($source|test("^(IndexerStatusCheck|IndexerLongTermStatusCheck|IndexerRssCheck|IndexerSearchCheck)$")))
+       else $t=="ok" or $t=="notice" end))' "$file" >/dev/null
 }
+
+automation_app_controls_ready() {
+    local app="$1" purpose="${2:-search}"
+    automation_api_ready "$app" "$purpose" || return 1
+    [[ -f "${AUTOMATION_STATE_FILE:-}" ]] && automation_document_valid "$AUTOMATION_STATE_FILE" actions || return 1
+    jq -e --arg app "$app" --argjson now "$START_TIME" '
+      .profiles[$app] as $p|$p!=null and ($p.checkedAt // 0)>0 and $p.checkedAt<=$now and $now-$p.checkedAt<=5400 and
+      $p.holdUntil<=$now and ($p.issues|length)==0 and all(.actions[];.status!="intent")' "$AUTOMATION_STATE_FILE" >/dev/null
+}
+
+automation_prepare() {
+    AUTOMATION_STATE_FILE="$STATE_DIR/state/automation-actions.json"
+    AUTOMATION_CONTROLS_OK=false
+    if [[ ! -e "$AUTOMATION_STATE_FILE" ]];then
+      printf '{"version":1,"actions":{},"observations":{},"profiles":{},"events":{},"missing":{}}\n' >"$TMP_DIR/automation-initial.json"
+      automation_publish_document "$TMP_DIR/automation-initial.json" "$AUTOMATION_STATE_FILE" actions || return 1
+    fi
+    if ! automation_document_valid "$AUTOMATION_STATE_FILE" actions;then
+      record_normalized_issue Monitor:automation-state Monitor 'Automation journal invalid' ARR_AUTOMATION_STATE ERROR invalid \
+        'New automated actions stopped; journal preserved' 0 'Restore or inspect automation-actions.json before allowing new actions; monitoring continues.'
+      return 1
+    fi
+    automation_state_update '.observations |= with_entries(select(.value.lastAt>=$cutoff)) |
+      .events |= with_entries(select(.value.at>=$retention)) |
+      .actions |= with_entries(select(.value.status=="intent" or .value.status=="failed" or .value.startedAt>=$retention))' \
+      --argjson cutoff "$((START_TIME-86400))" --argjson retention "$((START_TIME-365*86400))" || return 1
+    local app
+    for app in Sonarr Radarr;do
+      automation_api_ready "$app" read || continue
+      if ! automation_profile_audit "$app";then
+        automation_state_update '.profiles[$app].checkedAt=0' --arg app "$app" || return 1
+        record_normalized_issue "Monitor:profile-audit:$app" Monitor "$app profile audit unavailable" ARR_PROFILE_AUDIT WARNING unavailable \
+          'Current profile/custom-format catalog could not be validated' 0 "New $app actions wait for successful profile verification; other verified applications remain eligible. No profile or download changed."
+        continue
+      fi
+      if automation_app_controls_ready "$app" import;then AUTOMATION_CONTROLS_OK=true;fi
+    done
+}
+
+# Reconcile stale presentation notes from durable outcomes, not elapsed time.
+# Archived notes retain why they ended and never claim an import that lacks proof.
+automation_settle_recovery_notes() {
+    local tmp="$TMP_DIR/recovery-notes.json"
+    jq --slurpfile a "$AUTOMATION_STATE_FILE" --argjson now "$START_TIME" '
+      . as $s | .monitor.missedImports|=(. // {}|with_entries(.key as $id |
+        if .value.status=="completed" or .value.status=="archived" then . else
+          ([$a[0].actions[]|select(.downloadId==$id and .outcome=="import_verified")]|sort_by(.verifiedAt)|last) as $proof |
+          $s.downloadLedger[$id] as $d |
+          if $proof!=null then .value += {pending:false,status:"completed",reasonCode:"import_verified",reason:"Exact-target import verified; prior retry/wait note completed",settledAt:$now,actionId:$proof.key}
+          elif $d!=null and ([ $d.arrImportedAt,$d.arrIgnoredAt,$d.arrFailedAt,$d.arrReconciledAt,$d.manuallyDismissedAt,$d.historicalArchivedAt ]|map(. // 0)|max)>0 then
+            .value += {pending:false,status:"archived",reasonCode:"workflow_closed",reason:"Underlying workflow closed; this archived assessment does not independently prove import",settledAt:$now}
+          elif $d==null then .value += {pending:false,status:"archived",reasonCode:"ledger_absent",reason:"Underlying ledger record retired; old assessment archived without inferring recovery",settledAt:$now}
+          else . end end))' "$STATE_FILE" >"$tmp" && save_state "$tmp"
+}
+
+# Quality policy may change after a real import. Record it separately; it cannot
+# negate native exact-file import proof or authorize replacement/deletion.
+automation_record_import_quality() {
+    local id="$1" root="$2" key="$3" owner="$4" media="$5" profile="$TMP_DIR/followup-quality.json" pid status=unverified
+    pid=$(jq -r '.qualityProfileId // 0' "$owner")
+    if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && api_get "$root/qualityprofile/$pid" "$key" "$profile";then
+      status=$(jq -nr --slurpfile p "$profile" --slurpfile m "$media" '
+        $p[0] as $p|$m[0] as $m|
+        if ($m.customFormatScore|type)!="number" or ($p.minFormatScore|type)!="number" then "unverified"
+        elif $m.customFormatScore<$p.minFormatScore then "below_current_minimum"
+        elif ([$p.items[]?|select(.allowed==true)|.quality.id,.items[]?.quality.id]|index($m.quality.quality.id))==null then "quality_not_currently_allowed"
+        else "meets_current_profile" end') || status=unverified
+    fi
+    automation_state_update '.actions[$id].qualityCompliance={status:$status,checkedAt:$now,scope:"Current profile assessment is independent of proven import; no replacement authority"}' \
+      --arg id "$id" --arg status "$status" --argjson now "$START_TIME"
+}
+# END MEDIA HEALTH RECOVERY CONTROLS
 
 automation_profile_audit() {
     local app="$1" root key checked profiles="$TMP_DIR/automation-profiles.json" formats="$TMP_DIR/automation-formats.json"
@@ -17194,40 +17395,6 @@ automation_profile_audit() {
     fi
     automation_state_update '.profiles[$app]={signature:$signature,checkedAt:$now,holdUntil:$hold,issues:$summary[0].issues,profileCount:($summary[0].profiles|length)}' \
       --arg app "$app" --arg signature "$signature" --argjson now "$START_TIME" --argjson hold "$hold" --slurpfile summary "$summary"
-}
-
-automation_prepare() {
-    AUTOMATION_STATE_FILE="$STATE_DIR/state/automation-actions.json"
-    AUTOMATION_CONTROLS_OK=false
-    if [ ! -e "$AUTOMATION_STATE_FILE" ]; then
-        printf '{"version":1,"actions":{},"observations":{},"profiles":{},"events":{},"missing":{}}\n' >"$TMP_DIR/automation-initial.json"
-        automation_publish_document "$TMP_DIR/automation-initial.json" "$AUTOMATION_STATE_FILE" actions || return 1
-    fi
-    if ! automation_document_valid "$AUTOMATION_STATE_FILE" actions; then
-        record_normalized_issue Monitor:automation-state Monitor 'Automation journal invalid' ARR_AUTOMATION_STATE ERROR invalid \
-          'New automated actions stopped; journal preserved' 0 'Restore or inspect automation-actions.json before allowing new actions; monitoring continues.'
-        return 1
-    fi
-    automation_state_update '.observations |= with_entries(select(.value.lastAt>=$cutoff)) |
-      .events |= with_entries(select(.value.at>=$retention)) |
-      .actions |= with_entries(select(.value.status=="intent" or .value.status=="failed" or .value.startedAt>=$retention))' \
-      --argjson cutoff "$((START_TIME-86400))" --argjson retention "$((START_TIME-365*86400))" || return 1
-    automation_api_ready || return 0
-    local app
-    for app in Sonarr Radarr; do
-        if ! automation_profile_audit "$app"; then
-            # A failed forced window audit must not be treated as restored on
-            # the next cached off-window scan; require a successful re-poll.
-            automation_state_update '.profiles[$app].checkedAt=0' --arg app "$app" || return 1
-            record_normalized_issue "Monitor:profile-audit:$app" Monitor "$app profile audit unavailable" ARR_PROFILE_AUDIT WARNING unavailable \
-              'Current profile/custom-format catalog could not be validated' 0 'No new automated actions are allowed until the read-only profile audit succeeds.'
-            return 0
-        fi
-    done
-    if jq -e --argjson now "$START_TIME" 'all(.profiles[]; .holdUntil<=$now and (.issues|length)==0)' "$AUTOMATION_STATE_FILE" >/dev/null &&
-       ! jq -e 'any(.actions[]; .status=="intent")' "$AUTOMATION_STATE_FILE" >/dev/null; then
-        AUTOMATION_CONTROLS_OK=true
-    fi
 }
 
 automation_observe_candidate() {
@@ -17283,6 +17450,8 @@ automation_command_readback() {
 
 automation_submit_command() {
     local candidate="$1" root="$2" key="$3" action_id body command_id status
+    local purpose=search;[[ "$(jq -r .kind "$candidate")" != import-retry ]] || purpose=import
+    automation_app_controls_ready "$(jq -r .app "$candidate")" "$purpose" || return 1
     monitor_mutation_gate "$(jq -r '.app' "$candidate")" || return 1
     automation_window_open && automation_action_budget && automation_no_active_command "$root" "$key" &&
       automation_last_moment_guard "$candidate" "$root" "$key" || return 1
@@ -17364,9 +17533,8 @@ automation_missing_cache() {
     local app="$1" output="$2"
     jq --arg app "$app" --argjson now "$START_TIME" --argjson age "$((AUTOMATION_MISSING_SURVEY_HOURS*3600))" \
       --argjson max "$AUTOMATION_MISSING_MAX_RECORDS" \
-      --argjson lead "$(( ((AUTOMATION_MISSING_MAX_RECORDS+499)/500+2)*MONITOR_EXPECTED_INTERVAL_MINUTES*60 ))" '
-      .missing[$app] as $missing | (($missing.surveyedAt // 0)+$age) as $due | $missing.catalogue|select(.schema==1 and (.completedAt|type)=="number" and .completedAt<=$now and .completedAt>=$now-$age and
-        (($missing.surveyedAt // 0)==0 or $now<$due-$lead or .completedAt>=$due-$lead) and
+      '
+      .missing[$app].catalogue|select(.schema==1 and (.completedAt|type)=="number" and .completedAt<=$now and .completedAt>=$now-$age and
         (.records|type)=="array" and (.records|length)==.totalRecords and .totalRecords<=$max and .totalRecords>=0 and
         all(.records[];(.id|type)=="number" and .id>0 and (.id|floor)==.id and
           (if $app=="Sonarr" then (.seriesId|type)=="number" and .seriesId>0 and (.seriesId|floor)==.seriesId else true end)) and
@@ -17389,6 +17557,7 @@ automation_prepare_missing_surveys() {
     local deadline=$(( $(date +%s)+20 ))
     local max_age=$(( ((AUTOMATION_MISSING_MAX_RECORDS+499)/500+2)*MONITOR_EXPECTED_INTERVAL_MINUTES*60 ))
     for app in Sonarr Radarr;do
+      automation_api_ready "$app" read || continue
       runtime_budget_allows_optional_phase missing-catalogue-survey || break
       (( $(date +%s)<deadline )) || break
       automation_missing_cache "$app" "$catalogue" && continue
@@ -17435,7 +17604,7 @@ automation_prepare_missing_surveys() {
       fi
       jq --slurpfile c "$current" --argjson now "$START_TIME" --arg app "$app" '
         $c[0]+{lastAttemptAt:$now,totalRecords:.totalRecords,page:($c[0].page+1),
-          records:($c[0].records+[.records[]|if $app=="Sonarr" then {id,seriesId} else {id} end])} |
+          records:($c[0].records+[.records[]|if $app=="Sonarr" then {id,seriesId,airDateUtc} else {id,digitalRelease,physicalRelease} end])} |
         .status=(if (.records|length)==.totalRecords then "complete" else "collecting" end)' "$response" >"$next" || return 1
       automation_state_update '.missing[$app].survey=$next[0] | .missing[$app].surveyError="" |
         if $next[0].status=="complete" then
@@ -17471,7 +17640,7 @@ process_media_integrity_recovery() {
     monitor_release_mutation_gates
     local script="${MEDIA_INTEGRITY_SCRIPT:-/boot/config/plugins/user.scripts/scripts/media_integrity_audit/script}" rc=0
     local allow=false
-    if [[ "$ARR_AUTOMATION_ENABLED" == true && "$AUTOMATION_CONTROLS_OK" == true ]] && automation_window_open && automation_api_ready;then allow=true;fi
+    if [[ "$ARR_AUTOMATION_ENABLED" == true && "$AUTOMATION_CONTROLS_OK" == true ]] && automation_window_open && automation_api_ready all search;then allow=true;fi
     [[ -f "$script" && ! -L "$script" ]] || return 0
     # The short API tick may dispatch a separate bounded integrity worker. It never
     # waits for decoding. Commit and release the parent's shared lease too;
@@ -17501,15 +17670,33 @@ process_media_integrity_recovery() {
     elif ((rc!=0)); then log "WARNING: Media integrity recovery stopped safely (exit $rc); its own grouped report/journal owns the details";fi
 }
 
+# BEGIN MEDIA HEALTH MISSING SEARCHES
+# Choose at most the configured four targets per app/window. Unknown legacy
+# rows still require the fresh builder; native dates only prioritize discovery.
+automation_select_missing() {
+    local app="$1" catalogue="$2" output="$3"
+    jq --arg app "$app" --argjson now "$START_TIME" --argjson limit "$AUTOMATION_MISSING_CANDIDATES_PER_APP" --slurpfile wanted "$catalogue" '
+      def epoch:if type=="string" then (try(sub("\\.[0-9]+Z$";"Z")|fromdateiso8601) catch 0) else 0 end;
+      .missing[$app] as $m | .actions as $actions |
+      [$wanted[0].records[]|. as $e|select(($m.baselineIds|index($e.id))==null) |
+        select(all($actions[];.app!=$app or .kind!="missing-search" or .targetId!=$e.id or .startedAt<$now-7*86400)) |
+        ([ $actions[]|select(.app==$app and .kind=="missing-search" and .targetId==$e.id)]|sort_by(.startedAt)|last) as $a |
+        (if $app=="Sonarr" then [(.airDateUtc|epoch)] else [(.digitalRelease|epoch),(.physicalRelease|epoch)] end | map(select(.>0))) as $dates |
+        select(($dates|length)==0 or any($dates[];.<=($now-(if $app=="Sonarr" then 86400 else 0 end)))) |
+        select($a.releaseEligibility!="awaiting_release" or any([($a.releaseEvidence.digitalRelease|epoch),($a.releaseEvidence.physicalRelease|epoch)][];.>0 and .<=$now)) |
+        .+{_priority:(if $a.releaseEligibility=="released" then 0 else 1 end),_checked:($m.assessed[(.id|tostring)].checkedAt // 0)}] |
+      sort_by(._checked,._priority,.id)|.[:$limit]|map(del(._priority,._checked))' "$AUTOMATION_STATE_FILE" >"$output"
+}
+
 automation_missing_searches() {
     automation_window_open || return 0
-    local app root key wanted="$TMP_DIR/automation-wanted.json" baseline window surveyed count selected="$TMP_DIR/automation-selected.json"
+    local app root key wanted="$TMP_DIR/automation-wanted.json" baseline window count selected="$TMP_DIR/automation-selected.json"
     local item target parent kind candidate="$TMP_DIR/automation-missing-candidate.json" hash previous
     window=$(jq -r --argjson now "$START_TIME" --argjson width "$AUTOMATION_BATCH_WINDOW_MINUTES" '.monitor.sabSchedule | if .mode=="continuous" then ($now/($width*60)|floor|tostring) else (.lastResumeAt|tostring) end' "$STATE_FILE")
     for app in Sonarr Radarr; do
-        surveyed=$(jq -r --arg app "$app" '.missing[$app].surveyedAt // 0' "$AUTOMATION_STATE_FILE")
         previous=$(jq -r --arg app "$app" '.missing[$app].window // ""' "$AUTOMATION_STATE_FILE")
-        if ((START_TIME-surveyed<AUTOMATION_MISSING_SURVEY_HOURS*3600)) && [ "$previous" != "$window" ]; then continue; fi
+        automation_app_controls_ready "$app" search || continue
+        jq -e --arg app "$app" '(.missing[$app].surveyError // "")==""' "$AUTOMATION_STATE_FILE" >/dev/null || continue
         IFS=$'\t' read -r root key < <(arr_reconciliation_connection "$app")
         if ! automation_missing_cache "$app" "$wanted"; then
             debug_log "$app missing-media selection waits for complete, fresh incremental catalogue coverage"
@@ -17527,9 +17714,7 @@ automation_missing_searches() {
             continue
         fi
         if [ "$previous" != "$window" ]; then
-            jq --arg app "$app" --argjson limit "$AUTOMATION_MISSING_CANDIDATES_PER_APP" --slurpfile wanted "$wanted" '
-              .missing[$app] as $m | [$wanted[0].records[] | . as $e | select(($m.baselineIds|index($e.id))==null)] as $new |
-              (if ($new|length)==0 then [] else ($m.cursor % ($new|length)) as $start | ($new[$start:]+$new[:$start])[:$limit] end)' "$AUTOMATION_STATE_FILE" >"$selected" || return 1
+            automation_select_missing "$app" "$wanted" "$selected" || return 1
             automation_state_update '.missing[$app].selected=$selected[0] | .missing[$app].window=$window | .missing[$app].surveyedAt=$now | .missing[$app].cursor=((.missing[$app].cursor // 0)+$limit)' \
               --arg app "$app" --arg window "$window" --argjson now "$START_TIME" --argjson limit "$AUTOMATION_MISSING_CANDIDATES_PER_APP" --slurpfile selected "$selected" || return 1
         fi
@@ -17537,6 +17722,9 @@ automation_missing_searches() {
             runtime_budget_allows_optional_phase automation-missing-search || return 0
             automation_action_budget || return 0
             target=$(jq -r '.id' <<<"$item")
+            automation_state_update '.missing[$app].assessed[$id]={checkedAt:$now,status:"assessed"} |
+              .missing[$app].assessed|=with_entries(select(.value.checkedAt>=$cutoff))' \
+              --arg app "$app" --arg id "$target" --argjson now "$START_TIME" --argjson cutoff "$((START_TIME-30*86400))" || return 1
             if [ "$app" = Sonarr ]; then parent=$(jq -r '.seriesId' <<<"$item"); kind=episode; else parent="$target"; kind=movie; fi
             if media_recovery_app_held "$app" "$parent"; then debug_log "Missing search deferred for recovery-held $app parent $parent";continue;fi
             jq -e --arg app "$app" --argjson target "$target" --argjson cutoff "$((START_TIME-7*86400))" 'all(.actions[]; .app!=$app or .kind!="missing-search" or .targetId!=$target or .startedAt<$cutoff)' "$AUTOMATION_STATE_FILE" >/dev/null || continue
@@ -17555,6 +17743,7 @@ automation_missing_searches() {
     done
 }
 
+# END MEDIA HEALTH MISSING SEARCHES
 # BEGIN MISSED IMPORT RECOVERY
 # shellcheck shell=bash
 # Recover dropped SAB imports through the existing Auto-command journal only.
@@ -17649,13 +17838,13 @@ missed_import_snapshot() {
     local profiles="$TMP_DIR/missed-profiles.json" formats="$TMP_DIR/missed-formats.json" profile="$TMP_DIR/missed-profile.json"
     local source="$TMP_DIR/missed-source.json" preview="$TMP_DIR/missed-preview.json" targets="$TMP_DIR/missed-targets.jsonl" row
     MISSED_IMPORT_NOTE_PENDING=false;MISSED_IMPORT_REASON_CODE=eligibility;MISSED_IMPORT_OWNERS='[]'
-    MISSED_IMPORT_REASON='Complete collector and exact unresolved download identity required'
-    automation_api_ready || return 1
+    MISSED_IMPORT_REASON='Complete collector and exact unresolved download identity required';MISSED_IMPORT_REASON_CODE=collector_incomplete
+    automation_api_ready "$app" import || return 1
     [[ "$id" =~ ^[a-z0-9-]+$ ]] || return 1
     jq -e --arg id "$id" --arg app "$app" '.downloadLedger[$id]|select(.app==$app and .flowEnrolled==true and
       ([.arrImportedAt,.arrFailedAt,.arrIgnoredAt,.arrReconciledAt,.manuallyDismissedAt,.historicalArchivedAt]|map(. // 0)|max)==0 and
       (.targets|type)=="object" and (.targets|length)>0 and (.targets|length)<=40)' "$STATE_FILE" >"$ledger" || return 1
-    MISSED_IMPORT_REASON='Existing policy, pack, manual hold or recovery workflow owns this download'
+    MISSED_IMPORT_REASON='Existing policy, pack, manual hold or recovery workflow owns this download';MISSED_IMPORT_REASON_CODE=workflow_owned
     row="${POLICY_STATE_FILE:-$STATE_DIR/state/policy-actions.json}"
     [[ ! -e "$row" ]] || { [[ -f "$row" && ! -L "$row" ]] && jq -e --arg id "$id" '.actions[$id]==null' "$row" >/dev/null; } || return 1
     row="${PACK_STATE_FILE:-$STATE_DIR/state/pack-actions.json}"
@@ -17664,7 +17853,7 @@ missed_import_snapshot() {
       jq -e --arg id "$id" '.jobs[$id]==null or (.jobs[$id]|(.status=="observing" or .status=="blocked") and (.queueIntentAt // 0)==0 and .disposalPlan==null)' "$row" >/dev/null || return 1
       jq -e --arg id "$id" 'all(.actions[];(.packId // "")!=$id)' "$AUTOMATION_STATE_FILE" >/dev/null || return 1
     fi
-    MISSED_IMPORT_REASON='Exact SAB completion is missing, failed, too recent or in the wrong category'
+    MISSED_IMPORT_REASON='Exact SAB completion is missing, failed, too recent or in the wrong category';MISSED_IMPORT_REASON_CODE=sab_completion
     local sab_history="$SAB_HISTORY" category="$SAB_TV_CATEGORY"
     [[ "$app" != Radarr ]] || category="$SAB_MOVIE_CATEGORY"
     if [[ "${MISSED_IMPORT_REFRESH_SAB:-false}" == true ]];then
@@ -17679,10 +17868,10 @@ missed_import_snapshot() {
       Sonarr) base="$AUTOMATION_SONARR_COMPLETE_ROOT";kind=episode;owner_kind=series;;
       Radarr) base="$AUTOMATION_RADARR_COMPLETE_ROOT";kind=movie;owner_kind=movie;;*) return 1;;
     esac
-    MISSED_IMPORT_REASON='SAB completed path is missing, unsafe or not an isolated job folder'
+    MISSED_IMPORT_REASON='SAB completed path is missing, unsafe or not an isolated job folder';MISSED_IMPORT_REASON_CODE=source_path
     [[ "$base" == /* && "$base" != / ]] || return 1
     folder=$(missed_import_folder "$(jq -r .storage "$sab")" "$base") || return 1
-    MISSED_IMPORT_REASON='Grab history must agree with every exact ledger target; mixed identities are protected'
+    MISSED_IMPORT_REASON='Grab history must agree with every exact ledger target; mixed identities are protected';MISSED_IMPORT_REASON_CODE=grab_identity
     IFS=$'\t' read -r root key < <(arr_reconciliation_connection "$app")
     fetch_arr_history_by_download_id "$app" "$id" "$history" || return 1
     jq -e --arg id "$id" --arg app "$app" --slurpfile d "$ledger" '
@@ -17695,7 +17884,7 @@ missed_import_snapshot() {
        else ($d[0].targets|length)==1 and ([$d[0].targets[]|select(.type=="movie")|.movieId]|sort)==([$g[].movieId]|unique|sort) end)' "$history" >/dev/null || return 1
     parent=$(jq -r '[.targets[]|.seriesId // .movieId]|unique|select(length==1)|.[0]' "$ledger")
     [[ "$parent" =~ ^[1-9][0-9]*$ ]] || return 1
-    MISSED_IMPORT_REASON='Durable prior import or manual disposition protects these targets from automatic resurrection'
+    MISSED_IMPORT_REASON='Durable prior import or manual disposition protects these targets from automatic resurrection';MISSED_IMPORT_REASON_CODE=prior_disposition
     jq -e --arg app "$app" --slurpfile wanted "$ledger" '
       all(.downloadLedger[]?|select(.app==$app and ((.arrImportedAt // 0)>0 or (.manuallyDismissedAt // 0)>0 or .reconciliationKind=="target-satisfied"));
         all(.targets[]?;. as $old|all($wanted[0].targets[];
@@ -17706,7 +17895,7 @@ missed_import_snapshot() {
       jq -e --arg app "$app" --slurpfile wanted "$ledger" 'all(.receipts[]?|select(.app==$app);all(.targets[];. as $prior|
         all($wanted[0].targets[];if $app=="Sonarr" then .seriesId!=$prior.parentId or .episodeId!=$prior.targetId else .movieId!=$prior.targetId end)))' "$row" >/dev/null || return 1
     fi
-    MISSED_IMPORT_REASON='Target is recovery-held, unmonitored, protected by tags, or profile evidence is unverified'
+    MISSED_IMPORT_REASON='Target is recovery-held, unmonitored, protected by tags, or profile evidence is unverified';MISSED_IMPORT_REASON_CODE=target_controls
     media_recovery_app_held "$app" "$parent" && return 1
     api_get "$root/$owner_kind/$parent" "$key" "$owner" && api_get "$root/qualityprofile" "$key" "$profiles" && api_get "$root/customformat" "$key" "$formats" || return 1
     media_control_tags_allow "$app" "$owner" || return 1
@@ -17721,7 +17910,7 @@ missed_import_snapshot() {
       runtime_budget_allows_optional_phase missed-import-proof && missed_import_assessment_time || return 1
       target=$(jq -r '.episodeId // .movieId' <<<"$row")
       [[ "$target" =~ ^[1-9][0-9]*$ ]] || return 1
-      MISSED_IMPORT_REASON='Every exact target must still be missing and monitored; prior imports/deletions are protected'
+      MISSED_IMPORT_REASON='Every exact target must still be missing and monitored; prior imports/deletions are protected';MISSED_IMPORT_REASON_CODE=target_not_missing
       api_get "$root/$kind/$target" "$key" "$object" && automation_target_history "$kind" "$target" "$root" "$key" "$prior" || return 1
       jq -e 'all(.records[];.eventType!="episodeFileDeleted" and .eventType!="movieFileDeleted" and .eventType!="downloadFolderImported")' "$prior" >/dev/null || return 1
       jq -e --argjson id "$target" --argjson parent "$parent" --arg app "$app" --argjson old "$row" --slurpfile owner "$owner" '
@@ -17731,7 +17920,7 @@ missed_import_snapshot() {
           (.seasonNumber as $season|any($owner[0].seasons[]?;.seasonNumber==$season and .monitored==true)) else true end)' "$object" >/dev/null || return 1
       jq --arg kind "$kind" '{type:$kind,key:($kind+":"+(.id|tostring)),episodeId:(if $kind=="episode" then .id else null end),movieId:(if $kind=="movie" then .id else null end),seriesId,seasonNumber,episodeNumber,preFileKnown:true,preFileId:0}' "$object" >>"$targets" || return 1
     done < <(jq -c '.targets[]' "$ledger")
-    MISSED_IMPORT_REASON='A current Arr/SAB job may own one of these targets; no competing import allowed'
+    MISSED_IMPORT_REASON='A current Arr/SAB job may own one of these targets; no competing import allowed';MISSED_IMPORT_REASON_CODE=target_ownership
     local sq="$TMP_DIR/missed-sonarr-queue.json" rq="$TMP_DIR/missed-radarr-queue.json" bq="$TMP_DIR/missed-sab-queue.json"
     fetch_arr_queue Sonarr "$SONARR_API_ROOT" "$SONARR_API_KEY" "$sq" && fetch_arr_queue Radarr "$RADARR_API_ROOT" "$RADARR_API_KEY" "$rq" && fetch_sab_queue "$bq" || return 1
     local index="$TMP_DIR/missed-fresh-index.json" ownership="$TMP_DIR/missed-fresh-ownership.json"
@@ -17745,11 +17934,17 @@ missed_import_snapshot() {
         return 1
     fi
     missed_import_assessment_time || return 1
-    MISSED_IMPORT_REASON='Complete stable source inventory and rejection-free native preview are required'
+    MISSED_IMPORT_REASON='Complete stable source inventory and rejection-free native preview are required';MISSED_IMPORT_REASON_CODE=source_inventory
     pack_source_inventory "$folder" "$base" "$source" || return 1
+    MISSED_IMPORT_REASON_CODE=native_preview
+    MISSED_IMPORT_REASON='Native import preview has not yet passed exact identity, source inventory and profile checks'
     query=$(jq -nr --arg folder "$folder" --arg id "$id" '"folder="+($folder|@uri)+"&downloadId="+($id|@uri)+"&filterExistingFiles=false"')
     api_get "$root/manualimport?$query" "$key" "$preview" || return 1
-    missed_import_preview_valid "$app" "$id" "$parent" "$source" "$targets" "$profile" "$preview" || return 1
+    if ! missed_import_preview_valid "$app" "$id" "$parent" "$source" "$targets" "$profile" "$preview";then
+      MISSED_IMPORT_REASON_CODE=native_preview_refused
+      MISSED_IMPORT_REASON="Native preview refused automatic import: $(jq -r '[.[]?.rejections[]?|(.reason // "unsupported native rejection")]|unique|.[0:5]|join("; ")' "$preview"). Exact identity, source coverage and profile requirements remain mandatory; payload retained. Native preview is rechecked at the next eligible assessment"
+      return 1
+    fi
     jq -n --arg app "$app" --arg id "$id" --arg folder "$folder" --arg signature "$signature" --slurpfile t "$targets" --slurpfile owner "$owner" --slurpfile sab "$sab" --slurpfile source "$source" --slurpfile preview "$preview" '
       {schema:1,app:$app,downloadId:$id,folder:$folder,profileSignature:$signature,sab:$sab[0],source:$source[0],preview:$preview[0],
        parentId:$owner[0].id,parentExternalId:(if $app=="Sonarr" then $owner[0].tvdbId else $owner[0].tmdbId end),
@@ -17873,6 +18068,7 @@ automation_missed_import_retries() {
       if ! runtime_budget_allows_optional_phase missed-import-assessment || ! missed_import_assessment_time;then break;fi
       assessed=$((assessed+1))
       app=$(jq -r .app <<<"$row");id=$(jq -r .id <<<"$row")
+      automation_api_ready "$app" import || continue
       count=$(jq --arg id "$id" --arg app "$app" '[.actions[]|select(.app==$app and .kind=="import-retry" and .downloadId==$id)]|length' "$AUTOMATION_STATE_FILE")
       last=$(jq --arg id "$id" --arg app "$app" '[.actions[]|select(.app==$app and .kind=="import-retry" and .downloadId==$id)|.startedAt]|max // 0' "$AUTOMATION_STATE_FILE")
       if ((count>=AUTOMATION_IMPORT_RETRY_MAX_ATTEMPTS));then missed_import_note "$id" false 'Three native Auto import attempts exhausted; payload preserved. Review the import/source blocker; no further retry or replacement search authorized' review retries_exhausted;continue;fi
@@ -17889,7 +18085,7 @@ automation_missed_import_retries() {
       fi
       # Only the existing submission path can admit a command; it independently
       # checks the current clock/window, source, identity, maintenance and budget.
-      if [[ "$admission_open" != true || "${AUTOMATION_CONTROLS_OK:-false}" != true ]] || ! automation_action_budget;then
+      if [[ "$admission_open" != true ]] || ! automation_app_controls_ready "$app" import || ! automation_action_budget;then
         missed_import_note "$id" true 'Two exact source/target observations passed; awaiting the approved native SAB window, controls and shared action budget. Fresh dispatch checks remain mandatory' ready_waiting_window admission || return 1
         continue
       fi
@@ -17932,6 +18128,7 @@ automation_import_retries() {
     local app queue item id root key reasons candidate="$TMP_DIR/automation-retry-candidate.json" sab="$TMP_DIR/automation-retry-sab.json"
     local added completed count last hash path target parent kind command allowed_root
     for app in Sonarr Radarr; do
+        automation_app_controls_ready "$app" import || continue
         case "$app" in Sonarr) queue="$SONARR_QUEUE";kind=episode;command=DownloadedEpisodesScan;; Radarr) queue="$RADARR_QUEUE";kind=movie;command=DownloadedMoviesScan;; esac
         while IFS= read -r item; do
             automation_action_budget || return 0
@@ -18014,6 +18211,7 @@ automation_reconcile_commands() {
         id=$(jq -r '.key' <<<"$action"); printf '%s' "$action" | jq '.value' >"$file"
         automation_state_update '.actions[$id].commandCheckedAt=$now' --arg id "$id" --argjson now "$START_TIME" || return 1
         app=$(jq -r '.app' "$file"); command=$(jq -r '.commandId // 0' "$file")
+        automation_api_ready "$app" read || continue
         IFS=$'\t' read -r root key < <(arr_reconciliation_connection "$app")
         if ! [[ "$command" =~ ^[1-9][0-9]*$ ]];then
             if automation_find_existing_command "$file" "$root" "$key" "$TMP_DIR/automation-command-match.json";then
@@ -18061,6 +18259,7 @@ automation_release_eligible() {
 # Bounded read-only follow-up, oldest checked first. A release hold supplies no
 # import, cancellation or deletion proof and never rewrites native command history.
 automation_refresh_release_holds() {
+    automation_api_ready Radarr read || return 0
     local row id target root key state object="$TMP_DIR/search-release-target.json"
     while IFS= read -r row;do
         runtime_budget_allows_optional_phase search-release-followup || break
@@ -18455,7 +18654,7 @@ pack_submit_searches() {
     while IFS= read -r target;do
       runtime_budget_allows_optional_phase pack-search || break
       automation_action_budget || break
-      # One search per target, with the existing seven-day search bound across producers.
+      # One search per target, with the existing weekly bound across producers.
       recent=$(jq --argjson target "$target" --argjson cutoff "$((START_TIME-7*86400))" '[.actions[]|select(.app=="Sonarr" and .targetId==$target and .kind=="missing-search" and .startedAt>=$cutoff)]|length' "$AUTOMATION_STATE_FILE")
       ((recent==0)) || continue
       if [[ -f "$STATE_DIR/state/policy-actions.json" ]] && ! jq -e --argjson target "$target" --argjson cutoff "$((START_TIME-7*86400))" 'all(.actions[];.app!="Sonarr" or .targetId!=$target or .mode!="replace" or .startedAt<$cutoff)' "$STATE_DIR/state/policy-actions.json" >/dev/null;then continue;fi
@@ -18565,7 +18764,7 @@ process_media_packs() {
     while read -r id;do runtime_budget_allows_optional_phase pack-queue-followup || break;pack_verify_queue_removal "$id" || true;done < <(jq -r '.jobs|to_entries[]|select(.value.status=="queue_intent")|.key' "$PACK_STATE_FILE")
     while read -r id;do runtime_budget_allows_optional_phase pack-file-followup || break;pack_followup "$id" || true;pack_update '.jobs[$id].lastFollowupAt=$at' --arg id "$id" --argjson at "$START_TIME" || return 1;done < <(jq -r '.jobs|to_entries|sort_by(.value.lastFollowupAt // 0)|map(select(.value.status=="queue_verified"))|.[:2][].key' "$PACK_STATE_FILE")
     pack_reconcile_receipts || return 1
-    if [[ "$ARR_AUTOMATION_ENABLED" == true && "$POLICY_AUTOMATION_ENABLED" == true && "$AUTOMATION_CONTROLS_OK" == true ]] && automation_window_open && automation_api_ready;then
+    if [[ "$ARR_AUTOMATION_ENABLED" == true && "$POLICY_AUTOMATION_ENABLED" == true && "$AUTOMATION_CONTROLS_OK" == true ]] && automation_window_open && automation_app_controls_ready Sonarr search;then
       while read -r id;do pack_submit_searches "$id" || true;done < <(jq -r '.jobs|to_entries[]|select(.value.status=="queue_verified")|.key' "$PACK_STATE_FILE")
       while read -r id;do
         ((n<2)) || break;runtime_budget_allows_optional_phase pack-discovery || break
@@ -18601,10 +18800,12 @@ process_arr_automation() {
         automation_refresh_release_holds || return 1
         automation_refresh_search_outcomes || return 1
         automation_quiet_release_waits || return 1
+        monitor_refresh_cleanup_handoffs || return 1
         automation_prepare_missing_surveys || return 1
         [[ "$ARR_AUTOMATION_ENABLED" != true ]] || automation_missed_import_retries || return 1
         automation_retry_exhaustion || { automation_preserve_retry_exhaustion;return 1; }
     else automation_preserve_retry_exhaustion;fi
+    automation_settle_recovery_notes || return 1
     if [ "$ARR_AUTOMATION_ENABLED" = true ] && [ "$AUTOMATION_CONTROLS_OK" = true ] && automation_window_open; then
         automation_import_retries || true
         automation_missing_searches || true
@@ -18881,7 +19082,7 @@ policy_finish_tracking() {
     fi
     if [ "$status" = queue_verified ] && [ "$mode" = replace ]; then
         if [ -f "${AUTOMATION_STATE_FILE:-}" ]; then
-            [ "${ARR_AUTOMATION_ENABLED:-true}" = true ] && [ "${AUTOMATION_CONTROLS_OK:-false}" = true ] && automation_window_open || return 1
+            [ "${ARR_AUTOMATION_ENABLED:-true}" = true ] && automation_app_controls_ready "$app" search && automation_window_open || return 1
         fi
         # Re-read monitoring/identity immediately before search: a user may have
         # deleted or unmonitored the target between rejection and this step.
@@ -19146,6 +19347,7 @@ process_policy_remediation() {
           'Replacement backlog exceeds the profile-change safety limit' 0 "$total distinct below-minimum downloads exceed replacement limit $POLICY_BURST_LIMIT. Replacement searches held; proven redundant downloads remain eligible within normal action budgets. Action: payloads and library files preserved; no replacement search sent for this burst. Review recent Recyclarr/profile changes before raising this limit."
     fi
     for app in Sonarr Radarr; do
+        automation_app_controls_ready "$app" import || continue
         monitor_mutation_gate "$app" || continue
         case "$app" in Sonarr) queue="$SONARR_QUEUE";; Radarr) queue="$RADARR_QUEUE";; esac
         while IFS= read -r item; do

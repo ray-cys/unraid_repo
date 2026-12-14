@@ -147,6 +147,7 @@ process_download_identity_repairs() {
       sort_by(.priority,.checked,.id)|.[:2][]' "$STATE_FILE" >"$rows" || return 1
     while IFS=$'\t' read -r id app;do
       [[ -n "$id" ]] || continue
+      automation_api_ready "$app" read || continue
       runtime_budget_allows_optional_phase exact-identity-review || break
       (( $(date +%s)<IDENTITY_REPAIR_DEADLINE )) || break
       count=$((count+1))

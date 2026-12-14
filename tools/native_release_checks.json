@@ -21,5 +21,11 @@
   "media_cleanup_concise_report",
   "media_cleanup_delivery",
   "media_health_release_eligibility",
-  "media_health_search_outcome"
+  "media_health_search_outcome",
+  "media_health_recovery_controls",
+  "media_health_selection_filesystem",
+  "media_health_cleanup_handoff",
+  "media_health_missing_survey",
+  "media_health_recovery_admission",
+  "media_health_deferred_progress"
 ]

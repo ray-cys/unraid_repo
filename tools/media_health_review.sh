@@ -28,8 +28,9 @@ media_control_tags_allow() {
 
 review_collectors_healthy() {
     [[ "$SONARR_QUEUE_OK" == true && "$RADARR_QUEUE_OK" == true && "$SAB_QUEUE_OK" == true && "$SAB_HISTORY_OK" == true && "$SONARR_AUDIT_OK" == true && "$RADARR_AUDIT_OK" == true ]] || return 1
-    [[ "${SONARR_HEALTH_OK:-false}" == true && "${RADARR_HEALTH_OK:-false}" == true && "${SAB_API_OK:-false}" == true ]] || return 1
-    jq -es 'all(.[];type=="array" and all(.[];(.type // ""|ascii_downcase)!="error" and (.type // ""|ascii_downcase)!="warning"))' "$SONARR_HEALTH" "$RADARR_HEALTH" >/dev/null
+    # Absence reconciliation still needs both complete queues/history scopes.
+    # Known unrelated update/indexer notices do not invalidate native file proof.
+    automation_api_ready all import
 }
 review_attempt_absent() {
     local id="$1" record="$2" q

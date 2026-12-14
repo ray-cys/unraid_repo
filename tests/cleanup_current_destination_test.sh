@@ -86,3 +86,15 @@ verify_durable_import_receipt(){ return 13; }
 rc=0;verify_download_cleanup_proof Sonarr abc-123 "$f/source" "$f/test.json" "$fixture_job" || rc=$?
 [[ "$rc" == 13 ]]
 echo 'Current-file proof failures retain their correct source-accounting classification'
+
+# Advisory handoffs explain a hold but never authorize disposal, even when they
+# report a native non-upgrade. Exact job binding and freshness are mandatory.
+CLEANUP_HANDOFF_FILE="$f/handoff.json"
+jq -n --argjson job "$fixture_job" --argjson now "$(date +%s)" '{schema:1,authority:"report-only",downloads:{"abc-123":{schema:1,authority:"report-only",app:"Sonarr",downloadId:"abc-123",checkedAt:$now,sab:$job,status:"preserved_importable",reason:"Native preview remains importable; downloaded copy preserved"}}}' >"$CLEANUP_HANDOFF_FILE"
+cleanup_handoff_reason Sonarr abc-123 "$fixture_job"
+[[ "$POLICY_PROOF_REASON" == *'remains importable'* ]]
+! cleanup_handoff_reason Radarr abc-123 "$fixture_job"
+verify_arr_import(){ return 11; };verify_durable_import_receipt(){ return 11; };verify_policy_disposition(){ return 11; }
+rc=0;verify_download_cleanup_proof Sonarr abc-123 "$f/source" "$f/held.json" "$fixture_job" || rc=$?
+[[ "$rc" == 11 ]]
+echo 'Exact advisory handoff explains preservation and supplies no disposal authority'

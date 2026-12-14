@@ -24,6 +24,7 @@ automation_release_eligible() {
 # Bounded read-only follow-up, oldest checked first. A release hold supplies no
 # import, cancellation or deletion proof and never rewrites native command history.
 automation_refresh_release_holds() {
+    automation_api_ready Radarr read || return 0
     local row id target root key state object="$TMP_DIR/search-release-target.json"
     while IFS= read -r row;do
         runtime_budget_allows_optional_phase search-release-followup || break

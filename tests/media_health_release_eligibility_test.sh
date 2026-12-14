@@ -22,6 +22,7 @@ printf '{"version":1,"actions":{"s":{"app":"Radarr","kind":"missing-search","sta
 printf '{"targets":{}}' >"$MEDIA_QUEUE_INDEX"
 automation_publish_document(){ automation_document_valid "$1" "$3" && mv "$1" "$2"; }
 runtime_budget_allows_optional_phase(){ return 0; }
+automation_api_ready(){ return 0; }
 arr_reconciliation_connection(){ printf 'http://native/api/v3\tprivate\n'; }
 api_get(){ cp "$f/movie" "$3"; }
 printf '{"id":1,"tmdbId":10,"hasFile":false,"isAvailable":true,"digitalRelease":"2026-12-28T00:00:00Z"}' >"$object"
