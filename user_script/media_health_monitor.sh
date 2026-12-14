@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.50.6"
+readonly SCRIPT_VERSION="3.50.7"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -18081,7 +18081,7 @@ automation_refresh_release_holds() {
           --arg id "$id" --arg state "$state" --argjson now "$START_TIME" \
           --slurpfile movie <(jq '{id,tmdbId,status,isAvailable,minimumAvailability,digitalRelease,physicalRelease,hasFile}' "$object") || return 1
     done < <(jq -c --argjson now "$START_TIME" '[.actions|to_entries[]|select(.value.app=="Radarr" and .value.kind=="missing-search" and .value.status=="completed" and .value.outcome!="import_verified" and
-      $now-.value.startedAt<30*86400 and $now-(.value.releaseCheckedAt // 0)>=21600)]|sort_by(.value.releaseCheckedAt // 0)|.[:4][]' "$AUTOMATION_STATE_FILE")
+      ($now-.value.startedAt<30*86400 or .value.releaseEligibility=="awaiting_release") and $now-(.value.releaseCheckedAt // 0)>=21600)]|sort_by(.value.releaseCheckedAt // 0)|.[:4][]' "$AUTOMATION_STATE_FILE")
 }
 
 # Retire only obsolete undelivered acquisition-progress notices for proven release

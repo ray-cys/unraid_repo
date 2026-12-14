@@ -9,7 +9,9 @@ or application configuration is introduced by this workflow.
 Run `python3 tools/release_gate.py --receipt /tmp/release-gate.json` on Linux.
 It checks version hashes, Bash syntax, header/source contracts and isolated fixtures
 for maintenance handoffs, retention, notifications, production proof and deployment
-rollback. A failed check stops the gate. GitHub Actions runs the same gate for pushes
+rollback. A failed check stops the gate. Weekly renderer fixtures use temporary program
+files to avoid Linux command-argument limits; Docker readiness fixtures explicitly
+route timed calls to their mocks and never require a real Docker daemon. GitHub Actions runs the same gate for pushes
 and pull requests; its receipt is available as an artifact.
 
 For a Mac review with Hubble GNU/Linux fixtures, run

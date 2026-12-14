@@ -22,6 +22,9 @@ docker(){
   *) printf 'Unexpected Docker command\n' >&2;return 1;;
  esac
 }
+# Production timeouts launch executable Docker, not the shell fixture. Route
+# bounded fixture calls to the mock so CI never depends on a real daemon.
+timeout(){ [[ ${1:-} != --kill-after=* ]] || shift;shift;"$@"; }
 sleep(){ :; }
 DOCKER_WATCHDOG_SCRIPT="$work/provider.sh"
 printf '#!/bin/bash\ncat "%s/readiness.json"\n' "$work" > "$DOCKER_WATCHDOG_SCRIPT"

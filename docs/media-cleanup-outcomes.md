@@ -116,7 +116,12 @@ recheck eligibility. Radarr application settings remain unchanged.
 
 Completed movie-search follow-ups are reassessed read-only in bounded batches
 (four per scan, six-hour recheck). Future or unknown release dates are recorded
-as awaiting release and omitted from routine progress emails. Only obsolete
+as awaiting release and omitted from routine progress emails. These release waits
+continue to be reassessed beyond the normal 30-day search follow-up. Once released,
+the hold clears; subsequent searches retain the existing catalogue rotation,
+approved action windows, seven-day retry spacing and exact-target safeguards.
+The release gate applies to missing-media searches only; native downloads, imports
+and import retries are not blocked by it. Only obsolete
 undelivered acquisition-progress notices for those exact actions are retired;
 original command history and actual failure/import outcomes remain retained.
 Tracked downloads and verified imports take precedence over release waits.

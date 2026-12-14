@@ -1,8 +1,12 @@
 """Protection reporting never equates installer exit, run time or skip with proof."""
-import copy,json,subprocess,sys
+import copy,json,subprocess,sys,tempfile
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 s=(root/'user_script/media_stack_report.sh').read_text();program=s.split("<<'PYWEEKLY'\n",1)[1].split('\nPYWEEKLY\n',1)[0]
+# Linux limits individual argv entries. Keep the real, growing renderer in a
+# private fixture file; JSON still uses stdin as it does in production.
+worker_dir=tempfile.TemporaryDirectory(prefix='weekly-report-fixture-')
+worker=Path(worker_dir.name)/'renderer.py';worker.write_text(program)
 now=1795971000;manifest='a'*64;generation='/mnt/vault/backup/cache_backup/backup_example'
 base={'saved':{'schema':1,'scheduleKey':'Asia/Singapore/7/11/55','nextDue':now-1,'lastReportAt':now-8*86400},'catalogue':{'schema':1,'lastScanAt':now,'trackingSince':now-8*86400,'issues':{},'runs':[]},'metafusion':{'status':'available','snapshot':{'schema_version':2,'kind':'summary','open_count':0,'open_by_reason':{},'issue_groups':{},'provider_field_gaps':0,'actionable_count':0,'new_actionable_count':0,'actionable_examples':[],'generated_at':now,'run':{'run_id':'r','status':'completed','finished_at':now,'libraries':{}}}}}
 def receipt(name,**kw):return dict(name=name,status='OK',epoch=now-100,summary='Producer completed',duration_seconds=100,**kw)
@@ -17,7 +21,7 @@ def render(p=producers,saved=None,extra=None):
  data=copy.deepcopy(base);data['protectionProducers']={k:{'status':'available','snapshot':v} for k,v in p.items()}
  if saved is not None:data['saved']=saved
  if extra:data.update(extra)
- return json.loads(subprocess.check_output([sys.executable,'-c',program,str(now),'Asia/Singapore','7','11','55','20','false'],input=json.dumps(data).encode()))
+ return json.loads(subprocess.check_output([sys.executable,str(worker),str(now),'Asia/Singapore','7','11','55','20','false'],input=json.dumps(data).encode()))
 r=render();assert r['send'] and r['verifiedMediaUpdates']==1
 for text in ('repaired=1','successful jobs=1','not a full mirror rehash','not exported by this backup receipt','matches the delivered request','not-due/skipped sample is not a newly passed test','producer-selected restore sample','VERIFICATION PENDING','first candidate observed'):
  assert text in r['fullBody'],text

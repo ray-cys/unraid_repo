@@ -40,7 +40,20 @@ automation_refresh_search_outcomes;jq -e '.actions.s.acquisitionState=="download
 START_TIME=$((START_TIME+21600));printf '{"id":1,"tmdbId":10,"hasFile":false,"isAvailable":true,"physicalRelease":"2026-12-10T00:00:00Z"}' >"$object"
 automation_refresh_release_holds
 jq -e '.actions.s.releaseEligibility=="released" and .actions.s.commandId==7' "$AUTOMATION_STATE_FILE" >/dev/null
+# Future dates remain eligible for reassessment beyond the normal 30-day
+# search-command follow-up; release holds are never permanent suppression.
+jq '.actions.s.releaseEligibility="awaiting_release"' "$AUTOMATION_STATE_FILE" >"$f/new";mv "$f/new" "$AUTOMATION_STATE_FILE"
+START_TIME=$((START_TIME+45*86400));automation_refresh_release_holds
+jq -e '.actions.s.releaseEligibility=="released" and .actions.s.commandId==7' "$AUTOMATION_STATE_FILE" >/dev/null
+# Normal acquisition/import evidence is not blocked by a prior release hold.
+jq '.actions.s.releaseEligibility="awaiting_release"|.actions.s.outcome="import_verified"' "$AUTOMATION_STATE_FILE" >"$f/new";mv "$f/new" "$AUTOMATION_STATE_FILE"
+automation_refresh_search_outcomes
+jq -e '.actions.s.acquisitionState=="import_verified"' "$AUTOMATION_STATE_FILE" >/dev/null
+jq '.actions.s.outcome="pending"|.actions.s.releaseEligibility="released"' "$AUTOMATION_STATE_FILE" >"$f/new";mv "$f/new" "$AUTOMATION_STATE_FILE"
 # API uncertainty neither manufactures release nor erases retained proof.
-START_TIME=$((START_TIME+21600));api_get(){ return 1; };automation_refresh_release_holds
+START_TIME=$((START_TIME+21600))
+jq --argjson now "$START_TIME" '.actions.s.startedAt=($now-86400)' "$AUTOMATION_STATE_FILE" >"$f/new";mv "$f/new" "$AUTOMATION_STATE_FILE"
+api_get(){ printf 'checked\n' >"$f/api-failed";return 1; };automation_refresh_release_holds
+[[ -s "$f/api-failed" ]]
 jq -e '.actions.s.releaseEligibility=="released"' "$AUTOMATION_STATE_FILE" >/dev/null
 printf 'Movie home-release gates, Sonarr air-date grace, preserved search history, quiet exact progress and tracked-download precedence passed\n'
