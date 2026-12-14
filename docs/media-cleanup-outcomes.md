@@ -104,3 +104,21 @@ backup files deleted, and downloaded copies preserved for guarded retry. Library
 videos are unchanged by SAB cleanup. Source details and original proof remain in
 local receipts and the existing attached report; normal grouped delivery limits
 remain unchanged.
+
+## Missing-media search release safeguards
+
+Media Health Monitor requires Radarr movies to have a valid digital or physical
+release timestamp that has passed, in addition to native availability, monitoring,
+24-hour newly-added grace, history, queue, deletion-intent and recovery checks.
+Announced status, cinema dates, generic release dates and missing dates do not
+authorize a routine missing-movie search. Selection and final submission both
+recheck eligibility. Radarr application settings remain unchanged.
+
+Completed movie-search follow-ups are reassessed read-only in bounded batches
+(four per scan, six-hour recheck). Future or unknown release dates are recorded
+as awaiting release and omitted from routine progress emails. Only obsolete
+undelivered acquisition-progress notices for those exact actions are retired;
+original command history and actual failure/import outcomes remain retained.
+Tracked downloads and verified imports take precedence over release waits.
+Sonarr requires a known episode air date at least 24 hours old at both selection
+and final submission; future and unknown air dates remain protected.

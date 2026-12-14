@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.50.5"
+readonly SCRIPT_VERSION="3.50.6"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -17038,6 +17038,9 @@ automation_last_moment_guard() {
     jq -e --slurpfile c "$candidate" '.id==$c[0].targetId and .monitored==true and
       (if $c[0].mediaKind=="episode" then .seriesId==$c[0].parentId else true end) and
       (if $c[0].kind=="missing-search" then .hasFile==false and (.episodeFileId // .movieFileId // 0)==0 else true end)' "$object" >/dev/null || return 1
+    if [[ "$(jq -r .kind "$candidate")" == missing-search ]];then
+        automation_release_eligible "$kind" "$object" || return 1
+    fi
     media_control_tags_allow "$app" "$owner" || return 1
     jq -e --slurpfile c "$candidate" --slurpfile target "$object" '.id==$c[0].parentId and .monitored==true and
       (if $c[0].mediaKind=="episode" then any(.seasons[]?; .seasonNumber==$target[0].seasonNumber and .monitored==true) else true end)' "$owner" >/dev/null || return 1
@@ -17325,10 +17328,12 @@ automation_build_missing_candidate() {
     media_control_tags_allow "$app" "$owner" || return 1
     jq -e --argjson id "$parent" --slurpfile target "$object" --arg kind "$kind" '.id==$id and .monitored==true and
       (if $kind=="episode" then any(.seasons[]?; .seasonNumber==$target[0].seasonNumber and .monitored==true) else true end)' "$owner" >/dev/null || return 1
-    local available
-    if [ "$kind" = episode ]; then available=$(date_to_epoch "$(jq -r '.airDateUtc // ""' "$object")")
-    else available=$(date_to_epoch "$(jq -r '.added // ""' "$object")"); fi
-    ((available>0 && START_TIME-available>=86400)) || return 1
+    automation_release_eligible "$kind" "$object" || return 1
+    # Preserve the existing one-day newly-added movie grace independently.
+    if [[ "$kind" == movie ]];then
+        local added;added=$(date_to_epoch "$(jq -r '.added // ""' "$object")")
+        ((added>0 && START_TIME-added>=86400)) || return 1
+    fi
     api_get "$root/history?page=1&pageSize=1000&sortKey=date&sortDirection=descending&$id_filter" "$key" "$history" || return 1
     jq -e --argjson id "$target" --arg kind "$kind" '.records|type=="array"' "$history" >/dev/null || return 1
     jq -e --argjson id "$target" --arg kind "$kind" --argjson cutoff "$((START_TIME-7*86400))" '
@@ -18032,6 +18037,65 @@ automation_reconcile_commands() {
 # BEGIN MEDIA HEALTH SEARCH OUTCOMES
 # shellcheck shell=bash
 # Search command completion and acquisition/import proof are separate outcomes.
+# A native availability flag can mean "announced". Only dated home releases
+# authorize movie searches; episodes retain the existing 24-hour air-date grace.
+automation_release_eligible() {
+    local kind="$1" object="$2" value epoch eligible=0
+    if [[ "$kind" == episode ]];then
+        value=$(jq -r '.airDateUtc // ""' "$object") || return 1
+        epoch=$(date_to_epoch "$value")
+        ((epoch>0 && START_TIME-epoch>=86400))
+        return
+    fi
+    jq -e '.isAvailable==true' "$object" >/dev/null || return 1
+    while IFS= read -r value;do
+        # Reject unknown/malformed dates rather than guessing from added/year,
+        # announced status, cinema dates or the generic releaseDate field.
+        [[ "$value" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] || continue
+        epoch=$(date_to_epoch "$value")
+        if ((epoch>0 && epoch<=START_TIME));then eligible=1;fi
+    done < <(jq -r '[.digitalRelease,.physicalRelease][] | select(type=="string")' "$object")
+    ((eligible==1))
+}
+
+# Bounded read-only follow-up, oldest checked first. A release hold supplies no
+# import, cancellation or deletion proof and never rewrites native command history.
+automation_refresh_release_holds() {
+    local row id target root key state object="$TMP_DIR/search-release-target.json"
+    while IFS= read -r row;do
+        runtime_budget_allows_optional_phase search-release-followup || break
+        id=$(jq -r .key <<<"$row");target=$(jq -r .value.targetId <<<"$row")
+        IFS=$'\t' read -r root key < <(arr_reconciliation_connection Radarr)
+        if ! api_get "$root/movie/$target" "$key" "$object" || ! jq -e --argjson id "$target" '.id==$id and (.hasFile|type)=="boolean"' "$object" >/dev/null;then
+            # Failed refresh is uncertainty: preserve the previous assessment,
+            # rotate the cursor, and let the existing API fault reporting own it.
+            automation_state_update '.actions[$id].releaseCheckedAt=$now' --arg id "$id" --argjson now "$START_TIME" || return 1
+            continue
+        fi
+        state=awaiting_release
+        if jq -e '.hasFile==true' "$object" >/dev/null;then state=file_followup
+        elif automation_release_eligible movie "$object";then state=released;fi
+        automation_state_update '.actions[$id].releaseCheckedAt=$now | .actions[$id].releaseEligibility=$state |
+          .actions[$id].releaseEvidence=$movie[0] |
+          if $state=="awaiting_release" then .actions[$id].acquisitionState="awaiting_release" else . end' \
+          --arg id "$id" --arg state "$state" --argjson now "$START_TIME" \
+          --slurpfile movie <(jq '{id,tmdbId,status,isAvailable,minimumAvailability,digitalRelease,physicalRelease,hasFile}' "$object") || return 1
+    done < <(jq -c --argjson now "$START_TIME" '[.actions|to_entries[]|select(.value.app=="Radarr" and .value.kind=="missing-search" and .value.status=="completed" and .value.outcome!="import_verified" and
+      $now-.value.startedAt<30*86400 and $now-(.value.releaseCheckedAt // 0)>=21600)]|sort_by(.value.releaseCheckedAt // 0)|.[:4][]' "$AUTOMATION_STATE_FILE")
+}
+
+# Retire only obsolete undelivered acquisition-progress notices for proven release
+# waits. Keep command failures, verified imports and all unrelated notices.
+automation_quiet_release_waits() {
+    local tmp
+    jq -e 'any(.actions[];.app=="Radarr" and .kind=="missing-search" and .status=="completed" and .outcome!="import_verified" and .releaseEligibility=="awaiting_release" and .acquisitionState=="awaiting_release")' "$AUTOMATION_STATE_FILE" >/dev/null || return 0
+    tmp=$(mktemp "${STATE_FILE%/*}/.release-waits.XXXXXX") || return 1
+    if ! jq --slurpfile a "$AUTOMATION_STATE_FILE" '
+      [$a[0].actions|to_entries[]|select(.value.app=="Radarr" and .value.kind=="missing-search" and .value.status=="completed" and .value.outcome!="import_verified" and .value.releaseEligibility=="awaiting_release" and .value.acquisitionState=="awaiting_release")|"AUTO:EVENT:"+.key] as $keys |
+      if (.monitor.notification.outbox|type)=="object" then .monitor.notification.outbox|=with_entries(select(.value as $v | ($v.classification!="ARR_AUTOMATION" or $v.event!="progress" or ($keys|index($v.issueKey))==null))) else . end' "$STATE_FILE" >"$tmp" || ! validate_state_schema "$tmp";then rm -f "$tmp";return 1;fi
+    if cmp -s "$tmp" "$STATE_FILE";then rm -f "$tmp";else chmod --reference="$STATE_FILE" "$tmp" && mv "$tmp" "$STATE_FILE";fi
+}
+
 automation_report_signature_jq() {
     cat <<'ACTION_SIGNATURE_JQ'
 def auto_signature:
@@ -18054,6 +18118,7 @@ automation_refresh_search_outcomes() {
            elif $a.status!="completed" then "command_running"
            elif ($a.proofRuns // 0)>0 then "verifying_import"
            elif ($owners|length)>0 then "download_tracked"
+           elif $a.releaseEligibility=="awaiting_release" then "awaiting_release"
            elif $now-$a.startedAt>=30*86400 then "observation_ended_unverified"
            else "search_completed_waiting_acquisition" end) as $stage |
           if $a.acquisitionState==$stage and ($a.acquisitionDownloadIds // [])==$owners then . else
@@ -18105,6 +18170,7 @@ automation_report() {
         file="$TMP_DIR/automation-report-action.json"
         if jq -e '(.packId // "")!=""' "$file" >/dev/null;then continue;fi
         app=$(jq -r '.app' "$file"); title=$(jq -r '.title' "$file"); status=$(jq -r '.status' "$file")
+        if jq -e '.kind=="missing-search" and .status=="completed" and .outcome!="import_verified" and .acquisitionState=="awaiting_release"' "$file" >/dev/null;then continue;fi
         detail="Action: $(jq -r '.kind' "$file"); exact $app target $(jq -r '.targetId' "$file")."$'\n'
         detail+="Checkpoint: $status; native command ID: $(jq -r '.commandId // "unverified"' "$file")."$'\n'
         if [ "$(jq -r '.kind' "$file")" = import-retry ]; then
@@ -18532,7 +18598,9 @@ process_arr_automation() {
     if automation_api_ready; then
         automation_reconcile_commands || return 1
         automation_followup_imports || return 1
+        automation_refresh_release_holds || return 1
         automation_refresh_search_outcomes || return 1
+        automation_quiet_release_waits || return 1
         automation_prepare_missing_surveys || return 1
         [[ "$ARR_AUTOMATION_ENABLED" != true ]] || automation_missed_import_retries || return 1
         automation_retry_exhaustion || { automation_preserve_retry_exhaustion;return 1; }
