@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.17.1"
+readonly SCRIPT_VERSION="1.19.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -518,7 +518,11 @@ MAX_NOTIFY_LINES=20
 SYSLOG_BATCH_MAX_LINES=500
 SYSLOG_BATCH_MAX_BYTES=1048576
 SYSLOG_FILTER_BUDGET_SECONDS=30
-CRITICAL_REGEX='GPU HANG|GPU.*wedged|(i915|xe|drm).*(wedged|reset.*failed|reset.*failure|unrecoverable)|out of memory|oom-kill|killed process|kernel panic|BUG:|soft lockup|hard lockup|blocked for more than|corrupt|I/O error|input/output error|read-only file system|XFS.*(shutdown|error)|BTRFS.*(error|critical)|EXT4-fs error|nvme.*(timeout|reset controller)|Syslog coverage error'
+NVME_KERNEL_PREFIX='^([A-Z][a-z]{2}[[:space:]]+[0-9]+[[:space:]]+[0-9:]+|[0-9]{4}-[^[:space:]]+)[[:space:]]+[^[:space:]]+[[:space:]]+kernel:[[:space:]]+nvme[[:space:]]+(nvme[0-9]+):'
+NVME_URGENT='controller is down|device not ready.*(timeout|abort)|reset.*(failed|failure)|disabling device|removing after probe failure|timeout.*reset controller'
+NVME_TRANSIENT='timeout|timed out|resetting controller|reset controller'
+NVME_WINDOW_SECONDS=1200
+CRITICAL_REGEX="GPU HANG|GPU.*wedged|(i915|xe|drm).*(wedged|reset.*failed|reset.*failure|unrecoverable)|out of memory|oom-kill|killed process|kernel panic|BUG:|soft lockup|hard lockup|blocked for more than|corrupt|I/O error|input/output error|read-only file system|XFS.*(shutdown|error)|BTRFS.*(error|critical)|EXT4-fs error|Syslog coverage error|${NVME_KERNEL_PREFIX}.*(${NVME_URGENT})"
 # Observed incidents are dynamic; detection/ignore rules are never auto-edited.
 # JSON is bounded to 2,000 incidents / 90 days; repeats use observations, not
 # an invented count of distinct kernel events. A quiet log does not prove repair.
@@ -952,7 +956,7 @@ syslog_cursor_after_processed() {
 }
 
 build_new_syslog_chunk() {
-    local output="$1" active_id="$CURRENT_FILE_ID" active_count="$CURRENT_LINE_COUNT" active_hash="$CURRENT_LAST_LINE_HASH" previous generation file start=1 rc
+    local output="$1" active_id="$CURRENT_FILE_ID" active_count="$CURRENT_LINE_COUNT" previous generation file start=1 rc
     SYSLOG_CURRENT_CHUNK="$output"
     SYSLOG_CAPTURED_ACTIVE_LINES="$active_count"
     : >"$output";: >"$STATE_DIR/slice-map.tsv";SYSLOG_BACKLOG=false
@@ -981,7 +985,16 @@ build_new_syslog_chunk() {
 }
 
 syslog_incident_severity() {
-    if grep -Eiq "$CRITICAL_REGEX" <<<"$1";then printf CRITICAL;else printf WARNING;fi
+    if grep -Eiq "($CRITICAL_REGEX|$STORAGE_MATCH_REGEX)" <<<"$1";then printf CRITICAL;else printf WARNING;fi
+}
+
+commit_incident_delivery() {
+    local bounded="$STATE_DIR/incidents.bounded" target="$STATE_DIR/incidents.tsv"
+    awk -F '\t' '{seen[$1]=$2} END {for (key in seen) print key "\t" seen[key]}' "$INCIDENT_NEXT" |
+        LC_ALL=C sort -k2,2n -k1,1 | tail -n "$INCIDENT_MAX_ENTRIES" >"$bounded" || return 1
+    if cmp -s "$bounded" "$target"; then rm -f -- "$bounded"
+    else mv -f -- "$bounded" "$target" || return 1;fi
+    rm -f -- "$INCIDENT_NEXT"
 }
 
 syslog_record_incidents() {
@@ -1017,8 +1030,8 @@ syslog_record_incidents() {
 # attention for a current kernel/storage/OOM event. It never advances the cursor.
 syslog_critical_tail() {
     [[ "${SYSLOG_BACKLOG:-false}" == true ]] || return 0
-    local chunk="$STATE_DIR/critical-tail.chunk" matches="$STATE_DIR/critical-tail.matches" bounded="$STATE_DIR/critical-tail.ledger"
-    tail -n 2000 -- "$SYSLOG_FILE"|grep -Ei "$CRITICAL_REGEX"|tail -n "$MAX_NOTIFY_LINES" -- - >"$chunk" || true
+    local chunk="$STATE_DIR/critical-tail.chunk" matches="$STATE_DIR/critical-tail.matches"
+    tail -n 2000 -- "$SYSLOG_FILE"|grep -Ei "($CRITICAL_REGEX|$STORAGE_MATCH_REGEX)"|tail -n "$MAX_NOTIFY_LINES" -- - >"$chunk" || true
     [[ -s "$chunk" ]] || return 0
     filter_matching_errors "$chunk" "$matches" || return 1
     [[ -s "$matches" ]] || return 0
@@ -1026,7 +1039,7 @@ syslog_critical_tail() {
 $(cat "$matches")
 Incident JSON: ${SYSLOG_INCIDENT_ROOT:-/mnt/vault/cloud/logs/script/host_health_watchdog}/incidents.json
 Repeated identical incidents retain the normal daily reminder limit; unread normal backlog is preserved.";then
-        awk -F '\t' '{seen[$1]=$2}END{for(key in seen)print key "\t" seen[key]}' "$INCIDENT_NEXT"|sort -k2,2n|tail -n "$INCIDENT_MAX_ENTRIES" -- - >"$bounded" && mv "$bounded" "$STATE_DIR/incidents.tsv" || return 1
+        commit_incident_delivery || return 1
     else return 1;fi
 }
 
@@ -1164,6 +1177,8 @@ filter_matching_errors() {
     local match_file="$2"
 
     local line="" scrubbed key now previous xfs_source xfs_opened severity raw_number
+    local nvme event prefix count
+    local -A nvme_lines=() nvme_severity=()
     local deadline=$(( $(date +%s)+SYSLOG_FILTER_BUDGET_SECONDS ))
     : >"$STATE_DIR/incident-observations.jsonl"
     now=$(date +%s)
@@ -1171,7 +1186,9 @@ filter_matching_errors() {
     local history="${STATE_DIR}/incidents.tsv"
     : >"$INCIDENT_NEXT"
     if [ -f "$history" ]; then
-        awk -F '\t' -v cutoff="$((now-INCIDENT_RETENTION_SECONDS))" '$2>=cutoff' "$history" | tail -n "$INCIDENT_MAX_ENTRIES" >"$INCIDENT_NEXT"
+        awk -F '\t' -v cutoff="$((now-INCIDENT_RETENTION_SECONDS))" -v recent="$((now-NVME_WINDOW_SECONDS))" \
+            '$2>=(index($1,"nvme-seen:")==1 ? recent : cutoff)' "$history" |
+            tail -n "$INCIDENT_MAX_ENTRIES" >"$INCIDENT_NEXT" || return 1
     fi
     : >"$match_file"
 
@@ -1184,7 +1201,23 @@ filter_matching_errors() {
         # on a line also containing failures=0 must still alert.
         scrubbed=$(printf '%s\n' "$line" | sed -E 's/(errors?|failures?|failed)[=:][[:space:]]*0([^0-9]|$)/ /gI')
         xfs_source=$(xfs_fault_source "$line") || xfs_source=""
-        if [[ -n "$xfs_source" ]]; then
+        nvme=''
+        severity=$(syslog_incident_severity "$scrubbed")
+        if [[ "$line" =~ $NVME_KERNEL_PREFIX ]] &&
+           [[ "${line,,}" =~ ($NVME_TRANSIENT|$NVME_URGENT) ]]; then
+            nvme="${line#*kernel:}"; nvme="${nvme#*nvme }"; nvme="${nvme%%:*}"
+            [[ "$nvme" =~ ^nvme[0-9]+$ ]] || continue
+            key="nvme:$nvme"
+            if [[ "$severity" != CRITICAL ]]; then
+                prefix="nvme-seen:$nvme:"
+                event="$prefix$(printf '%s' "$line" | hash_text)" || return 1
+                if ! awk -F '\t' -v key="$event" '$1==key{found=1} END{exit !found}' "$INCIDENT_NEXT"; then
+                    printf '%s\t%s\n' "$event" "$now" >>"$INCIDENT_NEXT" || return 1
+                fi
+                count=$(awk -F '\t' -v p="$prefix" 'index($1,p)==1{n++} END{print n+0}' "$INCIDENT_NEXT")
+                ((count>=2)) || continue
+            fi
+        elif [[ -n "$xfs_source" ]]; then
             xfs_incident_state open "$xfs_source" "$now" || return 1
             # Group corruption/shutdown lines for the same XFS source.
             xfs_opened=$(awk -F '\t' -v source="$xfs_source" '$1==source {print $2; exit}' "$XFS_INCIDENT_FILE") || return 1
@@ -1200,7 +1233,6 @@ filter_matching_errors() {
             fi
             key=""
         fi
-        severity=$(syslog_incident_severity "$scrubbed")
         if [[ -z "$xfs_source" && "$severity" != CRITICAL ]] && is_ignored_line "$line"; then
             if [ "$LOG_IGNORED_LINES" = "true" ]; then
                 log "SYSLOG" "INFO" \
@@ -1216,17 +1248,31 @@ filter_matching_errors() {
         jq -nc --arg id "$key" --arg severity "$severity" --arg example "${line:0:2048}" --argjson at "$now" '{id:$id,at:$at,severity:$severity,example:$example}' >>"$STATE_DIR/incident-observations.jsonl" || return 1
         previous=$(awk -F '\t' -v key="$key" '$1==key {v=$2} END {print v+0}' "$INCIDENT_NEXT")
         if (( previous>0 && now-previous<INCIDENT_REMINDER_SECONDS )); then continue; fi
+        if [[ -n "$nvme" ]]; then
+            if [[ "$severity" != CRITICAL ]] && awk -F '\t' -v key="CRITICAL:nvme:$nvme" \
+                -v cutoff="$((now-INCIDENT_REMINDER_SECONDS))" '$1==key && $2>cutoff{found=1} END{exit !found}' "$INCIDENT_NEXT"; then
+                continue
+            fi
+            if [[ "${nvme_severity[$nvme]:-}" != CRITICAL ]]; then
+                nvme_lines[$nvme]="$line"; nvme_severity[$nvme]="$severity"
+            fi
+            continue
+        fi
         printf '%s\t%s\n' "$key" "$now" >>"$INCIDENT_NEXT"
         printf '%s\n' "$line" >>"$match_file"
 
     done < <(
         grep \
             -nEi \
-            "(${ERROR_REGEX}|${STORAGE_MATCH_REGEX}|${CRITICAL_REGEX})" \
+            "(${ERROR_REGEX}|${STORAGE_MATCH_REGEX}|${CRITICAL_REGEX}|${NVME_KERNEL_PREFIX}.*(${NVME_TRANSIENT}))" \
             "$chunk_file" \
             2>/dev/null ||
             true
     )
+    for nvme in "${!nvme_lines[@]}"; do
+        printf '%s\t%s\n' "${nvme_severity[$nvme]}:nvme:$nvme" "$now" >>"$INCIDENT_NEXT" || return 1
+        printf '%s\n' "${nvme_lines[$nvme]}" >>"$match_file" || return 1
+    done
     syslog_record_incidents && syslog_reconcile_expected_incidents || return 1
 }
 
@@ -1241,7 +1287,6 @@ check_syslog_errors() {
 
     local match_count=0
 
-    local keyword_summary=""
     local body="" importance=warning critical=0
 
     chunk_file="$(
@@ -1282,27 +1327,15 @@ check_syslog_errors() {
         log "SYSLOG" "INFO" \
             "No new matching syslog errors"
 
-        if ! write_cursor; then
+        if ! commit_incident_delivery || ! write_cursor; then
             return 1
         fi
 
         return 0
     fi
 
-    keyword_summary="$(
-        grep \
-            -Eio \
-            "(${ERROR_REGEX}|${STORAGE_MATCH_REGEX})" \
-            "$match_file" \
-            2>/dev/null |
-            tr '[:upper:]' '[:lower:]' |
-            sort -u |
-            xargs ||
-            true
-    )"
-
     log "SYSLOG" "WARN" \
-        "Detected ${match_count} new matching syslog line(s): ${keyword_summary}"
+        "Detected ${match_count} new syslog finding(s)"
 
     while IFS= read -r line; do
         [ -n "$line" ] || continue
@@ -1313,7 +1346,7 @@ check_syslog_errors() {
 
     critical=$(grep -Eic "${CRITICAL_REGEX}|${STORAGE_MATCH_REGEX}" "$match_file" || true)
     (( critical==0 )) || importance=alert
-    body=$(jq -nr --rawfile lines "$match_file" --arg critical "$CRITICAL_REGEX" --argjson limit "$MAX_NOTIFY_LINES" '
+    body=$(jq -nr --rawfile lines "$match_file" --arg critical "($CRITICAL_REGEX|$STORAGE_MATCH_REGEX)" --argjson limit "$MAX_NOTIFY_LINES" '
       ($lines|split("\n")|map(select(length>0)|{sample:.,key:(sub("^[A-Z][a-z]{2} +[0-9]+ [0-9:]+ [^ ]+ ";"")|gsub("\\[[0-9]+\\]";"[pid]"))})|group_by(.key)) as $groups |
       "SYSLOG FINDINGS\nEvents: "+($groups|map(length)|add|tostring)+" | Related groups: "+($groups|length|tostring)+"\n\n"+
       ($groups|sort_by(if any(.[];.sample|test($critical;"i")) then 0 else 1 end)|.[:$limit]|
@@ -1334,11 +1367,7 @@ check_syslog_errors() {
 
     # Commit event delivery only after notification succeeds. A failed send
     # keeps the old cursor and old incident ledger for a safe retry.
-    local bounded="${STATE_DIR}/incidents.bounded"
-    if ! awk -F '\t' '{seen[$1]=$2} END {for (key in seen) print key "\t" seen[key]}' "$INCIDENT_NEXT" | \
-      sort -k2,2n | tail -n "$INCIDENT_MAX_ENTRIES" >"$bounded"; then return 1; fi
-    if ! mv -f -- "$bounded" "${STATE_DIR}/incidents.tsv"; then return 1; fi
-    rm -f -- "$INCIDENT_NEXT"
+    commit_incident_delivery || return 1
     # Advance to the exact point captured before scanning.
     #
     # Lines written after CURRENT_LINE_COUNT will therefore still be processed
@@ -1561,9 +1590,160 @@ hh_atomic() {
     rm -f -- "$temp";return 1
 }
 hh_observe() {
-    local id="$1" severity="$2" title="$3" detail="$4" confirmations="${5:-3}" action
+    local id="$1" severity="$2" title="$3" detail="$4" confirmations="${5:-3}" evidence_at="${6:-null}" action
     action=$(hc_probe_action "$id")
-    HH_OBSERVATIONS=$(jq -c --arg id "$id" --arg severity "$severity" --arg title "$title" --arg detail "$detail" --argjson confirmations "$confirmations" --arg action "$action" '.+[{id:$id,severity:$severity,title:$title,detail:$detail,confirmations:$confirmations,action:$action}]' <<< "$HH_OBSERVATIONS")
+    HH_OBSERVATIONS=$(jq -c --arg id "$id" --arg severity "$severity" --arg title "$title" --arg detail "$detail" --argjson confirmations "$confirmations" --arg action "$action" --argjson evidence "$evidence_at" '.+[{id:$id,severity:$severity,title:$title,detail:$detail,confirmations:$confirmations,action:$action}+ (if $evidence==null then {} else {evidenceAt:$evidence} end)]' <<< "$HH_OBSERVATIONS")
+}
+
+hh_platform_inventory() {
+    local root="$HH_SYS_ROOT/class/dmi/id" cpu mem dimms='' board bios serial=''
+    board=$(jq -nc --rawfile vendor "$root/board_vendor" --rawfile name "$root/board_name" \
+        '[$vendor,$name]|map(gsub("[[:space:]]+$";""))|join(" ")|select(test("[[:alnum:]]"))' 2>/dev/null) || board=null
+    # Store no motherboard or DIMM serial numbers in the receipt or email.
+    # A populated DIMM fingerprint also detects same-capacity replacements when
+    # firmware supplies usable slot, part and serial information.
+    if command -v dmidecode >/dev/null; then
+        dimms=$(timeout --kill-after=1 3 dmidecode -t 17 9>&- 2>/dev/null |
+            awk -F ': *' '/^[[:space:]]*(Size|Locator|Bank Locator|Manufacturer|Part Number|Serial Number):/{print}' ) || dimms=''
+    fi
+    [[ -z "$dimms" ]] || dimms=$(printf '%s' "$dimms" | hash_text)
+    bios=$(head -c 256 "$root/bios_version" 2>/dev/null) || bios=''
+    serial=$(head -c 256 "$root/board_serial" 2>/dev/null) || serial=''
+    case "${serial,,}" in ""|default*|unknown|*"to be filled"*|*"not specified"*|*"system serial number"*) serial='' ;; esac
+    [[ -z "$serial" ]] || serial=$(printf '%s' "$serial" | hash_text)
+    cpu=$(awk -F ': *' '/^(model name|Hardware)[[:space:]]*:/{print $2;exit}' "$HH_PROC_ROOT/cpuinfo" 2>/dev/null) || cpu=''
+    mem=$(awk '/^MemTotal:/ && $2 ~ /^[1-9][0-9]*$/ {print $2;exit}' "$HH_PROC_ROOT/meminfo" 2>/dev/null) || mem=''
+    [[ -n "$mem" ]] || mem=null
+    jq -nc --argjson board "$board" --arg bios "$bios" --arg cpu "$cpu" --arg dimms "$dimms" --arg serial "$serial" --argjson mem "$mem" '
+        {board:$board,boardId:$serial,bios:$bios,cpu:$cpu,ramKiB:$mem,dimms:$dimms} |
+        with_entries(select(.value!=null and .value!=""))'
+}
+
+hh_assigned_inventory() {
+    local rows
+    rows=$(awk -F= '
+        function emit() {
+            if (slot ~ /^[A-Za-z0-9_.-]+$/ && (type=="Data" || type=="Parity" || type=="Cache") &&
+                status=="DISK_OK" && dev ~ /^(sd[a-z]+|nvme[0-9]+n[0-9]+)$/ && id ~ /^[[:alnum:]_.: +()-]+$/)
+                print slot "\t" dev "\t" id
+        }
+        /^\[/ {emit();slot=$0;gsub(/[\[\]"\r]/,"",slot);type=status=dev=id="";next}
+        {v=substr($0,index($0,"=")+1);gsub(/["\r]/,"",v)}
+        $1=="type"{type=v} $1=="status"{status=v} $1=="device"{dev=v} $1=="id"{id=v}
+        END{emit()}
+    ' "${HH_DISKS_INI:-/var/local/emhttp/disks.ini}" 2>/dev/null) || return 1
+    [[ -n "$rows" ]] || { printf '{}\n';return; }
+    local slot device identity
+    while IFS=$'\t' read -r slot device identity; do
+        identity=$(printf '%s' "$identity" | hash_text) || return 1
+        printf '%s\t%s\t%s\n' "$slot" "$device" "$identity"
+    done <<< "$rows" | jq -Rsc '
+        split("\n") | map(select(length>0)|split("\t")) |
+        . as $rows | map(select(. as $r|([$rows[]|select(.[0]==$r[0] or .[1]==$r[1] or .[2]==$r[2])]|length)==1)) |
+        map({key:.[0], value:{device:.[1],id:.[2]}}) | from_entries'
+}
+
+# Update the existing watchdog state, not a new collection of history files.
+# First observations establish baselines; missing data cannot replace them.
+hh_inventory_update() {
+    jq -c --arg boot "$HH_BOOT" --argjson now "$HH_NOW" --argjson platform "$1" \
+        --argjson slots "$2" --argjson scan "${3:-true}" '
+        .hardware //= {} | .hardware as $h | ($h.platform//{}) as $p |
+        ($h.slots//{}) as $old |
+        (if $scan then $old + $slots else $old end) as $current |
+        ([$platform|to_entries[] | . as $item |
+            select($p[$item.key]!=null and $p[$item.key]!=$item.value) |
+            select(.key!="ramKiB" or (($p.ramKiB-.value)|fabs)>=131072) | .key]
+          | map(if .=="ramKiB" then "usable RAM capacity"
+                elif .=="dimms" then "DIMM inventory"
+                elif .=="board" or .=="boardId" then "motherboard"
+                elif .=="bios" then "BIOS version" else "CPU" end) | unique) as $changes |
+        (if ($h.slots|type)!="object" then [] else
+            [$slots|to_entries[]|. as $r|
+             select($old[$r.key]!=null and $old[$r.key].id!=$r.value.id)|
+             {slot:.key,id:.value.id,at:$now}] end) as $replaced |
+        # A changed Linux path with the same assigned identity is not a swap.
+        .hardware.platform=($p+$platform) |
+        .hardware.platformBoot=$boot |
+        (if $scan and ($slots|length)>0 then .hardware.slots=$current else . end) |
+        .hardware.replaced=(reduce $replaced[] as $r (($h.replaced//{}); .[$r.slot]={id:$r.id,at:$r.at})) |
+        .hardware.pending=((($h.pending//[]) +
+            (if ($changes|length)>0 then ["Platform changed: "+($changes|join(", "))+ "."]
+                else [] end) +
+            [$replaced[]|"Storage identity changed in "+.slot+". Confirm the assignment, redundancy and fresh SMART coverage."])
+            | unique | .[:24]) |
+        if any($changes[];.=="CPU" or .=="motherboard")
+        then .conditions |= with_entries(select((.key|startswith("cpu:"))|not))
+        else . end
+        ' <<< "$HH_STATE"
+}
+
+hh_inventory() {
+    local array_state="$1" platform='{}' slots='{}' previous candidate inventory_before inventory_after
+    if [[ $(jq -r '.hardware.platformBoot//""' <<< "$HH_STATE") != "$HH_BOOT" ]];then
+        platform=$(hh_platform_inventory) || platform='{}'
+    fi
+    if [[ "$array_state" == started ]];then slots=$(hh_assigned_inventory) || slots='{}';fi
+    # Require two consecutive identical assignments; don't learn a transient
+    # rebalance or a half-readable array. Preserve slots not currently visible.
+    previous=$(jq -cS '.hardware.slotCandidate//{}' <<< "$HH_STATE") || return 1
+    candidate=$(jq -cS . <<< "$slots") || return 1
+    inventory_before=$(jq -cS '[.hardware.platform,.hardware.slots]' <<< "$HH_STATE") || return 1
+    if [[ "$candidate" != "$previous" ]]; then
+        HH_STATE=$(hh_inventory_update "$platform" '{}' false) || return 1
+    else
+        HH_STATE=$(hh_inventory_update "$platform" "$slots") || return 1
+    fi
+    HH_STATE=$(jq -c --argjson candidate "$candidate" '.hardware.slotCandidate=$candidate' <<< "$HH_STATE") || return 1
+    inventory_after=$(jq -cS '[.hardware.platform,.hardware.slots]' <<< "$HH_STATE") || return 1
+    if [[ "$inventory_before" != "$inventory_after" ]]; then HH_DIRTY=1;fi
+}
+
+hh_replacement_coverage() {
+    local entries slot status detail daily="${HC_DAILY_SNAPSHOT:-}"
+    entries=$(jq -nr --argjson state "$HH_STATE" --argjson daily "${daily:-"{}"}" --argjson now "$HH_NOW" '
+        ($state.hardware.slots//{}) as $slots |
+        ($state.hardware.slotCandidate//{}) as $current |
+        ($state.hardware.replaced//{})|to_entries[]|. as $r |
+        [$daily.coverage.devices[]? |
+            select(.slot==$r.key and .device==("/dev/"+($slots[$r.key].device//"")) and
+                (.identitySource|IN("wwn","by-id","serial")) and .lastSuccessfulReadEpoch>=$r.value.at)] as $fresh |
+        [ .key, (if $current[.key].id!=$r.value.id then "unknown"
+                 elif ($fresh|length)==1 then "ok"
+                 elif $now-.value.at>=172800 and $daily.schedule=="enabled" then "warning"
+                 else "deferred" end)] | @tsv') || return 1
+    while IFS=$'\t' read -r slot status; do
+        [[ -n "$slot" ]] || continue
+        case "$status" in
+            ok) detail='Stable assignment and a fresh SMART sample were verified after replacement.' ;;
+            warning) detail='No verified SMART sample within two days of replacement. Check controller access or arrange a read while the disk is awake.' ;;
+            unknown) detail='Current assignment is unavailable or not yet confirmed. No recovery is inferred.' ;;
+            *) detail='Waiting for a fresh SMART sample on the normal schedule; no disk was woken.' ;;
+        esac
+        hh_observe "replacement:$slot" "$status" "Replacement storage coverage: $slot" "$detail"
+    done <<< "$entries"
+}
+
+hh_memory_reliability() {
+    local c ce ue controllers=0 corrected=0 uncorrected=0 previous
+    for c in "$HH_SYS_ROOT"/devices/system/edac/mc/mc[0-9]*; do
+        [[ -r "$c/ce_count" && -r "$c/ue_count" ]] || continue
+        read -r ce <"$c/ce_count"; read -r ue <"$c/ue_count"
+        [[ "$ce" =~ ^(0|[1-9][0-9]{0,11})$ && "$ue" =~ ^(0|[1-9][0-9]{0,11})$ ]] || continue
+        ((controllers+=1, corrected+=ce, uncorrected+=ue))
+    done
+    if ((controllers==0)); then
+        hh_observe memory:edac unsupported 'Memory error telemetry' 'No readable EDAC controller; memory error coverage is not verified.'
+    elif ((uncorrected>0)); then
+        hh_observe memory:edac critical 'Uncorrectable memory errors' "EDAC reports $uncorrected uncorrected errors across $controllers controller(s) this boot; check memory and platform reliability before trusting new writes." 1
+    else
+        previous=$(jq -r '.conditions["memory:edac"].active//false' <<< "$HH_STATE")
+        if [[ "$previous" == true ]]; then
+            hh_observe memory:edac unknown 'Uncorrectable memory errors' 'Current counters are zero; reboot or a counter reset does not establish that a prior error was repaired.'
+        else
+            hh_observe memory:edac ok 'Memory error telemetry' "EDAC coverage: $controllers controller(s), $corrected corrected and zero uncorrected this boot; corrected counts alone are recorded, not emailed."
+        fi
+    fi
 }
 hh_usage() {
     local path="$1" numbers total avail inode_total inode_free used severity=ok
@@ -1774,7 +1954,10 @@ hh_collect() {
         percent=$((100*available/total));severity=ok;((percent<10)) && severity=warning;((percent<3)) && severity=critical
         hh_observe memory "$severity" 'Available memory' "MemAvailable=${percent}% (${available}KiB of ${total}KiB); reclaimable cache is included." 2
     else hh_observe memory unknown 'Available memory' 'MemAvailable could not be read.';fi
-    hh_cpu;hh_gpu;hh_network
+    if [[ "$scope" != startup ]];then
+        hh_inventory "$array_state" && hh_replacement_coverage || return 1
+    fi
+    hh_cpu;hh_memory_reliability;hh_gpu;hh_network
     if [[ "$scope" != startup ]];then hh_external_observer;fi
     emergency="$HH_RAM_ROOT/host-health-monitor-emergency.json"
     if [[ -f "$emergency" && ! -L "$emergency" ]] && jq -e --arg boot "$HH_BOOT" '.bootId==$boot and (.healthy|type)=="boolean"' "$emergency" >/dev/null 2>&1;then
@@ -1792,8 +1975,9 @@ hh_lifecycle() {
         ($p + {title:$o.title,detail:$o.detail,action:($o.action//"Review reported evidence; no repair was attempted."),lastSeen:$now}) as $c |
         (if (($p.lastSeen//0)<$now-1200) then $c+{bad:0,good:0} else $c end) as $c |
         if ($o.delegated//false) then .conditions[$o.id]=($c+{active:false,pending:"",bad:0,good:0,delegatedTo:"host_health_monitor"})
+        elif ($o.evidenceAt!=null and ($p.evidenceAt//0)>=$o.evidenceAt and $o.severity!="critical") then .
         elif ($o.severity=="warning" or $o.severity=="critical") then
-          ($c+{bad:($c.bad+1),good:0}) as $c |
+          ($c+{bad:($c.bad+1),good:0,evidenceAt:($o.evidenceAt//$p.evidenceAt)}) as $c |
           (if $o.severity=="critical" then $o.confirmations else 3 end) as $required |
           if $c.bad >= $required then
             .conditions[$o.id]=($c+{active:true,severity:$o.severity} |
@@ -1801,12 +1985,16 @@ hh_lifecycle() {
               then .pending=(if $p.active!=true then "RAISED" elif $p.severity!=$o.severity then "SEVERITY CHANGED" else "REMINDER" end) else . end)
           else .conditions[$o.id]=$c end
         elif $o.severity=="ok" then
-          ($c+{bad:0,good:($c.good+1)}) as $c |
+          ($c+{bad:0,good:($c.good+1),evidenceAt:($o.evidenceAt//$p.evidenceAt)}) as $c |
           .conditions[$o.id]=(if $p.active==true and $c.good>=2 then $c+{active:false,pending:"RECOVERED"} else $c end)
         else .conditions[$o.id]=($c+{bad:0,good:0}) end) |
       # Removed hardware is retired, never described as a proven recovery.
       .conditions |= with_entries(select(.value.active==true or (.value.pending//"")!="" or .value.lastSeen >= $now-604800)) |
       .baselines.network |= with_entries(select(.value.at >= $now-604800)) |
+      . as $state |
+      (if (.hardware.replaced|type)=="object" then
+         .hardware.replaced |= with_entries(select(($state.conditions["replacement:"+.key].good//0)<2))
+       else . end) |
       .lastSampleAt=$now' <<< "$HH_STATE") || return 1
     HH_PENDING_BODY=$(jq -r '
       [.conditions|to_entries[]|select((.value.pending//"")!="")]|sort_by(if .value.severity=="critical" then 0 else 1 end,.key)|.[0:24] as $events | if ($events|length)==0 then empty else
@@ -1818,6 +2006,11 @@ hh_lifecycle() {
          (if any(.[];.value.active==true) then "\n  Next step: "+([.[]|select(.value.active==true)|.value.action // "Review the reported device or service"|split(". No ")[0]|split("; no ")[0]]|unique|join("; ")) else "" end))|join("\n\n")) end' <<< "$HH_STATE")
 
     HH_PENDING_IMPORTANCE=$(jq -r 'if any(.conditions[];(.pending//"")!="" and .active==true and .severity=="critical") then "alert" elif any(.conditions[];(.pending//"")!="" and .active==true) then "warning" else "normal" end' <<< "$HH_STATE")
+    local hardware_notice
+    hardware_notice=$(jq -r '.hardware.pending[]?' <<< "$HH_STATE") || return 1
+    if [[ -n "$hardware_notice" ]]; then
+        HH_PENDING_BODY+=${HH_PENDING_BODY:+$'\n\n'}"HARDWARE INVENTORY CHANGED"$'\n'"$hardware_notice"
+    fi
 }
 hh_save() {
     local receipt info mirror_at combined
@@ -1891,6 +2084,7 @@ hh_log_observations() {
 }
 hh_delivered() {
     HH_STATE=$(jq -c --argjson now "$HH_NOW" '([.conditions|to_entries[]|select((.value.pending//"")!="")]|sort_by(if .value.severity=="critical" then 0 else 1 end,.key)|.[0:24]|map(.key)) as $ids | reduce $ids[] as $id (. ; .conditions[$id].pending=""|.conditions[$id].notifiedAt=$now)' <<< "$HH_STATE") || return 1
+    HH_STATE=$(jq -c 'if has("hardware") then .hardware.pending=[] else . end' <<< "$HH_STATE") || return 1
     HH_PENDING_BODY='';HH_DIRTY=1;hh_save
 }
 hh_flush() {
@@ -2049,9 +2243,11 @@ hc_disk_temperatures() {
             hh_observe "$id" deferred "Disk temperature $label" 'No current native temperature, commonly because the disk is sleeping. No healthy sample inferred and no disk woken.'
             continue
         fi
-        severity=ok;((temp>=warn)) && severity=warning;((temp>=crit)) && severity=critical
-        if [[ "$severity" == ok ]] && jq -e --arg id "$id" '.conditions[$id].active==true' <<< "$HH_STATE" >/dev/null && ((temp>warn-3));then severity=warning;fi
-        hh_observe "$id" "$severity" "Disk temperature $label" "$dev: ${temp}C; warning=${warn}C, critical=${crit}C; source=Unraid native metadata; no SMART polling or disk wake." 1
+        severity=ok;((temp>=warn-5)) && severity=warning;((temp>=crit)) && severity=critical
+        if [[ "$severity" == ok ]] && jq -e --arg id "$id" '.conditions[$id].active==true' <<< "$HH_STATE" >/dev/null && ((temp>warn-7));then severity=warning;fi
+        # Warning needs three distinct native metadata observations near the
+        # limit. A critically hot reading still alerts immediately.
+        hh_observe "$id" "$severity" "Disk temperature $label" "$dev: ${temp}C; sustained heat advisory from $((warn-5))C, normal warning=${warn}C, critical=${crit}C. No SMART polling or disk wake." 1 "$stamp"
         HH_OBSERVATIONS=$(jq -c --arg id "$id" --arg device "/dev/$dev" 'map(if .id==$id then .+{device:$device} else . end)' <<< "$HH_OBSERVATIONS")
         # A daily fallback incident keeps its recovery ownership until confirmed.
         if [[ ${HC_DAILY_SNAPSHOT:-} != '' ]] && jq -e --arg device "/dev/$dev" '.freshness=="CURRENT" and any(.findings[]?;.device==$device and (.id|endswith("|temp")))' <<< "$HC_DAILY_SNAPSHOT" >/dev/null;then

@@ -7,7 +7,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../user_script/host_health_monitor.sh
 source "$REPO_ROOT/user_script/host_health_monitor.sh"
 
-readonly REGRESSION_FIXTURE_COUNT=128
+readonly REGRESSION_FIXTURE_COUNT=112
 
 self_test_result() {
     local passed="$1" name="$2" detail="${3:-}"
@@ -182,25 +182,6 @@ run_regression_tests() (
     fi
 
     if (
-        local RUN_EPOCH=100 NVME_TEMP_WARNING=70
-        local -A FRESH_SMART=([/dev/nvme9n1]=1)
-        local alerts=0
-        record_alert() { [[ "$1" == warning ]] && alerts=$((alerts + 1)); }
-        record_temperature_approach /dev/nvme9n1 60 100 8 2 HIGH
-        record_temperature_approach /dev/nvme9n1 67 99 8 2 HIGH
-        record_temperature_approach /dev/nvme9n1 67 100 8 2 LOW
-        record_temperature_approach /dev/nvme9n1 67 100 2 2 HIGH
-        record_temperature_approach /dev/nvme9n1 70 100 8 2 HIGH
-        [[ "$alerts" == 0 ]] || exit 1
-        record_temperature_approach /dev/nvme9n1 67 100 8 2 HIGH
-        [[ "$alerts" == 1 ]]
-    ); then
-        self_test_result 1 "Temperature trend alerts require a fresh fast rise near the warning limit"
-    else
-        self_test_result 0 "Temperature trend alerts require a fresh fast rise near the warning limit"
-    fi
-
-    if (
         local HEALTH_ALERTS_SECTION="" NOTIFICATION_RECOVERY_SECTION="Recovered: cache temperature"
         local STORAGE_TOP_LINES="Pool usage context"
         compose_notification && [[ "$NOTIFY_BODY" == *"$NOTIFICATION_RECOVERY_SECTION"* && "$NOTIFY_BODY" != *"Pool usage context"* ]]
@@ -277,8 +258,7 @@ run_regression_tests() (
           "$DEVICE_ID_SCHEMA_VERSION" == "2" &&
           "$SMART_ALLOW_SPINUP" == "0" &&
           "$NOTIFICATION_OK_REMINDER_HOURS" == "0" &&
-          "$NOTIFICATION_RECOVERY_CONFIRM_RUNS" == "2" &&
-          "$HEAVY_WRITER_RECENT_DAYS" == "3" ]]
+          "$NOTIFICATION_RECOVERY_CONFIRM_RUNS" == "2" ]]
     then
         self_test_result 1 "Built-in defaults and schema constants"
     else
@@ -433,10 +413,10 @@ run_regression_tests() (
     fi
 
     if [[ -n "${EXTERNAL_CONFIG_ALLOWED[SMART_ALLOW_SPINUP]+present}" &&
-          -n "${EXTERNAL_CONFIG_ALLOWED[HISTORY_WINDOW_DAYS]+present}" &&
+          -z "${EXTERNAL_CONFIG_ALLOWED[HISTORY_WINDOW_DAYS]+present}" &&
           -z "${EXTERNAL_CONFIG_ALLOWED[TREND_NOTIFICATION_MODE]+present}" &&
           -z "${EXTERNAL_CONFIG_ALLOWED[TREND_NOTIFICATION_TOP_N]+present}" &&
-          -n "${EXTERNAL_CONFIG_ALLOWED[HEAVY_WRITER_RECENT_DAYS]+present}" &&
+          -z "${EXTERNAL_CONFIG_ALLOWED[HEAVY_WRITER_RECENT_DAYS]+present}" &&
           -n "${EXTERNAL_CONFIG_ALLOWED[NOTIFICATION_RECOVERY_CONFIRM_RUNS]+present}" &&
           -n "${EXTERNAL_CONFIG_ALLOWED[POOL_EXCLUDES]+present}" &&
           -n "${EXTERNAL_CONFIG_ALLOWED[LOG_DIR]+present}" &&
@@ -517,8 +497,6 @@ run_regression_tests() (
     printf '%s\n' \
         'SMART_ALLOW_SPINUP=1' \
         'WARN_THRESHOLD_PERCENT=95' \
-        'TEMP_RATE_ALERT_ENABLED=1' \
-        'HISTORY_WINDOW_DAYS=20' \
         'POOL_EXCLUDES=ramtmp, user0' > "$EXTERNAL_CONFIG_FILE"
     # This is deliberately inert parser input, not a command to expand here.
     # shellcheck disable=SC2016
@@ -528,16 +506,12 @@ run_regression_tests() (
     # shellcheck disable=SC2030
     SMART_ALLOW_SPINUP=0
     WARN_THRESHOLD_PERCENT=96
-    TEMP_RATE_ALERT_ENABLED=0
-    HISTORY_WINDOW_DAYS=14
     POOL_EXCLUDES=(original)
     if load_external_configuration &&
        [[ "$EXTERNAL_CONFIG_STATUS" == "LOADED" &&
-          "$EXTERNAL_CONFIG_OVERRIDE_COUNT" == "6" &&
+          "$EXTERNAL_CONFIG_OVERRIDE_COUNT" == "4" &&
           "$SMART_ALLOW_SPINUP" == "1" &&
           "$WARN_THRESHOLD_PERCENT" == "95" &&
-          "$TEMP_RATE_ALERT_ENABLED" == "1" &&
-          "$HISTORY_WINDOW_DAYS" == "20" &&
           "${POOL_EXCLUDES[*]}" == "ramtmp user0" &&
           "$IO_ERROR_LOG_FILE" == "$inert_config_value" &&
           ! -e "$config_fixture_dir/executed" ]]
@@ -582,7 +556,7 @@ run_regression_tests() (
        [[ -f "$EXTERNAL_CONFIG_FILE" && ! -L "$EXTERNAL_CONFIG_FILE" &&
           "$(stat -c '%a' "$EXTERNAL_CONFIG_FILE")" == "600" ]] &&
        grep -Fq 'parsed as data, not sourced' "$EXTERNAL_CONFIG_FILE" &&
-       grep -Fq '# HISTORY_WINDOW_DAYS=14' "$EXTERNAL_CONFIG_FILE" &&
+       grep -Fq '# SMART_ALLOW_SPINUP=0' "$EXTERNAL_CONFIG_FILE" &&
        ! grep -Eq '^# (TREND_NOTIFICATION_MODE|SHOW_STORAGE_DEVICE_DETAILS)=' "$EXTERNAL_CONFIG_FILE" &&
        grep -Fq '# POOL_EXCLUDES=ramtmp,user0' "$EXTERNAL_CONFIG_FILE"
     then
@@ -700,7 +674,6 @@ run_regression_tests() (
 
     SMART_ALLOW_SPINUP=0
     WARN_THRESHOLD_PERCENT=96
-    TEMP_RATE_ALERT_ENABLED=0
     POOL_EXCLUDES=(ramtmp user0)
     IO_ERROR_LOG_FILE=""
     EXTERNAL_CONFIG_LOAD_FAILED=0
@@ -713,235 +686,6 @@ run_regression_tests() (
         self_test_result 1 "Normalized history field parsing"
     else
         self_test_result 0 "Normalized history field parsing" "found '$actual'"
-    fi
-
-    actual=$(history_record_epoch '2026-08-16' 'temp=31 captured_epoch=1786800000 schema=3' 2>/dev/null || true)
-    if [[ "$actual" == "1786800000" ]]; then
-        self_test_result 1 "Captured history timestamp parsing"
-    else
-        self_test_result 0 "Captured history timestamp parsing" "found '$actual'"
-    fi
-
-    local confidence_cases=(
-        '2 10 0 1|INSUFFICIENT'
-        '3 2 4 1|STALE'
-        '3 2 0 15|LOW'
-        '3 2 0 1|MEDIUM'
-        '7 7 0 1|HIGH'
-    ) case_data expected
-    local confidence_failures=0
-    local -a confidence_args=()
-    for case_data in "${confidence_cases[@]}"; do
-        expected="${case_data#*|}"
-        read -r -a confidence_args <<< "${case_data%%|*}"
-        actual=$(history_sample_confidence "${confidence_args[@]}")
-        [[ "$actual" == "$expected" ]] || confidence_failures=$((confidence_failures + 1))
-    done
-    if (( confidence_failures == 0 )); then
-        self_test_result 1 "History sample confidence classification"
-    else
-        self_test_result 0 "History sample confidence classification" "$confidence_failures case(s) failed"
-    fi
-
-    if history_confidence_is_actionable MEDIUM &&
-       history_confidence_is_actionable HIGH &&
-       ! history_confidence_is_actionable LOW
-    then
-        self_test_result 1 "History evidence actionability gate"
-    else
-        self_test_result 0 "History evidence actionability gate"
-    fi
-
-    local writer_base_epoch=1787000000 writer_day=86400
-    local writer_sequence writer_recent_rate writer_previous_rate
-    writer_sequence=$(printf '%s\n' \
-        "$writer_base_epoch 0" \
-        "$((writer_base_epoch + writer_day)) 100" \
-        "$((writer_base_epoch + writer_day * 2)) 200" \
-        "$((writer_base_epoch + writer_day * 3)) 300" \
-        "$((writer_base_epoch + writer_day * 4)) 340" \
-        "$((writer_base_epoch + writer_day * 5)) 380" \
-        "$((writer_base_epoch + writer_day * 6)) 420")
-    if calculate_counter_window_rate "$writer_sequence" \
-        "$((writer_base_epoch + writer_day * 3))" \
-        "$((writer_base_epoch + writer_day * 6))" 2
-    then
-        writer_recent_rate="$COUNTER_WINDOW_RATE"
-    else
-        writer_recent_rate="invalid"
-    fi
-    if calculate_counter_window_rate "$writer_sequence" \
-        "$writer_base_epoch" "$((writer_base_epoch + writer_day * 3))" 2
-    then
-        writer_previous_rate="$COUNTER_WINDOW_RATE"
-    else
-        writer_previous_rate="invalid"
-    fi
-    if [[ "$writer_recent_rate" == "40" && "$writer_previous_rate" == "100" ]]
-    then
-        self_test_result 1 "Separate recent and previous writer-rate windows"
-    else
-        self_test_result 0 "Separate recent and previous writer-rate windows" \
-            "recent=$writer_recent_rate previous=$writer_previous_rate"
-    fi
-
-    classify_writer_direction "$writer_recent_rate" "$writer_previous_rate" 20
-    if [[ "$WRITER_DIRECTION_RESULT" == "IMPROVING" &&
-          "$WRITER_CHANGE_RESULT" == "-60.0" ]]
-    then
-        self_test_result 1 "Writer-rate improvement classification"
-    else
-        self_test_result 0 "Writer-rate improvement classification" \
-            "direction=$WRITER_DIRECTION_RESULT change=$WRITER_CHANGE_RESULT"
-    fi
-
-    writer_sequence+=$'\n'"$((writer_base_epoch + writer_day * 7)) 10"
-    if ! calculate_counter_window_rate "$writer_sequence" \
-        "$((writer_base_epoch + writer_day * 4))" \
-        "$((writer_base_epoch + writer_day * 7))" 2
-    then
-        self_test_result 1 "Writer-rate counter reset rejection"
-    else
-        self_test_result 0 "Writer-rate counter reset rejection" \
-            "unexpected rate=$COUNTER_WINDOW_RATE"
-    fi
-
-    if (
-        local alerts=0
-        record_alert() { alerts=$((alerts+1)); }
-        lsblk_rota_cached() { printf '1\n'; }
-        TEMP_RATE_ALERT_ENABLED=1; HDD_TEMP_WARNING=45
-        RUN_EPOCH=123456; FRESH_SMART[/dev/sdz]=1
-        record_temperature_approach /dev/sdz 30 "$RUN_EPOCH" 10 2 HIGH
-        (( alerts==0 ))
-    ); then
-        self_test_result 1 "Cool drives do not raise temperature-rate warnings"
-    else
-        self_test_result 0 "Cool drives do not raise temperature-rate warnings"
-    fi
-    if (
-        local alerts=0
-        record_alert() { alerts=$((alerts+1)); }
-        lsblk_rota_cached() { printf '1\n'; }
-        TEMP_RATE_ALERT_ENABLED=1; HDD_TEMP_WARNING=45
-        RUN_EPOCH=123456; FRESH_SMART[/dev/sdz]=1
-        record_temperature_approach /dev/sdz 42 "$RUN_EPOCH" 10 2 HIGH
-        (( alerts==1 ))
-    ); then
-        self_test_result 1 "Fresh hot drives retain temperature approach warnings"
-    else
-        self_test_result 0 "Fresh hot drives retain temperature approach warnings"
-    fi
-    if (
-        local alerts=0
-        record_alert() { alerts=$((alerts+1)); }
-        lsblk_rota_cached() { printf '1\n'; }
-        TEMP_RATE_ALERT_ENABLED=1; HDD_TEMP_WARNING=45
-        RUN_EPOCH=123456; FRESH_SMART[/dev/sdz]=1
-        record_temperature_approach /dev/sdz 42 100000 10 2 HIGH
-        record_temperature_approach /dev/sdz 42 "$RUN_EPOCH" 10 2 STALE
-        (( alerts==0 ))
-    ); then
-        self_test_result 1 "Stale readings cannot raise temperature approach warnings"
-    else
-        self_test_result 0 "Stale readings cannot raise temperature approach warnings"
-    fi
-
-    local temperature_quality_history="$fixture_dir/temperature-quality.log"
-    local temperature_quality_run="$fixture_dir/temperature-quality-run"
-    local stale_date_one stale_date_two stale_date_three stale_epoch
-    stale_date_one=$(date -d '-8 days' '+%Y-%m-%d')
-    stale_date_two=$(date -d '-7 days' '+%Y-%m-%d')
-    stale_date_three=$(date -d '-6 days' '+%Y-%m-%d')
-    stale_epoch=$(date -d "$stale_date_three 12:00:00" +%s)
-    printf '%s\n' \
-        "$stale_date_one temp_fixture temp=30 captured_epoch=$(date -d "$stale_date_one 12:00:00" +%s) schema=3" \
-        "$stale_date_two temp_fixture temp=31 captured_epoch=$(date -d "$stale_date_two 12:00:00" +%s) schema=3" \
-        "$stale_date_three temp_fixture temp=32 captured_epoch=$stale_epoch schema=3" \
-        > "$temperature_quality_history"
-    mkdir -p "$temperature_quality_run"
-    DEVICE_ID_BY_PATH=()
-    DEVICE_PATH_BY_ID=()
-    DEVICE_ID_BY_PATH[/dev/sdy]="temp_fixture"
-    DEVICE_PATH_BY_ID[temp_fixture]="/dev/sdy"
-    TEMP_HISTORY_FILE="$temperature_quality_history"
-    RUN_DIR="$temperature_quality_run"
-    RUN_EPOCH=$(date +%s)
-    TREND_HISTORY_CACHE=()
-    TEMP_RATE_ALERT_ENABLED=0
-    TEMP_HISTORY_QUALITY_LINE=""
-    analyze_temperature_trends
-    if [[ "$TEMP_HISTORY_QUALITY_LINE" == \
-          'Temperature history is stale for 1 disk, likely because it is sleeping' ]]
-    then
-        self_test_result 1 "Human-readable stale temperature explanation"
-    else
-        self_test_result 0 "Human-readable stale temperature explanation" \
-            "found '$TEMP_HISTORY_QUALITY_LINE'"
-    fi
-    DEVICE_ID_BY_PATH=()
-    DEVICE_PATH_BY_ID=()
-
-    local trend_history="$fixture_dir/trend-history.log"
-    printf '%s\n' \
-        'corrupted row' \
-        '2026-08-18 disk_a value=8' \
-        '2026-08-14 disk_a value=1' \
-        '2026-08-16 disk_a value=2' \
-        'not-a-date disk_a value=9' > "$trend_history"
-    actual=$(stream_trend_history_window "$trend_history" 2026-08-15 |
-        awk '{printf "%s%s", separator, $0; separator="|"}')
-    if [[ "$actual" == '2026-08-16 disk_a value=2|2026-08-18 disk_a value=8' ]]; then
-        self_test_result 1 "Normalized bounded trend-history streaming"
-    else
-        self_test_result 0 "Normalized bounded trend-history streaming" "found '$actual'"
-    fi
-
-    local trend_cache_source="$fixture_dir/trend-cache-source.log"
-    RUN_DIR="$fixture_dir/trend-run"
-    mkdir -p "$RUN_DIR"
-    TREND_HISTORY_CACHE=()
-    printf '2026-08-16 disk_a value=1\n' > "$trend_cache_source"
-    local cached_before cached_after cached_refresh
-    if prepare_trend_history_cache fixture-cache "$trend_cache_source" 100; then
-        cached_before=$(awk 'END { print NR+0 }' "$TREND_CACHE_RESULT")
-    else
-        cached_before=0
-    fi
-    printf '2026-08-17 disk_a value=2\n' >> "$trend_cache_source"
-    prepare_trend_history_cache fixture-cache "$trend_cache_source" 100 || true
-    cached_after=$(awk 'END { print NR+0 }' "$TREND_CACHE_RESULT")
-    TREND_HISTORY_CACHE=()
-    prepare_trend_history_cache fixture-cache "$trend_cache_source" 100 || true
-    cached_refresh=$(awk 'END { print NR+0 }' "$TREND_CACHE_RESULT")
-    if [[ "$cached_before" == "1" && "$cached_after" == "1" &&
-          "$cached_refresh" == "2" ]]
-    then
-        self_test_result 1 "Single-read per-run trend-history cache"
-    else
-        self_test_result 0 "Single-read per-run trend-history cache" \
-            "before=$cached_before cached=$cached_after refresh=$cached_refresh"
-    fi
-
-    history_file="$fixture_dir/daily.log"
-    printf 'malformed legacy row\n2026-08-15 disk_a temp=29 captured_epoch=1 schema=3\n' > "$history_file"
-    if atomic_replace_daily_history "$history_file" 2026-08-15 \
-           '2026-08-15 disk_a temp=30 captured_epoch=2 schema=3' \
-           '2026-08-15 disk_b temp=32 captured_epoch=2 schema=3' &&
-       atomic_upsert_daily_history "$history_file" 2026-08-15 disk_a \
-           '2026-08-15 disk_a temp=31 captured_epoch=3 schema=3'
-    then
-        count=$(awk '$1=="2026-08-15" && $2=="disk_a" {count++} END {print count+0}' "$history_file")
-        if [[ "$count" == "1" ]] &&
-           grep -q '^2026-08-15 disk_a temp=31 ' "$history_file" &&
-           ! grep -q '^malformed ' "$history_file"
-        then
-            self_test_result 1 "Atomic daily history replacement and upsert"
-        else
-            self_test_result 0 "Atomic daily history replacement and upsert" "unexpected fixture contents"
-        fi
-    else
-        self_test_result 0 "Atomic daily history replacement and upsert" "helper returned failure"
     fi
 
     source_file="$fixture_dir/source.log"
@@ -1638,7 +1382,7 @@ run_regression_tests() (
     local protected_scalar="$fixture_dir/protected.scalar"
     printf '2026-08-15 disk_a temp=30 captured_epoch=1 schema=3\n' > "$protected_history"
     printf 'known-scalar\n' > "$protected_scalar"
-    collector_replace_daily_history "$protected_history" 2026-08-15 \
+    collector_upsert_daily_history "$protected_history" 2026-08-15 disk_a \
         '2026-08-15 disk_a temp=99 captured_epoch=2 schema=3'
     collector_atomic_write_text "$protected_scalar" $'replacement-scalar\n'
     if grep -Fq 'temp=30 ' "$protected_history" &&
@@ -1690,21 +1434,6 @@ run_regression_tests() (
     fi
 
     if (
-        local USR_RUN_LOG_STARTED=true
-        local MASTER_LOG="$fixture_dir/trend-render.log"
-        local -A WRITER_DAILY=([/dev/nvme0n1]=1000000000)
-        local -A WRITER_DIRECTION=([/dev/nvme0n1]=COLLECTING)
-        TREND_DIAGNOSTIC_ITEMS=()
-        log_health_trends &&
-            grep -Fq 'phase=TREND | write workload: device=nvme0n1 bytes_per_day=1000000000' "$MASTER_LOG" &&
-            ! grep -Fq 'days_left=' "$MASTER_LOG"
-    ); then
-        self_test_result 1 "Raw trend diagnostics retained in run log"
-    else
-        self_test_result 0 "Raw trend diagnostics retained in run log"
-    fi
-
-    if (
         local SATA_LINK_HISTORY_FILE="$fixture_dir/sata-link-alert.log"
         local day
         local emitted=""
@@ -1713,7 +1442,10 @@ run_regression_tests() (
         SATA_LINK_INSTABILITY_STREAK_WARN=2
         SATA_LINK_INSTABILITY_STREAK_CRIT=5
         DEVICE_PATH_BY_ID=([fixture_sata]=/dev/sdz)
-        TREND_HISTORY_CACHE=()
+        RUN_EPOCH=$(date +%s)
+        FRESH_SMART[/dev/sdz]=1
+        CUR_ATTR["/dev/sdz|sata_link_current"]=3
+        CUR_ATTR["/dev/sdz|sata_link_max"]=6
         for day in "$(date -d yesterday +%F)" "$(date +%F)"; do
             printf '%s fixture_sata max=6 current=3\n' "$day"
         done > "$SATA_LINK_HISTORY_FILE"
@@ -1752,21 +1484,6 @@ run_regression_tests() (
         calendar_test_due "$disk" short "$SHORT_TEST_INTERVAL_DAYS" && [[ "$(short_test_next_date "$disk")" == "$(date +%F) 00:00" ]]
     ); then self_test_result 1 "Weekly self-test eligibility tolerates daily start-time jitter"
     else self_test_result 0 "Weekly self-test eligibility tolerates daily start-time jitter"; fi
-
-    if (
-        local STATE_DIR="$fixture_dir/units" TBW_HISTORY_FILE="$fixture_dir/units/tbw_history.log" disk=/dev/sdz
-        mkdir -m 700 "$STATE_DIR"
-        DEVICE_ID_BY_PATH[$disk]=fixture_units
-        PREV_ATTR["$disk|udma"]=12
-        PREV_ATTR["$disk|pending"]=2
-        PREV_ATTR["$disk|tbw_bytes"]=100
-        printf '2026-11-26 fixture_units tbw=100\n2026-11-26 unrelated tbw=200\n' > "$TBW_HISTORY_FILE"
-        rebaseline_ata_host_writes "$disk" &&
-        [[ "${CUR_ATTR["$disk|host_write_units_revision"]}" == 2 &&
-           "${PREV_ATTR["$disk|udma"]}" == 12 && "${PREV_ATTR["$disk|pending"]}" == 2 &&
-           -z "${PREV_ATTR["$disk|tbw_bytes"]:-}" && "$(wc -l < "$TBW_HISTORY_FILE")" == 1 ]]
-    ); then self_test_result 1 "Unit migration resets only affected write history, retaining fault counters"
-    else self_test_result 0 "Unit migration resets only affected write history, retaining fault counters"; fi
 
     if (
         local SMART_LONG_STARTED=1 SMART_FLEET_LONG_RUNNING=0
@@ -2290,8 +2007,7 @@ run_regression_tests() (
 
     if (
         local DEVICE_ID_SCHEMA_FILE="$fixture_dir/identity-current.version"
-        local TEMP_HISTORY_FILE="$fixture_dir/identity-history.tsv"
-        local SATA_LINK_HISTORY_FILE='' SMART_ATTR_HISTORY_FILE='' TBW_HISTORY_FILE=''
+        local SATA_LINK_HISTORY_FILE="$fixture_dir/identity-history.tsv"
         local BTRFS_DEV_HIST_FILE='' BTRFS_DEV_PREV_FILE='' IO_ERROR_HISTORY_FILE=''
         local -a DISCOVERED_DISKS=(/dev/sdz)
         collector_atomic_write_text(){ printf '%s' "$2" >"$1"; }
@@ -2299,8 +2015,8 @@ run_regression_tests() (
         ensure_device_identity_schema && [[ "$(cat "$DEVICE_ID_SCHEMA_FILE")" == 2 ]] || exit 1
         printf '3\n' >"$DEVICE_ID_SCHEMA_FILE"
         ! ensure_device_identity_schema && [[ "$(cat "$DEVICE_ID_SCHEMA_FILE")" == 3 ]] || exit 1
-        rm "$DEVICE_ID_SCHEMA_FILE";printf 'preserved-device-history\n' >"$TEMP_HISTORY_FILE"
-        ! ensure_device_identity_schema && [[ ! -e "$DEVICE_ID_SCHEMA_FILE" && "$(cat "$TEMP_HISTORY_FILE")" == preserved-device-history ]]
+        rm "$DEVICE_ID_SCHEMA_FILE";printf 'preserved-device-history\n' >"$SATA_LINK_HISTORY_FILE"
+        ! ensure_device_identity_schema && [[ ! -e "$DEVICE_ID_SCHEMA_FILE" && "$(cat "$SATA_LINK_HISTORY_FILE")" == preserved-device-history ]]
     ); then self_test_result 1 "Stable identity bootstrap accepts new state and preserves unsupported or unversioned histories"
     else self_test_result 0 "Stable identity bootstrap accepts new state and preserves unsupported or unversioned histories"; fi
 

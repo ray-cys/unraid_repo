@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.8.1"
+readonly SCRIPT_VERSION="3.10.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_monitor.sh %s\n' "$SCRIPT_VERSION"
@@ -452,7 +452,6 @@ SYSLOG_FAST_HEARTBEAT="/tmp/host_health_watchdog_state/storage-watch.epoch"
 # === Trends & Alerts: Toggles ===
 NVME_WEAR_REGRESSION_WARN=1                     # Flag any NVMe Percentage Used regression (0=disable)
 SATA_LINK_INSTABILITY_ENABLED=1                 # Enable SATA link instability frequency tracking (0=disable)
-TEMP_RATE_ALERT_ENABLED=1                       # Enable temperature change rate alerts (0=disable)
 IO_ERROR_MONITOR_ENABLED=1                      # Enable syslog scanning for disk I/O frequency (0=disable)
 IO_ERROR_DEDUP_ENABLED=1                        # De-duplicate identical message hashes inside window (0=disable)
 
@@ -465,13 +464,6 @@ SATA_LINK_INSTABILITY_STREAK_WARN=2             # Consecutive days with downshif
 SATA_LINK_INSTABILITY_STREAK_CRIT=5             # Consecutive days with downshift events -> critical
 
 # === Export / History / Logging ===
-HISTORY_WINDOW_DAYS=14                          # Days considered for usage growth trends
-FORECAST_MIN_SAMPLES=3                         # Minimum distinct daily samples for actionable trend evidence
-FORECAST_MIN_SPAN_DAYS=2                       # Minimum elapsed days for actionable trend evidence
-FORECAST_HIGH_SAMPLES=7                        # Samples required for HIGH confidence
-FORECAST_HIGH_SPAN_DAYS=7                      # Elapsed days required for HIGH confidence
-FORECAST_STALE_AFTER_DAYS=3                    # Latest sample older than this is marked STALE
-FORECAST_MAX_GAP_DAYS=14                       # Histories with a larger internal gap are LOW confidence
 HISTORY_PRUNE_ENABLED=1                         # Enable auto-prune of history files (0=disable)
 HISTORY_MAX_DAYS=180                            # Remove lines older than this many days (0=disable age pruning)
 HISTORY_MAX_LINES=20000                         # Keep at most this many recent lines per history file (0=disable line pruning)
@@ -507,8 +499,6 @@ LOCK_FILE="/run/host_health_monitor.lock"          # Root-controlled non-blockin
 NOTIFY_BIN="/usr/local/emhttp/webGui/scripts/notify"
 
 # === Temperature Trend / Rate Thresholds (Global) ===
-TEMP_RATE_WARN_C_PER_DAY=4.0                    # Avg rise °C/day >= warning threshold (global)
-TEMP_RATE_MIN_SPAN_DAYS=1.0                     # Minimum span days required to evaluate rate (global)
 
 # === SMART Thresholds (SATA) ===
 RELOC_WARNING=1                                 # Reallocated sectors >= warning
@@ -535,10 +525,6 @@ NVME_TEMP_WARNING=70                             # NVMe temp C >= warning
 NVME_TEMP_CRITICAL=80                            # NVMe temp C >= critical
 NVME_PERCENT_USED_WARN=80                        # NVMe wear percent >= warning
 NVME_PERCENT_USED_CRIT=90                        # NVMe wear percent >= critical
-WEAR_TREND_ENABLED=1                             # Retain measured NVMe wear history
-HEAVY_WRITER_RECENT_DAYS=3                       # Recent window used for workload intensity and improvement tracking
-HEAVY_WRITER_MIN_RECENT_SAMPLES=2                # Minimum recent counter samples required before using the recent rate
-HEAVY_WRITER_IMPROVEMENT_PCT=20                  # Recent rate change needed to label improving or rising
 UNSAFE_SDWN_DELTA_WARN=5                         # Unsafe shutdowns delta >= warning (M)
 UNSAFE_SDWN_ABSOLUTE_MIN=100                     # Only warn if total unsafe shutdowns >= N (0=disable)
 UNSAFE_SDWN_COOLDOWN_DAYS=3                      # Suppress repeat warnings for X days after one triggers (0=disable)
@@ -707,11 +693,6 @@ declare -A SMART_STATE=()                         # Map device -> OK/WARNING/CRI
 declare -A SMART_MSGS=()                          # Map device -> aggregated SMART message string
 declare -A MOUNT_TO_DEV=()                        # Map /mnt/diskX -> /dev/sdX|nvme
 declare -A POOL_MEMBER_MAP=()                     # Map base device (/dev/sdX|nvme0n1) -> pool name
-declare -A WRITER_DAILY=()                        # Map device -> recent daily bytes (workload presentation)
-declare -A WRITER_DIRECTION=()                    # Map device -> IMPROVING/RISING/STEADY/COLLECTING
-declare -A WRITER_CHANGE_PCT=()                   # Map device -> signed recent-vs-previous rate change
-declare -A WRITE_RATE_CONFIDENCE=()             # Per-device write-rate evidence confidence
-declare -A TEMP_RATE_CONFIDENCE=()                # Per-device temperature-rate confidence
 declare -A LAST_TEST=()                           # Map device -> last SMART test timestamp
 declare -A LAST_TEST_EPOCH=() LAST_TEST_KIND=()   # Actual test-start epoch/type (legacy date state remains supported)
 declare -A NVME_LAST_UNSAFE=()                    # NVMe device -> last unsafe shutdown count
@@ -726,9 +707,7 @@ declare -A PREV_ATTR=()                           # device|attr -> previous raw 
 declare -A CUR_ATTR=()                            # device|attr -> current raw value
 declare -A NEW_SEEN=()                            # Newly seen alerts/disks set
 declare -A LONG_LAST_POH=()                       # Map device -> last long self-test lifetime hours
-declare -A LONG_TEST_DUE_SOON=()                  # Map device -> days until next long test when near
 declare -A CMD_TIMEOUT_LAST=()                    # Map device -> previous command timeout count
-declare -A LONG_TEST_RUNNING_LONG=()              # Map device -> 1 if a long/extended self-test is currently in progress
 declare -a FINDING_IDS=()                         # Ordered canonical finding identifiers
 declare -A FINDING_SEEN=()                        # Canonical finding de-duplication within a run
 declare -A FINDING_SEVERITY=() FINDING_CATEGORY=() # Finding classification
@@ -763,7 +742,6 @@ declare -a NOTIFY_RECOVERY_NEXT_IDS=() NOTIFY_CARRY_IDS=()
 declare -a EXTERNAL_CONFIG_OVERRIDE_KEYS=()
 TBW_EVAL_STATE="OK"
 
-RUN_STAMP=""
 RUN_EPOCH=0
 MASTER_LOG=""
 RUN_DIR=""
@@ -814,7 +792,6 @@ EXTERNAL_CONFIG_STATUS="NOT_LOADED"
 EXTERNAL_CONFIG_DETAIL=""
 EXTERNAL_CONFIG_OVERRIDE_COUNT=0
 EXTERNAL_CONFIG_LOAD_FAILED=0
-STATE_BACKUP_PATH_RESULT=""
 STATE_BACKUP_SNAPSHOT_RESULT=""
 
 # === Logs Paths ===
@@ -881,9 +858,6 @@ NOTIFICATION_RECOVERY_STATE_FILE="$STATE_DIR/notifications/recovery.tsv" # Conse
 # --- Measured storage history and trends ---
 IO_ERROR_HISTORY_FILE="$STATE_DIR/history/kernel_errors.tsv"             # I/O error frequency timeline (acceleration)
 BTRFS_DEV_HIST_FILE="$STATE_DIR/history/btrfs_errors.tsv"     # Btrfs per-device error deltas over time
-TBW_HISTORY_FILE="$STATE_DIR/history/host_writes.tsv"                       # Measured host-write history
-SMART_ATTR_HISTORY_FILE="$STATE_DIR/history/wear.tsv"         # Attribute growth time-series (trend alerts)
-TEMP_HISTORY_FILE="$STATE_DIR/history/temperatures.tsv"                     # Temperature samples (rate & exposure)
 POOL_HEALTH_FILE="$STATE_DIR/filesystems/pool_health.json"
 STATE_FILES_ALERT_RUNTIME=(
     "$POOL_HEALTH_FILE"
@@ -891,12 +865,11 @@ STATE_FILES_ALERT_RUNTIME=(
     "$SMART_LONG_STATE_FILE" "$SMART_LONG_LAST_POH_FILE" "$SMART_LAST" "$ALERT_NEW_SEEN_FILE"   "$BTRFS_DEV_PREV_FILE" "$SYSLOG_CURSOR_STATE_FILE"   "$SATA_LINK_HISTORY_FILE" "$NOTIFICATION_JOURNAL_FILE" "$NOTIFICATION_RECOVERY_STATE_FILE"
 )
 STATE_FILES_TREND_HISTORY=(
-    "$IO_ERROR_HISTORY_FILE" "$BTRFS_DEV_HIST_FILE"  "$TBW_HISTORY_FILE" "$SMART_ATTR_HISTORY_FILE" "$TEMP_HISTORY_FILE"
+    "$IO_ERROR_HISTORY_FILE" "$BTRFS_DEV_HIST_FILE"
 )
 # === Notification Settings ===
 NOTIFY_TITLE_SMART="SMART Test Alert"                       # SMART test notifications
 NOTIFY_TITLE_BTRFS="Btrfs Scrub Alert"                      # Btrfs scrub notifications
-NOTIFY_TITLE_XFS="XFS Alert"                                # XFS filesystem notifications
 NOTIFY_TITLE_DISKIO="Disk I/O Alert"                        # Disk I/O notifications
 ENABLE_MODEL_IN_ALERTS=0                                    # If 1, append disk model to per-disk health alert lines
 
@@ -1418,7 +1391,6 @@ ensure_external_config_template() {
 # Examples (remove the leading '# ' to enable):
 # SMART_ALLOW_SPINUP=0
 # SHORT_TEST_INTERVAL_DAYS=7
-# HISTORY_WINDOW_DAYS=14
 # WARN_THRESHOLD_PERCENT=96
 # CRITICAL_THRESHOLD_PERCENT=98
 # NOTIFICATION_WARNING_REMINDER_HOURS=24
@@ -1426,7 +1398,6 @@ ensure_external_config_template() {
 # NOTIFICATION_OK_REMINDER_HOURS=0
 # NOTIFICATION_RECOVERY_CONFIRM_RUNS=2
 # NOTIFICATION_DRY_RUN=0
-# HEAVY_WRITER_RECENT_DAYS=3
 # POOL_EXCLUDES=ramtmp,user0
 "
     atomic_write_text "$EXTERNAL_CONFIG_FILE" "$content" || return 1
@@ -1760,7 +1731,6 @@ list_state_backups() {
 validate_state_backup_contents() {
     local backup_id="$1" backup_dir snapshot_dir metadata format backup_schema
 
-    STATE_BACKUP_PATH_RESULT=""
     STATE_BACKUP_SNAPSHOT_RESULT=""
     validate_state_backup_id "$backup_id" || {
         log "STATE" "ERROR" "Invalid state backup ID: $backup_id"
@@ -1796,7 +1766,6 @@ validate_state_backup_contents() {
         log "STATE" "ERROR" "State backup contains hard-linked files: $backup_id"
         return 1
     fi
-    STATE_BACKUP_PATH_RESULT="$backup_dir"
     STATE_BACKUP_SNAPSHOT_RESULT="$snapshot_dir"
     return 0
 }
@@ -1973,28 +1942,6 @@ print_state_schema_status() {
     esac
 }
 
-# Return a record timestamp. Schema-v3 rows carry captured_epoch; legacy rows
-# fall back to midnight for their leading YYYY-MM-DD date.
-history_record_epoch() {
-    local date_field="$1"
-    local record="${2:-}"
-    local token epoch=""
-    local -a tokens=()
-
-    IFS=$' \t' read -r -a tokens <<< "$record"
-    for token in "${tokens[@]}"; do
-        if [[ "$token" == captured_epoch=* ]]; then
-            epoch="${token#*=}"
-            break
-        fi
-    done
-    if [[ "$epoch" =~ ^[0-9]+$ ]]; then
-        printf '%s\n' "$epoch"
-    else
-        date -d "$date_field 00:00:00" +%s 2>/dev/null || return 1
-    fi
-}
-
 history_field_value() {
     local record="$1"
     local wanted="$2"
@@ -2009,38 +1956,6 @@ history_field_value() {
         fi
     done
     return 1
-}
-
-# Replace every row for one date in one atomic commit. Callers pass complete
-# normalized rows as separate arguments. Malformed legacy rows are discarded.
-atomic_replace_daily_history() {
-    local target="$1"
-    local replace_date="$2"
-    shift 2
-    local temp_file record
-
-    temp_file="$(state_temp_file "$target")" || return 1
-    if [[ -f "$target" ]]; then
-        if ! awk -v d="$replace_date" '
-            /^#/ { print; next }
-            $1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ {
-                if ($1 != d) print
-            }
-        ' "$target" > "$temp_file" 2>/dev/null
-        then
-            rm -f -- "$temp_file" 2>/dev/null || true
-            log "HISTORY" "WARN" "Unable to stage daily history update: $target"
-            return 1
-        fi
-    fi
-    for record in "$@"; do
-        [[ "$record" == "$replace_date "* ]] || continue
-        printf '%s\n' "$record" >> "$temp_file" || {
-            rm -f -- "$temp_file" 2>/dev/null || true
-            return 1
-        }
-    done
-    atomic_commit "$temp_file" "$target"
 }
 
 # Atomically replace one date/entity row while retaining other entities from
@@ -2165,18 +2080,6 @@ collector_atomic_write_text() {
     fi
     atomic_write_text "$target" "$value" || {
         record_collector_event FAILED "State $target" "atomic write failed"
-        return 1
-    }
-}
-
-collector_replace_daily_history() {
-    if ! collector_current_state_writable; then
-        log "HISTORY" "WARN" \
-            "Skipped history replacement after ${CURRENT_COLLECTOR:-runtime} collector failure: $1"
-        return 0
-    fi
-    atomic_replace_daily_history "$@" || {
-        record_collector_event FAILED "State $1" "history replacement failed"
         return 1
     }
 }
@@ -2389,41 +2292,6 @@ run_collector() {
     return 0
 }
 
-# Classify observed-history evidence. RESET is supplied by callers when a monotonic
-# endurance counter regresses and STALE when the newest sample is too old.
-history_sample_confidence() {
-    local samples="${1:-0}"
-    local span_days="${2:-0}"
-    local latest_age_days="${3:-999999}"
-    local maximum_gap_days="${4:-999999}"
-
-    if (( samples < FORECAST_MIN_SAMPLES )) ||
-       awk -v span="$span_days" -v minimum="$FORECAST_MIN_SPAN_DAYS" \
-           'BEGIN { exit !(span < minimum) }'
-    then
-        printf 'INSUFFICIENT\n'
-    elif awk -v age="$latest_age_days" -v stale="$FORECAST_STALE_AFTER_DAYS" \
-             'BEGIN { exit !(age > stale) }'
-    then
-        printf 'STALE\n'
-    elif awk -v gap="$maximum_gap_days" -v maximum="$FORECAST_MAX_GAP_DAYS" \
-             'BEGIN { exit !(gap > maximum) }'
-    then
-        printf 'LOW\n'
-    elif (( samples >= FORECAST_HIGH_SAMPLES )) &&
-         awk -v span="$span_days" -v high="$FORECAST_HIGH_SPAN_DAYS" \
-             'BEGIN { exit !(span >= high) }'
-    then
-        printf 'HIGH\n'
-    else
-        printf 'MEDIUM\n'
-    fi
-}
-
-history_confidence_is_actionable() {
-    [[ "$1" == "MEDIUM" || "$1" == "HIGH" ]]
-}
-
 acquire_lock() {
     local parent lock_rc
 
@@ -2519,7 +2387,6 @@ initialize_runtime() {
     ensure_external_config_template || return 1
 
     RUN_EPOCH="$(date +%s)"
-    RUN_STAMP="$(date '+%Y-%m-%d_%H%M%S')"
     MASTER_LOG="$LOG_DIR/logs/current.log"
     usr_run_log_start "$LOG_DIR" || return 1
     validate_secure_owned_file "$MASTER_LOG" || return 1
@@ -2634,16 +2501,13 @@ prune_history_files() {
         cutoff_epoch=$(date -d "$cutoff 00:00:00" +%s 2>/dev/null || echo 0)
     fi
     local files=(
-        "$IO_ERROR_HISTORY_FILE" "$BTRFS_DEV_HIST_FILE"  "$SMART_ATTR_HISTORY_FILE" "$TEMP_HISTORY_FILE" "$TBW_HISTORY_FILE" "$SATA_LINK_HISTORY_FILE"
+        "$IO_ERROR_HISTORY_FILE" "$BTRFS_DEV_HIST_FILE" "$SATA_LINK_HISTORY_FILE"
     )
     local f retain_days file_cutoff file_epoch
     for f in "${files[@]}"; do
         [[ -f "$f" ]] || continue
         retain_days=0
         case "$f" in
-            "$TEMP_HISTORY_FILE") retain_days=$(( ${TEMP_TREND_WINDOW_DAYS:-14} + 7 )) ;;
-            "$TBW_HISTORY_FILE") retain_days=$(( HISTORY_WINDOW_DAYS + 7 )) ;;
-            "$SMART_ATTR_HISTORY_FILE") retain_days=$((  + 14 )) ;;
             "$SATA_LINK_HISTORY_FILE") retain_days=$(( SATA_LINK_INSTABILITY_WINDOW_DAYS + 7 )) ;;
         esac
         file_cutoff="$cutoff"; file_epoch="$cutoff_epoch"
@@ -3888,7 +3752,7 @@ best_by_id_for_device() {
 
 register_device_identity() {
     local disk="$1"
-    local wwn serial by_id component identity source fingerprint existing
+    local wwn serial by_id component identity source existing boot sequence
 
     [[ -b "$disk" ]] || return 1
     [[ -n "${DEVICE_ID_BY_PATH[$disk]:-}" ]] && return 0
@@ -3908,16 +3772,20 @@ register_device_identity() {
         identity="serial_$(safe_state_name "$serial")"
         source="serial"
     else
-        identity="path_$(safe_state_name "$disk")"
+        # An unverified path must not carry history across a reboot or a
+        # device reattachment. Never infer it is yesterday's physical disk.
+        read -r boot </proc/sys/kernel/random/boot_id || return 1
+        read -r sequence <"/sys/class/block/${disk##*/}/diskseq" || return 1
+        [[ "$boot" =~ ^[[:xdigit:]-]+$ && "$sequence" =~ ^[1-9][0-9]*$ ]] || return 1
+        identity="path_$(safe_state_name "$disk")_${boot}_$sequence"
         source="path-fallback"
     fi
 
     existing="${DEVICE_PATH_BY_ID[$identity]:-}"
     if [[ -n "$existing" && "$existing" != "$disk" ]]; then
-        fingerprint=$(printf '%s' "$disk|$wwn|$serial|$by_id" | cksum | awk '{print $1}')
-        identity="${identity}_${fingerprint}"
-        log "INVENTORY" "WARN" \
-            "Duplicate device identity detected for $disk and $existing; using disambiguated key $identity"
+        log "INVENTORY" "ERROR" \
+            "Duplicate device identity for $disk and $existing; refusing to apply potentially wrong SMART history or start tests"
+        return 1
     fi
 
     DEVICE_ID_BY_PATH[$disk]="$identity"
@@ -3989,7 +3857,7 @@ discover_device_inventory() {
     candidates=()
     for disk in "${DISCOVERED_DISKS[@]}"; do
         [[ -n "$boot_root" && "$disk" == "$boot_root" ]] && continue
-        register_device_identity "$disk" || continue
+        register_device_identity "$disk" || return 1
         candidates+=("$disk")
     done
     DISCOVERED_DISKS=("${candidates[@]}")
@@ -4073,8 +3941,7 @@ ensure_device_identity_schema() {
         log STATE ERROR "Unsupported device identity schema $current_version; histories retained"
         return 1
     fi
-    for file in "$TEMP_HISTORY_FILE" "$SATA_LINK_HISTORY_FILE" "$SMART_ATTR_HISTORY_FILE" \
-        "$TBW_HISTORY_FILE" "$BTRFS_DEV_HIST_FILE" "$BTRFS_DEV_PREV_FILE" "$IO_ERROR_HISTORY_FILE";do
+    for file in "$SATA_LINK_HISTORY_FILE" "$BTRFS_DEV_HIST_FILE" "$BTRFS_DEV_PREV_FILE" "$IO_ERROR_HISTORY_FILE";do
         [[ ! -s "$file" ]] || { log STATE ERROR 'Unversioned device history retained; identity conversion is not performed';return 1; }
     done
     (( ${#DISCOVERED_DISKS[@]} > 0 )) || return 1
@@ -4610,13 +4477,6 @@ evaluate_scsi_smart() {
     CUR_ATTR["$disk|temp"]="$temperature"
     CUR_ATTR["$disk|poh"]="$poh"
 
-    local sample_date sample_key sample_record
-    sample_date=$(date '+%Y-%m-%d')
-    sample_key=$(persistent_device_key "$disk")
-    sample_record="$sample_date $sample_key temp=$temperature captured_epoch=$RUN_EPOCH schema=$HISTORY_SCHEMA_VERSION"
-    collector_upsert_daily_history \
-        "$TEMP_HISTORY_FILE" "$sample_date" "$sample_key" "$sample_record" || true
-
     local selftest_info selftest_class selftest_severity selftest_message
     selftest_info=$(get_latest_selftest_info "$disk")
     selftest_class=$(classify_selftest_status "$(printf '%s' "$selftest_info" | awk -F'|' '{print $3}')")
@@ -4671,21 +4531,6 @@ ata_host_counter_bytes() {
     awk -v value="$value" -v unit="$multiplier" 'BEGIN {printf "%.0f\n", value*unit}'
 }
 
-# ATA write counters use documented units. Ignore mismatched-unit history for that
-# device until its new baseline is persisted; preserve all physical fault counters.
-rebaseline_ata_host_writes() {
-    local disk="$1" key tmp
-    CUR_ATTR["$disk|host_write_units_revision"]=2
-    if [[ "${PREV_ATTR["$disk|host_write_units_revision"]:-0}" == 2 &&
-          "${PREV_ATTR["$disk|host_write_source"]:-ata_named_units}" == "${CUR_ATTR["$disk|host_write_source"]:-ata_named_units}" ]]; then return 0; fi
-    key=$(persistent_device_key "$disk") || return 1
-    tmp=$(state_temp_file "$TBW_HISTORY_FILE") || return 1
-    awk -v key="$key" -v disk="$disk" '$2 != key && $2 != disk' "$TBW_HISTORY_FILE" > "$tmp" || return 1
-    collector_atomic_commit "$tmp" "$TBW_HISTORY_FILE" || return 1
-    unset 'PREV_ATTR["$disk|tbw_bytes"]'
-    log "SMART" "INFO" "$disk: host-write units corrected; write-rate history rebaselined; fault counters retained"
-}
-
 # ATA Device Statistics page 7, offset 0x008, is vendor-independent wear-used
 # telemetry. Do not infer units/direction from an arbitrary SMART attribute ID.
 ata_device_stat_value() {
@@ -4695,6 +4540,12 @@ ata_device_stat_value() {
         description=""; for(i=6;i<=NF;i++) description=description (i==6?"":" ") $i
         if(description==wanted && (wanted!="Percentage Used Endurance Indicator" || ($1=="0x07" && $2=="0x008" && $3=="1")) && !seen++) printf "%.0f\n",$4
       }' <<< "$text"
+}
+
+nvme_spare_near_limit() {
+    local spare="$1" threshold="$2"
+    [[ "$spare" =~ ^(0|[1-9][0-9]?|100)$ && "$threshold" =~ ^([1-9][0-9]?|100)$ ]] &&
+        (( spare >= threshold && spare <= threshold+5 ))
 }
 
 apply_standard_ssd_wear() {
@@ -4828,14 +4679,6 @@ evaluate_smart() {
         fi
         # Parse temperature and evaluate wear percent thresholds
         nvme_temp=$(smart_labeled_field_value "$nvme_output" "Temperature" number)
-        if [[ -n "$nvme_temp" && "$nvme_temp" =~ ^[0-9]+$ ]]; then
-            local nvme_temp_date nvme_temp_key nvme_temp_record
-            nvme_temp_date=$(date '+%Y-%m-%d')
-            nvme_temp_key=$(persistent_device_key "$disk")
-            nvme_temp_record="$nvme_temp_date $nvme_temp_key temp=$nvme_temp captured_epoch=$RUN_EPOCH schema=$HISTORY_SCHEMA_VERSION"
-            collector_upsert_daily_history \
-                "$TEMP_HISTORY_FILE" "$nvme_temp_date" "$nvme_temp_key" "$nvme_temp_record" || true
-        fi
         if [[ $percent_used -ge $NVME_PERCENT_USED_CRIT ]]; then
             state="CRITICAL"; messages+=("NVMe wear ${percent_used}% >= ${NVME_PERCENT_USED_CRIT}%")
             record_alert critical "NVMe Wear" "Disk $disk NVMe wear ${percent_used}% >= ${NVME_PERCENT_USED_CRIT}%"
@@ -4957,6 +4800,10 @@ evaluate_smart() {
         elif [[ -n "$avail_spare" && $avail_spare -lt $NVME_AVAIL_SPARE_WARN ]]; then
             [[ $state == OK ]] && state="WARNING"; messages+=("NVMe Available Spare low: ${avail_spare}%")
             record_alert warning "NVMe Available Spare" "Disk $disk NVMe Available Spare low: ${avail_spare}%"
+        elif nvme_spare_near_limit "$avail_spare" "$avail_spare_thr"; then
+            [[ $state == OK ]] && state="WARNING"
+            messages+=("NVMe Available Spare ${avail_spare}% near threshold ${avail_spare_thr}%")
+            record_alert warning "NVMe Available Spare" "Disk $disk spare capacity is ${avail_spare}%, within five percentage points of its firmware threshold (${avail_spare_thr}%). Check backups and plan replacement."
         fi
         # Detect unsafe shutdown deltas since last run and warn
         local prev_uns=${NVME_LAST_UNSAFE[$disk]:-0}
@@ -5177,14 +5024,6 @@ evaluate_smart() {
         # Determine device class (HDD/SSD) and evaluate temperature thresholds
         temp=$(ata_smart_attribute_value "$attr" "Temperature_Celsius|Airflow_Temperature_Cel")
         temp=${temp:-0}
-        if [[ -n "$temp" && "$temp" =~ ^[0-9]+$ && "$temp" != 0 ]]; then
-            local sata_temp_date sata_temp_key sata_temp_record
-            sata_temp_date=$(date '+%Y-%m-%d')
-            sata_temp_key=$(persistent_device_key "$disk")
-            sata_temp_record="$sata_temp_date $sata_temp_key temp=$temp captured_epoch=$RUN_EPOCH schema=$HISTORY_SCHEMA_VERSION"
-            collector_upsert_daily_history \
-                "$TEMP_HISTORY_FILE" "$sata_temp_date" "$sata_temp_key" "$sata_temp_record" || true
-        fi
         local bdv
         bdv=$(base_device "$disk")
         local rota
@@ -5263,7 +5102,6 @@ evaluate_smart() {
             if [[ $line =~ \(current:[[:space:]]([0-9]+\.[0-9])[[:space:]]Gb/s\) ]]; then
                 current_speed="${BASH_REMATCH[1]}"
             fi
-            current_speed=${current_speed:-$max_speed}
             if [[ -n "$max_speed" && -n "$current_speed" ]]; then
                 CUR_ATTR["$disk|sata_link_max"]="$max_speed"
                 CUR_ATTR["$disk|sata_link_current"]="$current_speed"
@@ -5306,9 +5144,6 @@ evaluate_smart() {
                 logical_read=$(ata_device_stat_value "$devstat_text" 'Logical Sectors Read')
                 [[ ! "$logical_read" =~ ^[0-9]+$ ]] || reads_bytes=$(awk -v n="$logical_read" -v size="$logical_sector" 'BEGIN {printf "%.0f",n*size}')
             fi
-        fi
-        if [[ -n "$tbw_bytes" ]]; then
-            rebaseline_ata_host_writes "$disk" || return 1
         fi
         # Summarize TBW/Read totals and evaluate TBW thresholds (model-aware or global)
         if [[ -n "${tbw_bytes:-}" ]]; then
@@ -5863,14 +5698,13 @@ run_smart_test() {
     fi
     observe_test_results "$disk" "$selftest" "$current_poh" || return 1
     # Schedule from measured state and test age; no weighted risk score is used.
-    local state_pre msgs_pre schedule_long=0 test_due=0 test_started=0 reasons=()
+    local state_pre schedule_long=0 test_due=0 test_started=0 reasons=()
     evaluate_smart "$disk" "pre-test"
     if collector_device_has_blocking_event smart "$disk"; then
         log_warn "SMART evaluation incomplete on $disk; skipping SMART test scheduling"
         return 0
     fi
     state_pre="${SMART_STATE[$disk]:-OK}"
-    msgs_pre="${SMART_MSGS[$disk]:-}"
     local id long_anchor short_anchor last_attempt pending
     id=$(persistent_device_key "$disk") || return 1
     long_anchor=$(test_track_get "$id" longAnchor "$RUN_EPOCH")
@@ -5947,7 +5781,6 @@ run_smart_test() {
             SMART_TEST_STARTED_THIS_RUN=$((SMART_TEST_STARTED_THIS_RUN+1))
             unset 'SMART_TEST_DEFERRALS[$disk]'
             if [[ $test_kind == long || $test_kind == extended ]]; then
-                LONG_TEST_RUNNING_LONG["$disk"]=1
                 SMART_LONG_STARTED=1
             fi
         else
@@ -6336,7 +6169,7 @@ update_smart_coverage() {
 # shellcheck disable=SC2329
 collect_smart_health() {
     local -a disks=()
-    local disk today tmp poh line key val stored_key
+    local disk tmp
 
     log_smart "Collecting SMART health and scheduling eligible asynchronous self-tests"
     load_test_tracking || return 1
@@ -6397,21 +6230,6 @@ collect_smart_health() {
     persist_endurance_inventory || { record_collector_event FAILED "Endurance inventory" "atomic write failed"; return 1; }
     log_smart "SMART collection and test scheduling completed; pending tests are not declared complete"
     augment_messages_with_deltas
-
-    # Keep the measured NVMe wear signal and timestamps for history and regressions.
-    # Existing rows with additional SMART fields remain readable.
-    if (( WEAR_TREND_ENABLED == 1 )); then
-        today=$(date '+%Y-%m-%d')
-        local -a wear_records=()
-        for disk in "${!FRESH_SMART[@]}"; do
-            [[ "$disk" == /dev/nvme* ]] || continue
-            val=${CUR_ATTR["$disk|nvme_percent_used"]:-}
-            [[ "$val" =~ ^[0-9]+$ ]] || continue
-            wear_records+=("$today $(persistent_device_key "$disk") nvme_percent_used=$val captured_epoch=$RUN_EPOCH schema=$HISTORY_SCHEMA_VERSION")
-        done
-        collector_replace_daily_history "$SMART_ATTR_HISTORY_FILE" "$today" "${wear_records[@]}" ||
-            log_warn "Unable to atomically update NVMe wear history"
-    fi
 
 }
 
@@ -7062,7 +6880,7 @@ load_notification_journal() {
                 label="${fields[4]}"
                 # A retired alert is a policy change, not an observed recovery.
                 case "${id#*|}" in
-                    poh_age_*|load_cycle_count|smart_scheduling|temperature_rate|storage_validation|nvme_wear_projection|tbw_endurance|endurance_forecast|ssd_life_remaining*|heavy_writer|write_workload|sustained_array_write_workload) continue ;;
+                    poh_age_*|load_cycle_count|smart_scheduling|temperature_rate|temperature_approaching_limit|storage_validation|nvme_wear_projection|tbw_endurance|endurance_forecast|ssd_life_remaining*|heavy_writer|write_workload|sustained_array_write_workload) continue ;;
                 esac
                 if [[ -n "${NOTIFY_PREV_FINGERPRINT[$id]+present}" ]]; then
                     malformed=1
@@ -7245,7 +7063,11 @@ finding_has_fresh_recovery_evidence() {
                     [[ -n "${FRESH_SMART[$device]:-}" && "${CUR_ATTR["$device|wear_verified"]:-0}" == 1 ]] ;;
                 smart_short_test_overdue|smart_long_test_overdue|smart_test_result_overdue)
                     [[ -n "${FRESH_SMART[$device]:-}" && "${SMART_OPERATION[$device]:-unknown}" == idle ]] ;;
-                endurance_forecast) return 1 ;; # Retired policy; not physical recovery evidence.
+                sata_link_instability)
+                    [[ -n "${FRESH_SMART[$device]:-}" && -n "${CUR_ATTR["$device|sata_link_max"]:-}" &&
+                       "${CUR_ATTR["$device|sata_link_current"]:-}" == "${CUR_ATTR["$device|sata_link_max"]}" ]] ;;
+                nvme_available_spare)
+                    [[ -n "${FRESH_SMART[$device]:-}" && "${CUR_ATTR["$device|avail_spare"]:-}" =~ ^[0-9]+$ ]] ;;
                 *)
                     [[ -n "${FRESH_SMART[$device]:-}" ]] ;;
             esac
@@ -7500,285 +7322,29 @@ process_notification_delivery() {
     return 0
 }
 
-# Trend stages intentionally communicate through the structured globals used
-# by trend evaluation and final rendering. Each stage otherwise owns its local
-# parsing state and can fail independently.
-declare -a TREND_DIAGNOSTIC_ITEMS=()
-declare -A TREND_HISTORY_CACHE=()
-TREND_CACHE_RESULT=""
-
-trend_add_diagnostic() {
-    local label="$1" content="$2"
-
-    [[ -n "$content" ]] && TREND_DIAGNOSTIC_ITEMS+=("$label: $content")
-    return 0
-}
-
-trend_log_diagnostics() {
-    local item
-
-    for item in "${TREND_DIAGNOSTIC_ITEMS[@]}"; do
-        log "TREND" "INFO" "$item"
-    done
-    return 0
-}
-
-
-# Copy a bounded history tail once per run. Trend stages share the cached file
-# instead of repeatedly reading the same persistent history into shell strings.
-prepare_trend_history_cache() {
-    local tag="$1" source="$2" maximum_lines="$3"
-    local cache_dir cache_file temp_file cached
-
-    TREND_CACHE_RESULT=""
-    cached="${TREND_HISTORY_CACHE[$tag]:-}"
-    if [[ -n "$cached" && -r "$cached" && -f "$cached" && ! -L "$cached" ]]; then
-        TREND_CACHE_RESULT="$cached"
-        return 0
-    fi
-    [[ "$maximum_lines" =~ ^[1-9][0-9]*$ ]] || return 1
-    [[ -r "$source" && -f "$source" && ! -L "$source" ]] || return 1
-
-    cache_dir="$RUN_DIR/trend_cache"
-    ensure_private_dir "$cache_dir" || return 1
-    cache_file="$cache_dir/$(safe_state_name "$tag").log"
-    temp_file=$(mktemp "${cache_file}.tmp.XXXXXX") || return 1
-    chmod 600 -- "$temp_file" 2>/dev/null || {
-        rm -f -- "$temp_file" 2>/dev/null || true
-        return 1
-    }
-    if ! tail -n "$maximum_lines" -- "$source" > "$temp_file" 2>/dev/null; then
-        rm -f -- "$temp_file" 2>/dev/null || true
-        return 1
-    fi
-    if ! mv -f -- "$temp_file" "$cache_file"; then
-        rm -f -- "$temp_file" 2>/dev/null || true
-        return 1
-    fi
-
-    TREND_HISTORY_CACHE[$tag]="$cache_file"
-    TREND_CACHE_RESULT="$cache_file"
-    return 0
-}
-
-# Emit only well-formed dated history rows in the requested window. Sorting
-# makes first/last analysis deterministic when legacy rows are out of order.
-stream_trend_history_window() {
-    local source="$1" cutoff="$2"
-
-    awk -v cutoff="$cutoff" '
-        $1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ &&
-        $1 >= cutoff && NF >= 2 { print }
-    ' "$source" 2>/dev/null | LC_ALL=C sort -s -k1,1
-}
-
-run_trend_stage() {
-    local label="$1"
-    shift
-    local rc
-
-    CURRENT_TREND_BLOCK="$label"
-    "$@"
-    rc=$?
-    if (( rc != 0 )); then
-        log "TREND" "WARN" "Trend stage failed: $label (rc=$rc)"
-        record_collector_event FAILED "Trend $label" "rc=$rc"
-    fi
-    return 0
-}
-
-record_temperature_approach() {
-    local disk="$1" temperature="$2" epoch="$3" rate="$4" span="$5" confidence="$6"
-    local limit="$SSD_TEMP_WARNING" margin=5
-
-    (( TEMP_RATE_ALERT_ENABLED == 1 )) || return 0
-    [[ -n "${FRESH_SMART[$disk]:-}" && "$epoch" == "$RUN_EPOCH" &&
-        "$temperature" =~ ^(0|[1-9][0-9]*)$ ]] || return 0
-    if [[ "$disk" == /dev/nvme* ]]; then
-        limit="$NVME_TEMP_WARNING"
-    elif [[ "$(lsblk_rota_cached "$disk" 2>/dev/null || printf '1')" == 1 ]]; then
-        limit="$HDD_TEMP_WARNING"
-    fi
-    # Let the absolute temperature alert own readings at or above the limit.
-    (( temperature < limit && temperature >= limit - margin )) || return 0
-    history_confidence_is_actionable "$confidence" || return 0
-    awk -v rate="$rate" -v threshold="$TEMP_RATE_WARN_C_PER_DAY" \
-        -v days="$span" -v minimum="$TEMP_RATE_MIN_SPAN_DAYS" \
-        'BEGIN { exit !(rate >= threshold && days >= minimum) }' || return 0
-    record_alert warning "Temperature Approaching Limit" \
-        "Disk $disk is at ${temperature}°C, rising about ${rate}°C/day (warning at ${limit}°C)."
-}
-
-analyze_temperature_trends() {
-    local dev
-
-    TEMP_HISTORY_QUALITY_LINE=""
-    # Temperature Evolution subsection
-    CURRENT_TREND_BLOCK="temperature"
-    if prepare_trend_history_cache temperatures "$TEMP_HISTORY_FILE" 50000; then
-        local temp_win=${TEMP_TREND_WINDOW_DAYS:-14} stored_key rest dt
-        local temp_cache="$TREND_CACHE_RESULT"
-        local now_ts
-        now_ts=$(date +%s)
-        local cut_ts=$(( now_ts - temp_win*86400 ))
-        declare -A TT_CNT=() TT_FIRST=() TT_LAST=() TT_FIRST_TS=() TT_LAST_TS=() TT_MAX_GAP_SECONDS=()
-        declare -A TEMP_SAMPLE_VALUE=() TEMP_SAMPLE_EPOCH=() TEMP_DEVICE_SEEN=() TEMP_SEQUENCE=()
-        TEMP_RATE_CONFIDENCE=()
-        while read -r dt stored_key rest; do
-            [[ "$dt" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || continue
-            local dev tmp ts temp_sample_key
-            dev=$(runtime_device_path "$stored_key" 2>/dev/null || true)
-            [[ -n "$dev" ]] || continue
-            tmp=$(history_field_value "$rest" temp 2>/dev/null || true)
-            if [[ -z "$tmp" ]]; then
-                tmp="${rest%% *}"
-                tmp="${tmp#temp=}"
-            fi
-            [[ "$tmp" =~ ^[0-9]+$ ]] || continue
-            ts=$(history_record_epoch "$dt" "$rest" 2>/dev/null || true)
-            [[ "$ts" =~ ^[0-9]+$ ]] || continue
-            (( ts >= cut_ts )) || continue
-            temp_sample_key="$dev|$dt"
-            if [[ -n "${TEMP_SAMPLE_EPOCH[$temp_sample_key]:-}" ]] &&
-               (( ts < TEMP_SAMPLE_EPOCH[$temp_sample_key] ))
-            then
-                continue
-            fi
-            TEMP_SAMPLE_VALUE[$temp_sample_key]="$tmp"
-            TEMP_SAMPLE_EPOCH[$temp_sample_key]="$ts"
-            TEMP_DEVICE_SEEN[$dev]=1
-        done < "$temp_cache"
-
-        local temp_sample
-        for temp_sample in "${!TEMP_SAMPLE_VALUE[@]}"; do
-            local temp_dev="${temp_sample%|*}"
-            TEMP_SEQUENCE[$temp_dev]="${TEMP_SEQUENCE[$temp_dev]:-}${TEMP_SAMPLE_EPOCH[$temp_sample]} ${TEMP_SAMPLE_VALUE[$temp_sample]}"$'\n'
-        done
-
-        local temp_dev
-        for temp_dev in "${!TEMP_DEVICE_SEEN[@]}"; do
-            local previous_ts=0 max_gap_seconds=0 gap_seconds=0 sample_temp sample_ts
-            while read -r sample_ts sample_temp; do
-                [[ "$sample_ts" =~ ^[0-9]+$ && "$sample_temp" =~ ^[0-9]+$ ]] || continue
-                if [[ -z "${TT_FIRST[$temp_dev]:-}" ]]; then
-                    TT_FIRST[$temp_dev]="$sample_temp"
-                    TT_FIRST_TS[$temp_dev]="$sample_ts"
-                elif (( previous_ts > 0 )); then
-                    gap_seconds=$(( sample_ts - previous_ts ))
-                    (( gap_seconds > max_gap_seconds )) && max_gap_seconds=$gap_seconds
-                fi
-                TT_CNT[$temp_dev]=$(( ${TT_CNT[$temp_dev]:-0} + 1 ))
-                TT_LAST[$temp_dev]="$sample_temp"
-                TT_LAST_TS[$temp_dev]="$sample_ts"
-                previous_ts=$sample_ts
-            done < <(printf '%s' "${TEMP_SEQUENCE[$temp_dev]:-}" | sort -n -k1,1)
-            TT_MAX_GAP_SECONDS[$temp_dev]="$max_gap_seconds"
-        done
-        local tdev
-        for tdev in "${!TT_CNT[@]}"; do
-            local rise rate days
-            if [[ -n "${TT_FIRST[$tdev]:-}" && -n "${TT_LAST[$tdev]:-}" ]]; then
-                rise=$(( ${TT_LAST[$tdev]:-0} - ${TT_FIRST[$tdev]:-0} ))
-            else
-                rise=0
-            fi
-            rate="0.0"; days=0
-            if [[ -n "${TT_FIRST_TS[$tdev]:-}" && -n "${TT_LAST_TS[$tdev]:-}" ]]; then
-                local span
-                span=$(( ${TT_LAST_TS[$tdev]:-0} - ${TT_FIRST_TS[$tdev]:-0} ))
-                if (( span > 0 )); then
-                    days=$(awk -v s="$span" 'BEGIN{printf "%.2f", s/86400.0}')
-                    rate=$(awk -v r="$rise" -v d="$days" 'BEGIN{ if(d>0) printf "%.2f", r/d; else print "0.0" }')
-                fi
-            fi
-            local temp_latest_age temp_max_gap_days temp_confidence
-            temp_latest_age=$(awk -v now="$RUN_EPOCH" -v last="${TT_LAST_TS[$tdev]:-0}" \
-                'BEGIN { if(last<=0) print 999999; else { age=(now-last)/86400.0; if(age<0) age=0; printf "%.3f", age } }')
-            temp_max_gap_days=$(awk -v gap="${TT_MAX_GAP_SECONDS[$tdev]:-0}" \
-                'BEGIN { printf "%.3f", gap/86400.0 }')
-            temp_confidence=$(history_sample_confidence \
-                "${TT_CNT[$tdev]:-0}" "$days" "$temp_latest_age" "$temp_max_gap_days")
-            TEMP_RATE_CONFIDENCE[$tdev]="$temp_confidence"
-            trend_add_diagnostic "temperature trend" \
-                "device=$(basename "$tdev") samples=${TT_CNT[$tdev]:-0} span_days=$days rise_c=$rise rate_c_per_day=$rate latest_age_days=$temp_latest_age maximum_gap_days=$temp_max_gap_days confidence=$temp_confidence"
-            record_temperature_approach "$tdev" "${TT_LAST[$tdev]:-0}" \
-                "${TT_LAST_TS[$tdev]:-0}" "$rate" "$days" "$temp_confidence"
-        done
-        local -a temp_stale=() temp_insufficient=() temp_low=() temp_reset=()
-        for tdev in "${!TEMP_RATE_CONFIDENCE[@]}"; do
-            case "${TEMP_RATE_CONFIDENCE[$tdev]:-INSUFFICIENT}" in
-                HIGH|MEDIUM) ;;
-                STALE) temp_stale+=("$(basename "$tdev")") ;;
-                LOW) temp_low+=("$(basename "$tdev")") ;;
-                RESET) temp_reset+=("$(basename "$tdev")") ;;
-                *) temp_insufficient+=("$(basename "$tdev")") ;;
-            esac
-        done
-        (( ${#temp_stale[@]} == 0 )) ||
-            mapfile -t temp_stale < <(printf '%s\n' "${temp_stale[@]}" | LC_ALL=C sort -u)
-        (( ${#temp_insufficient[@]} == 0 )) ||
-            mapfile -t temp_insufficient < <(printf '%s\n' "${temp_insufficient[@]}" | LC_ALL=C sort -u)
-        (( ${#temp_low[@]} == 0 )) ||
-            mapfile -t temp_low < <(printf '%s\n' "${temp_low[@]}" | LC_ALL=C sort -u)
-        (( ${#temp_reset[@]} == 0 )) ||
-            mapfile -t temp_reset < <(printf '%s\n' "${temp_reset[@]}" | LC_ALL=C sort -u)
-        local -a temp_quality_parts=()
-        if (( ${#temp_stale[@]} > 0 )); then
-            local stale_count=${#temp_stale[@]} stale_noun="disks" stale_pronoun="they are"
-            if (( stale_count == 1 )); then
-                stale_noun="disk"
-                stale_pronoun="it is"
-            fi
-            temp_quality_parts+=("Temperature history is stale for ${stale_count} ${stale_noun}, likely because ${stale_pronoun} sleeping")
-        fi
-        if (( ${#temp_insufficient[@]} > 0 )); then
-            local insufficient_count=${#temp_insufficient[@]} insufficient_noun="disks" insufficient_verb="need"
-            if (( insufficient_count == 1 )); then
-                insufficient_noun="disk"
-                insufficient_verb="needs"
-            fi
-            temp_quality_parts+=("${insufficient_count} ${insufficient_noun} ${insufficient_verb} more temperature samples")
-        fi
-        if (( ${#temp_low[@]} > 0 )); then
-            local low_count=${#temp_low[@]} low_noun="disks" low_verb="have"
-            if (( low_count == 1 )); then
-                low_noun="disk"
-                low_verb="has"
-            fi
-            temp_quality_parts+=("${low_count} ${low_noun} ${low_verb} widely spaced temperature samples")
-        fi
-        if (( ${#temp_reset[@]} > 0 )); then
-            local reset_count=${#temp_reset[@]} reset_noun="disks" reset_verb="have"
-            if (( reset_count == 1 )); then
-                reset_noun="disk"
-                reset_verb="has"
-            fi
-            temp_quality_parts+=("${reset_count} ${reset_noun} ${reset_verb} reset temperature history")
-        fi
-        if (( ${#temp_quality_parts[@]} > 0 )); then
-            TEMP_HISTORY_QUALITY_LINE="$(join_by '; ' "${temp_quality_parts[@]}")"
-        fi
-    fi
-    return 0
-}
-
 analyze_sata_link_trends() {
     (( SATA_LINK_INSTABILITY_ENABLED == 1 )) || return 0
-    prepare_trend_history_cache sata-links "$SATA_LINK_HISTORY_FILE" 20000 || return 0
-    local cutoff date_key identity fields device mx cur streak previous severity
+    [[ -r "$SATA_LINK_HISTORY_FILE" && ! -L "$SATA_LINK_HISTORY_FILE" ]] || return 0
+    local cutoff date_key identity fields device mx cur streak previous severity today
+    today=$(date -d "@$RUN_EPOCH" '+%F') || return 1
     local -A dates_by_device=() max_by_device=() current_by_device=()
     local -a dates
     cutoff=$(date -d "-$SATA_LINK_INSTABILITY_WINDOW_DAYS days" '+%Y-%m-%d') || return 1
     while read -r date_key identity fields; do
         device=$(runtime_device_path "$identity") || continue
-        dates_by_device[$device]+="$date_key"$'\n'
+        [[ -n "${FRESH_SMART[$device]:-}" && -n "${CUR_ATTR["$device|sata_link_current"]:-}" &&
+           "${CUR_ATTR["$device|sata_link_current"]}" != "${CUR_ATTR["$device|sata_link_max"]:-}" ]] || continue
         mx=$(history_field_value "$fields" max) || continue
         cur=$(history_field_value "$fields" current) || continue
+        dates_by_device[$device]+="$date_key"$'\n'
         max_by_device[$device]="$mx"
         current_by_device[$device]="$cur"
-    done < <(stream_trend_history_window "$TREND_CACHE_RESULT" "$cutoff")
+    done < <(tail -n 20000 -- "$SATA_LINK_HISTORY_FILE" |
+        awk -v cutoff="$cutoff" -v today="$today" '$1>=cutoff && $1<=today && $1~/^[0-9-]{10}$/ && NF>=4' |
+        LC_ALL=C sort -s -k1,1)
     for device in "${!dates_by_device[@]}"; do
         mapfile -t dates < <(printf '%s' "${dates_by_device[$device]}" | sort -u)
+        [[ "${dates[-1]:-}" == "$today" ]] || continue
         streak=1
         local i
         for ((i=${#dates[@]}-1; i>0; i--)); do
@@ -7792,37 +7358,10 @@ analyze_sata_link_trends() {
         fi
         mx="${max_by_device[$device]:-?}"
         cur="${current_by_device[$device]:-?}"
-        trend_add_diagnostic "SATA link" "device=$device downshift_days=${#dates[@]} streak_days=$streak maximum_gbps=$mx current_gbps=$cur"
         if [[ -n "$severity" ]]; then
             record_alert "$severity" "SATA Link Instability" "Disk $device link downshift streak $streak days (max $mx, current $cur Gb/s)."
         fi
     done
-    return 0
-}
-
-log_health_trends() {
-    local device
-    trend_add_diagnostic "temperature history" "${TEMP_HISTORY_QUALITY_LINE:-}"
-    for device in "${!WRITER_DAILY[@]}"; do
-        trend_add_diagnostic "write workload" "device=${device##*/} bytes_per_day=${WRITER_DAILY[$device]} direction=${WRITER_DIRECTION[$device]:-COLLECTING} change_percent=${WRITER_CHANGE_PCT[$device]:-0} confidence=${WRITE_RATE_CONFIDENCE[$device]:-INSUFFICIENT}"
-    done
-    trend_log_diagnostics
-}
-
-# shellcheck disable=SC2329  # Invoked by the main monitoring pipeline.
-build_trend_section() {
-    trap 'log_crit "Trend analysis failed in block: ${CURRENT_TREND_BLOCK:-unknown}"' ERR
-
-    CURRENT_TREND_BLOCK="initialization"
-    TEMP_HISTORY_QUALITY_LINE=""
-    TREND_DIAGNOSTIC_ITEMS=()
-    TREND_HISTORY_CACHE=()
-
-    run_trend_stage "temperature" analyze_temperature_trends
-    run_trend_stage "SATA link" analyze_sata_link_trends
-    log_health_trends
-
-    trap - ERR
     return 0
 }
 
@@ -7844,211 +7383,18 @@ build_subject() {
     fi
 }
 
-# Keep the current per-device score for alert ordering and SMART scheduling.
-# shellcheck disable=SC2329
-
-# Compute a monotonic counter rate inside one bounded epoch range. Results are
-# returned through globals so callers do not lose side effects in a subshell.
-COUNTER_WINDOW_RATE=0
-COUNTER_WINDOW_SPAN_DAYS="0"
-COUNTER_WINDOW_SAMPLES=0
-WRITER_DIRECTION_RESULT="COLLECTING"
-WRITER_CHANGE_RESULT="0.0"
-
-calculate_counter_window_rate() {
-    local sequence="$1" minimum_epoch="$2" maximum_epoch="$3" minimum_samples="$4"
-    local sample_epoch value previous_value="" first_epoch=0 first_value=0
-    local last_epoch=0 last_value=0 samples=0 reset_seen=0 span_seconds
-
-    COUNTER_WINDOW_RATE=0
-    COUNTER_WINDOW_SPAN_DAYS="0"
-    COUNTER_WINDOW_SAMPLES=0
-    [[ "$minimum_epoch" =~ ^[0-9]+$ && "$maximum_epoch" =~ ^[0-9]+$ &&
-       "$minimum_samples" =~ ^[1-9][0-9]*$ ]] || return 1
-    (( maximum_epoch >= minimum_epoch )) || return 1
-
-    while read -r sample_epoch value; do
-        [[ "$sample_epoch" =~ ^[0-9]+$ && "$value" =~ ^[0-9]+$ ]] || continue
-        (( sample_epoch >= minimum_epoch && sample_epoch <= maximum_epoch )) || continue
-        if (( samples == 0 )); then
-            first_epoch=$sample_epoch
-            first_value=$value
-        elif (( value < previous_value )); then
-            reset_seen=1
-        fi
-        last_epoch=$sample_epoch
-        last_value=$value
-        previous_value=$value
-        samples=$((samples + 1))
-    done < <(printf '%s' "$sequence" | LC_ALL=C sort -n -k1,1)
-
-    COUNTER_WINDOW_SAMPLES=$samples
-    (( samples >= minimum_samples && reset_seen == 0 && last_epoch > first_epoch )) || return 1
-    (( last_value >= first_value )) || return 1
-    span_seconds=$((last_epoch - first_epoch))
-    COUNTER_WINDOW_SPAN_DAYS=$(awk -v seconds="$span_seconds" \
-        'BEGIN { printf "%.3f", seconds/86400.0 }')
-    COUNTER_WINDOW_RATE=$(awk -v first="$first_value" -v last="$last_value" \
-        -v seconds="$span_seconds" \
-        'BEGIN { printf "%d", ((last-first)*86400.0)/seconds }')
-    return 0
-}
-
-classify_writer_direction() {
-    local recent="$1" previous="$2" threshold="$3"
-
-    WRITER_DIRECTION_RESULT="COLLECTING"
-    WRITER_CHANGE_RESULT="0.0"
-    [[ "$recent" =~ ^[0-9]+$ && "$previous" =~ ^[0-9]+$ &&
-       "$threshold" =~ ^[0-9]+([.][0-9]+)?$ ]] || return 0
-    if (( previous == 0 )); then
-        if (( recent > 0 )); then
-            WRITER_DIRECTION_RESULT="RISING"
-            WRITER_CHANGE_RESULT="100.0"
-        else
-            WRITER_DIRECTION_RESULT="STEADY"
-        fi
-        return 0
-    fi
-    WRITER_CHANGE_RESULT=$(awk -v recent="$recent" -v previous="$previous" \
-        'BEGIN { printf "%.1f", ((recent-previous)/previous)*100 }')
-    if awk -v change="$WRITER_CHANGE_RESULT" -v threshold="$threshold" \
-        'BEGIN { exit !(change <= -threshold) }'
-    then
-        WRITER_DIRECTION_RESULT="IMPROVING"
-    elif awk -v change="$WRITER_CHANGE_RESULT" -v threshold="$threshold" \
-        'BEGIN { exit !(change >= threshold) }'
-    then
-        WRITER_DIRECTION_RESULT="RISING"
-    else
-        WRITER_DIRECTION_RESULT="STEADY"
-    fi
-}
-
-# Calculate measured host-write rates and recent changes from recorded counters.
-# shellcheck disable=SC2329
-collect_write_rates() {
-    # Measured write rates only; rated TBW is not a failure-date prediction.
-    WRITE_RATE_CONFIDENCE=()
-    WRITER_DAILY=()
-    WRITER_DIRECTION=()
-    WRITER_CHANGE_PCT=()
-    local today
-    today=$(date '+%Y-%m-%d')
-    local -a tbw_records=()
-    for dev in "${!SMART_STATE[@]}"; do
-        [[ -n "${SMART_DEFERRED[$dev]:-}" ]] && continue
-        local tbw=${CUR_ATTR["$dev|tbw_bytes"]:-}
-        if [[ "$tbw" =~ ^[0-9]+$ ]]; then
-            tbw_records+=("$today $(persistent_device_key "$dev") tbw=$tbw captured_epoch=$RUN_EPOCH schema=$HISTORY_SCHEMA_VERSION")
-        fi
-    done
-    collector_replace_daily_history "$TBW_HISTORY_FILE" "$today" "${tbw_records[@]}" ||
-        log_warn "Unable to atomically update TBW history"
-    local win=$HISTORY_WINDOW_DAYS
-    # Compute per-device write rates over the configured history window.
-    local cutoff
-    cutoff=$(date -d "-$win days" '+%Y-%m-%d' 2>/dev/null || date '+%Y-%m-%d')
-    local lines
-    lines=$(tail -n 50000 "$TBW_HISTORY_FILE" 2>/dev/null || true)
-    [[ -n "$lines" ]] || return 0
-    declare -A _TBW_SAMPLE_VALUE=() _TBW_SAMPLE_EPOCH=() _TBW_DEVICE_SEEN=() _TBW_SEQUENCE=()
-    local stored_key dt rest v sample_key sample_epoch
-    while read -r dt stored_key rest; do
-        [[ "$dt" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || continue
-        [[ "$dt" < "$cutoff" ]] && continue
-        dev=$(runtime_device_path "$stored_key" 2>/dev/null || true)
-        [[ -n "$dev" ]] || continue
-        v=$(history_field_value "$rest" tbw 2>/dev/null || true)
-        [[ "$v" =~ ^[0-9]+$ ]] || continue
-        sample_epoch=$(history_record_epoch "$dt" "$rest" 2>/dev/null || true)
-        [[ "$sample_epoch" =~ ^[0-9]+$ ]] || continue
-        sample_key="$dev|$dt"
-        _TBW_SAMPLE_VALUE[$sample_key]="$v"
-        _TBW_SAMPLE_EPOCH[$sample_key]="$sample_epoch"
-        _TBW_DEVICE_SEEN[$dev]=1
-    done < <(printf '%s\n' "$lines")
-
-    for sample_key in "${!_TBW_SAMPLE_VALUE[@]}"; do
-        dev="${sample_key%|*}"
-        _TBW_SEQUENCE[$dev]="${_TBW_SEQUENCE[$dev]:-}${_TBW_SAMPLE_EPOCH[$sample_key]} ${_TBW_SAMPLE_VALUE[$sample_key]}"$'\n'
-    done
-
-    local writer_window_seconds=$((HEAVY_WRITER_RECENT_DAYS * 86400))
-    local writer_recent_min=$((RUN_EPOCH - writer_window_seconds))
-    local writer_previous_min=$((RUN_EPOCH - writer_window_seconds * 2))
-    local writer_previous_max=$writer_recent_min
-    (( writer_recent_min >= 0 )) || writer_recent_min=0
-    (( writer_previous_min >= 0 )) || writer_previous_min=0
-
-    for dev in "${!_TBW_DEVICE_SEEN[@]}"; do
-        local first_epoch=0 last_epoch=0 previous_epoch=0 previous_value="" previous_daily_rate=0
-        local samples=0 max_gap_seconds=0 gap_seconds reset_seen=0
-        while read -r sample_epoch v; do
-            [[ "$sample_epoch" =~ ^[0-9]+$ && "$v" =~ ^[0-9]+$ ]] || continue
-            if (( samples == 0 )); then
-                first_epoch=$sample_epoch
-            else
-                gap_seconds=$(( sample_epoch - previous_epoch ))
-                (( gap_seconds > max_gap_seconds )) && max_gap_seconds=$gap_seconds
-                (( v < previous_value )) && reset_seen=1
-            fi
-            last_epoch=$sample_epoch
-            previous_epoch=$sample_epoch
-            previous_value=$v
-            ((samples++)) || true
-        done < <(printf '%s' "${_TBW_SEQUENCE[$dev]:-}" | sort -n -k1,1)
-
-        local span_days latest_age_days max_gap_days confidence
-        span_days=$(awk -v first="$first_epoch" -v last="$last_epoch" \
-            'BEGIN { if(last>first) printf "%.3f", (last-first)/86400.0; else print "0" }')
-        latest_age_days=$(awk -v now="$RUN_EPOCH" -v last="$last_epoch" \
-            'BEGIN { age=(now-last)/86400.0; if(age<0) age=0; printf "%.3f", age }')
-        max_gap_days=$(awk -v gap="$max_gap_seconds" 'BEGIN { printf "%.3f", gap/86400.0 }')
-        confidence=$(history_sample_confidence "$samples" "$span_days" "$latest_age_days" "$max_gap_days")
-        if (( reset_seen == 1 )); then
-            confidence="RESET"
-        fi
-        WRITE_RATE_CONFIDENCE[$dev]="$confidence"
-
-        if calculate_counter_window_rate "${_TBW_SEQUENCE[$dev]:-}" \
-            "$writer_recent_min" "$RUN_EPOCH" "$HEAVY_WRITER_MIN_RECENT_SAMPLES"
-        then
-            WRITER_DAILY[$dev]="$COUNTER_WINDOW_RATE"
-
-            if calculate_counter_window_rate "${_TBW_SEQUENCE[$dev]:-}" \
-                "$writer_previous_min" "$writer_previous_max" \
-                "$HEAVY_WRITER_MIN_RECENT_SAMPLES"
-            then
-                previous_daily_rate="$COUNTER_WINDOW_RATE"
-                classify_writer_direction "${WRITER_DAILY[$dev]}" \
-                    "$previous_daily_rate" "$HEAVY_WRITER_IMPROVEMENT_PCT"
-                WRITER_DIRECTION[$dev]="$WRITER_DIRECTION_RESULT"
-                WRITER_CHANGE_PCT[$dev]="$WRITER_CHANGE_RESULT"
-            else
-                WRITER_DIRECTION[$dev]="COLLECTING"
-                WRITER_CHANGE_PCT[$dev]="0.0"
-            fi
-        else
-            WRITER_DIRECTION[$dev]="COLLECTING"
-            WRITER_CHANGE_PCT[$dev]="0.0"
-        fi
-    done
-
-}
-
 # Detect firmware/controller resets by checking for Power-On Hours (POH) drops and NVMe Percentage Used regression
 # shellcheck disable=SC2329
 detect_counter_resets() {
-    local events=""
+    local dev
     for dev in "${!SMART_STATE[@]}"; do
+        [[ -n "${FRESH_SMART[$dev]:-}" ]] || continue
         local prev_poh=${PREV_ATTR["$dev|poh"]:-}
         local curr_poh=${CUR_ATTR["$dev|poh"]:-}
         if [[ -n "$prev_poh" && -n "$curr_poh" && "$prev_poh" =~ ^[0-9]+$ && "$curr_poh" =~ ^[0-9]+$ && $curr_poh -lt $prev_poh ]]; then
             local drop=$(( prev_poh - curr_poh ))
             local sev="warning"
             if (( drop > POH_RESET_CRIT_THRESHOLD )); then sev="critical"; fi
-            events+=" - $(basename "$dev") POH regression: ${prev_poh}h -> ${curr_poh}h (drop ${drop}h)\n"
             record_alert "$sev" "Firmware Reset" "Disk $dev Power-On Hours dropped (${prev_poh} -> ${curr_poh}) possible controller/firmware reset"
         fi
         if [[ "$dev" == /dev/nvme* ]]; then
@@ -8058,7 +7404,6 @@ detect_counter_resets() {
                 local delta=$(( prev_used - curr_used ))
                 if (( NVME_WEAR_REGRESSION_WARN > 0 &&
                       delta >= NVME_WEAR_REGRESSION_WARN )); then
-                    events+=" - $(basename "$dev") NVMe percent_used regression: ${prev_used}% -> ${curr_used}% (drop ${delta}%)\n"
                     record_alert warning "Firmware Reset" "Disk $dev NVMe Percentage Used decreased (${prev_used}% -> ${curr_used}%); check firmware or controller resets"
                 fi
             fi
@@ -8395,7 +7740,7 @@ persist_current_attrs() {
 
         for key in \
             realloc pending offunc reported_uncorr cmd_timeout realloc_events \
-            udma lcc end2end soft_read_err temp poh vendor_mwi host_write_units_revision tbw_bytes \
+            udma lcc end2end soft_read_err temp poh vendor_mwi tbw_bytes \
             tbw_consumed_pct nvme_percent_used ssd_percent_used wear_remaining wear_source wear_verified host_write_source unsafe_shutdowns media_errors \
             err_logs avail_spare pcie_corr pcie_unc therm_t1 therm_t2 \
             warn_temp_time crit_temp_time selftest_status
@@ -8499,15 +7844,6 @@ validate_positive_integer_setting() {
     [[ "$value" =~ ^[1-9][0-9]*$ ]] ||
         configuration_error "$setting must be a positive integer (found '${value:-unset}')"
 }
-
-validate_nonnegative_number_setting() {
-    local setting="$1" value
-
-    value=$(configuration_value "$setting" 2>/dev/null || true)
-    [[ "$value" =~ ^[0-9]+([.][0-9]+)?$ ]] ||
-        configuration_error "$setting must be a non-negative number (found '${value:-unset}')"
-}
-
 
 validate_percent_setting() {
     local setting="$1" value
@@ -8642,11 +7978,10 @@ validate_configuration() {
 
         SATA_LINK_INSTABILITY_ENABLED
 
-        TEMP_RATE_ALERT_ENABLED
         IO_ERROR_MONITOR_ENABLED IO_ERROR_DEDUP_ENABLED
         HISTORY_PRUNE_ENABLED LOG_MIRROR_STDOUT
 
-        WEAR_TREND_ENABLED ENABLE_MODEL_IN_ALERTS
+        ENABLE_MODEL_IN_ALERTS
         LOG_FULL_NOTIFICATION_ON_TRUNCATION COLLECTOR_FAILURE_NOTIFICATIONS
         NOTIFICATION_LIFECYCLE_ENABLED NOTIFICATION_DRY_RUN
 
@@ -8667,9 +8002,7 @@ validate_configuration() {
         NVME_WEAR_REGRESSION_WARN PARITY_SYNC_ERR_WARN PARITY_SYNC_ERR_CRIT
         POH_RESET_CRIT_THRESHOLD
         SATA_LINK_INSTABILITY_WINDOW_DAYS SATA_LINK_INSTABILITY_STREAK_WARN
-        SATA_LINK_INSTABILITY_STREAK_CRIT HISTORY_WINDOW_DAYS
-        HISTORY_SCHEMA_VERSION FORECAST_MIN_SAMPLES FORECAST_HIGH_SAMPLES
-        FORECAST_MAX_GAP_DAYS RUN_LOG_KEEP HISTORY_MAX_DAYS
+        SATA_LINK_INSTABILITY_STREAK_CRIT HISTORY_SCHEMA_VERSION RUN_LOG_KEEP HISTORY_MAX_DAYS
         HISTORY_MAX_LINES
         RELOC_WARNING RELOC_CRITICAL PEND_WARNING
         SSD_TEMP_WARNING SSD_TEMP_CRITICAL HDD_TEMP_WARNING HDD_TEMP_CRITICAL
@@ -8679,8 +8012,6 @@ validate_configuration() {
         END_TO_END_ERR_CRIT SOFT_READ_ERR_WARN NVME_TEMP_WARNING NVME_TEMP_CRITICAL
         NVME_PERCENT_USED_WARN NVME_PERCENT_USED_CRIT
 
-        HEAVY_WRITER_RECENT_DAYS HEAVY_WRITER_MIN_RECENT_SAMPLES
-        HEAVY_WRITER_IMPROVEMENT_PCT
 
         UNSAFE_SDWN_DELTA_WARN UNSAFE_SDWN_ABSOLUTE_MIN UNSAFE_SDWN_COOLDOWN_DAYS
         NVME_AVAIL_SPARE_WARN NVME_ERR_LOG_DELTA_WARN NVME_ERR_LOG_DELTA_CRIT
@@ -8706,25 +8037,17 @@ validate_configuration() {
         NOTIFICATION_RETRY_INITIAL_DELAY_SECONDS NOTIFICATION_RETRY_MAX_DELAY_SECONDS
 
     )
-    local -a number_settings=(
-        FORECAST_MIN_SPAN_DAYS FORECAST_HIGH_SPAN_DAYS FORECAST_STALE_AFTER_DAYS
-        TEMP_RATE_WARN_C_PER_DAY TEMP_RATE_MIN_SPAN_DAYS
-
-    )
     local -a percent_settings=(
         WARN_THRESHOLD_PERCENT CRITICAL_THRESHOLD_PERCENT THRESHOLD NEAR_THRESHOLD_DELTA
 
           NVME_PERCENT_USED_WARN NVME_PERCENT_USED_CRIT
         NVME_AVAIL_SPARE_WARN TBW_CONSUMED_WARN TBW_CONSUMED_CRIT
-        HEAVY_WRITER_IMPROVEMENT_PCT
 
     )
     local -a positive_integer_settings=(
          IO_ERROR_WINDOW_MINUTES
         SYSLOG_CURSOR_STARTUP_LOOKBACK_LINES SYSLOG_CURSOR_ROTATION_LOOKBACK_LINES
-        HISTORY_WINDOW_DAYS HISTORY_SCHEMA_VERSION FORECAST_MIN_SAMPLES
-        FORECAST_HIGH_SAMPLES FORECAST_MAX_GAP_DAYS
-        HEAVY_WRITER_RECENT_DAYS HEAVY_WRITER_MIN_RECENT_SAMPLES
+        HISTORY_SCHEMA_VERSION
 
         NOTIFY_MAX_BODY_CHARS NOTIFY_MAX_BODY_LINES
         SMARTCTL_TIMEOUT_SECONDS BTRFS_COMMAND_TIMEOUT_SECONDS
@@ -8740,8 +8063,6 @@ validate_configuration() {
         IO_ERROR_WARN_THRESHOLD:IO_ERROR_CRIT_THRESHOLD
         PARITY_SYNC_ERR_WARN:PARITY_SYNC_ERR_CRIT
         SATA_LINK_INSTABILITY_STREAK_WARN:SATA_LINK_INSTABILITY_STREAK_CRIT
-        FORECAST_MIN_SAMPLES:FORECAST_HIGH_SAMPLES
-        FORECAST_MIN_SPAN_DAYS:FORECAST_HIGH_SPAN_DAYS
         RELOC_WARNING:RELOC_CRITICAL CMD_TIMEOUT_WARN:CMD_TIMEOUT_CRIT
         REALLOC_EVENT_WARN:REALLOC_EVENT_CRIT SSD_TEMP_WARNING:SSD_TEMP_CRITICAL
         HDD_TEMP_WARNING:HDD_TEMP_CRITICAL LOAD_CYCLE_WARN:LOAD_CYCLE_CRIT
@@ -8781,9 +8102,6 @@ validate_configuration() {
     for setting in "${integer_settings[@]}"; do
         validate_nonnegative_integer_setting "$setting"
     done
-    for setting in "${number_settings[@]}"; do
-        validate_nonnegative_number_setting "$setting"
-    done
     for setting in "${percent_settings[@]}"; do
         validate_percent_setting "$setting"
     done
@@ -8807,20 +8125,6 @@ validate_configuration() {
     fi
     if [[ "${THRESHOLD:-}" =~ ^[0-9]+$ ]] && (( THRESHOLD == 0 )); then
         configuration_error "THRESHOLD must be greater than zero"
-    fi
-    if [[ "${HEAVY_WRITER_RECENT_DAYS:-}" =~ ^[0-9]+$ &&
-          "${HISTORY_WINDOW_DAYS:-}" =~ ^[0-9]+$ ]] &&
-       (( HEAVY_WRITER_RECENT_DAYS * 2 > HISTORY_WINDOW_DAYS ))
-    then
-        configuration_error \
-            "HISTORY_WINDOW_DAYS must cover two HEAVY_WRITER_RECENT_DAYS windows"
-    fi
-    if [[ "${HEAVY_WRITER_MIN_RECENT_SAMPLES:-}" =~ ^[0-9]+$ &&
-          "${HEAVY_WRITER_RECENT_DAYS:-}" =~ ^[0-9]+$ ]] &&
-       (( HEAVY_WRITER_MIN_RECENT_SAMPLES > HEAVY_WRITER_RECENT_DAYS + 1 ))
-    then
-        configuration_error \
-            "HEAVY_WRITER_MIN_RECENT_SAMPLES exceeds the expected daily samples in its window"
     fi
     if [[ "${NOTIFY_MAX_BODY_CHARS:-}" =~ ^[0-9]+$ ]] &&
        (( NOTIFY_MAX_BODY_CHARS < 512 ))
@@ -9264,9 +8568,9 @@ collect_capacity_phase() {
 # shellcheck disable=SC2329
 
 # shellcheck disable=SC2329
-collect_endurance_phase() {
-    collector_step "Host-write rates" collect_write_rates
+collect_degradation_signals() {
     collector_step "Counter regression detection" detect_counter_resets
+    collector_step "Persistent SATA link downshift" analyze_sata_link_trends
     return 0
 }
 
@@ -9560,8 +8864,8 @@ hm_build_coverage_summary() {
         [[ "$(test_track_get "$id" pending)" != 1 ]] || pending=$((pending+1))
         [[ -z "${SMART_TEST_DEFERRALS[$disk]:-}" ]] || reason+=" Self-test: ${SMART_TEST_DEFERRALS[$disk]}."
         identity=$(hc_device_identity "$disk") || return 1
-        row=$(jq -nc --argjson identity "$identity" --arg device "$disk" --arg id "$id" --arg status "$status" --arg reason "$reason" --arg next "$next" --argjson first "$first" --argjson last "$last" --argjson now "$observed" \
-          '$identity+{device:$device,id:$id,status:$status,lastSuccessfulReadEpoch:$last,ageSeconds:(if $last>0 then ([$now-$last,0]|max) else null end),neverSampled:($last==0),reason:$reason,nextEligibleAttempt:$next,coverageWarningDueEpoch:((if $last>0 then $last else $first end)+1209600)}') || return 1
+        row=$(jq -nc --argjson identity "$identity" --arg device "$disk" --arg id "$id" --arg source "${DEVICE_ID_SOURCE[$id]:-unverified}" --arg status "$status" --arg reason "$reason" --arg next "$next" --argjson first "$first" --argjson last "$last" --argjson now "$observed" \
+          '$identity+{device:$device,id:$id,identitySource:$source,status:$status,lastSuccessfulReadEpoch:$last,ageSeconds:(if $last>0 then ([$now-$last,0]|max) else null end),neverSampled:($last==0),reason:$reason,nextEligibleAttempt:$next,coverageWarningDueEpoch:((if $last>0 then $last else $first end)+1209600)}') || return 1
         devices=$(jq -nc --argjson rows "$devices" --argjson row "$row" '$rows+[$row]') || return 1
     done
     for key in "${!SMART_TEST_DEFERRALS[@]}";do
@@ -9884,13 +9188,7 @@ main() {
     log "IO" "INFO" "Checking syslog-watchdog freshness and storage-error fallback"
     run_collector syslog_io "Syslog I/O scan" collector_step "Syslog I/O scan" scan_syslog_disk_errors
 
-    log "ENDURANCE" "INFO" "Updating measured host-write history and rates"
-    run_collector endurance "Host-write history" collect_endurance_phase
-
-    # Trend analysis can raise findings, so it must complete before canonical
-    # lifecycle classification, and alert rendering.
-    log "TREND" "INFO" "Compiling trend analytics"
-    run_collector trends "Trend analytics" collector_step "Trend analytics" build_trend_section
+    run_collector degradation "Early degradation checks" collect_degradation_signals
 
     run_collector state "Essential state" persist_all_state
     hm_build_coverage_summary || { record_collector_event FAILED "Coverage summary" "Could not assemble current-run coverage";return 1; }
