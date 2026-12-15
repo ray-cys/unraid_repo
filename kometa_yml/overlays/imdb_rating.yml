@@ -1,6 +1,8 @@
 # Direct IMDb rating overlays. No Plex personal-rating field is read or written.
 # Higher weighted bands win; perfect scores remain numeric.
-# The lowest-priority dash is used when no usable IMDb score is available; it is not proof of provider health.
+# A dash means rating unavailable, including missing identity or provider data.
+# Provider health cannot be inferred from a dash; native lookup evidence owns diagnosis.
+# Exact non-overlapping score bands accept only values from 0.1 through 10.0.
 # Existing images and layout are preserved.
 external_templates:
   default: templates
@@ -43,6 +45,22 @@ templates:
           value: 5.0
         - key: [imdb_score_lowest, imdb_score_lowest_backdrop]
           value: 0.1
+      imdb_rating.lt:
+        conditions:
+        - key: [imdb_score_highest, imdb_score_highest_backdrop]
+          value: 10.0
+        - key: [imdb_score_high, imdb_score_high_backdrop]
+          value: 9.0
+        - key: [imdb_score_mid, imdb_score_mid_backdrop]
+          value: 7.5
+        - key: [imdb_score_low, imdb_score_low_backdrop]
+          value: 6.5
+        - key: [imdb_score_lowest, imdb_score_lowest_backdrop]
+          value: 5.0
+      imdb_rating.lte:
+        conditions:
+        - key: [imdb_score_perfect, imdb_score_perfect_backdrop]
+          value: 10.0
       names:
         default: <<overlay_name>>
         conditions:
@@ -55,6 +73,8 @@ templates:
     - file
     - builder_level
     - imdb_rating.gte
+    - imdb_rating.lt
+    - imdb_rating.lte
     plex_all: true
     builder_level: <<builder_level>>
     overlay:
@@ -75,6 +95,8 @@ templates:
 
     value_filter:
       imdb_rating.gte: <<imdb_rating.gte>>
+      imdb_rating.lt: <<imdb_rating.lt>>
+      imdb_rating.lte: <<imdb_rating.lte>>
     ignore_blank_results: true
 overlays:
   imdb_score_perfect_backdrop:
