@@ -13,7 +13,7 @@ collections:
     sync_mode: sync
     file_poster: config/assets/collection/TMDb-On-The-Air.jpg
     summary: >-
-      A collection of shows that are still actively airing episodes.
+            A collection of shows that are still actively airing episodes.
     content_rating: TV-MA
     sort_title: +
 
@@ -24,7 +24,7 @@ collections:
     sync_mode: sync
     file_poster: config/assets/collection/TMDb-Airing-Today.jpg
     summary: >-
-      A collection of shows with episodes airing today.
+            A collection of shows with episodes airing today.
     content_rating: TV-MA
     sort_title: +
 
@@ -36,9 +36,9 @@ collections:
       genre.not: Animation, Family, Reality
     file_poster: config/assets/collection/Apple-TV+.jpg
     summary: >-
-      A collection of Apple TV shows.
+            A collection of Apple TV shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb AMC+
   AMC+:
@@ -48,9 +48,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/AMC+.jpg
     summary: >-
-      A collection of AMC+ shows.
+            A collection of AMC+ shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb Disney+
   Disney+:
@@ -60,9 +60,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/Disney+.jpg
     summary: >-
-      A collection of Disney+ shows.
+            A collection of Disney+ shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb Netflix
   Netflix:
@@ -72,9 +72,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/Netflix.jpg
     summary: >-
-      A collection of Netflix shows.
+            A collection of Netflix shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb HBO Max
   HBO Max:
@@ -84,9 +84,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/HBO-Max.jpg
     summary: >-
-      A collection of HBO Max shows.
+            A collection of HBO Max shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb Paramount+
   Paramount+:
@@ -96,9 +96,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/Paramount+.jpg
     summary: >-
-      A collection of Paramount+ shows.
+            A collection of Paramount+ shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb Amazon Prime Video
   Amazon Prime Video:
@@ -108,9 +108,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/Prime-Video.jpg
     summary: >-
-      A collection of Amazon Prime Video shows.
+            A collection of Amazon Prime Video shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb Hulu
   Hulu:
@@ -120,9 +120,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/Hulu.jpg
     summary: >-
-      A collection of Hulu shows.
+            A collection of Hulu shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb Showtime
   Showtime:
@@ -132,9 +132,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/Showtime.jpg
     summary: >-
-      A collection of Showtime shows.
+            A collection of Showtime shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb Peacock
   Peacock:
@@ -144,9 +144,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/Peacock.jpg
     summary: >-
-      A collection of Peacock shows.
+            A collection of Peacock shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb BET+
   BET+:
@@ -156,9 +156,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/BET+.jpg
     summary: >-
-      A collection of BET+ shows.
+            A collection of BET+ shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb Channel 4
   Channel 4:
@@ -168,9 +168,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/Channel4.jpg
     summary: >-
-      A collection of Channel 4 shows.
+            A collection of Channel 4 shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb Crave
   Crave:
@@ -180,9 +180,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/Crave.jpg
     summary: >-
-      A collection of Crave shows.
+            A collection of Crave shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb Crunchyroll
   Crunchyroll:
@@ -192,9 +192,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/Crunchyroll.jpg
     summary: >-
-      A collection of Crunchyroll shows.
+            A collection of Crunchyroll shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb discovery+
   discovery+:
@@ -204,9 +204,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/discovery+.jpg
     summary: >-
-      A collection of discovery+ shows.
+            A collection of discovery+ shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb ITVX
   ITVX:
@@ -216,9 +216,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/ITVX.jpg
     summary: >-
-      A collection of ITVX shows.
+            A collection of ITVX shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb Tubi
   Tubi:
@@ -228,9 +228,9 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/tubi.jpg
     summary: >-
-      A collection of Tubi shows.
+            A collection of Tubi shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2
 
   ## TMDb YouTube
   YouTube:
@@ -240,6 +240,6 @@ collections:
       genre.not: Reality
     file_poster: config/assets/collection/YouTube.jpg
     summary: >-
-      A collection of YouTube shows.
+            A collection of YouTube shows.
     content_rating: TV-MA
-    sort_title: 2
+    sort_title: +2

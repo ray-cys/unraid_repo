@@ -1,22 +1,14 @@
 ##############################################################################
 #                             Media Info Overlay                             #
-#                              Created by: jmxd                              #
-#                        https://buymeacoffee.com/jmxd                       #
-#                                                                            #
-#                         _/  _/      _/  _/      _/  _/_/_/                 #
-#                        _/  _/_/  _/_/    _/  _/    _/    _/                #
-#                       _/  _/  _/  _/      _/      _/    _/                 #
-#                _/    _/  _/      _/    _/  _/    _/    _/                  #
-#                 _/_/    _/      _/  _/      _/  _/_/_/                     #
 #                                                                            #
 #      For correct functionality TRaSH naming of your files is required      #
 #  https://trash-guides.info/Radarr/Radarr-recommended-naming-scheme/#plex   #
 #                                                                            #
 ##############################################################################
 #                                                                            #
-# Personal codec rules: accept equivalent TRaSH/broadcaster aliases.
-# Channel markers remain required to avoid matching titles as audio formats.
-# Combined/Atmos weights retain precedence; resolution uses Plex metadata.
+# Personal codec rules: accept equivalent TRaSH/broadcaster aliases.         #
+# Channel markers remain required to avoid matching titles as audio formats. #
+# Combined/Atmos weights retain precedence; resolution uses Plex metadata.   #
 # Template specific variables available:                                     #
 #                                                                            #
 # - video_only, audio_only, resolution_only, edition_only                    #
@@ -472,7 +464,7 @@ overlays:
     variables: {key: gradient_bottom}
     template: [name: backdrop]
 
-  
+
   DV:
     variables: {key: DV, weight: 180, type: video}
     template: [name: standard, name: codec_info]
