@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.36.2"
+readonly SCRIPT_VERSION="1.36.3"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_vault_remote.sh %s\n' "$SCRIPT_VERSION"
@@ -226,7 +226,7 @@ clearLog=true
 # PURPOSE
 # Keep a separately restorable copy on ISS if Hubble or its local vault fails.
 # Back up the newest completed appdata generation, flash backup, User Scripts,
-# GitHub working directories, photos and compact operational state. This script
+# native Arr/SAB backups, photos and compact operational state. This script
 # transfers existing backups; backup_cache_appdata.sh remains the appdata producer.
 #
 # WHY IT IS SCHEDULED HOURLY
@@ -257,7 +257,7 @@ clearLog=true
 # require investigation/a fresh successful producer run; they are not bypassed.
 # Acknowledgement occurs BEFORE retention/drill/shutdown. Those later warnings do
 # not automatically recopy an already verified generation on the next poll.
-# GitHub/photos/flash changes alone do not trigger a new generation in this mode;
+# Photos/flash changes alone do not trigger a new generation in this mode;
 # their current contents are included with the next appdata completion request.
 #
 # CLI (help/version do not acquire locks, contact ISS or start backup work)
@@ -599,7 +599,6 @@ BACKUP_JOBS=(
     # Keep native retention local; SAB selection is configuration ZIPs only.
     "arr_backup|/mnt/vault/backup/arr_backup"
     "user_scripts|/boot/config/plugins/user.scripts"
-    "github|/mnt/vault/cloud/github"
     "photos|/mnt/vault/cloud/photos"
     "operations_state|/mnt/vault/backup/operations_state"
 )
@@ -1778,7 +1777,7 @@ Keep it off public repositories. Inventory commands never modify Docker.
 2. Disable Docker autostart, User Scripts schedules and automatic download/import,
    metadata and cleanup jobs until paths and restored data have been checked.
 3. Choose a completed SHA-verified backup generation. Restore appdata, flash
-   control files, User Scripts, GitHub, photos and operational state from compatible
+   control files, User Scripts, native Arr/SAB backups, photos and operational state from compatible
    times. The media/secure mirror is separate from vault generations. Check its
    exclusions and latest transfer result; deleted mirrored data is not versioned.
 4. Review files.json for original owner/group/mode. boot-config contains a compact
@@ -2299,7 +2298,7 @@ No request/already delivered: local no-op; no ISS SSH/WOL, new backup log or ema
 
 A successful backup_cache_appdata publishes a request for its verified local generation.
 A new valid request causes all configured jobs (appdata, flash, User Scripts,
-GitHub, photos and operational state) to be copied into a new ISS generation.
+native Arr/SAB backups, photos and operational state) to be copied into a new ISS generation.
 Verify SHA-256, promote atomically, acknowledge delivery, retain three successful
 remote generations, run the weekly drill when due, then request guarded shutdown.
 
@@ -2309,7 +2308,7 @@ reports recovery, and failed notification sends remain eligible for retry.
 Requests older than 72 hours, changed
 sources or invalid manifests fail safely. Retention/drill/shutdown warnings after
 delivery acknowledgement do not automatically trigger another full copy.
-Photos/GitHub/flash changes alone do not trigger delivery in completion-driven mode.
+Photos/flash changes alone do not trigger delivery in completion-driven mode.
 
 --force repeats the current request despite delivery acknowledgement, while keeping
 source/freshness/integrity checks. It may wake ISS and transfer every backup job.

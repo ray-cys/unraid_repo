@@ -325,6 +325,9 @@ read/decompression of the large archive.
 
 ## 6. backup_vault_remote
 
+Since 1.36.3, new ISS generations omit development checkouts. Older generations
+may still contain a `github/` section. All six production sources remain enabled.
+
 Already-delivered request identities exit before source discovery or age checks,
 so retention of an acknowledged request never wakes ISS or demands a new backup.
 `backup_vault_remote.last-check.json` records the local check separately from

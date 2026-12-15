@@ -7,6 +7,9 @@ TEST_ROOT=$(mktemp -d /tmp/vault-native-selection.XXXXXX)
 trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 source "$ROOT/user_script/backup_vault_remote.sh"
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+labels=()
+for job in "${BACKUP_JOBS[@]}"; do labels+=("${job%%|*}"); done
+[[ "${labels[*]}" == 'appdata flash arr_backup user_scripts photos operations_state' ]] || fail 'unexpected vault sources'
 backup_phase() { :; }
 backup_source_ready() { [[ -d "$1" && ! -L "$1" ]]; }
 log() { :; }

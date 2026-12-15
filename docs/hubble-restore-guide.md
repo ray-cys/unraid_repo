@@ -9,7 +9,7 @@ at recovery time, not a script to execute from top to bottom.
 
 | Backup | Location | Restore scope and limits |
 | --- | --- | --- |
-| Versioned vault backup on ISS | `/mnt/user/backup/vault_versions/hubble-*` | Completed generations contain logical `appdata`, `flash`, `user_scripts`, `github`, `photos` and `operations_state` sections. Current policy retains three generations. Inspect the selected generation rather than assuming all older generations have the same contents. |
+| Versioned vault backup on ISS | `/mnt/user/backup/vault_versions/hubble-*` | Completed generations contain logical `appdata`, `flash`, `user_scripts`, `arr_backup`, `photos` and `operations_state` sections. Current policy retains three generations. Inspect the selected generation rather than assuming all older generations have the same contents. |
 | Media mirror on ISS | `/mnt/user/media/` | Separate from vault generations; current source policy excludes `/net/`. It is a mirror, not a version history or protection against every propagated deletion. |
 | Secure mirror on ISS | `/mnt/user/secure/` | Separate mirror; current source policy excludes `/torrent/`. Restore only explicitly selected paths. |
 | Local appdata backup on Hubble | `/mnt/vault/backup/cache_backup/backup_*` | May be usable if the vault pool survived. One successful generation is retained; archives and manifest describe actual coverage. |
@@ -159,8 +159,9 @@ replacement decision. Do not reverse the scheduled backup script or use
 `--delete`. An incomplete download excluded from the mirror is not recoverable
 from it. Secure content remains private; no whole-library scan is required.
 
-Restore GitHub working copies and photos similarly from the selected generation's
-`github/` and `photos/` sections, verifying their corresponding section manifests.
+Restore photos from `photos/` and verify the section manifest. Older generations may
+include `github/`. Keep development checkouts and Git credentials off Hubble,
+including when restoring an older flash backup. Recover projects on the Mac.
 For a restored media file, confirm Arr's exact file association and Plex playback;
 an rsync success alone is not a decode or import check.
 

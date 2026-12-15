@@ -16,7 +16,7 @@ verification and container recovery. Two local generations are not two ISS gener
 `backup_vault_remote` checks the handoff hourly. Idle/delivered requests exit
 without waking ISS. A fresh request copies all configured generation labels,
 verifies their SHA-256 evidence, promotes the generation, then acknowledges
-remote delivery. Photos/GitHub/boot changes alone do not initiate a generation
+remote delivery. Photos/boot changes alone do not initiate a generation
 in completion-driven mode. Failed transfer requests remain eligible for retry.
 
 ISS keeps three completed vault generations by default; owned abandoned partials

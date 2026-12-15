@@ -106,7 +106,7 @@ Source: [backup_vault_remote.sh](../user_script/backup_vault_remote.sh).
 
 **Workflow.** Consume a valid appdata completion request, wake and validate ISS, transfer and verify a staged generation, promote it atomically, acknowledge completion, then apply retention and eligible remote restore checks. Adapt CPU/I/O priority on both hosts and admit at most two independent jobs after sustained quiet; guard any temporary ISS Reconstruct Write setting and restore its previous runtime mode. Resolve appdata/boot source roots from verified producer records before request validation. Include native Arr backups and only SAB configuration ZIPs (not NZBs) from the configured arr_backup job; external Plex scheduled database backups are already part of the appdata generation. Validate completed producer paths; wake ISS; adapt transfers; profile manifest, copy and SHA phases; publish and confirm shutdown.
 
-**Coordination.** backup_cache_appdata produces requests; boot backups and configured GitHub/photos data join the generation. Shares the ISS lease with backup_media_remote; backup_restore_drill and backup_health_audit consume evidence.
+**Coordination.** backup_cache_appdata produces requests; boot backups and native Arr/SAB backups and photos join the generation. Shares the ISS lease with backup_media_remote; backup_restore_drill and backup_health_audit consume evidence.
 
 **Limits.** An idle scheduled check does not start a transfer or wake ISS. Invalid, stale or changed requests are withheld. Dry run is disabled for production; hashing and transfer profiling remain separate. Reconstruct Write is skipped when ISS has no parity; unknown resource evidence restricts concurrency. Priority is not a hard bandwidth or CPU limit.
 
