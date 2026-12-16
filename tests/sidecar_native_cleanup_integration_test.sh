@@ -5,6 +5,7 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 f=$(mktemp -d /tmp/native-cleanup-integration.XXXXXX);f=$(realpath "$f");trap 'rm -rf -- "$f"' EXIT
 awk '/^# MODULE: ARR/{common=1;next} /^mc_arr\(\) \(/{body=1;next} body&&/^main "\$@"$/{exit} !common||body{print}' "$repo/user_script/media_cleanup.sh" >"$f/module.sh"
 source "$f/module.sh"
+QUARANTINE_OWNER=$(id -un)
 SIDECAR_BIN_ROOT="$f/media/bin";MOVIES_ROOT="$f/media/movies";SERIES_ROOT="$f/media/series";RUNTIME_DIR="$f/runtime";VERIFY_RUNTIME_DIR="$RUNTIME_DIR";STATE_DIR="$f/state"
 mkdir -p "$SIDECAR_BIN_ROOT" "$MOVIES_ROOT" "$SERIES_ROOT/Fixture" "$RUNTIME_DIR" "$STATE_DIR"
 MC_SONARR_PATHS=$(jq -nc --arg root "$SERIES_ROOT" '{schema:1,roots:[{host:$root,native:$root}]}');MC_RADARR_PATHS=$(jq -nc --arg root "$MOVIES_ROOT" '{schema:1,roots:[{host:$root,native:$root}]}')

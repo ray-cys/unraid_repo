@@ -55,6 +55,56 @@ native_bin_ready() {
     NATIVE_BIN_APP=$APP_CONTEXT;NATIVE_BIN_CHECKED_AT=$now
     log INFO "$APP_CONTEXT native recycle bin verified: $SIDECAR_BIN_ROOT; retention=$NATIVE_BIN_DAYS day(s)."
 }
+# Public directories/files are born with the configured owner's primary group.
+# No root mkdir/move fallback: interruption must not leave root-owned bin paths.
+sidecar_as_owner() {
+    local uid gid
+    uid=$(id -u "$QUARANTINE_OWNER") && gid=$(id -g "$QUARANTINE_OWNER") || return 1
+    if [[ $(id -u):$(id -g) == "$uid:$gid" ]];then "$@"
+    elif ((EUID==0)) && command -v setpriv >/dev/null;then
+        setpriv --reuid="$uid" --regid="$gid" --clear-groups -- "$@"
+    else log ERROR 'Sidecar owner execution unavailable; handoff retained without root-created bin paths';return 1;fi
+}
+sidecar_directory_permissions() {
+    local path=$1 mode=$2 uid gid
+    [[ -d "$path" && ! -L "$path" && $(realpath -e -- "$path") == "$path" ]] || return 1
+    uid=$(id -u "$QUARANTINE_OWNER") && gid=$(id -g "$QUARANTINE_OWNER") || return 1
+    [[ $(stat -c '%u:%g' -- "$path") == "$uid:$gid" ]] || chown -- "$uid:$gid" "$path" || return 1
+    [[ $(stat -c %a -- "$path") == "${mode#0}" ]] || chmod -- "$mode" "$path" || return 1
+}
+sidecar_prepare_bin_parent() {
+    local target=$1 root parent current part
+    root=$(realpath -m -- "$SIDECAR_BIN_ROOT") || return 1;parent=${target%/*}
+    [[ -d "$root" && ! -L "$root" && "$root" == "$SIDECAR_BIN_ROOT" && "$target" == "$root"/* && $(realpath -m -- "$target") == "$target" ]] || return 1
+    sidecar_directory_permissions "$root" "$QUARANTINE_DIRECTORY_MODE" || return 1
+    current=$root
+    while [[ "$current" != "$parent" ]];do
+        part=${parent#"$current/"};part=${part%%/*}
+        [[ -n "$part" && "$part" != . && "$part" != .. && "$parent" == "$current"/* ]] || return 1
+        current="$current/$part"
+        if [[ ! -e "$current" && ! -L "$current" ]];then
+            sidecar_as_owner mkdir -m "$QUARANTINE_DIRECTORY_MODE" -- "$current" || return 1
+        fi
+        sidecar_directory_permissions "$current" "$QUARANTINE_DIRECTORY_MODE" || return 1
+    done
+}
+sidecar_prepare_stage() {
+    local parent=${SIDECAR_STAGE_ROOT%/*} path
+    [[ "$SIDECAR_STAGE_ROOT" == /* && "$SIDECAR_STAGE_ROOT" == "$(realpath -m -- "$SIDECAR_STAGE_ROOT")" && "${parent##*/}" == .sidecar_handoff ]] || return 1
+    # App-private 0700 staging remains outside native expiry. Legacy root-owned
+    # staging is adapted only along this verified two-directory chain.
+    for path in "$parent" "$SIDECAR_STAGE_ROOT";do
+        if [[ ! -e "$path" && ! -L "$path" ]];then sidecar_as_owner mkdir -m 0700 -- "$path" || return 1;fi
+        sidecar_directory_permissions "$path" 0700 || return 1
+    done
+}
+sidecar_file_permissions() {
+    local path=$1 uid gid
+    [[ -f "$path" && ! -L "$path" && $(stat -c %h -- "$path") == 1 ]] || return 1
+    uid=$(id -u "$QUARANTINE_OWNER") && gid=$(id -g "$QUARANTINE_OWNER") || return 1
+    [[ $(stat -c '%u:%g' -- "$path") == "$uid:$gid" ]] || chown -- "$uid:$gid" "$path" || return 1
+    [[ $(stat -c %a -- "$path") == "${QUARANTINE_FILE_MODE#0}" ]] || chmod -- "$QUARANTINE_FILE_MODE" "$path" || return 1
+}
 sidecar_stage_path() {
     [[ "$1" =~ ^[a-f0-9]{64}$ && -n "${SIDECAR_STAGE_ROOT:-}" ]] || return 1
     printf '%s/%s.payload\n' "$SIDECAR_STAGE_ROOT" "$1"
@@ -64,7 +114,7 @@ sidecar_publish_staged() {
     native_bin_ready || return 1
     stage=$(sidecar_stage_path "$id") || return 1
     SIDECAR_PUBLISHED_PATH=''
-    [[ -f "$stage" && ! -L "$stage" ]] || return 1
+    [[ -f "$stage" && ! -L "$stage" && $(stat -c %h -- "$stage") == 1 ]] || return 1
     [[ $(sha256sum -- "$stage" | cut -d ' ' -f1) == "$digest" ]] || return 1
     native_bin_ready || return 1
     chosen=$(sidecar_bin_destination "$destination") || return 1
@@ -72,11 +122,11 @@ sidecar_publish_staged() {
         sidecar_retarget_intent "$id" "$destination" "$chosen" || return 1
         destination=$chosen
     fi
+    sidecar_prepare_stage && sidecar_file_permissions "$stage" && sidecar_prepare_bin_parent "$destination" || return 1
     now=$(date +%s)
     touch -m -d "@$now" -- "$stage" && [[ $(stat -c %Y -- "$stage") == "$now" ]] || return 1
     ops_flush_file "$stage" || return 1
-    mkdir -p -- "${destination%/*}" || return 1
-    mv -T --no-clobber -- "$stage" "$destination" || return 1
+    sidecar_as_owner mv -T --no-clobber -- "$stage" "$destination" || return 1
     [[ ! -e "$stage" && -f "$destination" && ! -L "$destination" ]] || return 1
     normalize_quarantine_permissions "$destination" || return 1
     [[ $(stat -c %Y -- "$destination") == "$now" && $(sha256sum -- "$destination"|cut -d ' ' -f1) == "$digest" ]] || return 1
@@ -88,9 +138,8 @@ sidecar_native_handoff() {
     native_bin_ready || return 1
     sidecar_bin_destination "$destination" >/dev/null || return 1
     stage=$(sidecar_stage_path "$id") || return 1;root=${stage%/*}
-    [[ ! -L "$root" && ! -e "$stage" && ! -L "$stage" ]] || return 1
-    mkdir -m 700 -p -- "$root" || return 1
-    [[ $(realpath -m "$root") == "$root" && $(stat -c %u "$root") == "$(id -u)" && $(stat -c %a "$root") == 700 ]] || return 1
+    [[ ! -L "$root" && ! -e "$stage" && ! -L "$stage" && -f "$source" && ! -L "$source" && $(stat -c %h -- "$source") == 1 ]] || return 1
+    sidecar_prepare_stage || return 1
     mv -T --no-clobber -- "$source" "$stage" || return 1
     [[ ! -e "$source" && ! -L "$source" ]] || return 1
     sidecar_publish_staged "$id" "$destination" "$digest"

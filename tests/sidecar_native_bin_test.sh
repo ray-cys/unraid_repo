@@ -6,6 +6,7 @@ f=$(mktemp -d /tmp/native-sidecar-test.XXXXXX);f=$(realpath "$f");trap 'rm -rf -
 source "$repo/tools/sidecar_native_bin.sh"
 RUNTIME_DIR="$f/runtime";MOVIES_ROOT="$f/media/movies";SERIES_ROOT="$f/media/series"
 SONARR_URL=http://sonarr;RADARR_URL=http://radarr;SONARR_API_KEY=fixture;RADARR_API_KEY=fixture
+QUARANTINE_OWNER=$(id -un);QUARANTINE_DIRECTORY_MODE=0755;QUARANTINE_FILE_MODE=0644
 HTTP_CONNECT_TIMEOUT=1;HTTP_MAX_TIME=1;APP_CONTEXT=SONARR
 sroot="$f/media/bin/sonarr";rroot="$f/media/bin/radarr";sdays=2;rdays=4
 mkdir -p "$sroot" "$rroot" "$MOVIES_ROOT" "$SERIES_ROOT" "$RUNTIME_DIR"

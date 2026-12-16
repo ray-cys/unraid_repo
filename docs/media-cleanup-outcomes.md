@@ -191,3 +191,35 @@ destination falls outside the newly configured root remains preserved for review
 The script does not infer where previously migrated files were moved.
 
 Native cleanup owns expiry. SAB payload quarantine remains a separate workflow.
+
+## Ownership and permission changes
+
+Native-bin sidecar parent directories are created as the configured owner and
+its primary group (`nobody:users` on Hubble), with mode `0755`. The staged sidecar
+also receives that ownership/group and `0755` before publication. Both directory
+creation and the final move run under that identity, using the native `setpriv`
+tool when cleanup runs as root. Missing owner-execution support defers the handoff;
+there is no root fallback. A failed/interrupted handoff therefore does not leave
+root-created public folders waiting for later correction. Existing target
+ancestors inside the verified bin may be corrected; unrelated bin files are not
+traversed or changed. Private `.sidecar_handoff` staging is `0700` under the same
+owner, outside both native bins. It holds payloads only; operational journals and
+credentials retain their existing private permissions.
+
+Permission-changing scopes reviewed in cleanup:
+
+- **Arr sidecars:** only the exact single-link staged/published file and its verified
+  destination parent chain. Hard-linked sidecars are deferred before moving or
+  changing attributes; symlinks and paths escaping the verified bin are rejected.
+- **SAB quarantine:** its existing separate owner/mode policy may normalize its own
+  subtree. Regular files with multiple hardlinks are excluded from both ownership
+  and mode changes, protecting any shared library inode. This is not a bin-wide
+  chmod and does not set native Arr media-file modes.
+- **Logs, reports, locks and operational state:** private permission changes remain
+  within their own storage roots. Root ownership there is intentional and does not
+  propagate to native bins.
+- **Arr API actions:** monitoring, tags and catalogue retirement do not perform
+  filesystem chmod/chown. Scanning/stat/hash checks alone change neither ownership
+  nor permission bits.
+
+The previous create-as-root, move, then normalize-only ordering has been removed.
