@@ -231,7 +231,6 @@ The native `boot` schedule means first array start after reboot. A missing compl
 | `MIN_COMPLETED_AGE_HOURS` | SAB ordinary completed-leftover eligibility: 24 hours plus exact proof, queue and source-stability guards. |
 | `MIN_PATH_STABLE_HOURS` | SAB source must remain unchanged for 24 hours before a move. |
 | `QUARANTINE_RETENTION_DAYS` | SAB payload recovery window: seven days after its verified quarantine move. |
-| `SIDECAR_BIN_ROOT` | Native sidecar bin: `/mnt/user/media/bin`. Handoff requires this to match the app’s native recycle-bin mapping and positive retention. Only approved sidecars enter `<title>/<original-subfolders>/<filename>` directly under the bin; collisions use `_2`, `_3`, etc., without overwriting. private `.sidecar_handoff` staging stays outside the bin. Fresh verified last-write timestamps start native expiry. Sonarr/Radarr control permanent cleanup (currently two days); the script never purges this bin. |
 
 Dormant Arr tracking defaults to **14 days** (`MC_STATE_PRUNE_ABSENT_DAYS` when
 explicitly overridden, otherwise 14). This is independent of the seven-day Arr
@@ -437,3 +436,5 @@ and other clients remain eligible for reporting.
 Weekly automation metrics remain owned by `media_stack_report`: verified
 resolution samples/median, separate administrative closures, and at most three
 current blocker categories. Incomplete/unknown outcomes are not recoveries.
+
+Media cleanup discovers each application’s native recycle-bin path and positive retention through its API, then resolves the host path from Docker mounts. Sonarr and Radarr roots must be distinct and non-overlapping. Sidecars go to their owning app’s bin; native Arr tasks own expiry. Hubble currently uses Sonarr 2 days and Radarr 4 days. These values are application settings, not script defaults. Private per-app handoff staging remains outside both bins. A changed native path never authorizes rewriting an ambiguous pending journal.

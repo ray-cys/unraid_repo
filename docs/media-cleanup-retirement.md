@@ -34,7 +34,7 @@ not unsuccessful removal attempts.
 The retirement hold is **7 days**, with an advance notice two days before eligibility.
 Existing hold start times are preserved. Candidates already seven days old may
 be removed on the next eligible cleanup pass after all safeguards are rechecked.
-Native recycle-bin expiry remains independent at two days.
+Native recycle-bin expiry remains independent and is discovered per application; Hubble uses Sonarr two days and Radarr four days.
 
 Continuing Sonarr series require `retire-series` to start the hold, on every
 cleanup reevaluation, and on a fresh exact-object check before removal. Removing

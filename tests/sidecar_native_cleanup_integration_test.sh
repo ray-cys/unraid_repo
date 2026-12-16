@@ -8,6 +8,7 @@ source "$f/module.sh"
 SIDECAR_BIN_ROOT="$f/media/bin";MOVIES_ROOT="$f/media/movies";SERIES_ROOT="$f/media/series";RUNTIME_DIR="$f/runtime";VERIFY_RUNTIME_DIR="$RUNTIME_DIR";STATE_DIR="$f/state"
 mkdir -p "$SIDECAR_BIN_ROOT" "$MOVIES_ROOT" "$SERIES_ROOT/Fixture" "$RUNTIME_DIR" "$STATE_DIR"
 MC_SONARR_PATHS=$(jq -nc --arg root "$SERIES_ROOT" '{schema:1,roots:[{host:$root,native:$root}]}');MC_RADARR_PATHS=$(jq -nc --arg root "$MOVIES_ROOT" '{schema:1,roots:[{host:$root,native:$root}]}')
+SIDECAR_STAGE_ROOT="$f/media/.sidecar_handoff/sonarr"
 APP_CONTEXT=SONARR;DRY_RUN=false;RUN_AT=$(date -Iseconds);NATIVE_BIN_DAYS=2
 eval "$(declare -f normalize_quarantine_permissions | sed '1s/normalize_quarantine_permissions/real_fixture_normalize/')"
 native_bin_ready(){ return 0; };normalize_quarantine_permissions(){ return 0; };ops_flush_file(){ return 0; };unraid_mover_running(){ [[ -e "$f/mover" ]]; };log(){ :; }

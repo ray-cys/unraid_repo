@@ -21,12 +21,12 @@ into several email sections. Failed delivery leaves the event pending.
   entry is removed and an import-list exclusion is added; this operation moves
   or deletes no files and does not invoke native recycling.
 - **Sidecars:** approved files move through private `.sidecar_handoff` staging
-  directly into `/mnt/user/media/bin/<title>/<original-subfolders>/<filename>`. Native
+  directly into the owning app’s discovered bin under `<title>/<original-subfolders>/<filename>`. Native
   configuration and Docker mapping must prove that this is the relevant Arr
   recycle bin with positive retention. SHA-256 and a fresh last-write timestamp
   are verified before handoff; source directories are removed only with `rmdir`.
   Notifications identify the native handoff and pending native expiry (currently
-  two days). Existing names are preserved; collisions use `_2`, `_3`, etc. without
+  Sonarr two days and Radarr four days on Hubble). Existing names are preserved; collisions use `_2`, `_3`, etc. without
   overwriting or retiming existing bin files. A collision after intent creation
   updates the durable destination before publishing the staged file.
   The script does not purge or restore sidecars; receipts/journals stay
@@ -170,3 +170,24 @@ states the blocker and automatic recheck instead of calling it a missing import
 or redundant media. Neither an importable preview nor this advisory authorizes
 forced import, library deletion, quarantine or permanent purge. Cleanup preserves
 its existing seven-day SAB quarantine and independent final safeguards.
+
+
+### Independent native recycle bins
+
+Each Arr workflow reads both applications' current recycle-bin settings and maps
+their native paths through the discovered Docker mounts. Sonarr and Radarr bins
+must be separate, non-overlapping roots outside every library root. A positive
+whole-day retention is required. The app settings remain authoritative, so later
+path or retention changes require no script edit. Discovery is refreshed during
+a run before handoffs. Sonarr's shared media-management configuration may use its
+v3 route when the negotiated route returns an exact 404. Authentication failures
+and malformed configuration defer the handoff.
+
+Hubble uses `/data/bin/sonarr` with two days and `/data/bin/radarr` with four days.
+Sidecars retain their title/subfolder layout inside the owning application's
+bin. Private payload staging is app-specific and outside both bins. Completed
+receipts retain their original destinations. An interrupted action whose recorded
+destination falls outside the newly configured root remains preserved for review.
+The script does not infer where previously migrated files were moved.
+
+Native cleanup owns expiry. SAB payload quarantine remains a separate workflow.
