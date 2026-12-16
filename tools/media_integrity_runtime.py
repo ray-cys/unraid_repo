@@ -14,6 +14,14 @@ def sample_lane(cfg,path,entry):
             and not investigation_required(entry))
 
 
+def gpu_video_diagnostics(text,codecs):
+    # A video-only hardware command still probes unmapped audio headers. Its
+    # expected probing advisories cannot invalidate independently checked video;
+    # all selected audio is verified separately. Unknown/error lines stay intact.
+    return '\n'.join(line for line in selected_diagnostics(text,codecs).splitlines()
+        if not re.search(r'\[aist#[^]\n]+\] \[warning\] Guessed Channel Layout: [^\n]+$|\[warning\] Could not find codec parameters for stream \d+ \(Audio: [^\n]*\): unspecified sample format$',line))
+
+
 def decoder_memory_failure(result):
     return (not result.get('stop') and bool(re.search(
         r'out of memory|cannot allocate memory|(?:thread_)?get_buffer\(\) failed',

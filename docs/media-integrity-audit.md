@@ -365,3 +365,10 @@ decoder's frame-buffer allocation. Resource findings appear as one counted group
 in email, with bounded individual evidence in the attached report. Two complete
 unchanged-file rechecks must cover a held interval before that limitation clears;
 this does not certify the rest of the file or authorize replacement.
+
+Video-only GPU checks ignore only the exact unmapped-audio probing advisories
+`Guessed Channel Layout` and `unspecified sample format`. Selected audio still
+requires its own software decode; unknown diagnostics and actual decode/resource
+errors remain unverified. A packet-proven end-of-file can bound an existing
+resource-limited interval when the container header extends past the actual
+video/audio timeline. Two complete rechecks are still required.

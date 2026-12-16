@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as folder:
   a.file_deadline=time.monotonic()+30
   video=dict(e,streamDetails=[dict(index=0,type='video',codec='hevc',pix_fmt='yuv420p10le',default=True)])
   args=a.decode_args(fd,0,2,video['streamDetails'])
-  a.run_tool=lambda *args:result('[info] Video: wrapped_avframe, vaapi(tv)\n[hdmv_pgs_subtitle @ 0x12] [warning] Subtitle diagnostic\n[matroska,webm @ 0x34] [warning] Could not find codec parameters for stream 6 (Subtitle: hdmv_pgs_subtitle (pgssub)): unspecified size')
+  a.run_tool=lambda *args:result('[info] Video: wrapped_avframe, vaapi(tv)\n[aist#0:1/eac3 @ 0x12] [warning] Guessed Channel Layout: 5.1\n[hdmv_pgs_subtitle @ 0x12] [warning] Subtitle diagnostic\n[matroska,webm @ 0x34] [warning] Could not find codec parameters for stream 6 (Subtitle: hdmv_pgs_subtitle (pgssub)): unspecified size')
   for _ in range(3):
    decoded=a.sample_decode('movies/a.mkv',video,fd,args,2)
    assert a.sample_backend=='intel-vaapi' and m.classify(decoded,codecs=['hevc'])=='passed'
@@ -45,6 +45,9 @@ with tempfile.TemporaryDirectory() as folder:
   assert m.stream_expected(e,e['streamDetails'][0],90,12)==10
   assert m.stream_expected(e,e['streamDetails'][1],100,2)==2
   assert m.stream_expected(e,e['streamDetails'][0],101,1)==0
+  resource=copy.deepcopy(e);resource.pop('packetTimelineAt');resource['duration']=200;resource['issue'].update(kind='unverified_tool_or_resource',failedRange={'start':170,'end':200})
+  assert a.verify_timeline('movies/a.mkv',resource,fd)
+  assert resource['issue']['failedRange']=={'start':72,'end':102} and not resource.get('verifiedAt')
   # Truncated or timeout packet evidence must not shrink the expected timeline.
   for response in (result(out='stream_index=0|pts_time=50|duration_time=0.04\n'),dict(result(),stop='timeout')):
    trial=copy.deepcopy(e);trial.pop('packetTimelineAt');trial['duration']=200
@@ -60,6 +63,9 @@ with tempfile.TemporaryDirectory() as folder:
   a.run_tool=checked
   assert a.segment('movies/a.mkv',e,fd)=='recheck' and calls==[32]
   assert e['reviewResumeOffset']==0 and not e.get('verifiedAt')
+  e['issue'].update(kind='unverified_tool_or_resource',cleanRechecks=0);e['offset']=0;calls.clear()
+  assert a.segment('movies/a.mkv',e,fd)=='recheck' and calls==[32]
+  assert e['issue']['cleanRechecks']==1 and not e.get('verifiedAt')
   for kind in ('unverified_short_decode','unverified_decoder_warning'):
    a.issue('movies/a.mkv',e,kind,'Pending evidence',0)
    assert not e['issue']['alertable'] and not e['issue']['confirmed']

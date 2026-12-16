@@ -28,3 +28,11 @@ with tempfile.TemporaryDirectory() as folder:
  assert m.retry_decoder_memory(a,['ffmpeg'],fd,60,oom)['stop']=='changed'
  os.close(fd)
 print('Memory retry ceiling, single-thread requests, memory/deadline admission, pause and changed-file veto passed')
+
+# Only exact audio-header advisories are excluded from video-only GPU evidence.
+noise='[aist#0:1/eac3 @ 0x123] [warning] Guessed Channel Layout: 5.1\n[matroska,webm @ 0x123] [warning] Could not find codec parameters for stream 1 (Audio: truehd, 48000 Hz, 8 channels): unspecified sample format'
+assert not m.gpu_video_diagnostics(noise,['hevc'])
+assert 'Error while decoding' in m.gpu_video_diagnostics(noise+'\n[hevc @ 0x123] [error] Error while decoding',['hevc'])
+assert 'unknown warning' in m.gpu_video_diagnostics('[hevc @ 0x123] [warning] unknown warning',['hevc'])
+assert 'Out of memory' in m.gpu_video_diagnostics('[hevc @ 0x123] [error] Out of memory',['hevc'])
+print('Unmapped audio probing advisories do not invalidate video; unknown/video/resource errors remain visible')

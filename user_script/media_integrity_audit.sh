@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.11.1"
+readonly SCRIPT_VERSION="4.11.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -3188,6 +3188,14 @@ def sample_lane(cfg,path,entry):
             and not investigation_required(entry))
 
 
+def gpu_video_diagnostics(text,codecs):
+    # A video-only hardware command still probes unmapped audio headers. Its
+    # expected probing advisories cannot invalidate independently checked video;
+    # all selected audio is verified separately. Unknown/error lines stay intact.
+    return '\n'.join(line for line in selected_diagnostics(text,codecs).splitlines()
+        if not re.search(r'\[aist#[^]\n]+\] \[warning\] Guessed Channel Layout: [^\n]+$|\[warning\] Could not find codec parameters for stream \d+ \(Audio: [^\n]*\): unspecified sample format$',line))
+
+
 def decoder_memory_failure(result):
     return (not result.get('stop') and bool(re.search(
         r'out of memory|cannot allocate memory|(?:thread_)?get_buffer\(\) failed',
@@ -3867,7 +3875,7 @@ class Audit:
         if not self.unchanged(path,entry,fd) or gpu.get('stop') in ('paused','cancelled'):return gpu,'unverified'
         hardware=bool(re.search(r'Video:\s*wrapped_avframe[^\n]*\bvaapi\b',gpu['err']))
         driver=bool(re.search(r'libva error|MFX_ERR|device (?:lost|failed)|GPU (?:hang|reset)|failed to (?:initial|create|sync)|unsupported|not supported|out of memory',gpu['err'],re.I))
-        gpu=dict(gpu,err='\n'.join(v for v in selected_diagnostics(gpu['err'],[stream.get('codec')]).splitlines() if re.search(r'\[(?:warning|error|fatal|panic)\]|libva error|MFX_ERR',v,re.I)))
+        gpu=dict(gpu,err='\n'.join(v for v in gpu_video_diagnostics(gpu['err'],[stream.get('codec')]).splitlines() if re.search(r'\[(?:warning|error|fatal|panic)\]|libva error|MFX_ERR',v,re.I)))
         kind=classify(gpu,codecs=[stream.get('codec')])
         if hardware and not driver and kind=='decode_error' and cpu['code']>0 and gpu['code']>0 and failure_signature(cpu['err'])==failure_signature(gpu['err']):
             return dict(cpu,wall=cpu['wall']+gpu['wall'],dualNormalFailed=True,gpuEvidence=gpu['err'][-1200:]),'cpu+intel-vaapi'
@@ -3900,7 +3908,7 @@ class Audit:
             # A selected device/build flag is not proof of actual GPU decoding.
             # Require hardware frames in the output stream plus complete progress.
             hardware=bool(re.search(r'Video:\s*wrapped_avframe[^\n]*\bvaapi\b',r['err']))
-            diagnostics='\n'.join(line for line in selected_diagnostics(r['err'],[codec]).splitlines() if re.search(r'\[(?:warning|error|fatal|panic)\]|libva error|MFX_ERR',line,re.I))
+            diagnostics='\n'.join(line for line in gpu_video_diagnostics(r['err'],[codec]).splitlines() if re.search(r'\[(?:warning|error|fatal|panic)\]|libva error|MFX_ERR',line,re.I))
             cleaned=dict(r,err=diagnostics)
             video_ok=hardware and classify(cleaned,codecs=[codec])=='passed' and complete_progress(cleaned,length)
             if video_ok:
@@ -4094,7 +4102,7 @@ class Audit:
         entry.pop('sample',None);entry['offset']=min(entry.get('offset',0),max(0,actual-30))
         for slot in ('issue','auditIssue'):
             incident=entry.get(slot) or {}
-            if incident.get('kind') not in ('unverified_empty_decode','unverified_short_decode'):continue
+            if incident.get('kind') not in ('unverified_empty_decode','unverified_short_decode','unverified_tool_or_resource'):continue
             failed=incident.get('failedRange')
             if failed and failed['end']>actual:
                 # An adjusted tail cannot certify an undecoded prefix.
@@ -4213,7 +4221,7 @@ class Audit:
         if not self.sample_active and not entry.get('replacementPending'):
             for slot in ('issue','auditIssue'):
                 incident=entry.get(slot) or {};failed=incident.get('failedRange')
-                if failed and quiet_limitation(incident.get('kind'),incident.get('evidence','')) and failed['start']<=offset<failed['end']:
+                if failed and (quiet_limitation(incident.get('kind'),incident.get('evidence','')) or incident.get('kind')=='unverified_tool_or_resource') and failed['start']<=offset<failed['end']:
                     span=min(span,failed['end']-offset)
         if self.cfg.get('confirmationRanges',{}).get(path) and not self.sample_active:
             span=min(span,max(0,self.cfg['confirmationRanges'][path]['end']-offset))
