@@ -58,8 +58,8 @@
       "sha256": "83ed7b12dcf56b475ba173a6bef8709754b51d7c786c5777231bd6d80d6e8105"
     },
     "media_integrity_audit": {
-      "version": "4.11.0",
-      "sha256": "5002ab34ba589df4aed4727c355179fb8614e08ff31eb4597c26d51543f5d5cd"
+      "version": "4.11.1",
+      "sha256": "60e8e4acbf768e7e88432deca63562c418ee2b68167b94b25d63d1f4e22e14ca"
     },
     "media_plex_dbrepair": {
       "version": "3.9.1",

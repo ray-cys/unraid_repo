@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.11.0"
+readonly SCRIPT_VERSION="4.11.1"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1992,7 +1992,7 @@ render_report() {
         "New imports awaiting sampling: "+(($stats[0].importPriority.pending // 0)|tostring)+"; oldest wait="+((($stats[0].importPriority.oldestAgeSeconds // 0)/60|floor)|tostring)+" minute(s)",
         "GPU run: hardware video ranges="+(($stats[0].gpuRunSummary.hardwareVideoRanges // 0)|tostring)+"; software fallbacks="+(($stats[0].gpuRunSummary.softwareFallbacks // 0)|tostring)+"; sample workers="+(($stats[0].sampleWorkers // 1)|tostring),
         "File handling: Arr owns native replacement/recycling. This script never moves or deletes library media.",
-         "Showing "+($displayed|length|tostring)+"/"+($actionable|length|tostring)+" findings and "+([$notices[:$max][]]|length|tostring)+" replacement updates; full evidence retained in latest-report.txt."]|join("\n")),
+         "Individual findings shown="+($displayed|length|tostring)+"; grouped resource findings="+($resourceIssues|length|tostring)+"; replacement updates="+([$notices[:$max][]]|length|tostring)+". Details: attached report."]|join("\n")),
        body:(["Replacement actions and results:"]+
        [$notices[:$max][]|"- "+.value.app+" | "+.value.path+" | "+.value.status+
         "\n  Incident: integrity:"+.key+"\n  Action/evidence: "+.value.reason+"\n  Target IDs: "+(.value.targets|tostring)+"; original file ID: "+(.value.fileId|tostring)+
