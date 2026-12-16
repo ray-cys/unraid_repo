@@ -2,12 +2,12 @@
   "schema": 1,
   "scripts": {
     "backup_boot_disk": {
-      "version": "3.8.1",
-      "sha256": "78327f76fef148ddde5da8ab1db2d76506cde5f1b78f9c64a9ec7d6e985950af"
+      "version": "3.8.2",
+      "sha256": "6dbc2bfd1af14a20f717458c20af4e4ba3ff9915cc0c5a13eec60783e58e112e"
     },
     "backup_cache_appdata": {
-      "version": "3.20.1",
-      "sha256": "1e8f4b73121d50e33ebd54039b73f63c7653b843fb6835328ebeb6b50f42f453"
+      "version": "3.20.2",
+      "sha256": "872db54589178cf0ea3d68199d29e93a9a4a8e7f0b9390e9b1c0d1121ac280a8"
     },
     "backup_health_audit": {
       "version": "1.28.5",
@@ -58,8 +58,8 @@
       "sha256": "83ed7b12dcf56b475ba173a6bef8709754b51d7c786c5777231bd6d80d6e8105"
     },
     "media_integrity_audit": {
-      "version": "4.10.2",
-      "sha256": "ade65357f26aa5e1cb1c0ef34a5a4802df4781088ef647e20b6ade5cd3eb53ae"
+      "version": "4.11.0",
+      "sha256": "5002ab34ba589df4aed4727c355179fb8614e08ff31eb4597c26d51543f5d5cd"
     },
     "media_plex_dbrepair": {
       "version": "3.9.1",

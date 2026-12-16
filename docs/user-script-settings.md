@@ -438,3 +438,15 @@ resolution samples/median, separate administrative closures, and at most three
 current blocker categories. Incomplete/unknown outcomes are not recoveries.
 
 Media cleanup discovers each application’s native recycle-bin path and positive retention through its API, then resolves the host path from Docker mounts. Sonarr and Radarr roots must be distinct and non-overlapping. Sidecars go to their owning app’s bin; native Arr tasks own expiry. Hubble currently uses Sonarr 2 days and Radarr 4 days. These values are application settings, not script defaults. Private per-app handoff staging remains outside both bins. A changed native path never authorizes rewriting an ambiguous pending journal.
+
+## Completed backup archive permissions
+
+`backup_cache_appdata` and `backup_boot_disk` publish completed archive files,
+checksum sidecars and the appdata manifest as `root:users` (UID 0, GID 100), mode
+`0640`, inside `0750` directories. Root retains write control; the Unraid users
+group can read the archives. UID/GID and modes stored inside archives are unchanged.
+The vault transfer preserves these attributes through its existing archive-mode
+copy. Raw media mirrors retain source ownership. Private recovery inventories,
+operational state, deployment rollbacks and credentials retain their restrictive
+root-only permissions. Native Sonarr/Radarr backup folders must remain writable
+by their own container user; this archive policy does not recursively change them.

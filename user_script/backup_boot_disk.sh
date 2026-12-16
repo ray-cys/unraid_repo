@@ -1,11 +1,28 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.8.1"
+readonly SCRIPT_VERSION="3.8.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_boot_disk.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN FINISHED BACKUP OWNERSHIP
+# Completed archives are root-controlled and readable by the Unraid users group.
+# Private state and recovery-inventory subtrees are outside this shallow policy.
+backup_artifact_directory_permissions() {
+    local root="$1"
+    [[ -d "$root" && ! -L "$root" && "$(realpath -m -- "$root")" == "${root%/}" ]] || return 1
+    chown 0:100 -- "$root" && chmod 0750 -- "$root"
+}
+backup_artifact_permissions() {
+    local root="$1" file
+    backup_artifact_directory_permissions "$root" || return 1
+    while IFS= read -r -d '' file;do
+        [[ -f "$file" && ! -L "$file" && $(stat -c %h -- "$file") == 1 ]] || return 1
+        chown 0:100 -- "$file" && chmod 0640 -- "$file" || return 1
+    done < <(find "$root" -mindepth 1 -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.sha256' -o -name backup_manifest.tsv \) -print0)
+}
+# END FINISHED BACKUP OWNERSHIP
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Back up the Unraid boot device and configuration.
 # WORKFLOW: Discover a supported backend; use bounded measured timing; create, validate and
@@ -1302,10 +1319,10 @@ finalize_backup() {
     fi
     TEMP_CHECKSUM=""
 
-    chown nobody:users "$BACKUP_FILE" "$CHECKSUM_FILE" 2>/dev/null || \
-        log "WARNING: Unable to set backup ownership"
-    chmod 0644 "$BACKUP_FILE" "$CHECKSUM_FILE" 2>/dev/null || \
-        log "WARNING: Unable to set backup permissions"
+    backup_artifact_permissions "$BACKUP_DIR" || {
+        log "ERROR: Completed backup ownership/permissions could not be verified"
+        return 1
+    }
 
     log "Backup and SHA-256 sidecar finalized successfully"
 }
@@ -1408,7 +1425,7 @@ validate_environment() {
 
 prepare_destination() {
     [ -d "$BACKUP_DIR" ] || mkdir -p -- "$BACKUP_DIR" || return 1
-    chmod 0775 "$BACKUP_DIR" 2>/dev/null || true
+    backup_artifact_directory_permissions "$BACKUP_DIR" || return 1
 
     WRITE_TEST="$BACKUP_DIR/.backup_boot_disk_write_test.$$"
     touch "$WRITE_TEST" 2>/dev/null || return 1

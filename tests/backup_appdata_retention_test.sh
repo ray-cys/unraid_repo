@@ -3,6 +3,8 @@
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo/user_script/backup_cache_appdata.sh"
+# Publication runs unprivileged in CI; ownership is verified by its dedicated fixture.
+chown(){ :; }
 f=$(mktemp -d /tmp/appdata-retention.XXXXXX)
 trap 'rm -rf -- "$f"' EXIT
 [[ "$MAX_BACKUPS" == 2 ]]

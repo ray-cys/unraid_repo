@@ -13,6 +13,50 @@ def sample_lane(cfg,path,entry):
             and path not in cfg.get('evidencePaths',[]) and not entry.get('replacementPending')
             and not investigation_required(entry))
 
+
+def decoder_memory_failure(result):
+    return (not result.get('stop') and bool(re.search(
+        r'out of memory|cannot allocate memory|(?:thread_)?get_buffer\(\) failed',
+        result.get('err',''),re.I)))
+
+def decoder_retry_headroom(memory_mib):
+    try:
+        available=int(next(v.split()[1] for v in open('/proc/meminfo') if v.startswith('MemAvailable:')))*1024
+        for limit,usage in (('/sys/fs/cgroup/memory.max','/sys/fs/cgroup/memory.current'),('/sys/fs/cgroup/memory/memory.limit_in_bytes','/sys/fs/cgroup/memory/memory.usage_in_bytes')):
+            if not os.path.isfile(limit):continue
+            value=open(limit).read().strip()
+            if value!='max':available=min(available,int(value)-int(open(usage).read().strip()))
+            break
+        return available>=(memory_mib+2048)*1024**2
+    except (OSError,StopIteration,ValueError):return False
+
+def retry_decoder_memory(audit,args,fd,seconds,result):
+    if args[0]!='ffmpeg' or not decoder_memory_failure(result):return result
+    end=time.monotonic()+max(0,seconds-result.get('wall',0));wall=result.get('wall',0)
+    original=identity(os.fstat(fd));attempts=[]
+    command=list(args)
+    for flag in ('-threads','-threads:v','-threads:a','-filter_threads','-filter_complex_threads'):
+        if flag in command:command[command.index(flag)+1]='1'
+    for memory in (4096,8192):
+        if memory<=audit.cfg['memoryMiB']:continue
+        if not audit.wait_slot() or (GPU_ACTIVE and not GPU_ALLOWED):break
+        remaining=min(end-time.monotonic(),audit.remaining()-2,
+            audit.file_deadline-time.monotonic() if audit.file_deadline else seconds)
+        if remaining<5 or not decoder_retry_headroom(memory):break
+        if identity(os.fstat(fd))!=original:break
+        current=run_process(command,fd,remaining,audit.beat,memory)
+        wall+=current.get('wall',0)
+        attempts.append({'memoryMiB':memory,'threads':1,'exit':current.get('code'),'stop':current.get('stop','')})
+        audit.stats['memoryRetryAttempts']=audit.stats.get('memoryRetryAttempts',0)+1
+        if identity(os.fstat(fd))!=original:
+            current=dict(current,code=1,stop='changed',err='Source identity changed during resource retry; no verification credit')
+        result=current
+        if not decoder_memory_failure(result):
+            if result.get('code')==0 and not result.get('stop'):
+                audit.stats['memoryRetriesSucceeded']=audit.stats.get('memoryRetriesSucceeded',0)+1
+            break
+    return dict(result,wall=wall,memoryRetries=attempts)
+
 class IntegrityQueues:
     """Build once; requeue only the file just changed. Sleepers retain deadlines."""
     def __init__(self,audit):
@@ -154,7 +198,7 @@ def isolated_samples(audit,paths,merge=True):
             if not unchanged:old['notBefore']=int(time.time())+300;continue
             audit.state['files'][path]=entry
             for k,v in result['stats'].items():
-                if k in ('sampleRangesPassed','decodeWallSeconds','mediaSecondsDecoded','gpuSamplesPassed','cpuSamplesPassed','gpuVideoRangesPassed','cpuAudioRangesPassed','gpuFallbacks','gpuYields','gpuUnsupported','gpuProbeSeconds'):
+                if k in ('sampleRangesPassed','decodeWallSeconds','mediaSecondsDecoded','gpuSamplesPassed','cpuSamplesPassed','gpuVideoRangesPassed','cpuAudioRangesPassed','gpuFallbacks','gpuYields','gpuUnsupported','gpuProbeSeconds','memoryRetryAttempts','memoryRetriesSucceeded'):
                     audit.stats[k]=audit.stats.get(k,0)+v
             for reason,count in result['stats'].get('gpuFallbackReasons',{}).items():
                 reasons=audit.stats.setdefault('gpuFallbackReasons',{});reasons[reason]=reasons.get(reason,0)+count

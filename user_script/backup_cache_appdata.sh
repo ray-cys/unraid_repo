@@ -1,11 +1,28 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="3.20.1"
+readonly SCRIPT_VERSION="3.20.2"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'backup_cache_appdata.sh %s\n' "$SCRIPT_VERSION"
     exit 0
 fi
+# BEGIN FINISHED BACKUP OWNERSHIP
+# Completed archives are root-controlled and readable by the Unraid users group.
+# Private state and recovery-inventory subtrees are outside this shallow policy.
+backup_artifact_directory_permissions() {
+    local root="$1"
+    [[ -d "$root" && ! -L "$root" && "$(realpath -m -- "$root")" == "${root%/}" ]] || return 1
+    chown 0:100 -- "$root" && chmod 0750 -- "$root"
+}
+backup_artifact_permissions() {
+    local root="$1" file
+    backup_artifact_directory_permissions "$root" || return 1
+    while IFS= read -r -d '' file;do
+        [[ -f "$file" && ! -L "$file" && $(stat -c %h -- "$file") == 1 ]] || return 1
+        chown 0:100 -- "$file" && chmod 0640 -- "$file" || return 1
+    done < <(find "$root" -mindepth 1 -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.sha256' -o -name backup_manifest.tsv \) -print0)
+}
+# END FINISHED BACKUP OWNERSHIP
 # BEGIN CURRENT OPERATIONAL PURPOSE
 # PURPOSE: Create verified Docker appdata backups and optional share mirrors.
 # WORKFLOW: Resolve approved native pool paths; journal owned stops; archive and verify; recover
@@ -3646,6 +3663,14 @@ transfer_staged_backup() {
         return 1
     fi
 
+    if ! backup_artifact_permissions "$destination_partial" ||
+       ! backup_artifact_directory_permissions "$DEST_DIR"; then
+        log "STAGING" "ERROR" "Verified vault archive permissions could not be finalized; staging retained"
+        APPDATA_BACKUP_PATH="$staged_directory"
+        STAGED_RECOVERY_PENDING=true
+        return 1
+    fi
+
     if ! mv -- "$destination_partial" "$destination_final"; then
         log "STAGING" "ERROR" \
             "Verified vault copy could not be promoted: $destination_partial"
@@ -3882,6 +3907,10 @@ run_backup_cache_appdata() {
                 [ -n "$excerpt" ] && APPDATA_REPORT+="${excerpt}"$'\n'
                 log "VERIFY" "ERROR" \
                     "Completed generation failed checksum or manifest verification"
+            elif ! backup_artifact_permissions "$WORK_DIR" ||
+                 ! backup_artifact_directory_permissions "$DEST_DIR"; then
+                APPDATA_FINALIZE_FAILED=1
+                log "BACKUP" "ERROR" "Verified generation ownership/permissions could not be finalized"
             elif mv -- "$WORK_DIR" "$FINAL_DIR"; then
                 APPDATA_BACKUP_PATH="$FINAL_DIR"
 

@@ -28,3 +28,11 @@ render_report OK fixture
 jq -e '.status=="OK" and .notification=="suppressed" and .activeFindings==1 and .actionableFindings==0 and .replacementCandidates==0' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
 [[ $(cat "$f/deliveries") == x ]]
 printf 'GPU setup limitation is operational attention, not media corruption; unchanged reminders bounded and healthy checks silent\n'
+
+# Resource failures produce one operational group while all titles stay in evidence.
+jq -n '{schema:1,resolved:[],files:(reduce ["Heretic","Grey","Poor Things","Revenant"][] as $n ({}; .["movies/"+$n+"/file.mkv"]={identity:["1","2","3","4","5"],issue:{id:$n,kind:"unverified_tool_or_resource",confirmed:false,confirmedRuns:0,alertable:true,evidence:"Out of memory"}}))}' >"$f/state.json"
+render_report OK fixture
+[[ $(grep -c 'Verifier resource checks' "$f/email") == 1 ]]
+! grep -q 'Heretic.*NEEDS ATTENTION' "$f/email"
+jq -e '.replacementCandidates==0 and .actionableFindings==4' "$STATUS_DIR/media_integrity_audit.json" >/dev/null
+printf 'Resource limitations grouped once; exact findings remain unconfirmed and retained\n'

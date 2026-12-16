@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="4.10.2"
+readonly SCRIPT_VERSION="4.11.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_integrity_audit.sh %s\n' "$SCRIPT_VERSION"
@@ -1943,8 +1943,10 @@ render_report() {
       ($rawIssues|map(.notificationPriority=(if replacement_candidate then 0 elif .value.issue.kind=="read_error" then 1 elif .value.issue.alertable!=false then 2 else 3 end))|sort_by(.notificationPriority,(if (.value.issue.id as $id|($receipt[0].displayedFindingIds // []|index($id))==null) then 0 else 1 end),(.value.issue.firstSeen // 0),.key)) as $issues |
       [$issues[]|select(replacement_candidate)] as $candidates |
       [$issues[]|select(.value.issue.alertable!=false)|select(.value.issue.kind!="decode_error" or (.value|del(.auditIssue)|integrity_corruption))] as $actionable |
-      ([$actionable|group_by(.notificationPriority)[]|.[0]]|.[0:$max]) as $reserved |
-      (($reserved+[$actionable[]|select(.value.issue.id as $id|([$reserved[].value.issue.id]|index($id))==null)])|.[0:$max]|sort_by(.notificationPriority,.key)) as $displayed |
+      [$actionable[]|select(.value.issue.kind=="unverified_tool_or_resource")] as $resourceIssues |
+      [$actionable[]|select(.value.issue.kind!="unverified_tool_or_resource")] as $individual |
+      ([$individual|group_by(.notificationPriority)[]|.[0]]|.[0:$max]) as $reserved |
+      (($reserved+[$individual[]|select(.value.issue.id as $id|([$reserved[].value.issue.id]|index($id))==null)])|.[0:$max]|sort_by(.notificationPriority,.key)) as $displayed |
       [$journal[0].actions|to_entries[]|.notice=(.key+":"+.value.status+":"+.value.reason+(if .value.status=="verifying" and (.value.verificationDeadlineAt // 0)>0 and $now>=.value.verificationDeadlineAt then ":native_retention_elapsed" elif .value.status=="verifying" and (.value.verificationDeadlineAt // 0)>0 and $now>=.value.verificationDeadlineAt-21600 then ":native_retention_at_risk" else "" end)) |
         if .value.status=="verifying" and $now>=(.value.verificationTargetAt // 9999999999) then
           .value.reason += (if (.value.verificationDeadlineAt // 0)>0 and $now>=.value.verificationDeadlineAt then " Native retention deadline elapsed; prior-file availability is not guaranteed." else " Six-hour verification goal missed; priority checks continue. No new repairs are admitted until this verification backlog clears." end)
@@ -1970,6 +1972,11 @@ render_report() {
         (if $note!="" then ["Needs attention: "+$note[0:300]] else [] end)+
         (if $state[0].replacementCircuit.active==true then ["Needs attention: "+$state[0].replacementCircuit.reason+". Existing replacements continue verification; original media retained."] else [] end)+
         (if $stats[0].gpuStatus=="unavailable" then ["Needs attention: Intel GPU unavailable; CPU sampling continues. "+($stats[0].gpuReason // "Driver/device initialization could not be verified"|gsub("[\\r\\n]+";" ")|.[0:280])] else [] end)+
+        (if ($resourceIssues|length)>0 then ["\nVerifier resource checks — "+($resourceIssues|length|tostring)+" file(s) awaiting verification",
+          "Finding: Decoder tools could not complete within available resources. Corruption remains unconfirmed.",
+          "Action: Bounded retries use one thread and up to 4/8 GiB address space when memory and runtime allow. Media retained.",
+          "Affected: "+([$resourceIssues[]|integrity_media(.key).label]|unique|.[0:$max]|join("; ")),
+          "Next step: Scheduled verification retries automatically; review the verifier only if resource failures persist. Per-file evidence is in the attachment."] else [] end)+
         (([$notices[:$max][]|integrity_media(.value.path)+{status:(if .value.status=="recovered" or .value.status=="resolved" then "completed" elif .value.status=="blocked" or .value.status=="review" then "review" else "pending" end),
           reason:("Replacement: "+(.value.status|gsub("_";" "))),action:.value.reason[0:300],files:"This audit does not move library files; native Arr recycling is not asserted without proof.",
           next:(if .value.status=="recovered" or .value.status=="resolved" then "No further action for this verified outcome." elif .value.status=="blocked" or .value.status=="review" then "Review the replacement blocker; library media remains protected." else "Await native import and full replacement verification." end),reference:("integrity:"+.key)}]+
@@ -1994,8 +2001,8 @@ render_report() {
         "\n  Attempts: "+((.value.attempts // []|length)|tostring)+"; retry no earlier than epoch: "+((.value.retryAt // 0)|tostring)+
         "\n  Configured native recycling retention days: "+((.value.binRetentionDays // "unknown")|tostring)+"; verification deadline: "+(if (.value.verificationDeadlineAt // 0)>0 then (.value.verificationDeadlineAt|strftime("%Y-%m-%d %H:%M UTC")) else "no timed native cleanup verified" end)+
         "\n  Last API diagnostic: "+((.value.lastError // {})|tostring)+"\n  Recent transitions: "+((.value.events[-5:] // []|map(.status+": "+.reason))|join("; "))]+
-       ["", "Current actionable findings (replacement/storage issues first):", "Showing "+([$displayed[]]|length|tostring)+" of "+($actionable|length|tostring)+" actionable findings; "+((($actionable|length)-$max)|if .>0 then tostring else "0" end)+" omitted. Quiet pending verification="+(($issues|length)-($actionable|length)|tostring)+"; all remain in saved state."]+
-       [$displayed[]|"- "+.key+" | "+.value.issue.kind+"\n  Finding ID: "+.value.issue.id+"; separate confirming runs: "+((.value.issue.confirmedRuns // 0)|tostring)+
+       ["", "Current actionable findings (replacement/storage issues first):", "Showing "+([$actionable[0:$max][]]|length|tostring)+" of "+($actionable|length|tostring)+" actionable findings; "+((($actionable|length)-$max)|if .>0 then tostring else "0" end)+" omitted. Quiet pending verification="+(($issues|length)-($actionable|length)|tostring)+"; all remain in saved state."]+
+       [$actionable[0:$max][]|"- "+.key+" | "+.value.issue.kind+"\n  Finding ID: "+.value.issue.id+"; separate confirming runs: "+((.value.issue.confirmedRuns // 0)|tostring)+
         "\n  Stream checks: "+((.value.issue.streamEvidence // []|map("#"+((.index // "unknown")|tostring)+" "+(.type // "stream")+" ("+(.codec // "unknown codec")+"; "+(if .primary then "primary" else "additional" end)+"): "+.kind+"; exit="+(.exit|tostring)+"; range="+(if .complete then "completed" else "not completed" end)))|join("; "))+"\n  Evidence: "+((.value.issue.evidence // "")|gsub("[\r\n]+";" ")|.[0:650])+"\n  Next action: "+
         (if replacement_candidate then "Primary-video failure confirmed by matching normal CPU/GPU checks in two separate runs. Replacement eligible only after exact Arr safety checks. "+(if $enabled then "Exact-rule selection is bounded; see job outcome." else "Recovery disabled; review evidence before enabling automation." end)
          elif .value.issue.kind=="recoverable_media_defect" then "Strict check failed but normal stream checks completed. Possible recoverable defect; review required, no automatic replacement." elif .value.issue.kind=="auxiliary_track_error" then "Failure is confined to an additional track. Main selected streams were checked separately; no automatic replacement." elif .value.issue.kind=="decode_error" then "Suspected decode failure; another independent matching observation is required. No replacement authorized." elif .value.issue.kind=="read_error" then "Storage read failed. Check the array, drive or mount before retrying; downloading another copy is not authorized." elif .value.issue.alertable==false then "Verification pending; this limitation does not establish media damage. Original retained; later checks resume without authorizing replacement." else "Audit could not verify this range. Review access, container, tool or resource evidence; no replacement authorized." end)]+
@@ -3116,7 +3123,7 @@ def classify(result,stage='decode',codecs=()):
     if result['stop']:return result['stop']
     text=selected_diagnostics(result['err'],codecs).lower()
     if result['code']<0 or result['code'] in (126,127,137,139,143):return 'unverified_process_exit'
-    if re.search(r'cannot allocate memory|out of memory|resource temporarily unavailable|pthread_create|permission denied|operation not permitted|decoder .*not found|unknown decoder|unsupported codec|not implemented',text):
+    if re.search(r'cannot allocate memory|out of memory|(?:thread_)?get_buffer\(\) failed|resource temporarily unavailable|pthread_create|permission denied|operation not permitted|decoder .*not found|unknown decoder|unsupported codec|not implemented',text):
         return 'unverified_tool_or_resource'
     if 'input/output error' in text:return 'read_error'
     if re.search(r'non.monoton|invalid.*timestamp|error.*(?:muxing|muxer|filter|encoder|output)|failed to (?:configure|inject)|unable to.*output|error opening output',text):
@@ -3179,6 +3186,50 @@ def sample_lane(cfg,path,entry):
             and path not in cfg.get('deepPriority',cfg.get('recoveryPriority',[]))
             and path not in cfg.get('evidencePaths',[]) and not entry.get('replacementPending')
             and not investigation_required(entry))
+
+
+def decoder_memory_failure(result):
+    return (not result.get('stop') and bool(re.search(
+        r'out of memory|cannot allocate memory|(?:thread_)?get_buffer\(\) failed',
+        result.get('err',''),re.I)))
+
+def decoder_retry_headroom(memory_mib):
+    try:
+        available=int(next(v.split()[1] for v in open('/proc/meminfo') if v.startswith('MemAvailable:')))*1024
+        for limit,usage in (('/sys/fs/cgroup/memory.max','/sys/fs/cgroup/memory.current'),('/sys/fs/cgroup/memory/memory.limit_in_bytes','/sys/fs/cgroup/memory/memory.usage_in_bytes')):
+            if not os.path.isfile(limit):continue
+            value=open(limit).read().strip()
+            if value!='max':available=min(available,int(value)-int(open(usage).read().strip()))
+            break
+        return available>=(memory_mib+2048)*1024**2
+    except (OSError,StopIteration,ValueError):return False
+
+def retry_decoder_memory(audit,args,fd,seconds,result):
+    if args[0]!='ffmpeg' or not decoder_memory_failure(result):return result
+    end=time.monotonic()+max(0,seconds-result.get('wall',0));wall=result.get('wall',0)
+    original=identity(os.fstat(fd));attempts=[]
+    command=list(args)
+    for flag in ('-threads','-threads:v','-threads:a','-filter_threads','-filter_complex_threads'):
+        if flag in command:command[command.index(flag)+1]='1'
+    for memory in (4096,8192):
+        if memory<=audit.cfg['memoryMiB']:continue
+        if not audit.wait_slot() or (GPU_ACTIVE and not GPU_ALLOWED):break
+        remaining=min(end-time.monotonic(),audit.remaining()-2,
+            audit.file_deadline-time.monotonic() if audit.file_deadline else seconds)
+        if remaining<5 or not decoder_retry_headroom(memory):break
+        if identity(os.fstat(fd))!=original:break
+        current=run_process(command,fd,remaining,audit.beat,memory)
+        wall+=current.get('wall',0)
+        attempts.append({'memoryMiB':memory,'threads':1,'exit':current.get('code'),'stop':current.get('stop','')})
+        audit.stats['memoryRetryAttempts']=audit.stats.get('memoryRetryAttempts',0)+1
+        if identity(os.fstat(fd))!=original:
+            current=dict(current,code=1,stop='changed',err='Source identity changed during resource retry; no verification credit')
+        result=current
+        if not decoder_memory_failure(result):
+            if result.get('code')==0 and not result.get('stop'):
+                audit.stats['memoryRetriesSucceeded']=audit.stats.get('memoryRetriesSucceeded',0)+1
+            break
+    return dict(result,wall=wall,memoryRetries=attempts)
 
 class IntegrityQueues:
     """Build once; requeue only the file just changed. Sleepers retain deadlines."""
@@ -3321,7 +3372,7 @@ def isolated_samples(audit,paths,merge=True):
             if not unchanged:old['notBefore']=int(time.time())+300;continue
             audit.state['files'][path]=entry
             for k,v in result['stats'].items():
-                if k in ('sampleRangesPassed','decodeWallSeconds','mediaSecondsDecoded','gpuSamplesPassed','cpuSamplesPassed','gpuVideoRangesPassed','cpuAudioRangesPassed','gpuFallbacks','gpuYields','gpuUnsupported','gpuProbeSeconds'):
+                if k in ('sampleRangesPassed','decodeWallSeconds','mediaSecondsDecoded','gpuSamplesPassed','cpuSamplesPassed','gpuVideoRangesPassed','cpuAudioRangesPassed','gpuFallbacks','gpuYields','gpuUnsupported','gpuProbeSeconds','memoryRetryAttempts','memoryRetriesSucceeded'):
                     audit.stats[k]=audit.stats.get(k,0)+v
             for reason,count in result['stats'].get('gpuFallbackReasons',{}).items():
                 reasons=audit.stats.setdefault('gpuFallbackReasons',{});reasons[reason]=reasons.get(reason,0)+count
@@ -3674,6 +3725,7 @@ class Audit:
     def run_tool(self,args,fd,seconds):
         if not self.wait_slot():return {'code':-1,'out':'','err':'','stop':'cancelled','wall':0}
         result=run_process(args,fd,min(seconds,max(.1,self.remaining()-2),max(.1,self.file_deadline-time.monotonic()) if self.file_deadline else seconds),self.beat,self.cfg['memoryMiB'])
+        result=retry_decoder_memory(self,args,fd,seconds,result)
         phase='probe' if args[0]=='ffprobe' else 'gpu_video' if '-hwaccel' in args else 'software_audio' if '-vn' in args or ('-map' in args and '-vf' not in args) else 'gpu_setup' if args[0]!='ffmpeg' or ('-f' in args and args[args.index('-f')+1]=='lavfi') else 'software_video_audio'
         profile=self.stats.setdefault('phaseWallSeconds',{});profile[phase]=profile.get(phase,0)+result['wall']
         startup=result.get('startupWallSeconds')
@@ -4055,11 +4107,12 @@ class Audit:
         return True
     def retry_transient(self,entry):
         issue=entry.get('auditIssue') or entry.get('issue') or {}
-        if issue.get('kind') not in ('unverified_timeout','unverified_tool_or_resource','unverified_process_exit'):return False
+        # Allocation failures already consumed the bounded single-thread memory retry.
+        if issue.get('kind')!='unverified_process_exit':return False
         if entry.get('retryRunAt')!=self.runEpoch:entry.update(retryRunAt=self.runEpoch,retryCount=0)
         if entry.get('retryCount',0)>=1 or self.remaining()<30:return False
         entry['retryCount']=entry.get('retryCount',0)+1;entry['notBefore']=0
-        if issue.get('kind')!='unverified_timeout':entry['chunkSeconds']=max(15,float(entry.get('chunkSeconds',self.cfg['segmentSeconds']))/2)
+        entry['chunkSeconds']=max(15,float(entry.get('chunkSeconds',self.cfg['segmentSeconds']))/2)
         return True
     def record_confirmation(self,path,entry,details):
         issue=entry[self.last_issue_slot]

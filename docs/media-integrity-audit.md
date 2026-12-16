@@ -351,3 +351,17 @@ that the entire file is healthy. Confirmed primary-video corruption retains the
 exact replacement safeguards. Storage read faults and persistent verifier/tool
 failures can still notify without being classified as corruption. Routine GPU
 use versus an API-only tick does not create a new incident notification.
+
+### Decoder allocation failures
+
+A decoder allocation failure is a verifier resource limitation, never corruption
+proof. After the normal 2 GiB address-space allowance fails, the same unchanged
+range may retry with one decoder thread at 4 GiB and then 8 GiB. Each step needs
+host and container memory headroom plus a 2 GiB reserve. All attempts share the
+original tool, file and run deadlines and respect playback/maintenance controls.
+This does not change Bazarr's container memory settings. Exhausted allocation
+retries wait for a later scheduled check; shortening the range does not fix the
+decoder's frame-buffer allocation. Resource findings appear as one counted group
+in email, with bounded individual evidence in the attached report. Two complete
+unchanged-file rechecks must cover a held interval before that limitation clears;
+this does not certify the rest of the file or authorize replacement.
