@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.30.0"
+MC_VERSION="1.31.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -2349,7 +2349,7 @@ mc_capture_sidecars() {
     if [[ -n "${MC_POLICY_FINGERPRINT:-}" && -n "${MC_SIDECAR_EVIDENCE:-}" ]];then
       api=$(printf '%s\0' "$app" "$path" "$root" "$media" "$MC_POLICY_FINGERPRINT" "$MC_SIDECAR_EVIDENCE"|sha256sum|cut -d ' ' -f1) || return 1
     fi
-    jq -e --arg key "$key" --argjson id "$key" '(.performance.pending[$key]!=null) or (.sidecarManifests[$key].cleanupPending // false) or (.seriesRetirements[$key]!=null) or (.movieRetirements[$key]!=null) or any((.episodes // {})[]; .seriesId==$id and (.missingRuns // 0)>0) or ((.movies[$key].missingRuns // 0)>0)' "$read_state" >/dev/null && pending=true
+    jq -e --arg key "$key" --argjson id "$key" '(.performance.pending[$key]!=null) or (.sidecarManifests[$key].cleanupPending // false) or any(.seriesRetirements[$key],.movieRetirements[$key];(.startedAt // "")!="" and .removedFromArrAt==null and .suppressed!=true) or any((.episodes // {})[]; .seriesId==$id and (.missingRuns // 0)>0) or ((.movies[$key].missingRuns // 0)>0)' "$read_state" >/dev/null && pending=true
     if jq -e --arg path "$path" 'type=="object" and .mediaPath==$path and (.files|type)=="array" and all(.files[];(.relativePath|type)=="string" and (.size|type)=="number" and .size>=0 and (.sha256|test("^[a-f0-9]{64}$")))' "$previous" >/dev/null && [[ "$fingerprint" =~ ^[a-f0-9]{64}$ ]] && ((last>0 && now>=last));then usable=true;fi
     [[ ! -f "${MC_ROTATING_IDS:-/nonexistent}" ]] || ! grep -Fxq -- "$key" "$MC_ROTATING_IDS" || rotating=true
     if [[ "$pending" == false && "$usable" == true && -n "$api" ]];then
@@ -3279,7 +3279,7 @@ append_notification_record() {
 # The API action journal remains the source of native-write verification.
 queue_retirement_outcome() {
     local app="$1" id="$2" title="$3" outcome="$4" detail="$5" key presentation event=resolved preview=false
-    [[ "$id" =~ ^[1-9][0-9]*$ && ( "$app" == Sonarr || "$app" == Radarr ) && ( "$outcome" == completed || "$outcome" == cancelled ) ]] || return 1
+    [[ "$id" =~ ^[1-9][0-9]*$ && ( "$app" == Sonarr || "$app" == Radarr ) && ( "$outcome" == completed || "$outcome" == cancelled || "$outcome" == reconciled ) ]] || return 1
     key="retirement:${app,,}:$id:upcoming"
     if [[ "$DRY_RUN" == true ]];then
         [[ "$NOTIFY_DRY_RUN" == true ]] || return 0
@@ -3287,9 +3287,9 @@ queue_retirement_outcome() {
     fi
     presentation=$(jq -cn --arg app "$app" --argjson id "$id" --arg outcome "$outcome" --arg title "$title" --arg detail "$detail" --argjson days "$ARR_RETIREMENT_DAYS" --argjson preview "$preview" \
         '{schema:1,workflow:"retirement",entity:{app:$app,id:$id,label:$title},outcome:(if $preview then "preview" else $outcome end),
-          finding:(if $preview then "Preview only; no retirement applied." elif $outcome=="completed" then ($days|tostring)+"-day retirement hold completed." else "Retirement cancelled." end),
-          action:(if $preview then "Proposed retirement outcome: "+$outcome+". No API or file mutation performed." elif $outcome=="completed" then "Arr entry removed; import-list exclusion added." else $detail+" Monitoring is not automatically re-enabled by cancellation." end),
-          finalStage:(if $preview then "Preview" elif $outcome=="completed" then "Removed from Arr; import-list excluded" else "Retirement cancelled; Arr entry retained" end),
+          finding:(if $preview then "Preview only; no retirement applied." elif $outcome=="completed" then ($days|tostring)+"-day retirement hold completed." elif $outcome=="reconciled" then "Exact Arr entry is already absent from the complete catalogue." else "Retirement cancelled." end),
+          action:(if $preview then "Proposed retirement outcome: "+$outcome+". No API or file mutation performed." elif $outcome=="completed" then "Arr entry removed; import-list exclusion added." elif $outcome=="reconciled" then $detail else $detail+" Monitoring is not automatically re-enabled by cancellation." end),
+          finalStage:(if $preview then "Preview" elif $outcome=="completed" then "Removed from Arr; import-list excluded" elif $outcome=="reconciled" then "Hold closed; Arr entry already absent" else "Retirement cancelled; Arr entry retained" end),
           nextStep:(if $outcome=="cancelled" and ($detail|contains("permission absent")) then "Re-add retire-series to permit a new seven-day hold; re-enable monitoring separately if acquisition should resume." elif $outcome=="cancelled" then "Review the cancellation reason; monitoring remains as currently configured." else "None." end),
           disposition:{nativeArrBin:"not_used",text:"No files moved or deleted by this retirement action; native Arr recycle bin not used."}}') || return 1
     [[ "$preview" == true ]] || remove_queued_stateful_notifications "$key" || return 1
@@ -5649,7 +5649,7 @@ mc_performance_finish() {
     [[ -f "$hints" ]] || : >"$hints"
     jq -c --slurpfile hints "$hints" --argjson cursor "${MC_NEXT_CURSOR:-0}" '.performance.cursor=$cursor |
       .performance.entities=((.performance.entities // {})+($hints|from_entries)) |
-      .performance.pending=(([(.episodes // {})[]|select((.missingRuns // 0)>0)|{key:(.seriesId|tostring),value:"missing episodes"}]+[(.movies // {})|to_entries[]|select((.value.missingRuns // 0)>0)|{key:.key,value:"missing movie"}]+[(.sidecarManifests // {})|to_entries[]|select(.value.cleanupPending==true)|{key:.key,value:"folder cleanup"}]+[(.seriesRetirements // {}),(.movieRetirements // {})|keys[]|{key:.,value:"retirement"}])|from_entries) |
+      .performance.pending=(([(.episodes // {})[]|select((.missingRuns // 0)>0)|{key:(.seriesId|tostring),value:"missing episodes"}]+[(.movies // {})|to_entries[]|select((.value.missingRuns // 0)>0)|{key:.key,value:"missing movie"}]+[(.sidecarManifests // {})|to_entries[]|select(.value.cleanupPending==true)|{key:.key,value:"folder cleanup"}]+[(.seriesRetirements // {}),(.movieRetirements // {})|to_entries[]|select((.value.startedAt // "")!="" and .value.removedFromArrAt==null and .value.suppressed!=true)|{key:.key,value:"retirement"}])|from_entries) |
       . as $state | .performance.entities=((.performance.entities // {})|with_entries(select(.key as $key|($state.sidecarManifests[$key] // null)!=null)))' "$WORK_STATE" >"$temp" && mv "$temp" "$WORK_STATE"
 }
 
@@ -6281,6 +6281,55 @@ sonarr_process_full_retirement() {
     return 10
 }
 
+# BEGIN ABSENT ARR RETIREMENT RECONCILIATION
+# Close only exact-ID holds absent from a validated, complete native catalogue.
+# This is observation reconciliation, not proof of who deleted an entry, an
+# import-list exclusion, media absence or a successful script DELETE.
+mc_reconcile_absent_retirements() {
+    local kind="$1" source="$2" holds actions app idfield next records row id title count
+    [[ "${MC_CATALOGUE_COMPLETE:-false}" == true && -f "$source" && ! -L "$source" && -f "$WORK_STATE" && ! -L "$WORK_STATE" ]] || return 1
+    case "$kind:${APP_CONTEXT:-}" in
+      series:SONARR) holds=seriesRetirements;actions=seriesActions;app=Sonarr;idfield=seriesId;;
+      movie:RADARR) holds=movieRetirements;actions=movies;app=Radarr;idfield=movieId;;
+      *) return 1;;
+    esac
+    # An unfinished native write needs its existing exact read-back/exclusion
+    # recovery; catalogue absence must never silently finish that journal.
+    [[ -f "$PENDING_ACTIONS_FILE" && ! -L "$PENDING_ACTIONS_FILE" ]] || return 1
+    jq -e --arg app "$APP_CONTEXT" '.version==1 and (.actions|type)=="object" and all(.actions[];type=="object" and (.app|IN("SONARR","RADARR")) and .app!=$app)' "$PENDING_ACTIONS_FILE" >/dev/null || return 1
+    next=$(mktemp "${VERIFY_RUNTIME_DIR:-$STATE_DIR}/.retirement-absence.XXXXXX") || return 1
+    records="$next.records"
+    if ! jq -ce --slurpfile catalog "$source" --arg holds "$holds" --arg actions "$actions" --arg idfield "$idfield" --arg now "$RUN_AT" --argjson epoch "$(date +%s)" '
+      $catalog[0] as $items |
+      if ($items|type)!="array" or (all($items[];(.id|type)=="number" and .id>0 and .id==(.id|floor))|not) or ([$items[].id]|unique|length)!=($items|length)
+         or ((.[$holds] // {})|type)!="object" or ((.[$actions] // {})|type)!="object"
+      then error("Invalid complete catalogue or retirement state") else . end |
+      ($items|INDEX(.id|tostring)) as $present |
+      [(.[$holds] // {})|to_entries[]|select(.value.startedAt!=null and .value.startedAt!="" and .value.removedFromArrAt==null and .value.suppressed!=true and $present[.key]==null)] as $closed |
+      if any($closed[];((.key|test("^[1-9][0-9]*$"))|not) or (.value.startedAt|type)!="string" or .value[$idfield]!=(.key|tonumber)) then error("Invalid retirement ID") else . end |
+      reduce $closed[] as $old (.;
+        .[$actions][$old.key].retirementHistory=(((.[$actions][$old.key].retirementHistory // [])+
+          [{startedAt:$old.value.startedAt,endedAt:$now,outcome:"entry_absent",reason:"Exact ID absent from complete Arr catalogue; removal actor and import exclusion unverified"}])|.[-12:]) |
+        .[$holds][$old.key]+={startedAt:null,closedAt:$now,closureReason:"absent_from_complete_catalogue",absentFromArrAt:$now,absentFromArrEpoch:$epoch} |
+        del(.[$actions][$old.key].retirementWait) |
+        if .performance.pending[$old.key]=="retirement" then del(.performance.pending[$old.key]) else . end) |
+      {state:.,closed:[$closed[]|{id:.key,title:(.value.title // ("ID "+.key))}]}' "$WORK_STATE" >"$next";then rm -f "$next";return 1;fi
+    count=$(jq '.closed|length' "$next") || { rm -f "$next";return 1; }
+    if [[ "$count" == 0 || "$DRY_RUN" == true ]];then
+      [[ "$count" == 0 ]] || log INFO "DRY RUN: would close $count $app retirement hold(s) for absent exact IDs; no API or file changes."
+      rm -f "$next";return 0
+    fi
+    jq -c '.closed[]' "$next" >"$records" && jq -c .state "$next" >"$next.state" && mv -f "$next.state" "$WORK_STATE" || { rm -f "$next" "$records" "$next.state";return 1; }
+    while IFS= read -r row;do
+      id=$(jq -r .id <<<"$row");title=$(jq -r .title <<<"$row")
+      queue_retirement_outcome "$app" "$id" "$title" reconciled \
+        "Exact $app ID $id is already absent from the complete catalogue. Closed the stale hold; no API deletion, media/bin change or import-list exclusion was performed or inferred." || { rm -f "$next" "$records";return 1; }
+      log INFO "$app retirement reconciled: $title (ID=$id) already absent; hold closed, no API or media action."
+    done <"$records"
+    rm -f "$next" "$records"
+}
+# END ABSENT ARR RETIREMENT RECONCILIATION
+
 sonarr_prune_state() {
     local series_json="$1"
     local now_epoch cutoff next pruned
@@ -6325,6 +6374,14 @@ sonarr_prune_state() {
             | del(.seriesRetirements[$series_key], .seriesActions[$series_key], .sidecarCleanupActions[$series_key])
             | .seasonActions |= with_entries(select(.value.seriesId != $series_id))
           )
+        | . as $state
+        | reduce [(.seriesRetirements // {})|to_entries[]|.key as $id|select(.value.closedAt!=null and (.value.absentFromArrEpoch // $now_epoch)<=$cutoff and ($present|index($id))==null)][] as $entry (.;
+            if $state.sidecarManifests[$entry.key]==null then
+                del(.seriesRetirements[$entry.key]) |
+                if any(.episodes[]?;(.seriesId|tostring)==$entry.key) then . else
+                  del(.seriesActions[$entry.key],.sidecarCleanupActions[$entry.key]) |
+                  .seasonActions |= with_entries(select((.value.seriesId|tostring)!=$entry.key)) end
+              else . end)
         | .lastPrunedCount = ($episode_keys | length)
     ' "$WORK_STATE" > "$next"; then
         rm -f -- "$next"
@@ -6513,6 +6570,7 @@ SERIES_LISTED="$(jq length <<< "$SERIES")"
 MC_SERIES_SOURCE="$VERIFY_RUNTIME_DIR/series-catalog.json";printf '%s' "$SERIES" >"$MC_SERIES_SOURCE"
 mc_timed_call discovery mc_index_snapshot "$MC_SERIES_SOURCE" "$VERIFY_RUNTIME_DIR/series-index.json" || die 'Incomplete Sonarr catalogue; no absence inferred.'
 MC_CATALOGUE_COMPLETE=true
+mc_reconcile_absent_retirements series "$MC_SERIES_SOURCE" || die 'Cannot reconcile absent Sonarr retirement holds; state retained.'
 MC_ROTATING_IDS="$VERIFY_RUNTIME_DIR/sonarr-rotation.ids";mc_rotation_plan "$MC_SERIES_SOURCE" "$MC_ROTATING_IDS" || die 'Cannot plan rotating sidecar discovery.'
 MC_SERIES_IDS="$VERIFY_RUNTIME_DIR/series-scan.ids"
 jq -nr --slurpfile catalog "$MC_SERIES_SOURCE" --slurpfile state "$WORK_STATE" --arg pending "$(tag_id_by_label "$SONARR_RETIREMENT_PENDING_TAG")" --arg deleted "$(tag_id_by_label "$PLEX_DELETED_SERIES_TAG")" --arg season "$(tag_id_by_label "$PLEX_DELETED_SEASON_TAG")" '
@@ -7829,6 +7887,9 @@ radarr_prune_state() {
         | reduce $keys[] as $key (.;
             del(.movies[$key], .movieRetirements[$key], .sidecarCleanupActions[$key])
           )
+        | . as $state
+        | reduce [(.movieRetirements // {})|to_entries[]|.key as $id|select(.value.closedAt!=null and (.value.absentFromArrEpoch // $now_epoch)<=$cutoff and ($present|index($id))==null)][] as $entry (.;
+            if $state.sidecarManifests[$entry.key]==null then del(.movieRetirements[$entry.key]) else . end)
         | .lastPrunedCount = ($keys | length)
     ' "$WORK_STATE" > "$next"; then
         rm -f -- "$next"
@@ -8014,6 +8075,7 @@ jq -e 'type == "array"' "$CURRENT_SNAPSHOT_FILE" >/dev/null ||
 MOVIES_LISTED="$(jq length "$CURRENT_SNAPSHOT_FILE")"
 mc_timed_call discovery mc_index_snapshot "$CURRENT_SNAPSHOT_FILE" "$VERIFY_RUNTIME_DIR/movie-index.json" || die 'Incomplete Radarr catalogue; no absence inferred.'
 MC_CATALOGUE_COMPLETE=true
+mc_reconcile_absent_retirements movie "$CURRENT_SNAPSHOT_FILE" || die 'Cannot reconcile absent Radarr retirement holds; state retained.'
 MC_ROTATING_IDS="$VERIFY_RUNTIME_DIR/radarr-rotation.ids";mc_rotation_plan "$CURRENT_SNAPSHOT_FILE" "$MC_ROTATING_IDS" || die 'Cannot plan rotating sidecar discovery.'
 
 RADARR_ACTION_SNAPSHOT_FILE=$(mktemp "$VERIFY_RUNTIME_DIR/.radarr-action-snapshot.XXXXXX") || die 'Cannot prepare Radarr action snapshot.'

@@ -60,7 +60,7 @@ mc_capture_sidecars() {
     if [[ -n "${MC_POLICY_FINGERPRINT:-}" && -n "${MC_SIDECAR_EVIDENCE:-}" ]];then
       api=$(printf '%s\0' "$app" "$path" "$root" "$media" "$MC_POLICY_FINGERPRINT" "$MC_SIDECAR_EVIDENCE"|sha256sum|cut -d ' ' -f1) || return 1
     fi
-    jq -e --arg key "$key" --argjson id "$key" '(.performance.pending[$key]!=null) or (.sidecarManifests[$key].cleanupPending // false) or (.seriesRetirements[$key]!=null) or (.movieRetirements[$key]!=null) or any((.episodes // {})[]; .seriesId==$id and (.missingRuns // 0)>0) or ((.movies[$key].missingRuns // 0)>0)' "$read_state" >/dev/null && pending=true
+    jq -e --arg key "$key" --argjson id "$key" '(.performance.pending[$key]!=null) or (.sidecarManifests[$key].cleanupPending // false) or any(.seriesRetirements[$key],.movieRetirements[$key];(.startedAt // "")!="" and .removedFromArrAt==null and .suppressed!=true) or any((.episodes // {})[]; .seriesId==$id and (.missingRuns // 0)>0) or ((.movies[$key].missingRuns // 0)>0)' "$read_state" >/dev/null && pending=true
     if jq -e --arg path "$path" 'type=="object" and .mediaPath==$path and (.files|type)=="array" and all(.files[];(.relativePath|type)=="string" and (.size|type)=="number" and .size>=0 and (.sha256|test("^[a-f0-9]{64}$")))' "$previous" >/dev/null && [[ "$fingerprint" =~ ^[a-f0-9]{64}$ ]] && ((last>0 && now>=last));then usable=true;fi
     [[ ! -f "${MC_ROTATING_IDS:-/nonexistent}" ]] || ! grep -Fxq -- "$key" "$MC_ROTATING_IDS" || rotating=true
     if [[ "$pending" == false && "$usable" == true && -n "$api" ]];then

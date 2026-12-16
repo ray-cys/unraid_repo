@@ -100,3 +100,22 @@ SAB cleanup publishes bounded exact-download blocker receipts for the health
 monitor, including missing import paths, unmappable/unreadable current destinations
 and unaccounted source video. A receipt explains preservation; it never authorises
 deletion or proves that a stale blocker remains current.
+
+## Entries already removed outside cleanup
+
+After each application supplies a complete, validated catalogue, cleanup closes
+an active retirement hold whose exact native ID is absent. It clears the active
+`startedAt`, records `closedAt` and `closureReason=absent_from_complete_catalogue`,
+and retains the original hold start in the entity's bounded retirement history.
+The record remains historical, not an active retirement or pending discovery job.
+Only stale retirement waiting reasons are cleared; sidecar manifests, media
+observations, unrelated tags and unfinished action journals are retained.
+
+The grouped outcome says **Hold closed; Arr entry already absent**. It does not
+claim cleanup deleted the entry, created an import-list exclusion, moved media
+or used a recycle bin. Missing/incomplete/invalid catalogues and unresolved native
+action journals cannot authorize this reconciliation. Preview mode leaves holds
+unchanged, and unchanged closed holds do not generate repeated outcomes. A title
+re-added under another ID is a separate entity; its normal eligibility checks and
+a new full hold still apply. Closed orphan hold records obey the existing 14-day
+absence retention, while saved sidecar manifests continue to protect them.
