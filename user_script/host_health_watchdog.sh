@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-readonly SCRIPT_VERSION="1.19.0"
+readonly SCRIPT_VERSION="1.20.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'host_health_watchdog.sh %s\n' "$SCRIPT_VERSION"
@@ -1974,20 +1974,34 @@ hh_lifecycle() {
         ($previous//{active:false,bad:0,good:0,notifiedAt:0}) as $p |
         ($p + {title:$o.title,detail:$o.detail,action:($o.action//"Review reported evidence; no repair was attempted."),lastSeen:$now}) as $c |
         (if (($p.lastSeen//0)<$now-1200) then $c+{bad:0,good:0} else $c end) as $c |
+        # Temperature counters use distinct native readings and elapsed time.
+        # Retire old below-limit advisory state without calling it a recovery.
+        (if $o.thermalPolicy==1 then
+           $c+{thermalPolicy:1,temperature:$o.temperature,warningTemperature:$o.warningTemperature,
+             criticalTemperature:$o.criticalTemperature,mover:$o.mover,
+             lastMoverActiveAt:(if $o.mover=="active" then $now else ($p.lastMoverActiveAt//0) end),
+             moverFinishedObservedAt:(if $p.mover=="active" and $o.mover=="inactive" then $now else ($p.moverFinishedObservedAt//0) end),
+             peakTemperature:(if $p.active==true or ($p.bad//0)>0 then ([$p.peakTemperature//$o.temperature,$o.temperature]|max) else $o.temperature end)} |
+           if $p.active==true and $p.thermalPolicy!=1 and $p.severity!="critical" and $o.temperature<$o.warningTemperature then
+             .+{active:false,pending:"",bad:0,good:0,policyReconciledAt:$now,policyNote:"Earlier below-warning advisory retired; no overheating recovery inferred."}
+           else . end
+         else $c end) as $c |
+        ($c.active==true) as $wasActive |
         if ($o.delegated//false) then .conditions[$o.id]=($c+{active:false,pending:"",bad:0,good:0,delegatedTo:"host_health_monitor"})
         elif ($o.evidenceAt!=null and ($p.evidenceAt//0)>=$o.evidenceAt and $o.severity!="critical") then .
         elif ($o.severity=="warning" or $o.severity=="critical") then
-          ($c+{bad:($c.bad+1),good:0,evidenceAt:($o.evidenceAt//$p.evidenceAt)}) as $c |
+          ($c+{bad:($c.bad+1),good:0,coolSince:0,hotSince:(if $c.bad==0 then $now else ($p.hotSince//$now) end),evidenceAt:($o.evidenceAt//$p.evidenceAt)}) as $c |
           (if $o.severity=="critical" then $o.confirmations else 3 end) as $required |
-          if $c.bad >= $required then
-            .conditions[$o.id]=($c+{active:true,severity:$o.severity} |
-              if ($p.active!=true or $p.severity!=$o.severity or ($now-($p.notifiedAt//0)>=86400 and ($p.pending//"")==""))
-              then .pending=(if $p.active!=true then "RAISED" elif $p.severity!=$o.severity then "SEVERITY CHANGED" else "REMINDER" end) else . end)
+          if $c.bad >= $required and ($o.thermalPolicy!=1 or $o.severity=="critical" or $wasActive or $now-$c.hotSince>=600) then
+            .conditions[$o.id]=($c+{active:true,severity:(if $o.thermalPolicy==1 and $wasActive and $p.severity=="critical" then "critical" else $o.severity end),
+              incidentStartedAt:(if $wasActive then ($p.incidentStartedAt//$p.hotSince//$now) else $now end)} |
+              if ($p.active!=true or $p.severity!=.severity or ($now-($p.notifiedAt//0)>=86400 and ($p.pending//"")==""))
+              then .pending=(if $p.active!=true then "RAISED" elif $p.severity!=.severity then "SEVERITY CHANGED" else "REMINDER" end) else . end)
           else .conditions[$o.id]=$c end
         elif $o.severity=="ok" then
-          ($c+{bad:0,good:($c.good+1),evidenceAt:($o.evidenceAt//$p.evidenceAt)}) as $c |
-          .conditions[$o.id]=(if $p.active==true and $c.good>=2 then $c+{active:false,pending:"RECOVERED"} else $c end)
-        else .conditions[$o.id]=($c+{bad:0,good:0}) end) |
+          ($c+{bad:0,good:($c.good+1),coolSince:(if $c.good==0 then $now else ($p.coolSince//$now) end),evidenceAt:($o.evidenceAt//$p.evidenceAt)}) as $c |
+          .conditions[$o.id]=(if $wasActive and $c.good>=2 and ($o.thermalPolicy!=1 or ($c.good>=4 and $now-$c.coolSince>=900)) then $c+{active:false,pending:(if $o.thermalPolicy!=1 or (($p.notifiedAt//0)>0 and ($p.notifiedAt//0)>=($p.incidentStartedAt//$p.hotSince//0)) then "RECOVERED" else "" end),recoveredAt:$now} else $c end)
+        else .conditions[$o.id]=($c+{bad:0,good:0,coolSince:0,hotSince:0}) end) |
       # Removed hardware is retired, never described as a proven recovery.
       .conditions |= with_entries(select(.value.active==true or (.value.pending//"")!="" or .value.lastSeen >= $now-604800)) |
       .baselines.network |= with_entries(select(.value.at >= $now-604800)) |
@@ -2001,8 +2015,8 @@ hh_lifecycle() {
       "Needs attention: "+([$events[]|select(.value.active==true)]|length|tostring)+" | Recovered: "+([$events[]|select(.value.pending=="RECOVERED")]|length|tostring)+"\n\n"+
       ($events|group_by(.value.title)|sort_by([if any(.[];.value.active==true and .value.severity=="critical") then 0 elif any(.[];.value.active==true) then 1 else 2 end,.[0].value.title])|
        map("- "+.[0].value.title+(if any(.[];.value.active==true) then " — NEEDS ATTENTION" else " — RECOVERED" end)+
-         "\n  Finding: "+([.[].value.detail|if length>600 then .[:600]+"…" else . end]|unique|join("; "))+
-         "\n  Action taken: "+(if all(.[];.value.pending=="RECOVERED") then "Recovery confirmed on two fresh observations." else "Condition checked and recorded; notification delivery tracked." end)+
+         "\n  Finding: "+([.[]|.value|.detail+(if .thermalPolicy==1 then " Peak="+(.peakTemperature|tostring)+"C; elapsed="+(((.lastSeen-(.hotSince//.lastSeen))/60|floor)|tostring)+" min."+(if (.moverFinishedObservedAt//0)>0 then " Mover finish observed "+(((.lastSeen-.moverFinishedObservedAt)/60|floor)|tostring)+" min ago." else "" end) else "" end)|if length>600 then .[:600]+"…" else . end]|unique|join("; "))+
+         "\n  Action taken: "+(if all(.[];.value.pending=="RECOVERED") then (if any(.[];.value.thermalPolicy==1) then "Sustained cooling confirmed; routine monitoring continues." else "Recovery confirmed on two fresh observations." end) else "Condition checked and recorded; notification delivery tracked." end)+
          (if any(.[];.value.active==true) then "\n  Next step: "+([.[]|select(.value.active==true)|.value.action // "Review the reported device or service"|split(". No ")[0]|split("; no ")[0]]|unique|join("; ")) else "" end))|join("\n\n")) end' <<< "$HH_STATE")
 
     HH_PENDING_IMPORTANCE=$(jq -r 'if any(.conditions[];(.pending//"")!="" and .active==true and .severity=="critical") then "alert" elif any(.conditions[];(.pending//"")!="" and .active==true) then "warning" else "normal" end' <<< "$HH_STATE")
@@ -2225,7 +2239,8 @@ hc_disk_temperatures() {
         hh_observe monitor:disk-temperatures warning 'Native disk temperatures unavailable' 'Unraid disk metadata is missing or older than 15 minutes; no SMART read or disk wake was performed.' 3
         return
     fi
-    local limits='{}'
+    local limits='{}' mover=inactive
+    if pgrep -f '^/bin/bash /usr/local/sbin/mover|^/usr/local/sbin/mover' >/dev/null 2>&1;then mover=active;fi
     if [[ ${HC_DAILY_SNAPSHOT:-} != '' ]];then limits=$(jq -c '.thresholds//{}' <<< "$HC_DAILY_SNAPSHOT");fi
     while IFS=$'\t' read -r slot dev native_id temp;do
         [[ "$dev" =~ ^(sd[a-z]+|nvme[0-9]+n[0-9]+)$ && -n "$native_id" && "$native_id" != none ]] || continue
@@ -2243,12 +2258,14 @@ hc_disk_temperatures() {
             hh_observe "$id" deferred "Disk temperature $label" 'No current native temperature, commonly because the disk is sleeping. No healthy sample inferred and no disk woken.'
             continue
         fi
-        severity=ok;((temp>=warn-5)) && severity=warning;((temp>=crit)) && severity=critical
-        if [[ "$severity" == ok ]] && jq -e --arg id "$id" '.conditions[$id].active==true' <<< "$HH_STATE" >/dev/null && ((temp>warn-7));then severity=warning;fi
-        # Warning needs three distinct native metadata observations near the
-        # limit. A critically hot reading still alerts immediately.
-        hh_observe "$id" "$severity" "Disk temperature $label" "$dev: ${temp}C; sustained heat advisory from $((warn-5))C, normal warning=${warn}C, critical=${crit}C. No SMART polling or disk wake." 1 "$stamp"
-        HH_OBSERVATIONS=$(jq -c --arg id "$id" --arg device "/dev/$dev" 'map(if .id==$id then .+{device:$device} else . end)' <<< "$HH_OBSERVATIONS")
+        severity=ok;((temp>=warn)) && severity=warning;((temp>=crit)) && severity=critical
+        # Early warmth is visible in console/state only. Active incidents need
+        # fresh readings at least 5 C below warning for a sustained cooldown.
+        if [[ "$severity" == ok ]] && jq -e --arg id "$id" '.conditions[$id].active==true and .conditions[$id].thermalPolicy==1' <<< "$HH_STATE" >/dev/null && ((temp>warn-5));then severity=warning;fi
+        local advisory=''
+        ((temp>=warn-5 && temp<warn)) && advisory=' Early heat advisory (log only unless an overheating incident is still cooling).'
+        hh_observe "$id" "$severity" "Disk temperature $label" "$slot ($dev): ${temp}C; warning=${warn}C, critical=${crit}C; Mover=$mover.$advisory No SMART polling or disk wake." 1 "$stamp"
+        HH_OBSERVATIONS=$(jq -c --arg id "$id" --arg device "/dev/$dev" --arg mover "$mover" --argjson temp "$temp" --argjson warn "$warn" --argjson crit "$crit" 'map(if .id==$id then .+{device:$device,thermalPolicy:1,temperature:$temp,warningTemperature:$warn,criticalTemperature:$crit,mover:$mover} else . end)' <<< "$HH_OBSERVATIONS")
         # A daily fallback incident keeps its recovery ownership until confirmed.
         if [[ ${HC_DAILY_SNAPSHOT:-} != '' ]] && jq -e --arg device "/dev/$dev" '.freshness=="CURRENT" and any(.findings[]?;.device==$device and (.id|endswith("|temp")))' <<< "$HC_DAILY_SNAPSHOT" >/dev/null;then
             HH_OBSERVATIONS=$(jq -c --arg id "$id" 'map(if .id==$id then .+{delegated:true} else . end)' <<< "$HH_OBSERVATIONS")

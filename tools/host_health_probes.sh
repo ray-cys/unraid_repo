@@ -247,33 +247,57 @@ hh_lifecycle() {
         ($previous//{active:false,bad:0,good:0,notifiedAt:0}) as $p |
         ($p + {title:$o.title,detail:$o.detail,action:($o.action//"Review reported evidence; no repair was attempted."),lastSeen:$now}) as $c |
         (if (($p.lastSeen//0)<$now-1200) then $c+{bad:0,good:0} else $c end) as $c |
+        # Temperature counters use distinct native readings and elapsed time.
+        # Retire old below-limit advisory state without calling it a recovery.
+        (if $o.thermalPolicy==1 then
+           $c+{thermalPolicy:1,temperature:$o.temperature,warningTemperature:$o.warningTemperature,
+             criticalTemperature:$o.criticalTemperature,mover:$o.mover,
+             lastMoverActiveAt:(if $o.mover=="active" then $now else ($p.lastMoverActiveAt//0) end),
+             moverFinishedObservedAt:(if $p.mover=="active" and $o.mover=="inactive" then $now else ($p.moverFinishedObservedAt//0) end),
+             peakTemperature:(if $p.active==true or ($p.bad//0)>0 then ([$p.peakTemperature//$o.temperature,$o.temperature]|max) else $o.temperature end)} |
+           if $p.active==true and $p.thermalPolicy!=1 and $p.severity!="critical" and $o.temperature<$o.warningTemperature then
+             .+{active:false,pending:"",bad:0,good:0,policyReconciledAt:$now,policyNote:"Earlier below-warning advisory retired; no overheating recovery inferred."}
+           else . end
+         else $c end) as $c |
+        ($c.active==true) as $wasActive |
         if ($o.delegated//false) then .conditions[$o.id]=($c+{active:false,pending:"",bad:0,good:0,delegatedTo:"host_health_monitor"})
+        elif ($o.evidenceAt!=null and ($p.evidenceAt//0)>=$o.evidenceAt and $o.severity!="critical") then .
         elif ($o.severity=="warning" or $o.severity=="critical") then
-          ($c+{bad:($c.bad+1),good:0}) as $c |
+          ($c+{bad:($c.bad+1),good:0,coolSince:0,hotSince:(if $c.bad==0 then $now else ($p.hotSince//$now) end),evidenceAt:($o.evidenceAt//$p.evidenceAt)}) as $c |
           (if $o.severity=="critical" then $o.confirmations else 3 end) as $required |
-          if $c.bad >= $required then
-            .conditions[$o.id]=($c+{active:true,severity:$o.severity} |
-              if ($p.active!=true or $p.severity!=$o.severity or ($now-($p.notifiedAt//0)>=86400 and ($p.pending//"")==""))
-              then .pending=(if $p.active!=true then "RAISED" elif $p.severity!=$o.severity then "SEVERITY CHANGED" else "REMINDER" end) else . end)
+          if $c.bad >= $required and ($o.thermalPolicy!=1 or $o.severity=="critical" or $wasActive or $now-$c.hotSince>=600) then
+            .conditions[$o.id]=($c+{active:true,severity:(if $o.thermalPolicy==1 and $wasActive and $p.severity=="critical" then "critical" else $o.severity end),
+              incidentStartedAt:(if $wasActive then ($p.incidentStartedAt//$p.hotSince//$now) else $now end)} |
+              if ($p.active!=true or $p.severity!=.severity or ($now-($p.notifiedAt//0)>=86400 and ($p.pending//"")==""))
+              then .pending=(if $p.active!=true then "RAISED" elif $p.severity!=.severity then "SEVERITY CHANGED" else "REMINDER" end) else . end)
           else .conditions[$o.id]=$c end
         elif $o.severity=="ok" then
-          ($c+{bad:0,good:($c.good+1)}) as $c |
-          .conditions[$o.id]=(if $p.active==true and $c.good>=2 then $c+{active:false,pending:"RECOVERED"} else $c end)
-        else .conditions[$o.id]=($c+{bad:0,good:0}) end) |
+          ($c+{bad:0,good:($c.good+1),coolSince:(if $c.good==0 then $now else ($p.coolSince//$now) end),evidenceAt:($o.evidenceAt//$p.evidenceAt)}) as $c |
+          .conditions[$o.id]=(if $wasActive and $c.good>=2 and ($o.thermalPolicy!=1 or ($c.good>=4 and $now-$c.coolSince>=900)) then $c+{active:false,pending:(if $o.thermalPolicy!=1 or (($p.notifiedAt//0)>0 and ($p.notifiedAt//0)>=($p.incidentStartedAt//$p.hotSince//0)) then "RECOVERED" else "" end),recoveredAt:$now} else $c end)
+        else .conditions[$o.id]=($c+{bad:0,good:0,coolSince:0,hotSince:0}) end) |
       # Removed hardware is retired, never described as a proven recovery.
       .conditions |= with_entries(select(.value.active==true or (.value.pending//"")!="" or .value.lastSeen >= $now-604800)) |
       .baselines.network |= with_entries(select(.value.at >= $now-604800)) |
+      . as $state |
+      (if (.hardware.replaced|type)=="object" then
+         .hardware.replaced |= with_entries(select(($state.conditions["replacement:"+.key].good//0)<2))
+       else . end) |
       .lastSampleAt=$now' <<< "$HH_STATE") || return 1
     HH_PENDING_BODY=$(jq -r '
       [.conditions|to_entries[]|select((.value.pending//"")!="")]|sort_by(if .value.severity=="critical" then 0 else 1 end,.key)|.[0:24] as $events | if ($events|length)==0 then empty else
       "Needs attention: "+([$events[]|select(.value.active==true)]|length|tostring)+" | Recovered: "+([$events[]|select(.value.pending=="RECOVERED")]|length|tostring)+"\n\n"+
       ($events|group_by(.value.title)|sort_by([if any(.[];.value.active==true and .value.severity=="critical") then 0 elif any(.[];.value.active==true) then 1 else 2 end,.[0].value.title])|
        map("- "+.[0].value.title+(if any(.[];.value.active==true) then " — NEEDS ATTENTION" else " — RECOVERED" end)+
-         "\n  Finding: "+([.[].value.detail|if length>600 then .[:600]+"…" else . end]|unique|join("; "))+
-         "\n  Action taken: "+(if all(.[];.value.pending=="RECOVERED") then "Recovery confirmed on two fresh observations." else "Condition checked and recorded; notification delivery tracked." end)+
+         "\n  Finding: "+([.[]|.value|.detail+(if .thermalPolicy==1 then " Peak="+(.peakTemperature|tostring)+"C; elapsed="+(((.lastSeen-(.hotSince//.lastSeen))/60|floor)|tostring)+" min."+(if (.moverFinishedObservedAt//0)>0 then " Mover finish observed "+(((.lastSeen-.moverFinishedObservedAt)/60|floor)|tostring)+" min ago." else "" end) else "" end)|if length>600 then .[:600]+"…" else . end]|unique|join("; "))+
+         "\n  Action taken: "+(if all(.[];.value.pending=="RECOVERED") then (if any(.[];.value.thermalPolicy==1) then "Sustained cooling confirmed; routine monitoring continues." else "Recovery confirmed on two fresh observations." end) else "Condition checked and recorded; notification delivery tracked." end)+
          (if any(.[];.value.active==true) then "\n  Next step: "+([.[]|select(.value.active==true)|.value.action // "Review the reported device or service"|split(". No ")[0]|split("; no ")[0]]|unique|join("; ")) else "" end))|join("\n\n")) end' <<< "$HH_STATE")
 
     HH_PENDING_IMPORTANCE=$(jq -r 'if any(.conditions[];(.pending//"")!="" and .active==true and .severity=="critical") then "alert" elif any(.conditions[];(.pending//"")!="" and .active==true) then "warning" else "normal" end' <<< "$HH_STATE")
+    local hardware_notice
+    hardware_notice=$(jq -r '.hardware.pending[]?' <<< "$HH_STATE") || return 1
+    if [[ -n "$hardware_notice" ]]; then
+        HH_PENDING_BODY+=${HH_PENDING_BODY:+$'\n\n'}"HARDWARE INVENTORY CHANGED"$'\n'"$hardware_notice"
+    fi
 }
 hh_save() {
     local receipt info mirror_at combined

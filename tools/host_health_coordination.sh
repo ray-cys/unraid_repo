@@ -110,7 +110,8 @@ hc_disk_temperatures() {
         hh_observe monitor:disk-temperatures warning 'Native disk temperatures unavailable' 'Unraid disk metadata is missing or older than 15 minutes; no SMART read or disk wake was performed.' 3
         return
     fi
-    local limits='{}'
+    local limits='{}' mover=inactive
+    if pgrep -f '^/bin/bash /usr/local/sbin/mover|^/usr/local/sbin/mover' >/dev/null 2>&1;then mover=active;fi
     if [[ ${HC_DAILY_SNAPSHOT:-} != '' ]];then limits=$(jq -c '.thresholds//{}' <<< "$HC_DAILY_SNAPSHOT");fi
     while IFS=$'\t' read -r slot dev native_id temp;do
         [[ "$dev" =~ ^(sd[a-z]+|nvme[0-9]+n[0-9]+)$ && -n "$native_id" && "$native_id" != none ]] || continue
@@ -129,9 +130,13 @@ hc_disk_temperatures() {
             continue
         fi
         severity=ok;((temp>=warn)) && severity=warning;((temp>=crit)) && severity=critical
-        if [[ "$severity" == ok ]] && jq -e --arg id "$id" '.conditions[$id].active==true' <<< "$HH_STATE" >/dev/null && ((temp>warn-3));then severity=warning;fi
-        hh_observe "$id" "$severity" "Disk temperature $label" "$dev: ${temp}C; warning=${warn}C, critical=${crit}C; source=Unraid native metadata; no SMART polling or disk wake." 1
-        HH_OBSERVATIONS=$(jq -c --arg id "$id" --arg device "/dev/$dev" 'map(if .id==$id then .+{device:$device} else . end)' <<< "$HH_OBSERVATIONS")
+        # Early warmth is visible in console/state only. Active incidents need
+        # fresh readings at least 5 C below warning for a sustained cooldown.
+        if [[ "$severity" == ok ]] && jq -e --arg id "$id" '.conditions[$id].active==true and .conditions[$id].thermalPolicy==1' <<< "$HH_STATE" >/dev/null && ((temp>warn-5));then severity=warning;fi
+        local advisory=''
+        ((temp>=warn-5 && temp<warn)) && advisory=' Early heat advisory (log only unless an overheating incident is still cooling).'
+        hh_observe "$id" "$severity" "Disk temperature $label" "$slot ($dev): ${temp}C; warning=${warn}C, critical=${crit}C; Mover=$mover.$advisory No SMART polling or disk wake." 1 "$stamp"
+        HH_OBSERVATIONS=$(jq -c --arg id "$id" --arg device "/dev/$dev" --arg mover "$mover" --argjson temp "$temp" --argjson warn "$warn" --argjson crit "$crit" 'map(if .id==$id then .+{device:$device,thermalPolicy:1,temperature:$temp,warningTemperature:$warn,criticalTemperature:$crit,mover:$mover} else . end)' <<< "$HH_OBSERVATIONS")
         # A daily fallback incident keeps its recovery ownership until confirmed.
         if [[ ${HC_DAILY_SNAPSHOT:-} != '' ]] && jq -e --arg device "/dev/$dev" '.freshness=="CURRENT" and any(.findings[]?;.device==$device and (.id|endswith("|temp")))' <<< "$HC_DAILY_SNAPSHOT" >/dev/null;then
             HH_OBSERVATIONS=$(jq -c --arg id "$id" 'map(if .id==$id then .+{delegated:true} else . end)' <<< "$HH_OBSERVATIONS")
@@ -143,6 +148,7 @@ hc_disk_temperatures() {
     if ((count==0));then hh_observe monitor:disk-temperatures unknown 'Native disk temperature coverage' 'No eligible device identities found in current Unraid metadata.'
     else hh_observe monitor:disk-temperatures ok 'Native disk temperature coverage' "$count device(s) inventoried; sleeping/unverified readings are deferred explicitly.";fi
 }
+
 hc_combined_health() {
     local observations="$1" state="$2" now="$3" daily active storage
     daily=${HC_DAILY_SNAPSHOT:-};[[ -n "$daily" ]] || daily=$(hc_daily_snapshot "$now") || daily='{"freshness":"UNVERIFIED","executionStatus":"unverified","findings":[]}'

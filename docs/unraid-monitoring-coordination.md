@@ -223,3 +223,20 @@ An image rebuild still qualifies for normal updates. Every installation must pas
 its exact approved digest, retained configuration and readiness checks; an unchanged
 application version never excuses a digest mismatch. Older journals without version
 evidence are not retrospectively guessed.
+
+### Disk heat during Mover
+
+The fast watchdog reads fresh Unraid disk metadata without waking drives.
+Below-warning warmth (within 5 C) stays in console/state and does not email.
+Warning thresholds remain HDD 55 C, SATA SSD 65 C, NVMe 70 C, with validated
+daily-monitor overrides. A warning needs three distinct fresh readings spanning
+at least 10 minutes; critical temperatures (60/70/80 C by class) alert immediately.
+Mover never suppresses thermal protection. Alerts include current/peak temperature,
+thresholds, elapsed incident time and observed Mover activity/finish context.
+
+Recovery needs four fresh readings at least 5 C below warning, spanning at least
+15 minutes. Missing or sleeping readings never prove recovery. Recovery emails
+are only queued for incidents previously delivered; early advisory state from the
+previous policy is retired silently if currently below warning, without claiming
+an overheating recovery. Daily SMART findings keep their existing ownership.
+No Mover schedule, fan settings, firmware limits or application settings change.
