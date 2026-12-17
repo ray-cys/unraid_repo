@@ -25,7 +25,11 @@ docker(){
 # Production timeouts launch executable Docker, not the shell fixture. Route
 # bounded fixture calls to the mock so CI never depends on a real daemon.
 timeout(){ [[ ${1:-} != --kill-after=* ]] || shift;shift;"$@"; }
-sleep(){ :; }
+# Drive the timeout deterministically: a one-second wall-clock allowance can
+# expire before the first probe when profiling crosses a second boundary.
+MOCK_EPOCH=$(command date +%s)
+date(){ if [[ "$*" == +%s ]];then printf '%s\n' "$MOCK_EPOCH";else command date "$@";fi; }
+sleep(){ MOCK_EPOCH=$((MOCK_EPOCH+${1:-1})); }
 DOCKER_WATCHDOG_SCRIPT="$work/provider.sh"
 printf '#!/bin/bash\ncat "%s/readiness.json"\n' "$work" > "$DOCKER_WATCHDOG_SCRIPT"
 APPDATA_READINESS_WAIT_SECONDS=1
