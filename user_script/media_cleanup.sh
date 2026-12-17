@@ -1,6 +1,6 @@
 #!/bin/bash
 # Release version: bump for every deployed code change; descriptions stay user-owned.
-MC_VERSION="1.32.0"
+MC_VERSION="1.33.0"
 # Version lookup exits before logging, locks, state, Docker or network activity.
 if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == --version ]]; then
     printf 'media_cleanup.sh %s\n' "$MC_VERSION"
@@ -1540,7 +1540,7 @@ mc_help() {
     printf '%s\n' "media_cleanup.sh $MC_VERSION" \
       'Usage: /bin/bash SCRIPT [all [--dry-run|--execute]|--dry-run|--execute|--flush-notifications|--status|--version|--help]' \
       '       /bin/bash SCRIPT arr [all|sonarr|radarr|--list-pending|--resolve-pending ID NOTE] [--dry-run|--execute]' \
-      '       /bin/bash SCRIPT sab [--dry-run|--execute|--no-purge|--inspect|--restore WRAPPER|--pending-operations|--resolve-operation ID NOTE|--recover-orphan NAME --execute]' \
+      '       /bin/bash SCRIPT sab [--dry-run|--execute|--no-purge|--empty-folders-only|--inspect|--restore WRAPPER|--pending-operations|--resolve-operation ID NOTE|--recover-orphan NAME --execute]' \
       '--state-retention [all|sonarr|radarr]: read saved pruning ages/protection reasons; no API or media access.' \
       '--status: saved full-run, latest invocation and per-module outcomes; no API, media scan or cleanup.' \
       'No arguments: Arr with up to three fresh confirmation passes separated by five minutes, then SAB cleanup/retention once; one daily grouped notification. Shared 45-minute runtime and all action guards apply.' \
@@ -1806,7 +1806,8 @@ mc_main() {
       oldphase=$(jq -r '.phase // "unknown"' "$MC_ROOT/receipts/latest-run.json")
     fi
     MC_TMP=$(mktemp -d /tmp/media-cleanup.XXXXXX) || return 1
-    MC_MODE="$MC_ROUTE"; [[ "$MC_ROUTE" != all || "$MC_DRY_RUN" != true ]] || MC_MODE=--dry-run
+    MC_MODE="$MC_ROUTE"; [[ " ${MC_ARGS[*]} " != *" --empty-folders-only "* ]] || MC_MODE=sab-empty-folders
+    [[ "$MC_ROUTE" != all || "$MC_DRY_RUN" != true ]] || MC_MODE=--dry-run
     MC_DONE=false;MC_RESULT=RUNNING;MC_OUTCOMES="";MC_ACTIVE_MODULE=startup;MC_CHILD_PID="";MC_BRIDGE_ACTIVE=true
     printf '[]\n' >"$MC_TMP/outcomes.json"
     trap mc_finalizer EXIT
@@ -1939,7 +1940,7 @@ mc_parse_cli() {
             --execute) mc_execution_flag false || return 2;;
             --restore|--recover-orphan) (( $#>=1 )) || return 2; MC_ARGS+=("$arg" "$1");shift;;
             --resolve-operation) (( $#>=2 )) || return 2; MC_ARGS+=("$arg" "$1" "$2");shift 2;;
-            --no-purge|--purge|--inspect|--pending-operations|--help|--version) MC_ARGS+=("$arg");;
+            --no-purge|--purge|--inspect|--pending-operations|--empty-folders-only|--help|--version) MC_ARGS+=("$arg");;
             *) return 2;;
           esac
         done;;
@@ -2176,7 +2177,7 @@ mc_module_metrics() {
        --argjson remaining "${SAB_PURGE_REMAINING:-0}" --argjson protected "${QUEUE_PROTECTED:-0}" --argjson unproven "${HISTORY_UNPROVEN:-0}" \
        --argjson unverified "${DESTINATION_UNVERIFIED:-0}" --argjson backups "$((${NZB_BACKUPS_REMOVED:-0}+${APP_BACKUPS_REMOVED:-0}))" \
        --argjson errors "${ERRORS:-0}" --argjson remainingWrappers "$((${SAB_EXPIRED_WRAPPERS:-0}-${PURGED:-0}))" \
-       --argjson oldest "${SAB_OLDEST_EXPIRED_EPOCH:-0}" '{oldestEligibleQuarantineEpoch:$oldest,remainingExpiredWrappers:$remainingWrappers,scanned:$scanned,quarantined:$quarantined,purgedWrappers:$purged,purgedBytes:$bytes,
+       --argjson empty "${SAB_EMPTY_FOLDERS_REMOVED:-0}" --argjson oldest "${SAB_OLDEST_EXPIRED_EPOCH:-0}" '{emptyReleaseFoldersRemoved:$empty,oldestEligibleQuarantineEpoch:$oldest,remainingExpiredWrappers:$remainingWrappers,scanned:$scanned,quarantined:$quarantined,purgedWrappers:$purged,purgedBytes:$bytes,
          incrementallyPurgedFiles:$files,partialWrappers:$partial,remainingPurgeDeferrals:$remaining,
          protectedByQueue:$protected,importProofUnproven:$unproven,destinationUnverified:$unverified,routineBackupsExpired:$backups,errors:$errors}' ;;
   esac
@@ -8420,7 +8421,7 @@ set -uo pipefail
 # CONFIGURATION
 ###############################################################################
 
-VERSION="2.10.0"
+VERSION="2.11.0"
 
 # ---------------------------------------------------------------------------
 # Execution behavior
@@ -8869,6 +8870,7 @@ Options:
   --execute     Enable backup deletion and quarantine operations.
   --purge       Enable delayed quarantine purge.
   --no-purge    Disable delayed quarantine purge.
+  --empty-folders-only Check exact move receipts and remove empty release folders only; category roots and payloads retained.
   --inspect     List quarantine payloads, original paths, state and retention age; change nothing.
   --recover-orphan NAME Retry one exact native SAB orphan; requires --execute to submit.
                         Reuses retained data; never deletes an incomplete folder.
@@ -8896,6 +8898,7 @@ parse_args() {
       --pending-operations) CLI_OPERATION=pending ;;
       --resolve-operation) [[ $# -ge 3 ]] || { usage >&2; exit 2; }; CLI_OPERATION=resolve; CLI_OPERATION_ID="$2"; CLI_OPERATION_NOTE="$3"; shift 2 ;;
       --inspect) CLI_OPERATION=inspect ;;
+      --empty-folders-only) CLI_OPERATION=empty-folders ;;
       --recover-orphan) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; CLI_OPERATION=recover-orphan; CLI_WRAPPER="$2"; shift ;;
       --restore) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; CLI_OPERATION=restore; CLI_WRAPPER="$2"; shift ;;
       --version) printf 'sabnzbd_cleanup.sh %s\n' "$VERSION"; exit 0 ;;
@@ -11314,6 +11317,171 @@ process_pack_cleanup() {
 }
 # END EMBEDDED MEDIA PACK ENGINE
 
+# BEGIN SAB EMPTY RELEASE FOLDERS
+# Receipt-backed housekeeping only; never remove payload or category roots.
+sab_empty_folder_record() {
+    is_true "$DRY_RUN" && return 0
+    local source="$1" folder="$2" status="$3" detail="$4" file="$MC_ROOT/receipts/sab/source-removals.json" temp
+    if [[ "${SAB_EMPTY_PROOF_KIND:-}" == native-completed-job ]];then
+        file="$MC_ROOT/receipts/sab/empty-release-folders.json"
+        [[ ! -L "$file" ]] || return 1
+        [[ -e "$file" ]] || printf '{"schema":1,"records":{}}' >"$file"
+        temp=$(mktemp "$TMP_DIR/.empty-native.XXXXXX") || return 1
+        jq --arg folder "$folder" --arg status "$status" --arg detail "$detail" --argjson row "$SAB_EMPTY_ROW" --argjson now "$(date +%s)" '
+          if .schema!=1 or (.records|type)!="object" then error("Invalid empty-folder receipt") else
+          .records[$folder]={path:$folder,status:$status,detail:$detail,downloadId:$row.downloadId,
+            proofKind:"native-completed-job",sab:$row.sab,observedAt:$now} |
+          .records|=with_entries(select(.value.observedAt>=$now-90*86400)) |
+          .records|=(to_entries|sort_by(.value.observedAt)|.[-2000:]|from_entries) end' "$file" >"$temp" && ops_publish_checkpoint "$temp" "$file"
+        return $?
+    fi
+    temp=$(mktemp "$TMP_DIR/.empty-folder.XXXXXX") || return 1
+    jq --arg source "$source" --arg folder "$folder" --arg status "$status" --arg detail "$detail" --argjson now "$(date +%s)" '
+      if .records[$source].action!="quarantined" then error("Source receipt changed") else
+      .records[$source].emptyFolder={path:$folder,status:$status,detail:$detail,observedAt:$now} end' "$file" >"$temp" && ops_publish_checkpoint "$temp" "$file"
+}
+
+sab_empty_folder_referenced() {
+    local folder="$1" native="$2" id="$3" rc=0
+    jq -en --arg folder "$folder" --arg native "$native" --arg base "${folder##*/}" --arg id "${id,,}" \
+      --slurpfile sab "$SAB_QUEUE_FILE" --slurpfile history "$SAB_HISTORY_FILE" \
+      --slurpfile sonarr "$SONARR_QUEUE_FILE" --slurpfile radarr "$RADARR_QUEUE_FILE" '
+      def ref: . as $v | type=="string" and (.==$base or .==$folder or startswith($folder+"/") or
+        .==$native or startswith($native+"/") or
+        (startswith("/") and .!="/" and (($folder|startswith($v+"/")) or ($native|startswith($v+"/")))));
+      [ $sab[0].queue.slots[], ($history[0][]|select((.status//""|ascii_downcase)!="completed")),
+        $sonarr[0].records[], $radarr[0].records[] ] |
+      any(.[]; ((.nzo_id//.downloadId//""|ascii_downcase)==$id) or
+        any([.filename,.name,.title,.storage,.path,.outputPath][]?; ref))' >/dev/null 2>&1 || rc=$?
+    # Invalid/unavailable evidence protects the folder too.
+    ((rc!=1))
+}
+
+sab_empty_references_valid() {
+    jq -e '(.queue.slots|type)=="array"' "$SAB_QUEUE_FILE" >/dev/null &&
+    jq -e 'type=="array"' "$SAB_HISTORY_FILE" >/dev/null &&
+    jq -e '(.records|type)=="array" and (.totalRecords|type)=="number" and (.records|length)==.totalRecords' "$SONARR_QUEUE_FILE" >/dev/null &&
+    jq -e '(.records|type)=="array" and (.totalRecords|type)=="number" and (.records|length)==.totalRecords' "$RADARR_QUEUE_FILE" >/dev/null
+}
+
+sab_reconcile_quarantined_source() {
+    # A missing source alone is never success. Require this exact policy/job's
+    # durable move receipt, the same native job tuple, and a still-absent source.
+    [[ "${POLICY_CLEANUP_MATCHED:-false}" == true ]] || return 1
+    local owner="$1" id="$2" item="$3" file="$MC_ROOT/receipts/sab/source-removals.json" row source root dest
+    [[ -f "$file" && ! -L "$file" ]] || return 1
+    row=$(jq -ec --arg app "$owner" --arg id "${id,,}" --argjson item "$item" --slurpfile p "$TMP_DIR/policy-cleanup-match.json" '
+      [.records[]|select(.action=="quarantined" and .sourceAbsent==true and .app==$app and .downloadId==$id and
+       .policyStartedAt==$p[0].startedAt and .targetId==$p[0].targetId and
+       .sab==($item|{nzo_id,name,storage,completed,category}))]|if length==1 then .[0] else empty end' "$file") || return 1
+    source=$(jq -r .originalPath <<<"$row");dest=$(jq -r .destination <<<"$row");root=$(root_for_owner "$owner")
+    [[ "$source" == "$root/"* && ! -e "$source" && ! -L "$source" && $(realpath -m -- "$source") == "$source" ]] || return 1
+    policy_cleanup_record quarantined 'Earlier downloaded-copy quarantine verified from exact move receipt; no repeat payload action' "$source" "$dest" || return 2
+    sab_cleanup_blocker "$id" "$owner" 'Earlier downloaded copy already quarantined; exact receipt verified; library files unchanged' resolved || return 2
+}
+
+process_empty_release_folders() {
+    local file="$MC_ROOT/receipts/sab/source-removals.json" list="$TMP_DIR/empty-release-candidates.jsonl"
+    local row source owner id root rel folder native identity stamp entries refreshed=0 now
+    if [[ -e "$file" || -L "$file" ]];then
+      [[ -f "$file" && ! -L "$file" ]] || return 1
+      jq -e '.schema==1 and (.records|type)=="object"' "$file" >/dev/null || return 1
+    jq -c '.records|to_entries[]|select(.key==.value.originalPath and .value.action=="quarantined" and .value.sourceAbsent==true and
+      (.value.app=="Sonarr" or .value.app=="Radarr") and (.value.at|type)=="number" and .value.at>0 and .value.at==(.value.at|floor) and
+      (.value.downloadId|type)=="string" and ((.value.emptyFolder.status//"")|IN("removed","absent")|not))|.value' "$file" >"$list" || return 1
+    else : >"$list";fi
+    # Index only empty immediate children of completed categories; never walk a
+    # library or compare every historical job through separate shell processes.
+    local empty="$TMP_DIR/empty-release-paths" catroot
+    : >"$empty"
+    for owner in Sonarr Radarr;do
+        catroot=$(root_for_owner "$owner")
+        [[ -n "$catroot" && -d "$catroot" && ! -L "$catroot" && $(realpath -e -- "$catroot") == "$catroot" ]] || return 1
+        find "$catroot" -mindepth 1 -maxdepth 1 -type d -empty -print0 >>"$empty" || return 1
+    done
+    jq -Rs 'split("\u0000")|map(select(length>0))' "$empty" >"$empty.json" || return 1
+    # Completed native jobs also prove an idle release boundary; no import or
+    # payload-disposal authority is inferred. They keep the ordinary age guard.
+    jq -c --arg native "${SAB_CONTAINER_COMPLETE_ROOT:-}" --arg host "$SAB_COMPLETE_ROOT" \
+      --arg tv "${SAB_TV_CATEGORY:-tv}" --arg movie "${SAB_MOVIE_CATEGORY:-movie}" \
+      --arg tvRoot "$(root_for_owner Sonarr)" --arg movieRoot "$(root_for_owner Radarr)" --slurpfile folders "$empty.json" '
+      .[]|select((.status//""|ascii_downcase)=="completed" and (.storage|type)=="string" and (.nzo_id|type)=="string")|
+      . as $job|(.category//""|ascii_downcase) as $cat|
+      (if $cat==($tv|ascii_downcase) then "Sonarr" elif $cat==($movie|ascii_downcase) then "Radarr" else "" end) as $app|
+      select($app!="")|
+      (if (.storage|startswith($host+"/")) then .storage
+       elif $native!="" and (.storage|startswith($native+"/")) then $host+(.storage|ltrimstr($native)) else "" end) as $source|
+      (if $app=="Sonarr" then $tvRoot else $movieRoot end) as $root|
+      select($source|startswith($root+"/"))|
+      ($root+"/"+($source|ltrimstr($root+"/")|split("/")[0])) as $folder|
+      select($folders[0]|index($folder)!=null)|
+      (.completed|tonumber?) as $at|select($source!="" and $at>0 and $at==($at|floor))|
+      {originalPath:$source,app:$app,downloadId:(.nzo_id|ascii_downcase),at:$at,proofKind:"native-completed-job",
+       sab:($job|{nzo_id,name,storage,completed,category})}' "$SAB_HISTORY_FILE" >>"$list" || return 1
+    while IFS= read -r row;do
+        mc_work_allowed sab || return 21
+        SAB_EMPTY_ROW="$row";SAB_EMPTY_PROOF_KIND=$(jq -r '.proofKind//"quarantine-receipt"' <<<"$row")
+        source=$(jq -r .originalPath <<<"$row");owner=$(jq -r .app <<<"$row");id=$(jq -r .downloadId <<<"$row")
+        [[ "$id" =~ ^[A-Za-z0-9-]+$ ]] || continue
+        root=$(root_for_owner "$owner")
+        [[ -n "$root" && -d "$root" && ! -L "$root" && $(realpath -e -- "$root") == "$root" && "$source" == "$root/"* ]] || continue
+        [[ $(realpath -m -- "$source") == "$source" ]] || continue
+        rel=${source#"$root/"};rel=${rel%%/*}
+        [[ -n "$rel" && "$rel" != . && "$rel" != .. && "$rel" != __ADMIN__ && "$rel" != _ADMIN_ ]] || continue
+        folder="$root/$rel"
+        if [[ ! -e "$folder" && ! -L "$folder" ]] && [[ $(jq -r '.emptyFolder.status//""' <<<"$row") == intent ]];then
+            sab_empty_folder_record "$source" "$folder" absent 'Earlier folder-removal intent reconciled by current absence; no new deletion' || return 1
+            continue
+        fi
+        [[ -n "${SAB_CONTAINER_COMPLETE_ROOT:-}" && "$folder" == "${SAB_COMPLETE_ROOT%/}/"* ]] || continue
+        [[ -d "$folder" && ! -L "$folder" && $(realpath -e -- "$folder") == "$folder" ]] || continue
+        # No directory walk: rmdir is allowed only for an empty release boundary.
+        entries=$(find "$folder" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || continue
+        [[ -z "$entries" ]] || continue
+        stamp=$(stat -c %Y -- "$folder") || return 1
+        if [[ "$SAB_EMPTY_PROOF_KIND" == native-completed-job ]];then
+            now=$(date +%s)
+            ((now-stamp>=${MIN_PATH_STABLE_HOURS:-24}*3600 && now-$(jq -r .at <<<"$row")>=${MIN_COMPLETED_AGE_HOURS:-24}*3600)) || continue
+        else ((stamp<=$(jq -r .at <<<"$row")+60)) || continue;fi
+        # A manual restore/request always vetoes automatic housekeeping.
+        if [[ -f "$file" ]] && jq -e --arg folder "$folder" 'any(.records[];
+          (.action=="restored" or .action=="restore_requested") and
+          (.originalPath==$folder or (.originalPath|startswith($folder+"/"))))' "$file" >/dev/null;then continue;fi
+        identity=$(stat -c '%d:%i:%f:%y:%z' -- "$folder") || return 1
+        now=$(date +%s)
+        if ((now-refreshed>=30));then
+            fetch_sab_history && refresh_active_state && sab_empty_references_valid || { log WARNING 'Empty release folders preserved: fresh complete SAB/Arr references unavailable';return 1; }
+            refreshed=$now
+        fi
+        native="${SAB_CONTAINER_COMPLETE_ROOT%/}${folder#"${SAB_COMPLETE_ROOT%/}"}"
+        if sab_empty_folder_referenced "$folder" "$native" "$id";then
+            log DEBUG "Empty release folder preserved: current SAB/Arr reference: $folder";continue
+        fi
+        check_mover_guard 'before empty release folder removal' || return $?
+        if is_true "$DRY_RUN";then log INFO "DRY RUN: would remove empty download folder: $folder; no payload files deleted";continue;fi
+        sab_empty_folder_record "$source" "$folder" intent 'Fresh references checked; rmdir only; no payload deletion authorized' || return 1
+        # Anchor the category directory and recheck the exact candidate inode.
+        if (cd -P -- "$root" && [[ ! -L "./$rel" && $(stat -c '%d:%i:%f:%y:%z' -- "./$rel") == "$identity" ]] && rmdir -- "./$rel");then
+            sab_empty_folder_record "$source" "$folder" removed 'Empty download folder removed; no payload files deleted' || return 1
+            SAB_EMPTY_FOLDERS_REMOVED=$((${SAB_EMPTY_FOLDERS_REMOVED:-0}+1))
+            RECOVERY_DETAILS+=("Empty download folder removed: $folder; no payload files deleted; category root retained.")
+            log INFO "Empty download folder removed: $folder; no payload files deleted; category root retained."
+            if jq -e '(.sab|type)=="object" and (.policyStartedAt|type)=="number"' <<<"$row" >/dev/null;then
+                local reconcile_rc=0 item
+                item=$(jq -c .sab <<<"$row")
+                POLICY_CLEANUP_MATCHED=false
+                policy_cleanup_match "$owner" "$id" "$item" || true
+                sab_reconcile_quarantined_source "$owner" "$id" "$item" || reconcile_rc=$?
+                ((reconcile_rc!=2)) || return 1
+            fi
+        else
+            sab_empty_folder_record "$source" "$folder" preserved 'Folder changed, became nonempty or could not be removed; retained for recheck' || return 1
+            log INFO "Empty release folder changed or could not be removed; preserved: $folder"
+        fi
+    done <"$list"
+}
+# END SAB EMPTY RELEASE FOLDERS
+
 process_completed_jobs() {
   local item
   local status
@@ -11416,6 +11584,10 @@ process_completed_jobs() {
     source_path="$(resolve_sab_path "$item" "$root" || true)"
 
     if [[ -z "$source_path" || ! -e "$source_path" ]]; then
+      local reconcile_rc=0
+      sab_reconcile_quarantined_source "$owner" "$download_id" "$item" || reconcile_rc=$?
+      ((reconcile_rc!=0)) || continue
+      ((reconcile_rc!=2)) || return 1
       ((PATH_MISSING++)) || true
       policy_cleanup_record source_unverified 'Source path missing or unmappable; absence alone does not prove cleanup' "$source_path" || return 1
       continue
@@ -11571,7 +11743,7 @@ notify_summary() {
   # create an email by itself; include those details when payload actions,
   # recovery or an exception already justify the daily grouped report. Keep
   # routine backup filenames in the log so they cannot create days of overflow.
-  local changed=$((QUARANTINED+PURGED+RECOVERED))
+  local changed=$((QUARANTINED+PURGED+RECOVERED+${SAB_EMPTY_FOLDERS_REMOVED:-0}))
   local warnings="$OPS_ATTENTION_DETAILS" signature previous="" mode="EXECUTE" importance=normal message detail shown=0
   if [[ -s "${OPS_ATTENTION_FILE:-}" ]]; then warnings=$(cat "$OPS_ATTENTION_FILE"); fi
   signature=$(printf '%s' "$BACKUP_CLEANUP_STATUS|$STRANDED_CLEANUP_STATUS|$QUARANTINE_PURGE_STATUS|$warnings" | sha256sum | cut -d ' ' -f1)
@@ -11589,6 +11761,7 @@ notify_summary() {
   message="SABnzbd Cleanup v$VERSION | Mode: $mode"$'\n'
   message+="Backup cleanup: $BACKUP_CLEANUP_STATUS; removed $NZB_BACKUPS_REMOVED NZB backup(s), $APP_BACKUPS_REMOVED application backup(s), $(bytes_human "$((NZB_BACKUP_BYTES+APP_BACKUP_BYTES))") eligible."$'\n'
   message+="Completed downloads: $STRANDED_CLEANUP_STATUS; quarantined $QUARANTINED payload(s), $(bytes_human "$BYTES_QUARANTINED")."$'\n'
+  message+="Empty release folders removed: ${SAB_EMPTY_FOLDERS_REMOVED:-0}; no payload files deleted by folder housekeeping."$'\n'
   message+="Library videos: unchanged by SAB cleanup; quarantine/purge counts refer to downloaded copies only."$'\n'
   message+="Working folders: inspected=$ORPHANS_SCANNED; protected=$ORPHANS_PROTECTED; awaiting stable observations=$ORPHANS_WAITING; unverified=$ORPHANS_UNVERIFIED; quarantined=$ORPHANS_QUARANTINED."$'\n'
   message+="Quarantine purge: $QUARANTINE_PURGE_STATUS; purged $PURGED payload(s), $(bytes_human "$BYTES_PURGED"). Recovered interrupted actions: $RECOVERED."$'\n'
@@ -11622,7 +11795,7 @@ log_detail_list() {
 }
 
 print_summary() {
-  log INFO "SUMMARY | backups=$BACKUP_CLEANUP_STATUS removed=$((NZB_BACKUPS_REMOVED+APP_BACKUPS_REMOVED)) | stranded=$STRANDED_CLEANUP_STATUS quarantined=$QUARANTINED bytes=$BYTES_QUARANTINED | purge=$QUARANTINE_PURGE_STATUS purged=$PURGED bytes=$BYTES_PURGED | orphans=$ORPHANS_SCANNED protected=$ORPHANS_PROTECTED waiting=$ORPHANS_WAITING unverified=$ORPHANS_UNVERIFIED quarantined=$ORPHANS_QUARANTINED | recovered=$RECOVERED errors=$ERRORS runtime=$(runtime)"
+  log INFO "SUMMARY | backups=$BACKUP_CLEANUP_STATUS removed=$((NZB_BACKUPS_REMOVED+APP_BACKUPS_REMOVED)) | stranded=$STRANDED_CLEANUP_STATUS quarantined=$QUARANTINED bytes=$BYTES_QUARANTINED | purge=$QUARANTINE_PURGE_STATUS purged=$PURGED bytes=$BYTES_PURGED | orphans=$ORPHANS_SCANNED protected=$ORPHANS_PROTECTED waiting=$ORPHANS_WAITING unverified=$ORPHANS_UNVERIFIED quarantined=$ORPHANS_QUARANTINED | empty-folders=${SAB_EMPTY_FOLDERS_REMOVED:-0} recovered=$RECOVERED errors=$ERRORS runtime=$(runtime)"
   if [[ "${LOG_LEVEL^^}" == DEBUG ]]; then
     log_detail_list "Quarantine details:" "${QUARANTINE_DETAILS[@]}"
     log_detail_list "Purge details:" "${PURGE_DETAILS[@]}"
@@ -11703,6 +11876,16 @@ main() {
     is_true "$CLEAN_BACKUPS" || BACKUP_CLEANUP_STATUS=DISABLED_BY_CONFIGURATION
     is_true "$CLEAN_STRANDED_DOWNLOADS" || STRANDED_CLEANUP_STATUS=DISABLED_BY_CONFIGURATION
     is_true "$PURGE_QUARANTINE" || QUARANTINE_PURGE_STATUS=DISABLED_BY_CONFIGURATION
+  fi
+  if [[ "$CLI_OPERATION" == empty-folders ]];then
+    validate_stranded_environment && fetch_required_state || return 1
+    process_empty_release_folders || return $?
+    print_summary
+    NOTIFICATION_FINALIZED=true
+    if ((${SAB_EMPTY_FOLDERS_REMOVED:-0}>0)) && ! is_true "$DRY_RUN" && is_true "$SEND_NOTIFICATIONS";then
+      ops_notify normal 'SAB empty release folders' 'Empty download folders removed' "Empty download folders removed: $SAB_EMPTY_FOLDERS_REMOVED. No payload files deleted; category roots and nonempty folders retained." sab-empty-folders action || return 1
+    fi
+    return 0
   fi
   if [[ "$CLI_OPERATION" == recover-orphan ]]; then recover_sab_orphan "$CLI_WRAPPER"; return $?; fi
   if [[ "$CLI_OPERATION" == resolve ]]; then
@@ -11804,8 +11987,10 @@ main() {
       fi
     else
       STRANDED_CLEANUP_STATUS="RUNNING"
-      process_completed_jobs
+      process_empty_release_folders
       operation_status=$?
+      if ((operation_status==0));then process_completed_jobs;operation_status=$?;fi
+      if ((operation_status==0));then process_empty_release_folders;operation_status=$?;fi
       if ((operation_status==0)); then process_orphan_folders; operation_status=$?; fi
 
       if (( operation_status == 20 || operation_status == 21 )); then

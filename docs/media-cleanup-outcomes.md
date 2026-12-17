@@ -223,3 +223,23 @@ Permission-changing scopes reviewed in cleanup:
   nor permission bits.
 
 The previous create-as-root, move, then normalize-only ordering has been removed.
+
+### Empty SAB release folders
+
+SAB may record a video path instead of its release folder. After that exact file
+is quarantined, a receipt-backed shallow housekeeping pass removes only an empty
+release boundary beneath the discovered TV/movie category. An exact native SAB
+completed-job path can also authorize empty-folder removal after the ordinary
+24-hour completion/path-stability guard; this does not authorize payload disposal.
+It checks fresh complete
+SAB/Arr references, Mover, canonical paths and the directory identity, then uses
+`rmdir` only. Category roots, nonempty/recreated folders, symlinks, restored sources
+and folders without an exact move receipt or eligible native completed-job path are preserved. No recursive payload
+delete or ownership change is introduced. The move receipt records the folder
+outcome separately; exact completed policy moves reconcile as already quarantined
+rather than becoming an unverified missing source.
+
+`media_cleanup sab --empty-folders-only --dry-run` previews this limited pass;
+replace `--dry-run` with `--execute` to apply it. This scoped invocation cannot
+refresh the saved full SAB workflow evidence. Normal cleanup runs it automatically
+before and after payload handling, and reports removed folders separately from files.

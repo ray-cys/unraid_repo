@@ -435,6 +435,7 @@ logs and checkpoints; it is not a zero-write mode.
 | `arr --list-pending` | Inspect uncertain/pending Arr action checkpoints. |
 | `arr --resolve-pending ID "NOTE"` | Record a verified operator decision; does not replay/reverse an action. |
 | `sab [--dry-run\|--execute] [--purge\|--no-purge]` | Run SAB cleanup and optionally delayed quarantine purge. |
+| `sab --empty-folders-only [--dry-run\|--execute]` | Check fresh SAB/Arr references and exact quarantine/completed-job evidence; use rmdir only for empty release folders. No payload/backup purge or full-run certification. |
 | `sab --inspect` | Inspect quarantined payloads, source paths and age. |
 | `sab --pending-operations` | List unfinished purge/restore operations. |
 | `sab --resolve-operation ID "NOTE"` | Record reviewed outcome; no payload change. |
