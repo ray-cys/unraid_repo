@@ -127,6 +127,15 @@ tar -xzpf "$restore_stage/REPLACE_APP.tar.gz" -C "$restore_stage/extracted" \
 ```
 
 Use an actual mounted pool with sufficient capacity if `/mnt/cache` is unavailable.
+Completed local boot/appdata backup directories use `nobody:users` with mode
+`750`; archives, manifests and checksum files use `640`. This applies only to
+finished backup artifacts. Private state/recovery records remain restricted.
+Changing the archive file's external owner/mode does not rewrite its contents.
+For appdata, root extraction using the command above restores the numeric owners
+and permission bits recorded when that archive was created. It does not copy
+permissions from today's live appdata. The extraction/database drill intentionally
+uses restricted temporary permissions and is not the production restore procedure.
+
 Do not continue following a failed copy, checksum, listing or extraction. Run
 extraction as root when restoring original numeric ownership; do not apply a blanket
 `nobody` ownership change or recursive permissive modes to application databases.

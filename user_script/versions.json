@@ -2,12 +2,12 @@
   "schema": 1,
   "scripts": {
     "backup_boot_disk": {
-      "version": "3.8.2",
-      "sha256": "6dbc2bfd1af14a20f717458c20af4e4ba3ff9915cc0c5a13eec60783e58e112e"
+      "version": "3.8.3",
+      "sha256": "37b7e8f927279453bde58191ed8888fda56e7ebfb83e0a4eada9d197b6d21d1f"
     },
     "backup_cache_appdata": {
-      "version": "3.20.2",
-      "sha256": "872db54589178cf0ea3d68199d29e93a9a4a8e7f0b9390e9b1c0d1121ac280a8"
+      "version": "3.20.3",
+      "sha256": "22f8ce8a2bd3ae2a06058b86914cf8aeec03f858ee7b892b8af60c07827fdfb7"
     },
     "backup_health_audit": {
       "version": "1.28.5",
