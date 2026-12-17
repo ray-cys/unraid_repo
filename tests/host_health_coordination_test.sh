@@ -42,7 +42,7 @@ assert 'contains("Action taken:") and contains("Next step:")' "$(jq -Rn --arg te
 hot_id=$(jq -r '.[]|select(.id|startswith("disk-temperature:"))|.id' <<< "$HH_OBSERVATIONS")
 write_temp '*';HH_NOW=$((HH_NOW+300));HH_OBSERVATIONS='[]';hc_disk_temperatures;hh_lifecycle
 assert 'any(.conditions[];.active==true and .severity=="critical")' "$HH_STATE" 'Sleeping/unavailable temperature does not resolve overheating'
-HH_STATE=$(jq '.conditions[]|=. + {pending:"",notifiedAt:1}' <<< "$HH_STATE")
+HH_STATE=$(jq --argjson now "$HH_NOW" '.conditions[]|=. + {pending:"",notifiedAt:$now}' <<< "$HH_STATE")
 for n in 1 2 3 4;do HH_NOW=$((HH_NOW+300));fixture_now=$HH_NOW;write_temp 40;HH_OBSERVATIONS='[]';hc_disk_temperatures;hh_lifecycle;done
 assert 'any(.conditions[];.pending=="RECOVERED")' "$HH_STATE" 'Temperature recovery requires four fresh cool samples over fifteen minutes'
 # Same incident can have a daily fallback owner, avoiding a duplicate watchdog alert.
